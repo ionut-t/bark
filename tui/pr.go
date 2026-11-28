@@ -156,6 +156,7 @@ func newPRModel(llm llm.LLM, width, height int) prModel {
 	textEditor.SetExtraHighlightedContextLines(300)
 	textEditor.Focus()
 	textEditor.SetMoveAcrossLines(true)
+	textEditor.SetWriteFunc(writeFile)
 
 	return prModel{
 		editor:  textEditor,
@@ -232,7 +233,10 @@ func (m prModel) Update(msg tea.Msg) (prModel, tea.Cmd) {
 		return m, tea.Quit
 
 	case editor.SaveMsg:
-		return m, writeToDisk(&m.editor, msg.Path, msg.Content)
+		return m, handleSaveMsgSuccess(&m.editor, msg)
+
+	case editor.ErrorMsg:
+		return m, handleEditorError(&m.editor, msg)
 
 	case editor.SearchResultsMsg:
 		if len(msg.Positions) == 0 {

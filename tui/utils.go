@@ -30,22 +30,39 @@ func promptPreview(system, prompt string) string {
 	return system + "\n\n---\n\n" + prompt + "\n\n"
 }
 
-func writeToDisk(editor *editor.Model, filePath *string, content string) tea.Cmd {
-	const duration = 3 * time.Second
+// saveMessageDuration is how long the editor shows a save's outcome.
+const saveMessageDuration = 3 * time.Second
 
+// writeFile is the editors' write function (editor.SetWriteFunc)
+func writeFile(filePath *string, content string) (core.WriteJob, error) {
 	if filePath == nil || strings.TrimSpace(*filePath) == "" {
-		return editor.DispatchError(errors.New("invalid file path"), duration)
+		return nil, errors.New("invalid file path")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(*filePath), 0o755); err != nil {
-		return editor.DispatchError(err, duration)
+		return nil, err
 	}
 
-	if err := os.WriteFile(*filePath, []byte(content), 0o644); err != nil {
-		return editor.DispatchError(err, duration)
+	return nil, os.WriteFile(*filePath, []byte(content), 0o644)
+}
+
+// handleSaveMsgSuccess handles a successful save message from the editor.
+func handleSaveMsgSuccess(e *editor.Model, msg editor.SaveMsg) tea.Cmd {
+	path := ""
+	if msg.Path != nil {
+		path = *msg.Path
 	}
 
-	return editor.DispatchMessage("saved to "+*filePath, duration)
+	return e.DispatchMessage("saved to "+path, saveMessageDuration)
+}
+
+// handleSaveMsgError handles an error message from the editor.
+func handleEditorError(e *editor.Model, msg editor.ErrorMsg) tea.Cmd {
+	if msg.ID == core.ErrFailedToSaveId || msg.ID == core.ErrNoWriteFuncId {
+		return e.DispatchError(msg.Error, saveMessageDuration)
+	}
+
+	return nil
 }
 
 func dispatchNoSearchResultsError(editor *editor.Model) tea.Cmd {
