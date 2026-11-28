@@ -197,7 +197,8 @@ func TestMaskKeepsLineCount(t *testing.T) {
 }
 
 func TestMaskIsIdempotent(t *testing.T) {
-	in := "a " + awsKeyID + " b " + ghToken + "\n+" + pemBegin + "\n+" + pemBody1 + "\n+" + pemEnd + "\n"
+	in := "a " + awsKeyID + " b " + ghToken + "\n+" + pemBegin + "\n+" + pemBody1 + "\n+" + pemEnd + "\n" +
+		"DATABASE_URL=postgresql://app:" + dbPassword + "@localhost/app\n"
 	once, _ := Mask(in)
 	twice, matches := Mask(once)
 	if twice != once || len(matches) != 0 {

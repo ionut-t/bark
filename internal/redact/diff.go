@@ -17,7 +17,8 @@ type Secret struct {
 
 // Added returns the secrets on the lines a unified diff adds, once for each
 // line and kind, in the diff's order. Secrets on removed or context lines
-// are left out: the change doesn't add them.
+// are left out: the change doesn't add them. So are generic ones (see
+// Match.Generic), which are masked but may not be secrets.
 func Added(diff string) []Secret {
 	_, matches := Mask(diff)
 	if len(matches) == 0 {
@@ -28,7 +29,7 @@ func Added(diff string) []Secret {
 	seen := map[Secret]bool{}
 	for _, m := range matches {
 		at, ok := added[m.Line]
-		if !ok {
+		if !ok || m.Generic {
 			continue
 		}
 		s := Secret{File: at.file, Line: at.line, Kind: m.Kind}

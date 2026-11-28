@@ -406,7 +406,19 @@ A pattern without a slash matches at any depth, and a leading or middle slash an
 
 ### Masking secrets
 
-Before anything is sent to the model provider, Bark masks secrets it recognises by their shape: AWS access keys (and secret keys next to their name), GitHub tokens, OpenAI, Anthropic and Google API keys, Google OAuth client secrets, Stripe secret keys and webhook secrets, Slack webhook URLs and tokens, passwords in database and broker URLs (`postgres://user:password@host`, and the same for MySQL, MongoDB, Redis, AMQP and others; not `${DB_PASSWORD}` and other placeholders), and private keys (`-----BEGIN … PRIVATE KEY-----` blocks). This covers every prompt: the diff, the files and related code the check reads, commit messages, pull request descriptions, house rules and instructions. It applies to every provider, Ollama included. It's a pattern match on the text; no model is called.
+Before anything is sent to the model provider, Bark masks the secrets it finds. Two sets of rules find them:
+
+- **Bark's own rules:**
+  - AWS access keys, and secret keys next to their name
+  - GitHub tokens
+  - OpenAI, Anthropic and Google API keys, and Google OAuth client secrets
+  - Stripe secret keys and webhook secrets
+  - Slack webhook URLs and tokens
+  - passwords in database and broker URLs (`postgres://user:password@host`, and the same for MySQL, MongoDB, Redis, AMQP and others), but not placeholders such as `${DB_PASSWORD}`
+  - private keys (`-----BEGIN … PRIVATE KEY-----` blocks)
+- **[Betterleaks](https://github.com/betterleaks/betterleaks)' rules**, a few hundred of them, such as GitLab, npm, PyPI, SendGrid, Twilio, Hugging Face and Azure storage keys, and JWTs. Some are generic: a random-looking value assigned to a name like `api_key`. Betterleaks is built into Bark, so there's nothing to install, and it makes no network calls. Its rules skip lock files, `go.sum` and vendored code.
+
+Masking covers every prompt: the diff, the files and related code the check reads, commit messages, pull request descriptions, house rules and instructions. It applies to every provider, Ollama included. It's a pattern match on the text; no model is called.
 
 A masked secret becomes a placeholder that names its kind, such as `[REDACTED:github-token]`, so the review can still point out a hard-coded key. A prompt with masked secrets ends with a note telling the model that the code holds the real secret, not the placeholder. Bark prints a warning on stderr, once for each secret, naming the kind and the file:
 
@@ -416,9 +428,19 @@ bark: warning: masked 1 secret(s) before sending them to the model provider: aws
 
 The TUI prints these warnings when it exits.
 
-In a review with structured findings (on with `--comment`, `fail_on` or `structured_findings`), a secret on a line the change adds is also a critical `security` finding, which Bark makes without asking the model. It comes first in the review (in the TUI too), counts for `--fail-on`, stops `--approve`, and is posted on the pull request like any other finding. The model is told not to report the placeholder itself, so there's no duplicate, but to report a hard-coded secret Bark didn't recognise, such as a password in a connection string. On a pull request, a secret Bark has already reported isn't posted again but still counts, and one you dismiss (👎 or "won't fix", for a fake key in a test, say) is set aside. Secrets on removed or unchanged lines are only warned about.
+In a review with structured findings (on with `--comment`, `fail_on` or `structured_findings`), a secret on a line the change adds is also a critical `security` finding. Bark makes it itself, without asking the model. The finding:
 
-A suggestion that would put a placeholder into the code isn't offered as one to apply on GitHub. `BARK_DEBUG` logs show the prompts masked, as they were sent. Masking is always on. It catches the shapes above, not every secret, so it doesn't replace a secret scanner.
+- comes first in the review, in the TUI too;
+- counts for `--fail-on` and stops `--approve`;
+- is posted on the pull request like any other finding.
+
+Generic matches are the exception: they're masked but not reported, since they may not be secrets. Secrets on removed or unchanged lines are only warned about.
+
+The model is told not to report the placeholders, so there are no duplicates. It's still asked to report hard-coded secrets Bark didn't recognise.
+
+On a pull request, a secret Bark has already reported isn't posted again, but it still counts. One you dismiss (👎 or "won't fix", for a fake key in a test, say) is set aside.
+
+A suggestion that would put a placeholder into the code isn't offered as one to apply on GitHub. `BARK_DEBUG` logs show the prompts masked, as they were sent. Masking is always on. It catches the shapes its rules know, not every secret, so it doesn't replace a secret scanner in CI or push protection.
 
 ## Costs
 

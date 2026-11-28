@@ -1,6 +1,6 @@
 // Package redact masks secrets in text before it's sent to a model
 // provider: API keys of the common providers and private keys, found by
-// their shape. It makes no model call. A masked secret becomes a
+// their shape with Bark's own rules and Betterleaks'. It makes no model call. A masked secret becomes a
 // placeholder that names its kind, such as [REDACTED:github-token], so the
 // model can still point out that a secret is hard-coded.
 //
@@ -28,6 +28,10 @@ type Match struct {
 	// Line is the index of the line of the text the secret starts on,
 	// counting from 0.
 	Line int
+	// Generic is set for a secret found by its name and how random it
+	// looks rather than its format: masked, but not certain enough to
+	// report as a finding.
+	Generic bool
 }
 
 const placeholderPrefix = "[REDACTED:"
@@ -76,9 +80,9 @@ var patterns = []pattern{
 }
 
 // isPlaceholderPassword reports whether a password in a URL stands for one
-// rather than being one.
+// rather than being one, Mask's own placeholders included.
 func isPlaceholderPassword(p string) bool {
-	if strings.ContainsAny(p[:1], "$<{%*") || strings.Trim(p, "*x") == "" {
+	if strings.ContainsAny(p[:1], "$<{%*") || strings.Trim(p, "*x") == "" || Masked(p) {
 		return true
 	}
 	switch strings.ToLower(p) {
@@ -181,6 +185,8 @@ func Mask(s string) (string, []Match) {
 	if pem != nil {
 		endPEM()
 	}
+	// After Bark's own rules, so a secret both find keeps Bark's name.
+	maskBetterleaks(lines, &matches)
 	return strings.Join(lines, "\n"), matches
 }
 
