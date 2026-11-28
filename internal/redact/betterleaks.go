@@ -127,33 +127,44 @@ func maskFinding(lines []string, f report.Finding, matches *[]Match) {
 	case generic && isPlaceholderPassword(secret):
 		return
 	}
+	// Mask it on the lines Betterleaks says it spans or, if it isn't
+	// there, wherever it is: a secret is never sent because its line
+	// numbers were off.
 	first, last := f.Location.StartLine-1, f.Location.EndLine-1
-	if last < first {
-		last = first
-	}
-	if first < 0 || last >= len(lines) {
-		return
-	}
-	masked := false
-	for part := range strings.SplitSeq(secret, "\n") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		for i := first; i <= last; i++ {
-			if strings.Contains(lines[i], part) {
-				lines[i] = strings.ReplaceAll(lines[i], part, placeholder(f.RuleID))
-				masked = true
-			}
-		}
+	at, masked := maskSecret(lines, secret, f.RuleID, max(first, 0), min(max(last, first), len(lines)-1))
+	if !masked {
+		at, masked = maskSecret(lines, secret, f.RuleID, 0, len(lines)-1)
 	}
 	if masked {
 		*matches = append(*matches, Match{
 			Kind:    f.RuleID,
 			File:    f.Location.Path,
 			ID:      id(secret),
-			Line:    first,
+			Line:    at,
 			Generic: generic,
 		})
 	}
+}
+
+// maskSecret masks each line of secret in lines[first:last+1] and returns
+// the first line it masked, and whether it masked any.
+func maskSecret(lines []string, secret, kind string, first, last int) (int, bool) {
+	at, masked := 0, false
+	for part := range strings.SplitSeq(secret, "\n") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		for i := first; i <= last; i++ {
+			if !strings.Contains(lines[i], part) {
+				continue
+			}
+			lines[i] = strings.ReplaceAll(lines[i], part, placeholder(kind))
+			if !masked || i < at {
+				at = i
+			}
+			masked = true
+		}
+	}
+	return at, masked
 }

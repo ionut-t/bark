@@ -3,6 +3,8 @@ package redact
 import (
 	"strings"
 	"testing"
+
+	"github.com/betterleaks/betterleaks/v2/report"
 )
 
 // Fake secrets only Betterleaks' rules know, built from parts like the ones
@@ -117,5 +119,38 @@ func TestMaskBetterleaksSkipsLockFiles(t *testing.T) {
 	}, "\n")
 	if got, matches := Mask(diff); got != diff || len(matches) != 0 {
 		t.Errorf("Mask = %q, %+v; want the lock file unchanged", got, matches)
+	}
+}
+
+func TestMaskFindingOutsideItsLines(t *testing.T) {
+	// A finding whose lines are wrong still masks its secret: masking
+	// fails closed.
+	tests := []struct {
+		name        string
+		start, end  int
+		wantMatchAt int
+	}{
+		{"end past the text", 2, 9, 1},
+		{"start past the text", 7, 9, 1},
+		{"wrong line", 1, 1, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := []string{"x := 1", `gitlab := "` + gitlabPAT + `"`}
+			f := report.Finding{
+				RuleID:     "gitlab-pat",
+				Confidence: highConfidence,
+				Match:      report.Match{Value: gitlabPAT},
+				Location:   report.Location{StartLine: tt.start, EndLine: tt.end},
+			}
+			var matches []Match
+			maskFinding(lines, f, &matches)
+			if strings.Contains(lines[1], gitlabPAT) {
+				t.Errorf("lines = %q, want the token masked", lines)
+			}
+			if len(matches) != 1 || matches[0].Line != tt.wantMatchAt {
+				t.Errorf("matches = %+v, want one at line %d", matches, tt.wantMatchAt)
+			}
+		})
 	}
 }
