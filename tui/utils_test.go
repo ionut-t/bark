@@ -27,28 +27,55 @@ func TestPromptPreview(t *testing.T) {
 	assert.Equal(t, "SYS\n\n---\n\nPROMPT\n\n", promptPreview("SYS", "PROMPT"))
 }
 
-func TestWriteToDisk(t *testing.T) {
-	ed := newEditor(80, 20)
-
+func TestWriteFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "out.md")
-	assert.NotNil(t, writeToDisk(&ed, &path, "content"))
+	job, err := writeFile(&path, "content")
+	require.NoError(t, err)
+	assert.Nil(t, job, "a local file is written in the write function")
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "content", string(got))
 
 	blank := "  "
-	assert.NotNil(t, writeToDisk(&ed, &blank, "x"))
-	assert.NotNil(t, writeToDisk(&ed, nil, "x"))
+	_, err = writeFile(&blank, "x")
+	assert.Error(t, err)
+	_, err = writeFile(nil, "x")
+	assert.Error(t, err)
 
 	// A file where a directory must go can't be written.
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o644))
 	inside := filepath.Join(file, "out.md")
-	assert.NotNil(t, writeToDisk(&ed, &inside, "x"))
+	_, err = writeFile(&inside, "x")
+	assert.Error(t, err)
 	_, err = os.Stat(inside)
 	assert.Error(t, err)
 
+	ed := newEditor(80, 20)
 	assert.NotNil(t, dispatchNoSearchResultsError(&ed))
+}
+
+// :w writes through writeFile, and the editor reports the outcome.
+func TestEditorWriteCommand(t *testing.T) {
+	m := newPRModel(nil, 80, 20)
+	m.editor.SetContent("hello")
+
+	path := filepath.Join(t.TempDir(), "out.md")
+	for _, r := range ":w " + path {
+		m.editor, _ = m.editor.Update(keyPress(r))
+	}
+	_, cmd := m.editor.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(got))
+	assert.False(t, m.editor.HasChanges())
+
+	assert.NotNil(t, handleSaveMsgSuccess(&m.editor, editor.SaveMsg{Path: &path, Content: "hello"}))
+	assert.NotNil(t, handleEditorError(&m.editor, editor.ErrorMsg{ID: core.ErrFailedToSaveId, Error: assert.AnError}))
+	assert.NotNil(t, handleEditorError(&m.editor, editor.ErrorMsg{ID: core.ErrNoWriteFuncId, Error: core.ErrNoWriteFunc}))
+	assert.Nil(t, handleEditorError(&m.editor, editor.ErrorMsg{ID: core.ErrInvalidPositionId, Error: assert.AnError}), "other editor errors aren't the save's")
 }
 
 func TestSetRelativeNumberCmd(t *testing.T) {

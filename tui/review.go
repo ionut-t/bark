@@ -237,6 +237,7 @@ func newReviewModel(reviewer reviewers.Reviewer, system, prompt string, width, h
 	textEditor.SetExtraHighlightedContextLines(streamingHighlightContextLines)
 	textEditor.Focus()
 	textEditor.SetMoveAcrossLines(true)
+	textEditor.SetWriteFunc(writeFile)
 
 	return reviewModel{
 		width:         width,
@@ -435,7 +436,10 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 		return m, tea.Quit
 
 	case editor.SaveMsg:
-		return m, writeToDisk(&m.editor, msg.Path, msg.Content)
+		return m, handleSaveMsgSuccess(&m.editor, msg)
+
+	case editor.ErrorMsg:
+		return m, handleEditorError(&m.editor, msg)
 
 	case editor.SearchResultsMsg:
 		if len(msg.Positions) == 0 {
