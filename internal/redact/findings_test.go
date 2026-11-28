@@ -35,3 +35,18 @@ func TestFindingsNone(t *testing.T) {
 	assert.Empty(t, Findings(""))
 	assert.Empty(t, Findings("+++ b/a.go\n@@ -1 +1 @@\n-x := 1\n+x := 2\n"))
 }
+
+func TestFindingsOnlyCertainSecrets(t *testing.T) {
+	// A format Betterleaks knows is a finding; a generic match (a name and
+	// some entropy) is masked but isn't.
+	diff := "+++ b/src/config.ts\n" +
+		"@@ -1 +1,2 @@\n" +
+		"+const gitlab = \"" + gitlabPAT + "\";\n" +
+		"+const api_key = \"" + genericKey + "\";\n"
+
+	events := Findings(diff)
+	require.Len(t, events, 1)
+	assert.Equal(t, "src/config.ts", events[0].Finding.File)
+	assert.Equal(t, 1, events[0].Finding.Line)
+	assert.Equal(t, "Hard-coded secret (gitlab-pat)", events[0].Finding.Title)
+}

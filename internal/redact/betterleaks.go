@@ -1,0 +1,170 @@
+package redact
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/report"
+	"github.com/betterleaks/betterleaks/v2/scan"
+	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/prefilter"
+)
+
+// Betterleaks (https://github.com/betterleaks/betterleaks) adds its few
+// hundred rules to Bark's own. Everything it uses is in this file, so a
+// change to its API (v2 is still a release candidate) stays here.
+
+// highConfidence is Betterleaks' confidence for a rule that matches a
+// secret's format rather than a name and some entropy.
+const highConfidence = "high"
+
+// skipRules are Betterleaks rules whose matches aren't secrets.
+var skipRules = map[string]bool{"generic-username": true}
+
+// quiet discards Betterleaks' logs; Bark warns about what it masks itself.
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// leaks is Betterleaks set up to scan text: its rules, and its prefilter,
+// which skips files by their path (lock files, vendored code).
+type leaks struct {
+	scanner *scan.Scanner
+	skip    sources.PrefilterFunc
+}
+
+// loadLeaks loads Betterleaks' rules once: about 40 ms.
+var loadLeaks = sync.OnceValues(func() (leaks, error) {
+	cfg, err := config.Default(config.WithLogger(quiet))
+	if err != nil {
+		return leaks{}, err
+	}
+	// No decoding: a secret found in decoded text isn't in the text, so
+	// it can't be masked.
+	s, err := scan.New(cfg, scan.WithLogger(quiet), scan.WithMaxDecodeDepth(0))
+	if err != nil {
+		return leaks{}, err
+	}
+	skip, err := prefilter.Compile(cfg.PrefilterExpr, prefilter.Options{Logger: quiet})
+	if err != nil {
+		return leaks{}, err
+	}
+	return leaks{scanner: s, skip: skip}, nil
+})
+
+// fileSource yields text one file at a time (see fileOf), with its path,
+// leaving out the files skip says to.
+type fileSource struct {
+	lines []string
+	skip  sources.PrefilterFunc
+}
+
+func (src fileSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	lines := src.lines
+	start, path := 0, ""
+	emit := func(end int) error {
+		if start == end {
+			return nil
+		}
+		f := sources.Fragment{Raw: strings.Join(lines[start:end], "\n"), StartLine: start + 1}
+		if path != "" {
+			f.SetAttr(sources.AttrPath, path)
+		}
+		if src.skip != nil && src.skip(f.Attributes) {
+			return nil
+		}
+		return yield(f, nil)
+	}
+	for i, l := range lines {
+		f, ok := fileOf(l)
+		if !ok {
+			continue
+		}
+		if err := emit(i); err != nil {
+			return err
+		}
+		start, path = i, f
+	}
+	return emit(len(lines))
+}
+
+// maskBetterleaks masks what Betterleaks finds in lines, in place, adding a
+// Match for each secret to matches. Lines keep their count. If Betterleaks
+// can't load or scan, the lines are left to Bark's own rules.
+func maskBetterleaks(lines []string, matches *[]Match) {
+	l, err := loadLeaks()
+	if err != nil {
+		return
+	}
+	var found []report.Finding
+	// Scan only fails through the handler, the source or ctx, none of
+	// which fail here.
+	_, _ = l.scanner.Scan(context.Background(), fileSource{lines: lines, skip: l.skip}, func(f report.Finding) error {
+		found = append(found, f)
+		return nil
+	})
+	for _, f := range found {
+		maskFinding(lines, f, matches)
+	}
+}
+
+// maskFinding replaces f's secret with a placeholder on the lines f spans. A
+// secret over several lines is masked a line at a time.
+func maskFinding(lines []string, f report.Finding, matches *[]Match) {
+	secret := f.Match.Value
+	generic := f.Confidence != highConfidence
+	switch {
+	// A rule that matches a file by its path finds no text.
+	case strings.TrimSpace(secret) == "", skipRules[f.RuleID]:
+		return
+	// Bark's own rules masked it first, and the placeholder is in a URL
+	// or after a name that Betterleaks takes for a secret.
+	case Masked(secret):
+		return
+	// The docs' "password", or one filled in at runtime.
+	case generic && isPlaceholderPassword(secret):
+		return
+	}
+	// Mask it on the lines Betterleaks says it spans or, if it isn't
+	// there, wherever it is: a secret is never sent because its line
+	// numbers were off.
+	first, last := f.Location.StartLine-1, f.Location.EndLine-1
+	at, masked := maskSecret(lines, secret, f.RuleID, max(first, 0), min(max(last, first), len(lines)-1))
+	if !masked {
+		at, masked = maskSecret(lines, secret, f.RuleID, 0, len(lines)-1)
+	}
+	if masked {
+		*matches = append(*matches, Match{
+			Kind:    f.RuleID,
+			File:    f.Location.Path,
+			ID:      id(secret),
+			Line:    at,
+			Generic: generic,
+		})
+	}
+}
+
+// maskSecret masks each line of secret in lines[first:last+1] and returns
+// the first line it masked, and whether it masked any.
+func maskSecret(lines []string, secret, kind string, first, last int) (int, bool) {
+	at, masked := 0, false
+	for part := range strings.SplitSeq(secret, "\n") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		for i := first; i <= last; i++ {
+			if !strings.Contains(lines[i], part) {
+				continue
+			}
+			lines[i] = strings.ReplaceAll(lines[i], part, placeholder(kind))
+			if !masked || i < at {
+				at = i
+			}
+			masked = true
+		}
+	}
+	return at, masked
+}
