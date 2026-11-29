@@ -668,7 +668,8 @@ func TestParseRemoteURL(t *testing.T) {
 		assert.True(t, ok, u)
 		assert.Equal(t, github.Repo{Owner: "o", Name: "r"}, got, u)
 	}
-	for _, u := range []string{"", "/srv/git/r.git", "https://github.com/o", "git@github.com:o"} {
+	// A Windows drive letter isn't an scp-like host, as git also has it.
+	for _, u := range []string{"", "/srv/git/r.git", "https://github.com/o", "git@github.com:o", "C:/o/r.git", "c:/o/r"} {
 		_, ok := parseRemoteURL(u)
 		assert.False(t, ok, u)
 	}

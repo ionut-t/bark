@@ -828,8 +828,10 @@ func parseRemoteURL(remote string) (github.Repo, bool) {
 			return github.Repo{}, false
 		}
 		p = u.Path
-	} else if host, rest, ok := strings.Cut(remote, ":"); ok && host != "" && !strings.Contains(host, "/") {
-		p = rest // scp-like: [user@]host:owner/repo
+	} else if host, rest, ok := strings.Cut(remote, ":"); ok && len(host) > 1 && !strings.Contains(host, "/") {
+		// scp-like: [user@]host:owner/repo. One letter is a Windows drive
+		// (C:/owner/repo.git), a local path, as git also takes it.
+		p = rest
 	} else {
 		return github.Repo{}, false
 	}
