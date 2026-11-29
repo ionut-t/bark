@@ -1,6 +1,8 @@
 package git
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -92,6 +94,30 @@ func TestGetLineMap(t *testing.T) {
 
 	_, err = GetLineMap(t.Context(), strings.Repeat("0", 40), to, "f.txt")
 	require.ErrorIs(t, err, ErrCommitMissing)
+
+	// The path is the repository's, wherever Bark runs: from a
+	// subdirectory, git would read it from there and see no change.
+	t.Run("from a subdirectory", func(t *testing.T) {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0o755))
+		t.Chdir(filepath.Join(dir, "sub"))
+		m, err := GetLineMap(t.Context(), from, to, "f.txt")
+		require.NoError(t, err)
+		_, _, ok := m.Map(7, 8)
+		assert.False(t, ok, "line 8 changed")
+	})
+
+	// A path is a name, not a pattern: [x].txt isn't x.txt.
+	t.Run("literal path", func(t *testing.T) {
+		t.Chdir(dir)
+		commitFile(t, dir, "[x].txt", "a\nb\n")
+		commitFile(t, dir, "x.txt", "a\n")
+		before := revParse(t, dir, "HEAD")
+		commitFile(t, dir, "x.txt", "changed\n")
+		m, err := GetLineMap(t.Context(), before, revParse(t, dir, "HEAD"), "[x].txt")
+		require.NoError(t, err)
+		_, _, ok := m.Map(1, 1)
+		assert.True(t, ok, "[x].txt didn't change")
+	})
 }
 
 // Span says where lines are at the later commit even when they changed:
