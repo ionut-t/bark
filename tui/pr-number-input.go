@@ -35,6 +35,9 @@ func newPRNumberInputModel(prNumber string) prNumberInputModel {
 
 func (m *prNumberInputModel) setStyles(s styles.Styles) {
 	m.styles = s
+	if m.prNumberInput == nil {
+		return // New returned a model that only shows an error.
+	}
 	m.prNumberInput.WithTheme(styles.HuhThemeCatppuccin{Styles: s})
 }
 

@@ -35,6 +35,9 @@ func newBranchInputModel(branch string) branchInputModel {
 
 func (m *branchInputModel) setStyles(s styles.Styles) {
 	m.styles = s
+	if m.branchInput == nil {
+		return // New returned a model that only shows an error.
+	}
 	m.branchInput.WithTheme(styles.HuhThemeCatppuccin{Styles: s})
 }
 
