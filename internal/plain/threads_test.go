@@ -174,3 +174,20 @@ func TestResolveFixed(t *testing.T) {
 	assert.Empty(t, got)
 	assert.Contains(t, w.String(), "bark: warning: couldn't resolve 1 fixed thread(s):")
 }
+
+// The lines of the check's answer Bark couldn't read are shown, cut short,
+// so a CI log says what the model sent without BARK_DEBUG.
+func TestUnreadableSummary(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	unreadableSummary(&b, nil)
+	assert.Empty(t, b.String())
+
+	long := `{"thread":1,"evidence":"` + strings.Repeat("x", 400) + `"}`
+	unreadableSummary(&b, []string{`{"thread":1,"evidence":"Cut(r, ":")"}`, long, "{a}", "{b}"})
+	assert.Equal(t, `bark: the check's answer had a line Bark couldn't read as JSON: {"thread":1,"evidence":"Cut(r, ":")"}`+"\n"+
+		`bark: the check's answer had a line Bark couldn't read as JSON: `+long[:maxUnreadableLine]+"…\n"+
+		"bark: the check's answer had a line Bark couldn't read as JSON: {a}\n"+
+		"bark: and 1 more line it couldn't read\n", b.String())
+}
