@@ -35,8 +35,10 @@ func GetLineMap(ctx context.Context, from, to, path string) (LineMap, error) {
 			return LineMap{}, fmt.Errorf("%w: %s", ErrCommitMissing, c[:min(7, len(c))])
 		}
 	}
+	// path is the repository's, not the working directory's, and a name,
+	// not a pattern.
 	out, err := exec.CommandContext(ctx, "git", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-		from, to, "--", path).Output()
+		from, to, "--", ":(top,literal)"+path).Output()
 	if err != nil {
 		return LineMap{}, fmt.Errorf("failed to diff %s: %w", path, err)
 	}
