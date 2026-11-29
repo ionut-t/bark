@@ -62,6 +62,11 @@ type Repo struct {
 	Name  string
 }
 
+// String returns the repository as owner/repo.
+func (r Repo) String() string {
+	return r.Owner + "/" + r.Name
+}
+
 // path is the repository's API path, such as repos/owner/repo.
 func (r Repo) path() string {
 	return "repos/" + r.Owner + "/" + r.Name

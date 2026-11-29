@@ -301,3 +301,14 @@ func asModel(m tea.Model) Model {
 	}
 	return m.(Model)
 }
+
+// A pull request's review reads it from GitHub, so it runs outside a git
+// repository; everything else needs one.
+func TestNeedsGitRepo(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, needsGitRepo(Options{Task: TaskReview, PR: "https://github.com/o/r/pull/1"}))
+	assert.True(t, needsGitRepo(Options{Task: TaskReview}))
+	assert.True(t, needsGitRepo(Options{Task: TaskNone, PR: "7"}))
+	assert.True(t, needsGitRepo(Options{Task: TaskCommit}))
+}

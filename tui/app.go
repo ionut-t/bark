@@ -99,6 +99,7 @@ type Model struct {
 
 	prNumber          string
 	withPRDescription bool
+	otherRepository   bool
 	prNumberInput     prNumberInputModel
 
 	prDescriptionOptions prDescriptionOptionsModel
@@ -152,6 +153,10 @@ type Options struct {
 	ReviewOption      ReviewOption
 	Hint              string
 	WithPRDescription bool
+	// OtherRepository says that PR is in another repository than the
+	// checked-out one, so its .bark/reviewer.md and .bark/review.md don't
+	// apply.
+	OtherRepository bool
 }
 
 func New(options Options) *Model {
@@ -171,7 +176,7 @@ func New(options Options) *Model {
 	model, _ := options.Config.GetLLMModel()
 	pricing, _ := prices.For(options.Paths.Cache, provider, model)
 
-	if !git.IsGitRepo() {
+	if needsGitRepo(options) && !git.IsGitRepo() {
 		return &Model{
 			error: git.ErrNotAGitRepository,
 		}
@@ -205,6 +210,7 @@ func New(options Options) *Model {
 		branchInput:          newBranchInputModel(options.Branch),
 		prNumber:             options.PR,
 		withPRDescription:    options.WithPRDescription,
+		otherRepository:      options.OtherRepository,
 		prNumberInput:        newPRNumberInputModel(options.PR),
 		stagedOnly:           options.StagedOnly,
 		skipInstruction:      options.SkipInstruction,
@@ -227,6 +233,13 @@ func New(options Options) *Model {
 	m.reviewOptions.setStyles(styles, isDarkMode)
 
 	return m
+}
+
+// needsGitRepo reports whether the TUI needs to run in a git repository for
+// options: everything does but a pull request's review, which reads it from
+// GitHub, like another repository's from anywhere.
+func needsGitRepo(options Options) bool {
+	return options.Task != TaskReview || options.PR == ""
 }
 
 // sizeLists fits every built list to the window, not only the one on screen,
@@ -410,7 +423,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, utils.DispatchMsg(listReviewersMsg{})
 
 	case listReviewersMsg:
-		return m, loadReviewersCmd(m.paths.Config)
+		return m, loadReviewersCmd(m.paths.Config, !m.otherRepository)
 
 	case reviewersLoadedMsg:
 		listReviewers := msg.reviewers
@@ -874,7 +887,7 @@ func (m *Model) handleSelectedReviewer(reviewer *reviewers.Reviewer) (tea.Model,
 		return m, utils.DispatchMsg(instructionSelectedMsg{instruction: ""})
 	}
 
-	return m, loadReviewInstructionsCmd(m.paths.Config)
+	return m, loadReviewInstructionsCmd(m.paths.Config, !m.otherRepository)
 }
 
 func (m *Model) handleSelectedReviewOption(option ReviewOption) (tea.Model, tea.Cmd) {

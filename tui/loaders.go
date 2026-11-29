@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ionut-t/bark/v2/internal/enclosing"
@@ -38,12 +40,18 @@ type reviewersLoadedMsg struct {
 	fileErr      error
 }
 
-func loadReviewersCmd(storage string) tea.Cmd {
+// loadReviewersCmd loads the reviewers in storage and, if repoFiles, the
+// repository's .bark/reviewer.md.
+func loadReviewersCmd(storage string, repoFiles bool) tea.Cmd {
 	return func() tea.Msg {
 		list, listErr := reviewers.Get(storage)
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
-		fileReviewer, fileErr := reviewers.FromRepo(ctx)
+		var fileReviewer *reviewers.Reviewer
+		fileErr := fmt.Errorf("%s not read for another repository's pull request: %w", reviewers.RepoFile, os.ErrNotExist)
+		if repoFiles {
+			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer cancel()
+			fileReviewer, fileErr = reviewers.FromRepo(ctx)
+		}
 		return reviewersLoadedMsg{
 			reviewers:    list,
 			reviewersErr: listErr,
@@ -60,10 +68,16 @@ type reviewInstructionsLoadedMsg struct {
 	overrideErr     error
 }
 
-func loadReviewInstructionsCmd(storage string) tea.Cmd {
+// loadReviewInstructionsCmd loads the instructions in storage and, if
+// repoFiles, the repository's .bark/review.md.
+func loadReviewInstructionsCmd(storage string, repoFiles bool) tea.Cmd {
 	return func() tea.Msg {
 		list, listErr := instructions.Get(storage)
-		override, overrideErr := utils.ReadLocalOverride(".bark/review.md")
+		var override string
+		var overrideErr error
+		if repoFiles {
+			override, overrideErr = utils.ReadLocalOverride(".bark/review.md")
+		}
 		return reviewInstructionsLoadedMsg{
 			instructions:    list,
 			instructionsErr: listErr,

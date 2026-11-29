@@ -59,15 +59,15 @@ That's the whole tool. Everything below is for when you want it to behave a cert
 
 ### What to review
 
-| Flag                    | Reviews                                                            |
-| ----------------------- | ------------------------------------------------------------------ |
-| `-c`, `--changes`       | All uncommitted changes, new files included (gitignored skipped)   |
-| `-s`, `--staged`        | Only staged changes                                                |
-| `-b`, `--branch <name>` | The current branch compared with `<name>`                          |
-| `-t`, `--commit`        | A commit you pick from a list of recent ones (TUI only)            |
-| `--hash <commit>`       | A specific commit                                                  |
-| `-p`, `--pr <number>`   | A GitHub pull request (needs the [gh CLI](https://cli.github.com)) |
-| nothing                 | Bark asks you in the TUI                                           |
+| Flag                    | Reviews                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-c`, `--changes`       | All uncommitted changes, new files included (gitignored skipped)                                        |
+| `-s`, `--staged`        | Only staged changes                                                                                     |
+| `-b`, `--branch <name>` | The current branch compared with `<name>`                                                               |
+| `-t`, `--commit`        | A commit you pick from a list of recent ones (TUI only)                                                 |
+| `--hash <commit>`       | A specific commit                                                                                       |
+| `-p`, `--pr <number>`   | A GitHub pull request, or its URL for another repository's (needs the [gh CLI](https://cli.github.com)) |
+| nothing                 | Bark asks you in the TUI                                                                                |
 
 You can also pipe a diff in:
 
@@ -434,6 +434,8 @@ A model chosen at a higher level than the provider wins: with `llm_provider = "g
 ### Per-repository config
 
 A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `llm_provider`, `llm_model`, `max_diff_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
+
+Reviewing another repository's PR (`--pr <URL>`)? Your own config applies, and the checked-out repo's `.bark/` files are left out.
 
 ```toml
 structured_findings = true

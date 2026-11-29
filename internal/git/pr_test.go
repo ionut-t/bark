@@ -12,11 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/ionut-t/bark/v2/internal/tokens"
 )
 
 // prView is what the fake gh answers to `gh pr view`.
 type prView struct {
+	URL          string   `json:"url,omitempty"`
 	Number       int      `json:"number"`
 	Title        string   `json:"title"`
 	Body         string   `json:"body"`
@@ -38,7 +40,28 @@ type prFile struct {
 // too-large diff if diff is "". `gh api` fails.
 func fakeGH(t *testing.T, view *prView, diff string) {
 	t.Helper()
+	fakeGHAPI(t, view, diff, nil)
+}
+
+// fakeGHAPI is fakeGH whose `gh api <endpoint>` prints api[endpoint], or
+// fails like GitHub does for a missing file. Every gh call is logged to
+// the file it returns.
+func fakeGHAPI(t *testing.T, view *prView, diff string, api map[string]string) (log string) {
+	t.Helper()
 	bin := t.TempDir()
+	log = filepath.Join(bin, "calls.log")
+	apiCmd := `echo "HTTP 404: Not Found" >&2; exit 1`
+	if len(api) > 0 {
+		apiCmd = `case "$4" in `
+		i := 0
+		for endpoint, content := range api {
+			f := filepath.Join(bin, fmt.Sprintf("api%d", i))
+			i++
+			require.NoError(t, os.WriteFile(f, []byte(content), 0o644))
+			apiCmd += `'` + endpoint + `') cat "` + f + `";; `
+		}
+		apiCmd += `*) echo "HTTP 404: Not Found" >&2; exit 1;; esac`
+	}
 	viewCmd := `echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1`
 	if view != nil {
 		out, err := json.Marshal(view)
@@ -52,11 +75,14 @@ func fakeGH(t *testing.T, view *prView, diff string) {
 		diffCmd = `cat "` + filepath.Join(bin, "pr.diff") + `"`
 	}
 	script := "#!/bin/sh\n" +
+		"echo \"$*\" >> \"" + log + "\"\n" +
 		"if [ \"$1\" = pr ] && [ \"$2\" = view ]; then " + viewCmd + "; exit; fi\n" +
 		"if [ \"$1\" = pr ] && [ \"$2\" = diff ]; then " + diffCmd + "; exit; fi\n" +
+		"if [ \"$1\" = api ]; then " + apiCmd + "; exit; fi\n" +
 		"exit 1\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
 }
 
 // revParse returns the commit rev names in the repository at dir.
@@ -536,4 +562,161 @@ func TestGetPRInfoFailures(t *testing.T) {
 	fakeGH(t, view, "")
 	_, err = GetPRInfo(t.Context(), "7")
 	assert.ErrorContains(t, err, "exceeded the maximum number of lines")
+}
+
+// A pull request in another repository than the checked-out one (gh takes
+// its URL) is read from that repository on GitHub: the local working tree
+// is unrelated code, so it isn't searched or read.
+func TestGetReviewDiff_PRFromAnotherRepository(t *testing.T) {
+	const head = "1111111111111111111111111111111111111111"
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n package a\n+var x = 1\n" +
+		"diff --git a/x.snap b/x.snap\n--- a/x.snap\n+++ b/x.snap\n@@ -1 +1 @@\n-old\n+new\n" +
+		"diff --git a/local.gen b/local.gen\n--- a/local.gen\n+++ b/local.gen\n@@ -1 +1 @@\n-old\n+new\n"
+	api := func(path, content string) (string, string) {
+		return "repos/other/repo/contents/" + path + "?ref=" + head, content
+	}
+	files := map[string]string{}
+	for _, kv := range [][2]string{
+		{"a.go", "package a\nvar x = 1\n"},
+		{"go.mod", "module other\n\ngo 1.26\n"},
+		{".barkignore", "*.snap\n"},
+		{"AGENTS.md", "Their rules.\n"},
+	} {
+		k, v := api(kv[0], kv[1])
+		files[k] = v
+	}
+	view := func() *prView {
+		return &prView{URL: "https://github.com/other/repo/pull/7", Number: 7, HeadRefOid: head,
+			BaseRefOid: strings.Repeat("2", 40), Commits: []any{}}
+	}
+	local := func(t *testing.T) string {
+		t.Helper()
+		dir := newDivergedRepo(t)
+		commitFile(t, dir, "go.mod", "module mine\n\ngo 1.22\n")
+		commitFile(t, dir, ".barkignore", "*.gen\n")
+		commitFile(t, dir, "AGENTS.md", "My rules.\n")
+		commitFile(t, dir, "mine.go", "package a\nvar x = 2\n")
+		return dir
+	}
+
+	t.Run("not checked out", func(t *testing.T) {
+		local(t)
+		fakeGHAPI(t, view(), diff, files)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("https://github.com/other/repo/pull/7"))
+		require.NoError(t, err)
+
+		assert.NotContains(t, r.Diff, "x.snap", "the pull request's repository's .barkignore applies")
+		assert.Contains(t, r.Diff, "local.gen", "the local .barkignore doesn't")
+		assert.Contains(t, r.ContextHeader, "go.mod targets Go 1.26", "go.mod comes from the pull request")
+
+		content, err := r.NewSideFile(t.Context(), "a.go")
+		require.NoError(t, err)
+		assert.Equal(t, "package a\nvar x = 1\n", string(content))
+
+		content, err = r.RepoFile(t.Context(), "AGENTS.md")
+		require.NoError(t, err)
+		assert.Equal(t, "Their rules.\n", string(content), "house rules come from the pull request")
+
+		_, err = r.Grep(t.Context(), "x", "*.go")
+		require.Error(t, err, "the local working tree isn't searched")
+		assert.Contains(t, err.Error(), "other/repo")
+		_, err = r.GrepWords(t.Context(), []string{"x"}, "*.go")
+		require.Error(t, err)
+		assert.False(t, r.IgnoredFiles(t.Context())("local.gen"))
+		assert.True(t, r.IgnoredFiles(t.Context())("x.snap"))
+
+		require.Len(t, r.Warnings, 1)
+		assert.Contains(t, r.Warnings[0], "other/repo")
+	})
+
+	t.Run("not checked out, since an earlier review", func(t *testing.T) {
+		local(t)
+		fakeGHAPI(t, view(), diff, files)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(strings.Repeat("3", 40), ""))
+		require.NoError(t, err)
+		assert.Contains(t, r.FullReason, "other/repo")
+	})
+
+	t.Run("checked out: a remote is that repository", func(t *testing.T) {
+		dir := local(t)
+		runGit(t, dir, "remote", "add", "upstream", "git@github.com:Other/Repo.git")
+		fakeGHAPI(t, view(), diff, files)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7"))
+		require.NoError(t, err)
+		assert.Empty(t, r.Warnings)
+		got, err := r.Grep(t.Context(), "x", "*.go")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"mine.go"}, got, "the working tree is the pull request's checkout, as in CI")
+		content, err := r.NewSideFile(t.Context(), "a.go")
+		require.NoError(t, err, "files the head doesn't have locally still come from its repository")
+		assert.Equal(t, "package a\nvar x = 1\n", string(content))
+	})
+}
+
+func TestParseRemoteURL(t *testing.T) {
+	t.Parallel()
+
+	for _, u := range []string{
+		"https://github.com/o/r.git", "https://github.com/o/r", "https://github.com/o/r/",
+		"git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "ssh://git@github.com:22/o/r",
+		"https://ghe.example.com/o/r.git",
+	} {
+		got, ok := parseRemoteURL(u)
+		assert.True(t, ok, u)
+		assert.Equal(t, github.Repo{Owner: "o", Name: "r"}, got, u)
+	}
+	for _, u := range []string{"", "/srv/git/r.git", "https://github.com/o", "git@github.com:o"} {
+		_, ok := parseRemoteURL(u)
+		assert.False(t, ok, u)
+	}
+}
+
+// PRElsewhere tells a pull request in another repository, named by its URL,
+// before the review loads anything.
+func TestPRElsewhere(t *testing.T) {
+	const url = "https://github.com/other/repo/pull/7"
+
+	t.Run("a number is the current repository's", func(t *testing.T) {
+		newDivergedRepo(t)
+		log := fakeGHAPI(t, nil, "", nil)
+		_, ok := PRElsewhere(t.Context(), "7")
+		assert.False(t, ok)
+		assert.NoFileExists(t, log, "gh isn't asked")
+	})
+
+	t.Run("a remote names the repository", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		runGit(t, dir, "remote", "add", "origin", "https://github.com/other/repo.git")
+		log := fakeGHAPI(t, nil, "", nil)
+		_, ok := PRElsewhere(t.Context(), url)
+		assert.False(t, ok)
+		assert.NoFileExists(t, log, "gh isn't asked")
+	})
+
+	t.Run("no remote names it", func(t *testing.T) {
+		newDivergedRepo(t)
+		fakeGHAPI(t, &prView{URL: url, HeadRefOid: strings.Repeat("1", 40)}, "", nil)
+		repo, ok := PRElsewhere(t.Context(), url)
+		assert.True(t, ok)
+		assert.Equal(t, github.Repo{Owner: "other", Name: "repo"}, repo)
+	})
+
+	t.Run("outside a repository", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		fakeGHAPI(t, nil, "", nil)
+		_, ok := PRElsewhere(t.Context(), url)
+		assert.True(t, ok, "even when gh can't say where its head is")
+	})
+
+	// A fork's clone may have the pull request's commits but no remote
+	// for the repository it was opened in.
+	t.Run("its head is local", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		fakeGHAPI(t, &prView{URL: url, HeadRefOid: revParse(t, dir, "feature")}, "", nil)
+		_, ok := PRElsewhere(t.Context(), url)
+		assert.False(t, ok)
+	})
 }
