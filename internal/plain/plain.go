@@ -397,6 +397,11 @@ func RunReview(opts ReviewOptions) error {
 				var why string
 				approve, why = approval(events, scope, hist, approveThreshold)
 				if approve {
+					// The whole pull request's diff: an incremental
+					// review relies on the earlier ones, which read it.
+					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
+				}
+				if approve {
 					listCtx, listCancel := context.WithTimeout(context.Background(), gitTimeout)
 					changed, err := reviewDiff.PRChangedPaths(listCtx)
 					listCancel()
