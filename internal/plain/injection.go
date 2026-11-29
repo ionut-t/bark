@@ -3,6 +3,7 @@ package plain
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/git"
@@ -35,20 +36,40 @@ var injections = []injection{
 // treat that text as data, but only a person can tell whether it did.
 func injectionApproval(diff string, commits []git.Commit, header string) (bool, string) {
 	file := ""
-	prev := ""
+	// The lines left in the current hunk on each side, from its header:
+	// inside a hunk every line is content, even one that starts "+++ ".
+	oldLeft, newLeft := 0, 0
 	for line := range strings.SplitSeq(diff, "\n") {
-		if strings.HasPrefix(line, "+++ ") && strings.HasPrefix(prev, "--- ") {
-			// Most likely a file header. An added line starting "++ "
-			// after a removed one starting "-- " looks the same, so it's
-			// checked too, but names no file.
-			if name, ok := strings.CutPrefix(line, "+++ b/"); ok {
-				file = name
-			} else {
-				file = ""
+		if oldLeft <= 0 && newLeft <= 0 {
+			if m := hunkHeader.FindStringSubmatch(line); m != nil {
+				oldLeft, newLeft = hunkCount(m[1]), hunkCount(m[2])
+				continue
+			}
+
+			if strings.HasPrefix(line, "+++ ") {
+				// A file header: git's text, not the author's.
+				file, _ = strings.CutPrefix(line, "+++ b/")
+				if file == line {
+					file = ""
+				}
+				continue
+			}
+
+			// Anything else outside a hunk is git's (diff --git, index,
+			// mode lines), unless the diff's counts are off; an added
+			// line is checked all the same.
+		} else {
+			switch {
+			case strings.HasPrefix(line, "+"):
+				newLeft--
+			case strings.HasPrefix(line, "-"):
+				oldLeft--
+			case strings.HasPrefix(line, " "), line == "":
+				oldLeft--
+				newLeft--
 			}
 		}
 
-		prev = line
 		if !strings.HasPrefix(line, "+") {
 			continue
 		}
@@ -74,6 +95,22 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 	}
 
 	return true, ""
+}
+
+// hunkHeader matches a hunk's header, capturing the line counts of its
+// old and new sides (absent when 1).
+var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
+
+// hunkCount is a count hunkHeader captured: 1 when absent.
+func hunkCount(s string) int {
+	if s == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // injectionIn says why text, found in where, holds back an approval, or ""
