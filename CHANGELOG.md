@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.41.0](https://github.com/ionut-t/bark/compare/v2.40.1...v2.41.0) (2026-11-29)
+
+
+### Features
+
+* **redact:** integrate Betterleaks for improved secret masking ([#211](https://github.com/ionut-t/bark/issues/211)) ([ca99fd1](https://github.com/ionut-t/bark/commit/ca99fd14bd3e047317827d5915dde36cbc10a6da))
+* **review:** add json output format ([#209](https://github.com/ionut-t/bark/issues/209)) ([03934ba](https://github.com/ionut-t/bark/commit/03934baef9a33a81122dc134cfc1bc7ce493fc2d))
+* **review:** support pull requests from other repositories ([#215](https://github.com/ionut-t/bark/issues/215)) ([9cf795a](https://github.com/ionut-t/bark/commit/9cf795a7a6c96257236bcb47f2fd75f661dc93e2))
+
+
+### Bug Fixes
+
+* **check:** say when a verdict line can't be read ([#216](https://github.com/ionut-t/bark/issues/216)) ([4c6ab7d](https://github.com/ionut-t/bark/commit/4c6ab7d402ffcee4770f609abf275b5e782a666f))
+* **git:** ensure line map works in subdirectories and with literal paths ([#217](https://github.com/ionut-t/bark/issues/217)) ([4ef73d7](https://github.com/ionut-t/bark/commit/4ef73d70d5b18a2f080e37cdae31e2b444cdac37))
+* **review:** prevent prompt injection from influencing approvals ([#214](https://github.com/ionut-t/bark/issues/214)) ([27ed81d](https://github.com/ionut-t/bark/commit/27ed81dd311b3b305bc9b72fc4f0eaecb9b9cc37))
+* **tui:** implement goeditor write function for file saving ([#212](https://github.com/ionut-t/bark/issues/212)) ([925e591](https://github.com/ionut-t/bark/commit/925e5919d2530e47dc6b25d4ad44fbd0a888b160))
+* **tui:** prevent crash when applying styles to uninitialised models ([#218](https://github.com/ionut-t/bark/issues/218)) ([1e85040](https://github.com/ionut-t/bark/commit/1e85040b54f82b4f63c778e900d2ce9661100417))
+
 ## [2.40.1](https://github.com/ionut-t/bark/compare/v2.40.0...v2.40.1) (2026-11-27)
 
 
