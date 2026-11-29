@@ -59,6 +59,10 @@ type Result struct {
 	// Usage is the check call's token usage, if the provider reported it
 	// (also on a failed call, which may still be billed).
 	Usage *llm.Usage
+	// Unreadable are the lines of the check's answer that looked like a
+	// verdict but couldn't be read as JSON (also when Run fails for want of
+	// a verdict), trimmed.
+	Unreadable []string
 }
 
 // Run checks the findings in events, and the open threads of in, with one
@@ -92,21 +96,24 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 
 	outcomes := Apply(in, fs, ParseVerdicts(resp.Content))
 	threadVerdicts := parseThreadVerdicts(resp.Content)
+	// A verdict Bark couldn't read looks like none at all; say so.
+	unreadable := eachVerdict(resp.Content, func(Verdict) {})
+	unread := unreadableNote(len(unreadable))
 	var noVerdict error
 	switch {
 	case len(fs) > 0 && !slices.ContainsFunc(outcomes, func(o Outcome) bool { return !o.Unchecked }):
-		noVerdict = fmt.Errorf("the check gave no verdict on any of the %d finding(s)", len(fs))
+		noVerdict = fmt.Errorf("the check gave no verdict on any of the %d finding(s)%s", len(fs), unread)
 	case len(fs) == 0 && len(threadVerdicts) == 0:
-		noVerdict = fmt.Errorf("the check gave no verdict on any of the %d open thread(s)", len(in.Threads))
+		noVerdict = fmt.Errorf("the check gave no verdict on any of the %d open thread(s)%s", len(in.Threads), unread)
 	}
 	if noVerdict != nil {
 		if resp.Truncated {
 			noVerdict = fmt.Errorf("%w (its answer was cut off at the output limit)", noVerdict)
 		}
-		return Result{Usage: resp.Usage}, noVerdict
+		return Result{Usage: resp.Usage, Unreadable: unreadable}, noVerdict
 	}
-	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage}
-	fixed, open := applyThreads(in, fs, threadVerdicts)
+	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage, Unreadable: unreadable}
+	fixed, open := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
 	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, ParseVerdicts(resp.Content))
 	i := 0
 	for j, e := range events {
@@ -116,7 +123,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 			f := o.Finding
 			if o.Unchecked {
 				res.Unchecked++
-				f.Unchecked = "it gave no verdict on this finding."
+				f.Unchecked = "it gave no verdict on this finding" + unread + "."
 			} else {
 				res.Checked++
 			}
@@ -491,8 +498,10 @@ func ParseVerdicts(output string) map[int]Verdict {
 	return out
 }
 
-// eachVerdict calls fn with each verdict line of the check's output.
-func eachVerdict(output string, fn func(Verdict)) {
+// eachVerdict calls fn with each verdict line of the check's output, and
+// returns the lines that looked like one (a JSON object) but couldn't be
+// read, trimmed.
+func eachVerdict(output string, fn func(Verdict)) (unreadable []string) {
 	for raw := range strings.SplitSeq(output, "\n") {
 		s := strings.TrimSpace(raw)
 		if !strings.HasPrefix(s, "{") {
@@ -500,6 +509,7 @@ func eachVerdict(output string, fn func(Verdict)) {
 		}
 		var v Verdict
 		if json.Unmarshal([]byte(s), &v) != nil && json.Unmarshal([]byte(escapeControl(s)), &v) != nil {
+			unreadable = append(unreadable, s)
 			continue
 		}
 		v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
@@ -507,6 +517,19 @@ func eachVerdict(output string, fn func(Verdict)) {
 		v.Suggestion = strings.ToLower(strings.TrimSpace(v.Suggestion))
 		fn(v)
 	}
+	return unreadable
+}
+
+// unreadableNote says that n lines of the check's output looked like a
+// verdict but couldn't be read, to follow "gave no verdict", or "" if none.
+func unreadableNote(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "; 1 line of its answer couldn't be read as JSON"
+	}
+	return fmt.Sprintf("; %d lines of its answer couldn't be read as JSON", n)
 }
 
 // escapeControl escapes the control characters inside the strings of a

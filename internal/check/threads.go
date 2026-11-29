@@ -111,7 +111,9 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 // new code the check was shown (the files, around fs and the threads, and
 // the related code) that changed since the point was raised (newCode): the
 // code that fixes it, not code that was already there.
-func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict) (fixed, open map[int]string) {
+//
+// noVerdict is the reason a thread the check gave no verdict on stays open.
+func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string) {
 	if len(in.Threads) == 0 {
 		return nil, nil
 	}
@@ -122,7 +124,7 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict) (fi
 		reason := strings.TrimSpace(v.Reason)
 		switch {
 		case !ok:
-			open[i] = "the check gave no verdict"
+			open[i] = noVerdict
 		case v.Verdict != "fixed":
 			if reason == "" {
 				reason = "the check's verdict was " + v.Verdict

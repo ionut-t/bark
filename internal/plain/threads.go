@@ -196,3 +196,28 @@ func threadSummary(w io.Writer, threads []check.Thread, res check.Result) {
 		_, _ = fmt.Fprintf(w, "bark: left open: %q: %s\n", t.Point.Title, why)
 	}
 }
+
+// maxUnreadableLine caps a line of the check's answer shown on stderr, and
+// maxUnreadableLines how many are shown.
+const (
+	maxUnreadableLine  = 300
+	maxUnreadableLines = 3
+)
+
+// unreadableSummary shows on w the lines of the check's answer Bark
+// couldn't read as JSON, cut short, so a CI log says what went wrong
+// without BARK_DEBUG.
+func unreadableSummary(w io.Writer, lines []string) {
+	for _, l := range lines[:min(len(lines), maxUnreadableLines)] {
+		if len(l) > maxUnreadableLine {
+			l = strings.ToValidUTF8(l[:maxUnreadableLine], "") + "…"
+		}
+		_, _ = fmt.Fprintf(w, "bark: the check's answer had a line Bark couldn't read as JSON: %s\n", l)
+	}
+	switch extra := len(lines) - maxUnreadableLines; {
+	case extra == 1:
+		_, _ = fmt.Fprintln(w, "bark: and 1 more line it couldn't read")
+	case extra > 1:
+		_, _ = fmt.Fprintf(w, "bark: and %d more lines it couldn't read\n", extra)
+	}
+}

@@ -835,6 +835,7 @@ func checkFindings(r check.Review, events []findings.Event, meter *prices.Meter,
 	defer cancel()
 	res, err := r.Run(ctx, events)
 	meter.Mark("check")
+	unreadableSummary(os.Stderr, res.Unreadable)
 	if err != nil {
 		var left []string
 		if n > 0 {

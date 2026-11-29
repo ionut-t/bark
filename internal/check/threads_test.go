@@ -87,7 +87,7 @@ func TestApplyThreads(t *testing.T) {
 		`{"thread":11,"verdict":"fixed","evidence":"}\n\tm[\"x\"] = 1","reason":"The nil check comes first."}`,
 	}, "\n"))
 
-	fixed, open := applyThreads(threadInput(threads...), nil, verdicts)
+	fixed, open := applyThreads(threadInput(threads...), nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "f returns early on a nil map.", 10: "The nil check comes first."}, fixed)
 	const old = "the check called it fixed, but the code it quoted was already there when the point was raised"
 	assert.Equal(t, map[int]string{
@@ -243,4 +243,55 @@ if _, err := run(ctx, payload, "api", "--method", "POST",`
 	continue
 }`
 	assert.False(t, newCode(unchanged, string(before), string(after)))
+}
+
+// A line of the check's answer that isn't valid JSON (here, quotes left
+// unescaped in the evidence) is a verdict Bark can't read: what it says
+// about the threads and findings left without one names that, not only
+// that there was no verdict.
+func TestRunNamesUnreadableVerdictLines(t *testing.T) {
+	t.Parallel()
+
+	unreadable := `{"thread":1,"verdict":"fixed","evidence":"strings.Cut(remote, ":")","reason":"Fixed."}`
+	const why = "1 line of its answer couldn't be read as JSON"
+
+	t.Run("threads", func(t *testing.T) {
+		t.Parallel()
+
+		events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Other"}}}
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep","reason":"Yes."}` + "\n  " + unreadable + "  ", calls: &calls},
+			threadInput(nilMapThread()), events, nil)
+		require.NoError(t, err)
+		assert.Equal(t, map[int]string{0: "the check gave no verdict; " + why}, res.Open)
+		assert.Equal(t, []string{unreadable}, res.Unreadable, "the lines are kept to show")
+	})
+
+	t.Run("findings", func(t *testing.T) {
+		t.Parallel()
+
+		events := []findings.Event{
+			{Finding: &findings.Finding{File: "a.go", Line: 4, Title: "Nil map"}},
+			{Finding: &findings.Finding{File: "a.go", Line: 3, Title: "Style"}},
+		}
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{
+			output: `{"id":1,"verdict":"keep","reason":"Yes."}` + "\n" + `{"id":2,"verdict":"drop","evidence":"x := "y"","reason":"No."}`, calls: &calls,
+		}, input(), events, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "it gave no verdict on this finding; "+why+".", res.Events[1].Finding.Unchecked)
+
+		_, err = Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep","evidence":"m["x"]"}`, calls: &calls}, input(), events, nil)
+		require.EqualError(t, err, "the check gave no verdict on any of the 2 finding(s); "+why)
+	})
+
+	t.Run("several lines", func(t *testing.T) {
+		t.Parallel()
+
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{output: unreadable + "\n" + unreadable, calls: &calls},
+			threadInput(nilMapThread()), []findings.Event{}, nil)
+		require.EqualError(t, err, "the check gave no verdict on any of the 1 open thread(s); 2 lines of its answer couldn't be read as JSON")
+		assert.Equal(t, []string{unreadable, unreadable}, res.Unreadable, "also when the check fails")
+	})
 }
