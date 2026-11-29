@@ -1,214 +1,189 @@
-# Bark - AI Code Reviewer
+# Bark
 
-Bark is a command-line tool that uses AI to review code, generate commit messages, and create pull request descriptions.
+Code review by people who will never actually see your code. Linus Torvalds, Joker, Yoda and friends, played by an LLM, judging your diff from the comfort of your terminal.
+
+Bark also writes your commit messages and pull request descriptions, because "fix stuff" and "wip" have stopped fooling anyone.
 
 ![bark reviewing a staged change as Linus Torvalds](assets/demo.gif)
 
-## Features
+## What it does
 
-- **AI-powered code review:** Get feedback on your code from an AI assistant.
-- **Commit message generation:** Automatically generate descriptive commit messages.
-- **Pull request descriptions:** Create detailed pull request descriptions from your branch changes.
-- **Multiple reviewers:** Choose from a variety of "reviewers" with different personalities, such as Linus Torvalds, Uncle Bob, or Yoda.
-- **Custom instructions:** Provide custom instructions to the AI to tailor the review.
-- **Review commits, branches, or current changes:** Analyse code at any stage of development.
-- **Interactive TUI:** A user-friendly terminal interface for all tasks.
+- **Reviews code.** Uncommitted changes, staged changes, a branch, a commit, a piped diff or a GitHub pull request.
+- **Has personalities.** Pick a reviewer, or write your own. Being told off by Yoda hurts less, somehow.
+- **Posts to GitHub.** Inline comments, one-click suggestions, approvals, and a failing CI job when it finds something bad.
+- **Writes commit messages and PR descriptions.** So you don't have to pretend you remember what you did.
+- **Hides your secrets** before anything leaves your machine. Yes, including the AWS key you swear isn't in that diff.
+- **Tells you what it cost.** Optional, mildly depressing.
 
-## Installation
-
-To install Bark, use `go install`:
+## Install
 
 ```bash
 go install github.com/ionut-t/bark/v2@latest
 ```
 
-## Usage
+## Quick start
 
-Bark provides three main commands: `review`, `commit`, and `pr`.
+Set an API key for one provider: `GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, or `VERTEXAI_PROJECT_ID` with `VERTEXAI_LOCATION` for Vertex AI. Ollama needs no key; Bark talks to `OLLAMA_HOST`, or `http://localhost:11434` if that's unset.
 
-### Code Review
-
-To review the changes, run `bark review`:
+The default model is `gemini-2.5-pro`. Not on Gemini? Pick a model, or Bark will keep asking for a Gemini key you don't have:
 
 ```bash
-bark review
+bark config --model claude-sonnet-5-5               # the provider follows from the name
+bark config --provider ollama --model qwen3-coder   # Ollama needs the provider spelled out
 ```
 
-Without a flag naming what to review, `bark review` asks in the TUI. To review all uncommitted changes, including new files (gitignored files are skipped), use the `--changes` or `-c` flag:
+Then:
 
 ```bash
-bark review --changes
+bark review                       # asks what to review, then reviews it
+bark review --staged --as linus   # brace yourself
+bark commit                       # writes a commit message for the staged changes
+bark pr                           # writes a PR description for this branch
 ```
 
-In plain mode (`--plain`, `--format json`, or when the output is piped) there's no menu to ask in, so Bark needs one of these flags or a piped diff, and otherwise fails saying so. `--commit` picks from a menu, so it works only in the TUI; in plain mode, pass `--hash <commit>`.
+That's the whole tool. Everything below is for when you want it to behave a certain way, or for when CI is involved, which is when things always get complicated.
 
-To review only the staged changes, use the `--staged` or `-s` flag:
+## Contents
 
-```bash
-bark review --staged
-```
+- [Reviewing code](#reviewing-code): what to review, reviewers, instructions, house rules, JSON output
+- [Reviewing GitHub pull requests](#reviewing-github-pull-requests): inline comments, failing CI, approvals, GitHub Actions
+- [Commit messages and PR descriptions](#commit-messages-and-pr-descriptions)
+- [Reviewers and instructions](#reviewers-and-instructions)
+- [Configuration](#configuration): providers, repo config, `.bark/` files, large diffs, ignoring files
+- [Masking secrets](#masking-secrets)
+- [Costs](#costs): prices, thinking effort, timeouts
 
-To compare the current branch to a specific branch, use the `--branch` or `-b` flag:
+---
 
-```bash
-bark review --branch <branch-name>
-```
+## Reviewing code
 
-To select a commit to review from a list of recent commits, use the `--commit` or `-t` flag:
+### What to review
 
-```bash
-bark review --commit
-```
+| Flag                    | Reviews                                                            |
+| ----------------------- | ------------------------------------------------------------------ |
+| `-c`, `--changes`       | All uncommitted changes, new files included (gitignored skipped)   |
+| `-s`, `--staged`        | Only staged changes                                                |
+| `-b`, `--branch <name>` | The current branch compared with `<name>`                          |
+| `-t`, `--commit`        | A commit you pick from a list of recent ones (TUI only)            |
+| `--hash <commit>`       | A specific commit                                                  |
+| `-p`, `--pr <number>`   | A GitHub pull request (needs the [gh CLI](https://cli.github.com)) |
+| nothing                 | Bark asks you in the TUI                                           |
 
-To review a diff from another command, pipe it in. Bark reads stdin only when no flag names what to review (`--changes`, `--staged`, `--branch`, `--hash`, `--commit` or `--pr`; for `bark pr`, `--branch` or `--pr`; for `bark commit`, `--all`), and waits until the pipe closes. If nothing has arrived after a few seconds it says so on stderr. When running Bark from a script, agent or task runner that leaves stdin open, pass one of those flags or `</dev/null`:
+You can also pipe a diff in:
 
 ```bash
 gh pr diff 12 | bark review --as linus
 ```
 
-To use a specific reviewer, use the `--as` flag:
+Bark only reads stdin when no flag says what to review, and it waits until the pipe closes. If nothing arrives after a few seconds it grumbles on stderr. Running it from a script, agent or task runner that leaves stdin open? Pass one of the flags above, or `</dev/null`, or enjoy waiting forever. (Same rule for `bark pr`, with `--branch` or `--pr`, and `bark commit`, with `--all`.)
+
+**Plain mode.** With `--plain`, output piped somewhere, a piped diff, or any of `--comment`, `--fail-on`, `--dry-run` and `--format json`, there's no TUI to ask you questions. So Bark needs a flag or a piped diff, and fails if it gets neither. `--commit` is a menu, so it's TUI-only; use `--hash` instead. It also needs a reviewer from `--as`, `.bark/reviewer.md` or `preferred_reviewers`, since there's nobody to pick one.
+
+### Picking a reviewer
 
 ```bash
 bark review --as linus
 ```
 
-In GitHub Actions, the `bark-review` action's `reviewer` input sets the reviewer for every pull request. To pick one for a single pull request, add a `bark: as <name>` label to it, such as `bark: as Yoda`. The label stays on the pull request, so every later review of it uses that reviewer too. The name must be a built-in or saved reviewer, not a file path, and a pull request can have only one such label. Set `reviewer-from-label: false` to ignore these labels.
-
-To have Bark pick a random reviewer for each review, list reviewer names in `preferred_reviewers`, in your config file or in a repository's `.bark/config.toml`:
+No `--as`? The TUI asks. Or, if you can't decide who should hurt your feelings today, let it pick at random from a list in your config or in the repo's `.bark/config.toml`:
 
 ```toml
 preferred_reviewers = ["Linus Torvalds", "Yoda", "Spock"]
 ```
 
-Bark uses this list only when no reviewer is set another way (`--as`, `.bark/reviewer.md`, or in GitHub Actions the `reviewer` input or a `bark: as` label). The list takes names only, not file paths. In GitHub Actions, the pull request gets a label naming the reviewer, such as `Reviewed by Yoda`.
+The list only kicks in when nothing else chose a reviewer (`--as`, `.bark/reviewer.md`, or, in GitHub Actions, the `reviewer` input or a `bark: as` label). Names only, no file paths.
 
-To add Bark's `bark: …` labels, to a repository, run [`scripts/bark-labels.sh`](scripts/bark-labels.sh) with the GitHub CLI signed in: `scripts/bark-labels.sh owner/repo`. Add `--dry-run` to see the labels first.
+In GitHub Actions, every reviewed pull request gets a label like `Reviewed by Yoda`, so everyone knows who to blame.
 
-To provide custom instructions to the reviewer, use the `--instructions` or `-i` flag with the name of a saved instruction, a file path or the instructions as text. Repeat the flag to combine several; they're added in the order given:
+Reviewers are Markdown files you can edit, add and delete; see [Reviewers and instructions](#reviewers-and-instructions).
+
+### Custom instructions
+
+Tell the reviewer what to care about with `-i`. It takes a saved instruction's name, a file path, or plain text. Repeat it to stack several, in order:
 
 ```bash
-bark review --instructions <instruction-name>
+bark review -i security
 bark review -i security -i ./docs/review-rules.md -i "Keep it brief"
 ```
 
-Without `-i`, the TUI lets you pick from your saved instructions: press `space` to mark several and `enter` to use them together, or just `enter` to use the highlighted one.
+Without `-i`, Bark uses the repo's `.bark/review.md` if there is one (see [Repository files](#repository-files)). Otherwise the TUI lets you pick saved instructions: `space` marks several, `enter` uses them (or just the highlighted one). `-k`/`--skip-instruction` skips the question entirely and reviews with no instructions.
 
-To review a GitHub pull request and post the review on it, use `--pr` with `--comment` (needs the [gh CLI](https://cli.github.com)):
+### Context
 
-```bash
-bark review --pr 42 --comment
+By default Bark sends more than the diff: the functions, structs and classes around each change, the definitions the change uses, and the callers of functions it changed. Reviewers who can see the code tend to say fewer stupid things. Turn it off with `--with-context=false`.
+
+### House rules
+
+If your repo has an `AGENTS.md` or `CLAUDE.md`, Bark reads it and holds the change to it. No such files, no difference.
+
+It looks at the top level and in every folder above the changed files. For a change to `pkg/api/handler.go` it reads `pkg/api/AGENTS.md`, then `pkg/AGENTS.md`, then `AGENTS.md`.
+
+Want other files? List them in `.bark/config.toml`, most important first:
+
+```toml
+house_rules_files = ["AGENTS.md", "docs/STYLE.md", "CONTRIBUTING.md"]
 ```
 
-`--comment` turns on structured findings. Each finding on a line the pull request changes becomes an inline comment, and its fix becomes a suggestion that can be applied with one click. The reviewer's intro and verdict, and findings about other lines, go in the review body.
+- A bare name like `AGENTS.md` is searched for up the folder tree, as above.
+- A path like `docs/STYLE.md` is read from that exact spot. `./AGENTS.md` means the top level only.
+- An empty list means the defaults.
 
-When Bark has posted a review on the pull request before, `--comment` reviews only the changes since the commit that review was made at, which each posted review records in a hidden comment. Bark diffs those commits locally, so it needs them in the repository (in CI, check out with `fetch-depth: 0`). It reviews the whole pull request instead, and says why on stderr, when:
+Worth knowing:
 
-- no earlier Bark review recorded the commit it reviewed;
-- that commit is no longer in the pull request's history, or isn't in the local repository (after a rebase or force-push);
-- the branch merged other commits since, such as the base branch;
-- the pull request's base changed (retargeted at another branch);
-- the last review didn't see all of its diff (cut to fit `max_diff_tokens`, or the model's output ended early), so the next one covers the same changes again.
+- Rules are capped at about 2,000 tokens. Anything past that is cut or dropped, and Bark warns you. Nobody reads your 40-page style guide, and neither will the model.
+- Your review instructions win if they disagree with the rules.
+- A pull request that changes a rule is reviewed under the new rule.
 
-Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone with write access to the repository. If nothing changed since the last review, Bark posts nothing. To review the whole pull request anyway:
+Turn it off with `--house-rules=false` (one review), `bark config --house-rules=false` (for good), or `house_rules = false` in `.bark/config.toml`.
 
-```bash
-bark review --pr 42 --comment --full
-```
+### Dry run
 
-A full review of a pull request whose head hasn't changed since the last review is shown but not posted when it raises nothing new (every finding repeats a point raised before or dismissed, or there are none). `--fail-on` still applies to it.
-
-#### Dry run
-
-To see what a review would send to the model without calling it, add `--dry-run`. Bark builds the diff and its context exactly as the review would, with the same flags and config (`--pr`, `--branch`, `--with-context`, `.barkignore`, house rules, `max_diff_tokens`), and masks secrets the same way. It prints the system prompt and the prompt on stdout, then exits without calling the model or posting anything:
+Curious what you're about to send (and pay for)? `--dry-run` builds the exact prompt the review would use, same flags, same config, same masked secrets, prints the system prompt and prompt on stdout, and exits. No model call, nothing posted, no API key needed.
 
 ```bash
-bark review --changes --with-context --as linus --dry-run |& peek
+bark review --changes --with-context --as linus --dry-run 2>&1 | less
 ```
 
-On stderr, it estimates how many input tokens the prompts are and, with a [prices file](#costs), what that input would cost. It needs no API key. Output, thinking and the check's call can't be known before the review runs, so they aren't counted. With `--pr` and `--comment`, the diff is the one the review would see (only the changes since Bark's last review, unless `--full`).
+On stderr it estimates the input tokens and, with a [prices file](#costs), what that input would cost. Output, thinking and the check's call can't be known in advance, so they aren't counted. With `--pr --comment` you see the diff the review would see (only what changed since Bark's last review, unless `--full`).
+
+### Structured findings
+
+`--structured` asks the model for proper findings: file, line, severity, category, and a suggested fix. The reviewer persona still does the intro, the remarks and the verdict, so you keep the attitude. `--comment`, `--fail-on`, `--format json` and the `structured_findings` config all turn it on.
 
 #### Checking findings
 
-Before a structured review (`--structured` or `--comment`) is shown in full or posted, Bark checks its findings with a second model call. The check reads the files the findings point to (whole, or only the lines around each finding for files over 1,500 lines) and must quote the code each finding rests on. Three kinds of finding are set aside:
+LLMs are confident. Not always right, but confident. So before a structured review is shown in full or posted, Bark makes a second model call to check it. The check reads the files the findings point at (whole, or just the lines around each finding for files over 1,500 lines) and has to quote the code each finding relies on. Three kinds of findings get set aside:
 
-- **Findings that don't hold up** go in a "Doubted by Bark's check" section, each with the reason.
-- **Findings already raised** (with `--pr` only) go in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same pull request, whether it was posted, doubted or resolved, unless Bark [resolved it as fixed](#resolving-fixed-threads). Bark finds those points in a hidden comment that each posted review leaves. They aren't posted again, but they're still in the code: the verdict still asks for them to be fixed, and `--fail-on` counts them.
-- **Findings dismissed on the pull request** (with `--pr` only) go in a "Dismissed on this pull request" block. See [Dismissing a finding](#dismissing-a-finding).
+- **Doesn't hold up.** Goes in a "Doubted by Bark's check" section, with the reason.
+- **Already raised** (`--pr` only). Goes in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same PR, whether it's still open or someone resolved it. Two exceptions: a point Bark [resolved as fixed](#resolving-fixed-threads) that shows up again is a regression, and a point the check doubted last time is judged afresh; both get posted like new findings. Bark finds the earlier points through a hidden comment each posted review leaves behind, and compares against the 40 most recent. They aren't posted again, but they're still in the code, so the verdict still asks for a fix and `--fail-on` still counts them.
+- **Dismissed** (`--pr` only). Goes in a "Dismissed on this pull request" block. See [Dismissing a finding](#dismissing-a-finding).
 
-In a posted review, these sections are collapsed and their findings get no inline comments.
+In a posted review those sections are collapsed and get no inline comments.
 
-The check adds:
+What the check costs:
 
 - one call per review that has findings, or [open threads to check for fixes](#resolving-fixed-threads), with the diff and the files it reads as input;
-- when the review isn't streamed (plain output, `--comment`) and findings are set aside, one more small call (no code, a few hundred tokens) that rewrites the reviewer's intro and verdict so they don't ask for fixes to those findings.
+- when the review isn't streamed (plain output, `--comment`) and the check doubted something, one more small call (no code, a few hundred tokens) to rewrite the intro and verdict so they stop asking you to fix things that aren't broken.
 
-To turn the check off:
+Don't want it?
 
 ```bash
-bark review --check=false            # for one review
+bark review --check=false            # this once
 bark config --check-findings=false   # for good
-```
-
-#### Dismissing a finding
-
-To tell Bark you won't fix a finding, react 👎 to its inline comment or reply "won't fix". Later repeats of it aren't posted, and `--fail-on` doesn't count them.
-
-- Only people with write access can dismiss (owners, members, collaborators). Bots can't.
-- Resolving the thread doesn't dismiss: threads are also resolved after a fix (see [Resolving fixed threads](#resolving-fixed-threads)).
-- The check decides what's a repeat. To help it, Bark points out findings on the same lines as a dismissed one, if those lines haven't changed since. This needs the earlier review's commit in the local repository (in CI, check out with `fetch-depth: 0`).
-
-#### Resolving fixed threads
-
-With `--comment`, Bark resolves the threads of its own inline comments once the code fixes them, and replies on each with the reason ("Fixed in `abc1234`: …").
-
-It only looks at a thread when:
-
-- nobody replied to it or [dismissed](#dismissing-a-finding) it;
-- the lines it was posted on have changed since. In CI, check out with `fetch-depth: 0`.
-
-Bark's check decides, and it must quote the new code that fixes the point. When it isn't sure, the thread stays open and the run's log says why. A thread is never resolved just because a later review didn't raise the point again. The check costs no extra call when the review has findings, and one small call when it has none.
-
-If the problem comes back after Bark resolved it, Bark posts it as a new finding. If you unresolve a thread, Bark leaves it alone.
-
-In GitHub Actions, resolving needs `contents: write` as well as `pull-requests: write`; without it, threads stay open and the run warns. To turn resolving off:
-
-```bash
-bark review --pr 42 --comment --no-resolve
 ```
 
 #### Filtering by severity
 
-To show only the more serious findings, pass `--min-severity` with `critical`, `high`, `medium` or `low`:
-
 ```bash
-bark review --structured --min-severity high   # for one review
+bark review --structured --min-severity high   # this once
 bark config --min-severity high                # for good
 ```
 
-Less severe findings are dropped before the check, so they aren't checked, shown or posted. The model still writes them, though, so a threshold doesn't make the review cheaper.
-
-#### Failing on findings
-
-To make a review fail when it finds something serious, for example to block a merge in CI, pass `--fail-on` with `critical`, `high`, `medium` or `low`:
-
-```bash
-bark review --pr 42 --comment --fail-on high
-bark config --fail-on high   # for good (plain reviews only)
-```
-
-If the review keeps a finding of that severity or higher, Bark exits with status 3 and lists those findings on stderr. Every other error exits 1, so a script can tell a blocked change from Bark failing. Findings Bark's check doubts don't count. When the check is off or fails, every finding counts.
-
-A finding that repeats a point raised in an earlier review of the same pull request does count: it isn't posted again, but the model found it again in the code, so it's still there. Stderr marks it "raised before, still there".
-
-`--fail-on` turns on structured findings and plain output, since the TUI has no exit status to give. A `fail_on` in a config file applies only when the review runs in plain mode anyway, and turns on structured findings there. With `--comment`, the review is posted before Bark exits, so it's on the pull request when the job fails. Findings below `min_severity` are dropped before they're counted, so a `fail_on` below it warns and works as `min_severity`.
-
-In GitHub Actions, set the `fail-on` input of the `bark-review` action. It posts the review and adds the label, then fails the job.
-
-With `--comment`, a pull request Bark reviewed before is reviewed only from the commits since its last review. A later push that doesn't touch the code an earlier finding is about won't find it again, so it can pass while the issue is still there. Pass `--full` (or set `full-review`) to review the whole pull request each time, so every unfixed finding fails the run again. To get past a finding you won't fix, [dismiss it](#dismissing-a-finding).
+Severities are `critical`, `high`, `medium` and `low`. Anything below the threshold is dropped before the check, so it isn't checked, shown or posted. The model still writes them though, so this hides noise but doesn't save money.
 
 #### JSON output
 
-For scripts and coding agents, `--format json` prints the review on stdout as one JSON object instead of Markdown. It turns on structured findings and plain output, and can't be used with `--stream` or `--dry-run`. Bark's own messages (check counts, cost, warnings) stay on stderr.
+For scripts and coding agents who don't appreciate Linus's prose: `--format json` prints the review on stdout as one JSON object. It implies structured findings and plain output, and doesn't work with `--stream` or `--dry-run`. Bark's own chatter (check counts, cost, warnings) stays on stderr.
 
 ```bash
 bark review --branch main --format json | jq '.findings[] | select(.setAside | not)'
@@ -247,124 +222,217 @@ bark review --branch main --format json | jq '.findings[] | select(.setAside | n
 }
 ```
 
-- Every finding is listed, including the ones Bark's check set aside. Those have `setAside: true` and one of `doubt`, `raisedBefore` or `dismissed` saying why. A set-aside finding isn't posted and doesn't count for `--fail-on`.
-- `unchecked` says why the check didn't give a verdict on a finding. That finding still counts. `repaired` means Bark had to fix the model's JSON for the finding, so some of its fields may be cut short.
-- `checked` is how many findings the check gave a verdict on: 0 when the check is off or fails.
-- `text` holds any model output that wasn't in the findings format. `truncated` means the model hit its output limit. `partial` says how much of a diff cut to fit [its limit](#large-diffs) was reviewed.
-- `cost` is what the review's model calls cost in US dollars, with each step's share, counted the way the [`cost` line on stderr](#costs) is. It's left out when there are no prices for the model (no prices file, or Ollama).
-- When there's nothing to review (only [ignored files](#ignoring-files) changed, or nothing changed since the last review with `--comment`), Bark exits 0 and prints an empty `findings` list, with `note` saying why.
-- `version` goes up only when a field is renamed or removed or changes meaning. New fields can be added without a bump.
+The fields, briefly:
 
-It works with `--comment` and `--fail-on`. The JSON is printed before the review is posted and before the exit status is set, so it's there even when `--fail-on` exits 3.
+- **Every finding is listed**, set-aside ones included. Those have `setAside: true` and one of `doubt`, `raisedBefore` or `dismissed` saying why. Set-aside findings aren't posted and don't count for `--fail-on`.
+- `unchecked` says why the check didn't rule on a finding (it still counts). `repaired` means Bark had to fix the model's broken JSON for it, so some fields may be cut short.
+- `checked` is how many findings the check ruled on: 0 when the check is off or failed.
+- `text` holds model output that wasn't in the findings format. `truncated` means the model hit its output limit. `partial` says how much of a [cut-down diff](#large-diffs) was reviewed.
+- `cost` is what the run cost in USD, step by step, counted like the [`cost` line on stderr](#costs). Missing when there are no prices for the model (no prices file, or Ollama).
+- **Nothing to review** (only [ignored files](#ignoring-files) changed, or nothing new since the last review with `--comment`): exit 0, empty `findings`, and a `note` saying why.
+- `version` only goes up when a field is renamed, removed or changes meaning. New fields can appear without warning.
 
-#### Approving pull requests
+It works with `--comment` and `--fail-on`. The JSON is printed before the review is posted and before the exit status is set, so you get it even when `--fail-on` exits 3.
 
-To have Bark approve a pull request when its review raises nothing that should stop it, add `--approve` to `--comment`:
+---
+
+## Reviewing GitHub pull requests
+
+All of this needs the [gh CLI](https://cli.github.com), signed in.
+
+```bash
+bark review --pr 42 --comment
+```
+
+`--comment` posts the review on the pull request. Findings on lines the PR changes become inline comments, and their fixes become suggestions you can apply with one click. The intro, the verdict and findings about other lines go in the review body.
+
+> **In CI, check out with `fetch-depth: 0`.** Several features below compare commits locally, and a shallow clone quietly turns them off or makes them guess. This is the single most common reason for "why did Bark do that?".
+
+### Only the new stuff
+
+Once Bark has posted on a pull request, later `--comment` runs review only what changed since the commit of that last review (recorded in a hidden comment). It falls back to the whole pull request, and says why on stderr, when:
+
+- no earlier Bark review recorded the commit it reviewed;
+- that commit isn't in the PR's history anymore, or isn't in the local repo (rebase, force-push, shallow clone);
+- the branch merged other commits since, such as the base branch;
+- the PR was retargeted at another base branch;
+- the last review didn't see its whole diff (cut to fit `max_diff_tokens`, or the model's output ended early), so the next one covers it again.
+
+Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone with write access. If nothing changed since the last review, it posts nothing. To review everything anyway:
+
+```bash
+bark review --pr 42 --comment --full
+```
+
+A full review of a PR whose head hasn't moved since the last review is shown but not posted when it has nothing new to say (no findings, or only repeats and dismissed ones). `--fail-on` still applies.
+
+### Dismissing a finding
+
+Disagree with the robot? React 👎 to its inline comment or reply "won't fix". Later repeats aren't posted and `--fail-on` stops counting them.
+
+- Only people with write access can dismiss (owners, members, collaborators). Bots can't.
+- Resolving a thread doesn't dismiss it, because threads also get resolved after a fix (see below).
+- The check decides what counts as a repeat. To help it, Bark points out new findings on the same lines as a dismissed one, if those lines haven't changed. This needs the earlier review's commit locally (`fetch-depth: 0`, again).
+
+### Resolving fixed threads
+
+With `--comment`, Bark resolves the threads of its own inline comments once the code fixes them, and replies with the reason ("Fixed in `abc1234`: …"). It only looks at a thread when:
+
+- nobody replied to it or [dismissed](#dismissing-a-finding) it;
+- the lines it was posted on have changed since (`fetch-depth: 0`, you know the drill).
+
+The check decides, so resolving is off when the check is (`--check=false`). It has to quote the new code that fixes the point. If it isn't sure, the thread stays open and the run's log says why. A thread is never resolved just because a later review didn't mention it again. When the review has findings, this rides along in the check's call for free. When it has none, the check still runs once for the threads, with the diff and the code as input.
+
+If the problem comes back after Bark resolved it, Bark posts it again as a new finding. If you unresolve a thread, Bark leaves it alone.
+
+In GitHub Actions, resolving needs `contents: write` on top of `pull-requests: write`. Without it, threads stay open and the run warns. To turn it off:
+
+```bash
+bark review --pr 42 --comment --no-resolve
+```
+
+In the `bark-review` action, that's `resolve-fixed: false`.
+
+### Failing on findings
+
+Want Bark to block a merge? Give it `--fail-on` with a severity:
+
+```bash
+bark review --pr 42 --comment --fail-on high
+bark config --fail-on high   # for good (plain reviews only)
+```
+
+If the review keeps a finding at that severity or above, Bark exits with **status 3** and lists them on stderr. Every other error exits 1, so your script can tell "your code is bad" from "Bark is broken".
+
+- Findings the check doubts don't count. If the check is off or fails, everything counts.
+- Repeats of points raised in earlier reviews **do** count. They aren't posted again, but the model found them again, so they're still there. Stderr marks them "raised before, still there".
+- `--fail-on` implies structured findings and plain output, since the TUI has no exit status to give. A `fail_on` in a config file only applies when the review is in plain mode anyway.
+- With `--comment`, the review is posted before Bark exits, so it's on the PR when the job goes red.
+- Findings below `min_severity` are dropped before counting, so a `fail_on` lower than `min_severity` warns and behaves like `min_severity`.
+
+The catch: incremental reviews only look at new commits. A push that doesn't touch the code an old finding is about won't find it again, so the job can pass with the problem still there. Use `--full` (or the `full-review` input) to re-review the whole PR each time, and [dismiss](#dismissing-a-finding) whatever you've decided to live with.
+
+In GitHub Actions, set the `fail-on` input of the `bark-review` action. It posts the review, adds the label, then fails the job.
+
+### Approving pull requests
+
+Bark can approve too, which is either very convenient or how the robots take over:
 
 ```bash
 bark review --pr 42 --comment --approve                       # approve when only low findings remain
-bark review --pr 42 --comment --approve --approve-below low   # approve only a review with no findings
-bark review --pr 42 --comment --approve --fail-on high        # also fail the job on high or critical findings
+bark review --pr 42 --comment --approve --approve-below low   # approve only with no findings at all
+bark review --pr 42 --comment --approve --fail-on high        # and fail the job on high or critical
 ```
 
-The review is posted as an approval when:
+It approves only when **all** of these hold:
 
-- it keeps no finding at or above `--approve-below` (`medium` by default), counted the way [`--fail-on`](#failing-on-findings) counts them. Findings below it stay on the approval as inline comments. A `fail_on` lower than `--approve-below` wins, since a review that fails doesn't approve;
-- it saw the whole change: the diff wasn't cut to fit its limit, and the model's output didn't end early;
-- the model gave a verdict, and Bark could read every finding;
-- when it reviewed only the changes since the last review, every point raised in earlier reviews was [dismissed](#dismissing-a-finding), doubted by Bark's check, or resolved: by someone, or by Bark once its check found it [fixed](#resolving-fixed-threads). Pass `--full` (or set `full-review`) to check the rest again each time.
-- the pull request doesn't change what Bark reads from its checkout to decide how to review it: anything in a `.bark` folder (config, instructions, reviewer), `.barkignore`, or, with [house rules](#house-rules) on, a house-rules file or the file one points to. Otherwise it could set its own bar, say with a higher `min_severity`. Bark lists the pull request's files from its local commits, so this needs `fetch-depth: 0` in CI.
+- No finding at or above `--approve-below` (`medium` by default), counted the way [`--fail-on`](#failing-on-findings) counts. Lower findings stay on the approval as inline comments. A lower `fail_on` wins, since a review that fails doesn't approve.
+- It saw the whole change: the diff wasn't cut down and the model's output didn't end early.
+- The model gave a verdict and Bark could read every finding.
+- For an incremental review, every point raised earlier was [dismissed](#dismissing-a-finding), doubted by the check, or resolved (by a human, or by Bark once it found it [fixed](#resolving-fixed-threads)). `--full` (or `full-review`) re-checks everything each time instead.
+- The PR doesn't change what Bark reads to decide how to review it: anything in `.bark/` (config, instructions, reviewer), `.barkignore`, or, with [house rules](#house-rules) on, a house-rules file or anything one points to. Otherwise a PR could lower its own bar, say with a higher `min_severity`. Nice try. Bark lists the PR's files from local commits, so `fetch-depth: 0`. Obviously.
 
-A later review that doesn't approve dismisses Bark's earlier approvals, saying why: on GitHub, a later comment from the same reviewer doesn't replace an approval. Pushing new commits doesn't trigger Bark, so an approval stays on code Bark hasn't seen; to drop it on every push, turn on "Dismiss stale pull request approvals when new commits are pushed" in the branch's ruleset or protection.
+A later review that doesn't approve dismisses Bark's earlier approvals and says why (on GitHub a new comment from the same reviewer doesn't replace an approval). Pushing new commits doesn't trigger Bark, so an old approval sits on code Bark hasn't seen. To drop approvals on every push, turn on "Dismiss stale pull request approvals when new commits are pushed" in the branch's ruleset or protection.
 
-#### House rules
+### GitHub Actions
 
-Bark reviews a change against your repository's own rules. By default it reads `AGENTS.md` and `CLAUDE.md`. If your repository has neither, nothing changes.
+`bark actions` walks you through writing workflows for your repo (`bark-review.yaml`, `bark-pr-description.yaml`, or both), and can create a `.bark/` folder with a starter `reviewer.md`, `review.md` and `pr.md`.
 
-It looks for each file at the top level and in the folders above the changed files. For a change to `pkg/api/handler.go`, it reads `pkg/api/AGENTS.md`, then `pkg/AGENTS.md`, then `AGENTS.md`.
+The workflows use the `bark-review` and `bark-pr-description` actions from this repo, and read their settings from repository variables (`BARK_MODEL`, `BARK_REVIEWER`, `BARK_TIMEOUT`…) and the `BARK_API_KEY` secret. The action's `inline-comments` input (what `--comment` does) is off by default, but the workflows `bark actions` writes turn it on; set `BARK_INLINE_COMMENTS` to `false` to get one plain comment with the whole review instead. Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
 
-To pick other files, list them in `.bark/config.toml`, most important first:
+The `bark-review` action's `reviewer` input sets the reviewer for every pull request. To pick one for a single PR, add a `bark: as <name>` label, such as `bark: as Yoda`. The label stays, so every later review of that PR uses the same reviewer. It has to be a built-in or saved reviewer (not a file path), and a PR can have only one. Set `reviewer-from-label: false` to ignore these labels.
 
-```toml
-house_rules_files = ["AGENTS.md", "docs/STYLE.md", "CONTRIBUTING.md"]
-```
-
-- A name like `AGENTS.md` is looked for in the folders above the changed files, as above.
-- A path like `docs/STYLE.md` is read from that place only. Use `./AGENTS.md` for the top level only.
-- An empty list means the default files.
-
-Good to know:
-
-- The rules are capped at about 2,000 tokens. Files past the cap are cut or left out, and Bark warns you.
-- Your review instructions win if they conflict with the rules.
-- A pull request that changes a rule is reviewed under the new rule.
-
-To turn house rules off:
+To copy Bark's `bark: …` labels from this repo to yours, run [`scripts/bark-labels.sh`](scripts/bark-labels.sh) with the GitHub CLI signed in (write access to the targets needed):
 
 ```bash
-bark review --house-rules=false   # for one review
-bark config --house-rules=false   # for good
+scripts/bark-labels.sh owner/repo other-owner/other-repo
+scripts/bark-labels.sh --dry-run owner/repo   # look before you leap
 ```
 
-A repository can turn them off with `house_rules = false` in `.bark/config.toml`.
+Existing labels with the same name are updated to match; other labels are left alone.
 
-### Commit Message Generation
+---
 
-To generate a commit message for the current staged changes, run `bark commit`:
+## Commit messages and PR descriptions
 
 ```bash
-bark commit
+bark commit          # message for the staged changes
+bark commit --all    # message for all changes
+bark commit -i fix   # with a hint: feature, fix, docs...
+
+bark pr              # description for the current branch
+bark pr -b develop   # compared with a specific base branch
+bark pr --pr 42      # for an existing GitHub pull request
 ```
 
-### Pull Request Description Generation
+`bark pr -i` takes a file path or text that replaces the default PR instructions (repeat to combine). The templates Bark uses live in your config folder as `commit.md` and `pull_request_description.md` (`bark edit -c` opens the commit one), and a repo can override both; see [Repository files](#repository-files).
 
-To generate a pull request description for the current branch, run `bark pr`:
+---
+
+## Reviewers and instructions
+
+Reviewers and saved instructions are Markdown files in your config folder. Bark ships with a set of both.
 
 ```bash
-bark pr
+bark add "my-instruction"              # new instruction
+bark edit -r "John Doe"                # edit a reviewer
+bark edit -i "Code Quality Guidelines" # edit an instruction
+bark edit -r                           # pick from a list
+bark delete -r "John Doe"              # delete a reviewer
+bark delete -i                         # pick an instruction to delete
 ```
+
+Broke them? `bark reset` puts the defaults back:
+
+```bash
+bark reset --reviewers             # just the reviewers
+bark reset --instructions          # just the instructions
+bark reset --reviewers --hard      # also wipe your custom ones
+```
+
+---
 
 ## Configuration
 
-Bark uses a configuration file located at `$XDG_CONFIG_HOME/bark/config.toml` (`~/.config/bark/config.toml` by default, on macOS too). Run `bark config` with no flags to open it in your editor.
+Your config lives at `$XDG_CONFIG_HOME/bark/config.toml` (`~/.config/bark/config.toml`, on macOS too). `bark config` with no flags opens it in your editor.
 
-Bark keeps its files in the [XDG base directories](https://specifications.freedesktop.org/basedir-spec/latest/):
+Bark follows the [XDG base directories](https://specifications.freedesktop.org/basedir-spec/latest/):
 
-| Directory               | Default               | Contents                                                                                 |
-| ----------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
-| `$XDG_CONFIG_HOME/bark` | `~/.config/bark`      | `config.toml`, `commit.md`, `pull_request_description.md`, `reviewers/`, `instructions/` |
-| `$XDG_CACHE_HOME/bark`  | `~/.cache/bark`       | `prices.json`                                                                            |
-| `$XDG_STATE_HOME/bark`  | `~/.local/state/bark` | `logs/` (`BARK_DEBUG` logs)                                                              |
+- **Config** – `$XDG_CONFIG_HOME/bark` (`~/.config/bark`): `config.toml`, `commit.md`, `pull_request_description.md`, `reviewers/`, `instructions/`
+- **Cache** – `$XDG_CACHE_HOME/bark` (`~/.cache/bark`): `prices.json`
+- **State** – `$XDG_STATE_HOME/bark` (`~/.local/state/bark`): `logs/`, where `BARK_DEBUG` logs go
 
-On Windows the defaults are `%AppData%\bark` for config and `%LocalAppData%\bark` for the cache and logs.
+On Windows it's `%AppData%\bark` for config and `%LocalAppData%\bark` for cache and logs.
 
-To set your preferred editor, LLM provider, or model, use the `config` command with the appropriate flags:
+Common settings:
 
 ```bash
 bark config --editor nvim
 bark config --provider gemini         # `bark config --help` lists the providers
 bark config --model gemini-2.5-pro
-```
-
-To cap how much of a large diff is sent to the model, set a token limit (0, the default, sends the whole diff). Bark estimates tokens from the diff's size, at 2.5 characters a token, without calling the provider; the estimate errs high, so the diff is cut a little early rather than late. The diff is cut at a line end and marked as truncated. Pass `--max-diff-tokens` to `bark review` or `bark pr` for one run.
-
-```bash
 bark config --max-diff-tokens 50000
 ```
 
-Setting the provider is optional. Bark infers it from the model name: `claude-*` is Anthropic, `gpt-*`, `o3`-style names, `chatgpt-*`, `codex-*` and `ft:` fine-tunes are OpenAI, and `gemini-*` is Gemini or Vertex AI (whichever you configured, otherwise whichever has credentials, Gemini first). Other names, such as Ollama models, use the configured provider, or the first provider whose credentials are set (`GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` and `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, then `OLLAMA_HOST`).
-
-A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or a higher one, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
-
-To use a different config file, pass `--config <path>` to any command. The file must already exist; `bark config --config <path>` reads and saves that file instead of the default:
+Use a different config file with `--config <path>` on any command. The file must exist already. `bark config --config <path>` reads and saves that file instead of the default.
 
 ```bash
 bark review --config ~/work/bark.toml
 ```
 
+### Providers and models
+
+You usually don't need to set a provider; Bark guesses it from the model name:
+
+- `claude-*` → Anthropic
+- `gpt-*` (except `gpt-oss`, which usually runs locally), `o3`-style names, `chatgpt-*`, `codex-*`, `ft:` fine-tunes → OpenAI
+- `gemini-*` → Gemini or Vertex AI (whichever you configured, otherwise whichever has credentials, Gemini first)
+- anything else, including any name with a `:` tag like `qwen3:8b` → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`
+
+A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
+
 ### Per-repository config
 
-A repository can share review settings in `.bark/config.toml` at its top level. Its values win over your config file and lose to command-line flags. It can set `llm_provider`, `llm_model`, `max_diff_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Other keys are an error. That includes `editor` and `relative_number`, which stay personal (the editor is run as a command, so a cloned repository can't choose it).
+A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `llm_provider`, `llm_model`, `max_diff_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
 
 ```toml
 structured_findings = true
@@ -373,23 +441,38 @@ min_severity = "medium"
 max_diff_tokens = 50000
 ```
 
-If the repository's config picks a different provider or model from yours, Bark prints a warning (a repository's `llm_model` alone can switch your provider, as above) on every run that uses it, because the run uses your credentials for that provider. Pass `--provider`/`--model` to choose your own.
+If the repo picks a different provider or model from yours, Bark warns you on every run, since it's your credentials paying for it. (A repo's `llm_model` alone can switch your provider, as above.) Pass `--provider`/`--model` to overrule it.
+
+### Repository files
+
+A repo can carry its own Bark setup in a `.bark/` folder at the top level, and everyone who reviews it gets the same behaviour:
+
+- `.bark/config.toml` – shared settings (see above).
+- `.bark/reviewer.md` – the repo's own reviewer, used when `--as` isn't given. Beats `preferred_reviewers`.
+- `.bark/review.md` – review instructions, used when `-i` isn't given. In the TUI it replaces the instruction picker.
+- `.bark/commit.md` – replaces your commit message template for this repo.
+- `.bark/pr.md` – replaces your PR description template for this repo, unless `bark pr -i` is given.
+- `.bark/prices.json` – prices for [cost reporting](#costs) in CI.
 
 ### Large diffs
 
-When a diff is larger than `max_diff_tokens`, Bark keeps the most important files and leaves out the rest. It keeps them in this order:
+`max_diff_tokens` caps how much diff goes to the model (0, the default, means no cap; `--max-diff-tokens` on `bark review` or `bark pr` for one run). Bark estimates tokens locally at 2.5 characters per token. The estimate errs high, so it cuts a little early rather than late, always at a line end, and marks the diff as truncated.
+
+When it has to cut, it keeps the important files first:
 
 1. Code
-2. Tests, such as `*_test.go`, `*.spec.ts` or files in `tests/`
-3. Docs, such as `*.md` or files in `docs/`
-4. Fixtures, such as `*.snap` or files in `testdata/`
-5. Generated files, marked with a `Code generated ... DO NOT EDIT.` or `@generated` comment
+2. Tests (`*_test.go`, `*.spec.ts`, files in `tests/`)
+3. Docs (`*.md`, files in `docs/`)
+4. Fixtures (`*.snap`, files in `testdata/`)
+5. Generated files (marked `Code generated ... DO NOT EDIT.` or `@generated`)
 
-The review starts with a note listing the files it left out. On a pull request, the next run reviews those changes again.
+The review opens with a note listing what it left out. On a pull request, the next run reviews those changes again.
 
 ### Ignoring files
 
-Bark leaves lock files and checksums (`*.sum`, `*.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lockb`), generated protobuf code (`*.pb.go`, `*.pb.gw.go`) and minified assets (`*.min.js`, `*.min.css`) out of every diff it sends to a model. The manifest that changed a lock file, such as `go.mod` or `package.json`, is still reviewed. List more paths in a `.barkignore` file at the repository's top level. It uses `.gitignore` syntax:
+Nobody needs an AI opinion on `package-lock.json`. Bark always leaves out lock files and checksums (`*.sum`, `*.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lockb`), generated protobuf code (`*.pb.go`, `*.pb.gw.go`) and minified assets (`*.min.js`, `*.min.css`). The manifest that changed a lock file (`go.mod`, `package.json`) is still reviewed.
+
+Add your own in a `.barkignore` at the repo's top level, in `.gitignore` syntax:
 
 ```gitignore
 # Snapshots and generated code
@@ -402,63 +485,79 @@ testdata/**/*.golden
 !*.lock
 ```
 
-A pattern without a slash matches at any depth, and a leading or middle slash anchors it at the top level. A trailing slash matches a directory. `*` and `?` stay within one directory, and `**` crosses them. `!` can only turn off one of the defaults above. `.barkignore` and `.bark/config.toml` are always reviewed, so a pattern that matches either (such as `.bark/`, `.*` or `*`) is not used. In CI a pull request's own copies apply to its review, and this keeps a pull request from hiding files or lowering the bar without the change showing up in the review. Bark prints a warning for lines it can't use and applies the rest. The file applies to reviews, commit messages and pull request descriptions, including `--pr` reviews. Diffs piped on stdin are used as they are. When every file a change touches is ignored, such as a release that only edits `CHANGELOG.md`, `bark review` prints a note on stderr naming the files and exits 0, so CI doesn't fail. A change that touches no files at all is still an error.
+- A pattern without a slash matches at any depth. A leading or middle slash anchors it to the top level. A trailing slash means a directory.
+- `*` and `?` stay within one directory; `**` crosses them.
+- `!` can only switch off one of the built-in defaults above.
+- `.barkignore` and `.bark/config.toml` are always reviewed, so patterns that would match them (`.bark/`, `.*`, `*`) are skipped. In CI a PR's own copies apply to its review, and this stops a PR from quietly hiding files or lowering the bar.
+- Lines Bark can't use get a warning; the rest still apply.
+- It applies to reviews, commit messages and PR descriptions, `--pr` reviews included. Piped diffs are used as they are.
 
-### Masking secrets
+If every file a change touches is ignored (a release that only edits `CHANGELOG.md`, say), `bark review` notes the files on stderr and exits 0, so CI doesn't fail. A change that touches no files at all is still an error.
 
-Before anything is sent to the model provider, Bark masks the secrets it finds. Two sets of rules find them:
+---
 
-- **Bark's own rules:**
+## Masking secrets
+
+Before anything goes to the model provider, Bark masks the secrets it finds. Always on, every provider (Ollama too), every prompt: the diff, the files and code the check reads, commit messages, PR descriptions, house rules and instructions. It's a pattern match, no model involved.
+
+Two sets of rules do the finding:
+
+- **Bark's own:**
   - AWS access keys, and secret keys next to their name
   - GitHub tokens
   - OpenAI, Anthropic and Google API keys, and Google OAuth client secrets
   - Stripe secret keys and webhook secrets
   - Slack webhook URLs and tokens
-  - passwords in database and broker URLs (`postgres://user:password@host`, and the same for MySQL, MongoDB, Redis, AMQP and others), but not placeholders such as `${DB_PASSWORD}`
+  - passwords in database and broker URLs (`postgres://user:password@host`, and the same for MySQL, MongoDB, Redis, AMQP and others), but not placeholders like `${DB_PASSWORD}`
   - private keys (`-----BEGIN … PRIVATE KEY-----` blocks)
-- **[Betterleaks](https://github.com/betterleaks/betterleaks)' rules**, a few hundred of them, such as GitLab, npm, PyPI, SendGrid, Twilio, Hugging Face and Azure storage keys, and JWTs. Some are generic: a random-looking value assigned to a name like `api_key`. Betterleaks is built into Bark, so there's nothing to install, and it makes no network calls. Its rules skip lock files, `go.sum` and vendored code.
+- **[Betterleaks](https://github.com/betterleaks/betterleaks)'**, a few hundred of them: GitLab, npm, PyPI, SendGrid, Twilio, Hugging Face and Azure storage keys, JWTs, and some generic ones (a random-looking value assigned to something like `api_key`). It's built in, needs nothing installed, makes no network calls, and skips lock files, `go.sum` and vendored code.
 
-Masking covers every prompt: the diff, the files and related code the check reads, commit messages, pull request descriptions, house rules and instructions. It applies to every provider, Ollama included. It's a pattern match on the text; no model is called.
-
-A masked secret becomes a placeholder that names its kind, such as `[REDACTED:github-token]`, so the review can still point out a hard-coded key. A prompt with masked secrets ends with a note telling the model that the code holds the real secret, not the placeholder. Bark prints a warning on stderr, once for each secret, naming the kind and the file:
+A masked secret becomes a placeholder naming its kind, like `[REDACTED:github-token]`, so the review can still tell you off for hard-coding it. The prompt ends with a note telling the model the real code has the real secret. Bark warns on stderr once per secret (the TUI does it when it exits):
 
 ```
 bark: warning: masked 1 secret(s) before sending them to the model provider: aws-access-key-id (config/prod.env)
 ```
 
-The TUI prints these warnings when it exits.
-
-In a review with structured findings (on with `--comment`, `fail_on` or `structured_findings`), a secret on a line the change adds is also a critical `security` finding. Bark makes it itself, without asking the model. The finding:
+With structured findings on (`--comment`, `fail_on` or `structured_findings`), a secret on a line the change **adds** also becomes a critical `security` finding. Bark creates it itself, no model needed. It:
 
 - comes first in the review, in the TUI too;
-- counts for `--fail-on` and stops `--approve`;
-- is posted on the pull request like any other finding.
+- counts for `--fail-on` and blocks `--approve`;
+- is posted on the PR like any other finding.
 
-Generic matches are the exception: they're masked but not reported, since they may not be secrets. Secrets on removed or unchanged lines are only warned about.
+Exceptions and details:
 
-The model is told not to report the placeholders, so there are no duplicates. It's still asked to report hard-coded secrets Bark didn't recognise.
+- Generic matches are masked but not reported, since they might not be secrets.
+- Secrets on removed or unchanged lines only get a warning.
+- The model is told not to report the placeholders (no duplicates), but still to report hard-coded secrets Bark missed.
+- On a PR, a secret already reported isn't posted again but still counts. Dismiss it (👎 or "won't fix", for a fake key in a test, say) and it's set aside.
+- Suggestions that would put a placeholder into your code aren't offered as one-click fixes.
+- `BARK_DEBUG` logs show the prompts masked, exactly as sent.
 
-On a pull request, a secret Bark has already reported isn't posted again, but it still counts. One you dismiss (👎 or "won't fix", for a fake key in a test, say) is set aside.
+It catches the shapes its rules know, not every secret ever. It's a seatbelt, not a replacement for a secret scanner in CI or push protection.
 
-A suggestion that would put a placeholder into the code isn't offered as one to apply on GitHub. `BARK_DEBUG` logs show the prompts masked, as they were sent. Masking is always on. It catches the shapes its rules know, not every secret, so it doesn't replace a secret scanner in CI or push protection.
+---
 
 ## Costs
 
-Bark can show what each run's model calls cost. It needs a prices file, which `bark prices` downloads from [models.dev](https://models.dev) and saves to `$XDG_CACHE_HOME/bark/prices.json` (`~/.cache/bark/prices.json` by default):
+Bark can tell you what each run cost. It needs a prices file, which `bark prices` downloads from [models.dev](https://models.dev) into `$XDG_CACHE_HOME/bark/prices.json` (`~/.cache/bark/prices.json`):
 
 ```bash
 bark prices
 ```
 
-With it, `review`, `commit` and `pr` in plain mode (`--plain`, or when the output is piped, as in CI) print the cost on stderr. A review that checks its findings shows each call's part: the review, the check and, when the check sets findings aside (without `--stream`), the rewritten verdict:
+With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, as in CI) print the cost on stderr. A checked review breaks it down: the review, the check and, when the check doubted findings (without `--stream`), the verdict rewrite:
 
 ```text
 bark: cost $0.0234: review $0.0123, check $0.0101, verdict rewrite $0.0010 (prices from 2026-11-09)
 ```
 
-In the TUI, the usage overlay (`ctrl+t`) shows the cost of the last task: for a review, the review and its check with each part (the TUI doesn't rewrite the verdict). `BARK_DEBUG=1` logs show each call's cost. Prices are in USD, for the standard paid tier: cached input, thinking and long-prompt prices are counted, but not batch, regional or free-tier pricing. Bark never downloads prices by itself; run `bark prices` again to update them, as providers change their prices. Without a prices file, for a model it doesn't list, and for Ollama, no cost is shown.
+In the TUI, `ctrl+t` shows the last task's cost (for a review, the review and the check; the TUI doesn't rewrite verdicts). `BARK_DEBUG=1` logs show each call's cost.
 
-Bark reads the repo's `.bark/prices.json` before the one in its cache directory. To show costs in CI, save the prices to the repo from its top-level directory and commit them:
+- Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
+- Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.
+- No prices file or Ollama: no cost shown. A model the prices file doesn't list: no cost shown, and a warning saying so.
+
+For CI, commit the prices to the repo. Bark reads `.bark/prices.json` before its cache. From the repo's top level:
 
 ```bash
 bark prices --repo
@@ -468,63 +567,63 @@ bark prices --repo
 
 ### Thinking effort
 
-`--effort` sets how hard the model thinks before answering: `low`, `medium` or `high`. Lower is faster and cheaper, but may miss findings; the default leaves it to the model.
+`--effort` sets how hard the model thinks: `low`, `medium` or `high`. Lower is faster and cheaper and might miss things; unset leaves it to the model.
 
 ```bash
-bark review --effort low     # for one run (also bark commit and bark pr)
-bark config --effort low     # for good, for every command
+bark review --effort low     # this run (also bark commit and bark pr)
+bark config --effort low     # for good, every command
 ```
 
-It applies to every model call in a run, the check included. Bark maps it to each provider's setting:
+It applies to every call in a run, the check included. Per provider:
 
-- **Gemini and Vertex AI:** the thinking level on Gemini 3 and later; a thinking budget of 1,024, 8,192 or 24,576 tokens on Gemini 2.5.
-- **OpenAI:** the reasoning effort. Only reasoning models (gpt-5, o-series) accept it.
-- **Anthropic:** the effort, with adaptive thinking turned on. Models that don't think by default (Opus 4.6–4.8) think when it's set, so `high` can cost more than leaving it unset.
+- **Gemini and Vertex AI:** thinking level on Gemini 3 and later; a thinking budget of 1,024, 8,192 or 24,576 tokens on Gemini 2.5.
+- **OpenAI:** reasoning effort. Only reasoning models (gpt-5, o-series) accept it.
+- **Anthropic:** effort, with adaptive thinking on. Models that don't think by default (Opus 4.6–4.8) start thinking when it's set, so `high` can cost _more_ than leaving it alone.
 - **Ollama:** ignored.
 
-A model that can't think may reject the request; Bark doesn't check model names first.
+A model that can't think may reject the request. Bark doesn't check model names first; you'll find out.
 
 ### Timeouts
 
-Bark gives up on a model call that takes too long. By default a review may take 5 minutes, and its check another 5; a commit message or PR description may take 3 minutes in plain mode and 5 in the TUI. A slow model, high effort or a large diff can need more:
+Bark gives up on a model call that drags on. Defaults: 5 minutes for a review and another 5 for its check; 3 minutes for a commit message or PR description in plain mode, 5 in the TUI. Slow models, high effort and huge diffs may need more:
 
 ```bash
-bark review --timeout 10m       # for one run (also bark commit and bark pr)
-bark config --timeout 10m       # for good, for every command
+bark review --timeout 10m    # this run (also bark commit and bark pr)
+bark config --timeout 10m    # for good, every command
 ```
 
-The value is a duration such as `90s`, `10m` or `1h30m`, and applies to each call on its own: `--timeout 10m` gives the review 10 minutes and the check another 10. It can also be set as `llm_timeout` in a repository's `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 10m` gives the review 10 minutes and the check another 10. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
 
-## Reset
-
-To reset the reviewers and instructions to their default state use the `reset` command.
-
-To reset only the reviewers, use the `--reviewers` or `-r` flag:
-
-```bash
-bark reset --reviewers
-```
-
-To reset only the instructions, use the `--instructions` or `-i` flag:
-
-```bash
-bark reset --instructions
-```
-
-To perform a hard reset, which removes all custom files and re-installs the defaults, use the `--hard` flag:
-
-```bash
-bark reset --reviewers --hard
-```
+---
 
 ## Acknowledgements
 
-Bark is built with the help of these amazing open-source libraries:
+Bark stands on the shoulders of these open-source projects, which, unlike its reviewers, are genuinely helpful.
 
-- [Cobra](https://github.com/spf13/cobra)
-- [Bubble Tea](https://github.com/charmbracelet/bubbletea)
-- [Lip Gloss](https://github.com/charmbracelet/lipgloss)
-- [Glamour](https://github.com/charmbracelet/glamour)
-- [Google Gen AI Go SDK](https://github.com/googleapis/go-genai)
-- [goeditor](https://github.com/ionut-t/goeditor)
-- [gotreesitter](https://github.com/odvcencio/gotreesitter) - Pure-Go tree-sitter runtime
+**Talking to models**
+
+- [Google Gen AI Go SDK](https://github.com/googleapis/go-genai), for Gemini and Vertex AI
+- [Anthropic Go SDK](https://github.com/anthropics/anthropic-sdk-go)
+- [OpenAI Go SDK](https://github.com/openai/openai-go)
+
+**Reading code and keeping secrets**
+
+- [gotreesitter](https://github.com/odvcencio/gotreesitter), a pure-Go tree-sitter runtime, for the code around each change
+- [Betterleaks](https://github.com/betterleaks/betterleaks), for most of the secret masking rules
+
+**The terminal UI**
+
+- [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Bubbles](https://github.com/charmbracelet/bubbles), [Lip Gloss](https://github.com/charmbracelet/lipgloss), [Huh](https://github.com/charmbracelet/huh) and [Fang](https://github.com/charmbracelet/fang) from Charm
+- [charmbracelet/x](https://github.com/charmbracelet/x), for ANSI and terminal helpers
+- [goeditor](https://github.com/ionut-t/goeditor), the built-in editor
+- [go-isatty](https://github.com/mattn/go-isatty), for knowing when nobody's watching
+
+**The command line and config**
+
+- [Cobra](https://github.com/spf13/cobra) and [pflag](https://github.com/spf13/pflag)
+- [go-toml](https://github.com/pelletier/go-toml)
+- [go-yaml](https://github.com/yaml/go-yaml)
+
+**Tests**
+
+- [testify](https://github.com/stretchr/testify)
