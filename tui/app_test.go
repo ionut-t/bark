@@ -315,3 +315,17 @@ func TestNeedsGitRepo(t *testing.T) {
 	assert.True(t, needsGitRepo(Options{Task: TaskNone, PR: "7"}))
 	assert.True(t, needsGitRepo(Options{Task: TaskCommit}))
 }
+
+// New returns a model that only shows an error when it can't start (no git
+// repository, no LLM client). The terminal's background colour still
+// arrives, on a dark terminal or a light one, and mustn't crash it.
+func TestModel_ErrorModelTakesBackgroundColor(t *testing.T) {
+	t.Parallel()
+
+	for _, bg := range []tea.BackgroundColorMsg{darkBackground, lightBackground} {
+		m := Model{error: git.ErrNotAGitRepository}
+		var updated tea.Model
+		require.NotPanics(t, func() { updated, _ = m.Update(bg) })
+		assert.Contains(t, updated.(Model).View().Content, git.ErrNotAGitRepository.Error())
+	}
+}
