@@ -232,6 +232,22 @@ func loadIgnore(ctx context.Context) ignoreRules {
 	return rules
 }
 
+// remoteIgnore returns the rules of the .barkignore at the head of r's pull
+// request on GitHub, or the defaults if it has none. Lines that can't be
+// used are skipped with a warning.
+func (r *ReviewDiff) remoteIgnore(ctx context.Context) ignoreRules {
+	content, err := ghFileContent(ctx, r.prRepo, r.prHead, IgnoreFileName)
+	if err != nil {
+		defaults, _ := parseIgnore("")
+		return defaults
+	}
+	rules, err := parseIgnore(string(content))
+	if err != nil {
+		r.Warnings = append(r.Warnings, fmt.Sprintf("%s's %s: %s", r.prRepo, IgnoreFileName, oneLine(err)))
+	}
+	return rules
+}
+
 // excludes returns the pathspecs that leave ignored files out of a git diff.
 func excludes(ctx context.Context) []string {
 	return loadIgnore(ctx).pathspecs()

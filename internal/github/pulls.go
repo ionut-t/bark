@@ -40,6 +40,10 @@ func (c *Client) PullRef(ctx context.Context, pr string) (PullRef, error) {
 
 // PullRequest is what a pull request says about itself.
 type PullRequest struct {
+	// Repo is the repository the pull request is in, which isn't the
+	// current one when gh was given another repository's URL. It's the
+	// zero Repo if GitHub's URL for it can't be parsed.
+	Repo   Repo
 	Number int
 	Title  string
 	Body   string
@@ -69,11 +73,12 @@ type File struct {
 
 // PullRequest reads pull request pr.
 func (c *Client) PullRequest(ctx context.Context, pr string) (PullRequest, error) {
-	out, err := c.run(ctx, nil, "pr", "view", pr, "--json", "commits,title,number,body,headRefOid,baseRefOid,files,changedFiles")
+	out, err := c.run(ctx, nil, "pr", "view", pr, "--json", "url,commits,title,number,body,headRefOid,baseRefOid,files,changedFiles")
 	if err != nil {
 		return PullRequest{}, err
 	}
 	var raw struct {
+		URL          string `json:"url"`
 		Number       int    `json:"number"`
 		Title        string `json:"title"`
 		Body         string `json:"body"`
@@ -93,7 +98,12 @@ func (c *Client) PullRequest(ctx context.Context, pr string) (PullRequest, error
 	for i, c := range raw.Commits {
 		commits[i] = Commit{Headline: c.MessageHeadline, Body: c.MessageBody}
 	}
+	var repo Repo
+	if pull, err := ParsePullURL(raw.URL); err == nil {
+		repo = pull.Repo
+	}
 	return PullRequest{
+		Repo:         repo,
 		Number:       raw.Number,
 		Title:        raw.Title,
 		Body:         raw.Body,
@@ -114,8 +124,13 @@ func (c *Client) PullRequestDiff(ctx context.Context, pr string) (string, error)
 	return string(out), nil
 }
 
-// FileContent reads path at commit sha from the current repository.
-func (c *Client) FileContent(ctx context.Context, sha, path string) ([]byte, error) {
-	endpoint := "repos/{owner}/{repo}/contents/" + (&url.URL{Path: path}).EscapedPath() + "?ref=" + url.QueryEscape(sha)
+// FileContent reads path at commit sha from repository repo, or from the
+// current repository if repo is the zero Repo.
+func (c *Client) FileContent(ctx context.Context, repo Repo, sha, path string) ([]byte, error) {
+	base := "repos/{owner}/{repo}"
+	if repo != (Repo{}) {
+		base = repo.path()
+	}
+	endpoint := base + "/contents/" + (&url.URL{Path: path}).EscapedPath() + "?ref=" + url.QueryEscape(sha)
 	return c.run(ctx, nil, "api", "-H", "Accept: application/vnd.github.raw", endpoint)
 }

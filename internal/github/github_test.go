@@ -65,17 +65,18 @@ func TestPullRef(t *testing.T) {
 func TestPullRequest(t *testing.T) {
 	t.Parallel()
 
-	c, f := client(`{"number":7,"title":"T","body":"B","headRefOid":"h","baseRefOid":"b","changedFiles":3,
+	c, f := client(`{"url":"https://github.com/o/r/pull/7","number":7,"title":"T","body":"B","headRefOid":"h","baseRefOid":"b","changedFiles":3,
 		"files":[{"path":"a.go","additions":2,"deletions":1}],
 		"commits":[{"messageHeadline":"feat: x","messageBody":"why"}]}`, nil)
 	got, err := c.PullRequest(t.Context(), "7")
 	require.NoError(t, err)
 	assert.Equal(t, PullRequest{
+		Repo:   pull.Repo,
 		Number: 7, Title: "T", Body: "B", HeadSHA: "h", BaseSHA: "b", ChangedFiles: 3,
 		Files:   []File{{Path: "a.go", Additions: 2, Deletions: 1}},
 		Commits: []Commit{{Headline: "feat: x", Body: "why"}},
 	}, got)
-	assert.Equal(t, [][]string{{"pr", "view", "7", "--json", "commits,title,number,body,headRefOid,baseRefOid,files,changedFiles"}}, f.args)
+	assert.Equal(t, [][]string{{"pr", "view", "7", "--json", "url,commits,title,number,body,headRefOid,baseRefOid,files,changedFiles"}}, f.args)
 }
 
 func TestPullRequestDiff(t *testing.T) {
@@ -92,11 +93,15 @@ func TestFileContent(t *testing.T) {
 	t.Parallel()
 
 	c, f := client("package a\n", nil)
-	got, err := c.FileContent(t.Context(), "abc123", "dir/a b#.go")
+	got, err := c.FileContent(t.Context(), Repo{}, "abc123", "dir/a b#.go")
 	require.NoError(t, err)
 	assert.Equal(t, "package a\n", string(got))
-	assert.Equal(t, [][]string{{"api", "-H", "Accept: application/vnd.github.raw",
-		"repos/{owner}/{repo}/contents/dir/a%20b%23.go?ref=abc123"}}, f.args)
+	_, err = c.FileContent(t.Context(), pull.Repo, "abc123", "a.go")
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{
+		{"api", "-H", "Accept: application/vnd.github.raw", "repos/{owner}/{repo}/contents/dir/a%20b%23.go?ref=abc123"},
+		{"api", "-H", "Accept: application/vnd.github.raw", "repos/o/r/contents/a.go?ref=abc123"},
+	}, f.args, "another repository's file is read from it")
 }
 
 func TestReviews(t *testing.T) {

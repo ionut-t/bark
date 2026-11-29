@@ -120,3 +120,26 @@ func TestPlainSourceError(t *testing.T) {
 		})
 	}
 }
+
+// A pull request in another repository is reviewed with the user's own
+// config, not the checked-out repository's .bark/config.toml.
+func TestUseOwnConfigForOtherRepository(t *testing.T) {
+	t.Chdir(t.TempDir())
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	repoConfig := func() config.Config {
+		cfg := config.New("", config.Data{})
+		cfg.ApplyRepo(".bark/config.toml", config.RepoData{PreferredReviewers: &[]string{"linus"}})
+		return cfg
+	}
+
+	cfg := repoConfig()
+	assert.False(t, useOwnConfigForOtherRepository(t.Context(), cfg, "7"))
+	assert.Equal(t, []string{"linus"}, cfg.GetPreferredReviewers(), "the current repository's pull request")
+
+	cfg = repoConfig()
+	assert.True(t, useOwnConfigForOtherRepository(t.Context(), cfg, "https://github.com/other/repo/pull/7"))
+	assert.Empty(t, cfg.GetPreferredReviewers())
+}

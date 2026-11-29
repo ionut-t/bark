@@ -56,6 +56,10 @@ type ReviewOptions struct {
 	Config            config.Config
 	Stream            bool
 	WithPRDescription bool
+	// OtherRepository says that PR is in another repository than the
+	// checked-out one (see git.PRElsewhere), so the checked-out one's
+	// .bark/reviewer.md and .bark/review.md don't apply.
+	OtherRepository bool
 	// Comment posts the review to PR, with inline comments on the lines its
 	// findings are about. It needs PR and a structured review. A pull
 	// request Bark reviewed before is reviewed only from the commit the
@@ -213,7 +217,7 @@ func RunReview(opts ReviewOptions) error {
 		return emptyDiffError(opts, reviewDiff)
 	}
 
-	reviewer, err := resolveReviewer(opts.ReviewerName, opts.Paths.Config, opts.FindReviewerByNameOnly)
+	reviewer, err := resolveReviewer(opts.ReviewerName, opts.Paths.Config, opts.FindReviewerByNameOnly, !opts.OtherRepository)
 	if err != nil {
 		return err
 	}
@@ -221,7 +225,7 @@ func RunReview(opts ReviewOptions) error {
 	var reviewInstructions string
 	if !opts.SkipInstruction {
 		var err error
-		reviewInstructions, err = resolveInstructions(opts.Instructions, opts.Paths.Config)
+		reviewInstructions, err = resolveInstructions(opts.Instructions, opts.Paths.Config, !opts.OtherRepository)
 		if err != nil {
 			return err
 		}
@@ -1073,8 +1077,8 @@ func noteReviewScope(w io.Writer, full bool, recorded string, r git.ReviewDiff) 
 }
 
 // resolveReviewer loads a reviewer from a file path, by name, or from the
-// .bark/reviewer.md at the repository's root.
-func resolveReviewer(name, storage string, byName bool) (*reviewers.Reviewer, error) {
+// .bark/reviewer.md at the repository's root if repoFiles.
+func resolveReviewer(name, storage string, byName, repoFiles bool) (*reviewers.Reviewer, error) {
 	if name != "" {
 		if _, err := os.Stat(name); err == nil && !byName {
 			return reviewers.FromFile(name)
@@ -1090,23 +1094,31 @@ func resolveReviewer(name, storage string, byName bool) (*reviewers.Reviewer, er
 		return r, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
-	reviewer, err := reviewers.FromRepo(ctx)
-	if err == nil || !errors.Is(err, os.ErrNotExist) {
-		return reviewer, err
+	if repoFiles {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		reviewer, err := reviewers.FromRepo(ctx)
+		if err == nil || !errors.Is(err, os.ErrNotExist) {
+			return reviewer, err
+		}
 	}
 
-	return nil, fmt.Errorf("reviewer is required in plain mode (use --as or add .bark/reviewer.md)")
+	if !repoFiles {
+		return nil, errors.New("reviewer is required in plain mode (use --as, or preferred_reviewers in your own config: the checked-out repository's .bark files don't apply to another repository's pull request)")
+	}
+	return nil, errors.New("reviewer is required in plain mode (use --as or add .bark/reviewer.md)")
 }
 
 // resolveInstructions returns the review instructions given by the
 // --instructions values (see instructions.Resolve), or the repo's
-// .bark/review.md when there are none.
-func resolveInstructions(values []string, storage string) (string, error) {
+// .bark/review.md when there are none and repoFiles.
+func resolveInstructions(values []string, storage string, repoFiles bool) (string, error) {
 	if len(values) > 0 {
 		saved, _ := instructions.Get(storage)
 		return instructions.Resolve(values, saved)
+	}
+	if !repoFiles {
+		return "", nil
 	}
 
 	return utils.ReadLocalOverride(".bark/review.md")

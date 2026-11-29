@@ -573,14 +573,14 @@ func TestResolveReviewer(t *testing.T) {
 	t.Run("from a file path", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "Mine.md")
 		writeFile(t, path, "Be strict.")
-		r, err := resolveReviewer(path, storage, false)
+		r, err := resolveReviewer(path, storage, false, true)
 		require.NoError(t, err)
 		assert.Equal(t, &reviewers.Reviewer{Name: "Mine", Prompt: "Be strict."}, r)
 	})
 
 	t.Run("by name", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		r, err := resolveReviewer("linus", storage, false)
+		r, err := resolveReviewer("linus", storage, false, true)
 		require.NoError(t, err)
 		assert.Equal(t, "Linus Torvalds", r.Name)
 	})
@@ -590,41 +590,51 @@ func TestResolveReviewer(t *testing.T) {
 	t.Run("picked by name ignores a file path", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "Mine.md")
 		writeFile(t, path, "Private notes.")
-		_, err := resolveReviewer(path, storage, true)
+		_, err := resolveReviewer(path, storage, true, true)
 		assert.ErrorContains(t, err, "reviewer not found")
 	})
 
 	t.Run("picked by name", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		writeFile(t, "linus", "Not a persona.")
-		r, err := resolveReviewer("linus", storage, true)
+		r, err := resolveReviewer("linus", storage, true, true)
 		require.NoError(t, err)
 		assert.Equal(t, "Linus Torvalds", r.Name)
 	})
 
 	t.Run("unknown name", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		_, err := resolveReviewer("nobody-at-all", storage, false)
+		_, err := resolveReviewer("nobody-at-all", storage, false, true)
 		assert.ErrorContains(t, err, "reviewer not found")
 	})
 
 	t.Run("missing storage", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		_, err := resolveReviewer("linus", filepath.Join(t.TempDir(), "missing"), false)
+		_, err := resolveReviewer("linus", filepath.Join(t.TempDir(), "missing"), false, true)
 		assert.ErrorContains(t, err, "error loading reviewers")
 	})
 
 	t.Run("repo reviewer file", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		writeFile(t, filepath.Join(".bark", "reviewer.md"), "Repo persona.")
-		r, err := resolveReviewer("", storage, false)
+		r, err := resolveReviewer("", storage, false, true)
 		require.NoError(t, err)
 		assert.Equal(t, &reviewers.Reviewer{Name: "reviewer", Prompt: "Repo persona."}, r)
 	})
 
+	// A pull request in another repository than the checked-out one
+	// isn't reviewed with this one's reviewer.
+	t.Run("repo reviewer file left out", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeFile(t, filepath.Join(".bark", "reviewer.md"), "Repo persona.")
+		_, err := resolveReviewer("", storage, false, false)
+		assert.ErrorContains(t, err, "reviewer is required in plain mode")
+		assert.NotContains(t, err.Error(), "add .bark/reviewer.md", "it wouldn't be read")
+	})
+
 	t.Run("none given", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		_, err := resolveReviewer("", storage, false)
+		_, err := resolveReviewer("", storage, false, true)
 		assert.ErrorContains(t, err, "reviewer is required in plain mode")
 	})
 
@@ -639,7 +649,7 @@ func TestResolveReviewer(t *testing.T) {
 		require.NoError(t, os.MkdirAll(sub, 0o755))
 		t.Chdir(sub)
 
-		r, err := resolveReviewer("", storage, false)
+		r, err := resolveReviewer("", storage, false, true)
 		require.NoError(t, err)
 		assert.Equal(t, "Repo persona.", r.Prompt)
 	})
@@ -648,7 +658,7 @@ func TestResolveReviewer(t *testing.T) {
 		t.Chdir(t.TempDir())
 		require.NoError(t, os.MkdirAll(filepath.Join(".bark", "reviewer.md"), 0o755))
 
-		_, err := resolveReviewer("", storage, false)
+		_, err := resolveReviewer("", storage, false, true)
 		assert.ErrorContains(t, err, "is not a file")
 	})
 }
@@ -657,21 +667,25 @@ func TestResolveInstructions(t *testing.T) {
 	t.Chdir(t.TempDir())
 	storage := t.TempDir()
 
-	got, err := resolveInstructions(nil, storage)
+	got, err := resolveInstructions(nil, storage, true)
 	require.NoError(t, err)
 	assert.Empty(t, got, "no values and no .bark/review.md")
 
 	writeFile(t, filepath.Join(".bark", "review.md"), "Repo review rules.")
-	got, err = resolveInstructions(nil, storage)
+	got, err = resolveInstructions(nil, storage, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Repo review rules.", got)
 
-	got, err = resolveInstructions([]string{"Be brief."}, storage)
+	got, err = resolveInstructions(nil, storage, false)
+	require.NoError(t, err)
+	assert.Empty(t, got, "another repository's pull request isn't reviewed with this one's .bark/review.md")
+
+	got, err = resolveInstructions([]string{"Be brief."}, storage, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Be brief.", got, "values win over the repo file")
 
 	writeFile(t, filepath.Join(storage, "instructions", "Security.md"), "Look for injections.")
-	got, err = resolveInstructions([]string{"security"}, storage)
+	got, err = resolveInstructions([]string{"security"}, storage, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Look for injections.", got, "saved instructions are looked up by name")
 }

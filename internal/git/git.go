@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -584,17 +585,18 @@ func GetBranchInfo(ctx context.Context, baseBranch string, limit DiffLimit) (*Br
 
 // GetPRDiff returns the diff for a GitHub pull request.
 func GetPRDiff(ctx context.Context, prNumber string) (string, error) {
-	diff, _, err := prDiff(ctx, prNumber)
+	diff, _, err := prDiff(ctx, prNumber, loadIgnore(ctx))
 	return diff, err
 }
 
-// prDiff is GetPRDiff that also returns the paths it left out.
-func prDiff(ctx context.Context, prNumber string) (diff string, ignored []string, err error) {
+// prDiff is GetPRDiff with the files rules ignore left out, that also
+// returns the paths it left out.
+func prDiff(ctx context.Context, prNumber string, rules ignoreRules) (diff string, ignored []string, err error) {
 	raw, err := github.New().PullRequestDiff(ctx, prNumber)
 	if err != nil {
 		return "", nil, err
 	}
-	diff, ignored = filterDiff(raw, loadIgnore(ctx))
+	diff, ignored = filterDiff(raw, rules)
 	return diff, ignored, nil
 }
 
@@ -642,6 +644,9 @@ func changedPaths(cmd *exec.Cmd) []string {
 
 // PRMeta holds lightweight metadata about a GitHub pull request.
 type PRMeta struct {
+	// Repo is the repository the pull request is in; the zero Repo if
+	// GitHub's URL for it couldn't be parsed.
+	Repo    github.Repo
 	Number  int
 	Title   string
 	Body    string
@@ -673,6 +678,7 @@ func GetPRMeta(ctx context.Context, prNumber string) (*PRMeta, error) {
 	}
 
 	return &PRMeta{
+		Repo:         raw.Repo,
 		Number:       raw.Number,
 		Title:        raw.Title,
 		Body:         raw.Body,
@@ -766,6 +772,75 @@ func plural(n int, one, many string) string {
 // hasCommit reports whether the local repository has the commit sha.
 func hasCommit(ctx context.Context, sha string) bool {
 	return sha != "" && exec.CommandContext(ctx, "git", "cat-file", "-e", sha+"^{commit}").Run() == nil
+}
+
+// PRElsewhere reports whether pull request pr, named as gh takes it, is in
+// another repository than the local one, and which: the review then reads
+// it from GitHub (see ReviewDiff) and the local repository's .bark files
+// don't apply. Only a URL names another repository; gh is asked only when
+// no remote is that repository, for whether its head is local all the same
+// (a fork's clone). Outside a git repository, a URL is always elsewhere.
+func PRElsewhere(ctx context.Context, pr string) (github.Repo, bool) {
+	pull, err := github.ParsePullURL(pr)
+	if err != nil || hasRemote(ctx, pull.Repo) {
+		return github.Repo{}, false
+	}
+	if ref, err := github.New().PullRef(ctx, pr); err == nil && hasCommit(ctx, ref.HeadSHA) {
+		return github.Repo{}, false
+	}
+	return pull.Repo, true
+}
+
+// isElsewhere reports whether the pull request in repo with head commit
+// head isn't the local repository's (see ReviewDiff.elsewhere).
+func isElsewhere(ctx context.Context, repo github.Repo, head string) bool {
+	return repo != (github.Repo{}) && !hasCommit(ctx, head) && !hasRemote(ctx, repo)
+}
+
+// hasRemote reports whether a remote of the local repository is repo on
+// GitHub, matched by owner and name.
+func hasRemote(ctx context.Context, repo github.Repo) bool {
+	out, err := exec.CommandContext(ctx, "git", "remote", "-v").Output()
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if got, ok := parseRemoteURL(fields[1]); ok &&
+			strings.EqualFold(got.Owner, repo.Owner) && strings.EqualFold(got.Name, repo.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRemoteURL returns the owner and name of a remote's URL, such as
+// https://github.com/owner/repo.git or git@github.com:owner/repo.git, on
+// any host. A local path isn't one.
+func parseRemoteURL(remote string) (github.Repo, bool) {
+	var p string
+	if strings.Contains(remote, "://") {
+		u, err := url.Parse(remote)
+		if err != nil {
+			return github.Repo{}, false
+		}
+		p = u.Path
+	} else if host, rest, ok := strings.Cut(remote, ":"); ok && len(host) > 1 && !strings.Contains(host, "/") {
+		// scp-like: [user@]host:owner/repo. One letter is a Windows drive
+		// (C:/owner/repo.git), a local path, as git also takes it.
+		p = rest
+	} else {
+		return github.Repo{}, false
+	}
+	p = strings.TrimSuffix(strings.Trim(p, "/"), ".git")
+	owner, name, ok := strings.Cut(p, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return github.Repo{}, false
+	}
+	return github.Repo{Owner: owner, Name: name}, true
 }
 
 // ReviewDiffParams controls which diff GetReviewDiff fetches.
@@ -866,6 +941,16 @@ type ReviewDiff struct {
 	// no source.
 	source string
 	prHead string
+	// prRepo is the repository the pull request is in, if known.
+	prRepo github.Repo
+	// elsewhere says that prRepo isn't the local repository: its head
+	// commit isn't local and no remote names it (gh was given another
+	// repository's URL). Its files are read from GitHub and the working
+	// tree, unrelated code, isn't searched.
+	elsewhere bool
+	// ignore are the rules of prRepo's .barkignore when elsewhere; nil
+	// means the local repository's.
+	ignore *ignoreRules
 	// prMergeBase is where the pull request's head branched off its base,
 	// if both commits are local.
 	prMergeBase string
@@ -945,7 +1030,7 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 		if out, err := GetFileContent(ctx, r.prHead, path); err == nil {
 			return out, nil
 		}
-		return ghFileContent(ctx, r.prHead, path)
+		return ghFileContent(ctx, r.prRepo, r.prHead, path)
 	case r.source == sourceWorkingTree:
 		return GetFileContent(ctx, "", path)
 	case r.source != "":
@@ -957,12 +1042,15 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 // searchSource returns where Grep and RepoFile look: a revision, ":" for the
 // index, or "" for the working tree. A pull request whose head isn't in
 // the local repository is searched in the working tree, which in CI is
-// the checked-out pull request.
+// the checked-out pull request, unless it's in another repository.
 func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 	switch {
 	case r.prHead != "":
 		if hasCommit(ctx, r.prHead) {
 			return r.prHead, nil
+		}
+		if r.elsewhere {
+			return "", r.elsewhereError()
 		}
 		return "", nil
 	case r.source == sourceWorkingTree:
@@ -1025,7 +1113,21 @@ func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]s
 // lookup uses it to prefer definitions outside them when a name is
 // ambiguous.
 func (r ReviewDiff) IgnoredFiles(ctx context.Context) func(path string) bool {
-	return loadIgnore(ctx).matches
+	return r.ignoreRules(ctx).matches
+}
+
+// ignoreRules returns the rules that leave files out of r's diff.
+func (r ReviewDiff) ignoreRules(ctx context.Context) ignoreRules {
+	if r.ignore != nil {
+		return *r.ignore
+	}
+	return loadIgnore(ctx)
+}
+
+// elsewhereError says that a pull request in another repository has no
+// local files to search.
+func (r ReviewDiff) elsewhereError() error {
+	return fmt.Errorf("the pull request is in %s, which isn't checked out here", r.prRepo)
 }
 
 // GrepWords is Grep for many words in one git process: it maps each word to
@@ -1089,8 +1191,12 @@ func (r ReviewDiff) GrepWords(ctx context.Context, words []string, globs ...stri
 // RepoFile reads path from the version of the repository Grep searches.
 // Unlike NewSideFile it never asks GitHub, so for a pull request whose
 // head isn't local, a file the pull request changes may not match the
-// diff's line numbers; use NewSideFile for those.
+// diff's line numbers; use NewSideFile for those. The exception is a pull
+// request in another repository, which is read from GitHub at its head.
 func (r ReviewDiff) RepoFile(ctx context.Context, path string) ([]byte, error) {
+	if r.elsewhere {
+		return r.NewSideFile(ctx, path)
+	}
 	src, err := r.searchSource(ctx)
 	if err != nil {
 		return nil, err
@@ -1098,10 +1204,10 @@ func (r ReviewDiff) RepoFile(ctx context.Context, path string) ([]byte, error) {
 	return GetFileContent(ctx, src, path)
 }
 
-// ghFileContent reads path at commit sha from the current repository on
-// GitHub.
-func ghFileContent(ctx context.Context, sha, path string) ([]byte, error) {
-	out, err := github.New().FileContent(ctx, sha, path)
+// ghFileContent reads path at commit sha from repository repo on GitHub,
+// or from the current repository if repo is the zero Repo.
+func ghFileContent(ctx context.Context, repo github.Repo, sha, path string) ([]byte, error) {
+	out, err := github.New().FileContent(ctx, repo, sha, path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s at %s from GitHub: %w", path, sha, err)
 	}
@@ -1182,6 +1288,15 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	} else {
 		r.Commits = meta.Commits
 		r.prHead = meta.HeadSHA
+		r.prRepo = meta.Repo
+		if isElsewhere(ctx, meta.Repo, meta.HeadSHA) {
+			r.elsewhere = true
+			rules := r.remoteIgnore(ctx)
+			r.ignore = &rules
+			r.Warnings = append(r.Warnings, fmt.Sprintf(
+				"the pull request is in %s, which isn't checked out here, so Bark reads its files from GitHub and goes without related code from the rest of the repository",
+				meta.Repo))
+		}
 		withBody := *meta
 		if !params.withBody {
 			withBody.Body = ""
@@ -1205,7 +1320,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		}
 	}
 
-	diff, ignored, err := prDiff(ctx, params.pr)
+	diff, ignored, err := prDiff(ctx, params.pr, r.ignoreRules(ctx))
 	switch {
 	case err == nil:
 		r.Diff, r.Cut = truncateDiff(diff, params.limit)
@@ -1233,7 +1348,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		r.Stat = rangeStat(ctx, local)
 	}
 	if r.Stat == "" && meta != nil {
-		r.Stat = formatPRFileStat(meta, loadIgnore(ctx))
+		r.Stat = formatPRFileStat(meta, r.ignoreRules(ctx))
 	}
 	return nil
 }
@@ -1247,6 +1362,9 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 		return "could not read the pull request's head commit"
 	}
 	head := meta.HeadSHA
+	if r.elsewhere {
+		return r.elsewhereError().Error()
+	}
 	if !hasCommit(ctx, head) {
 		return fmt.Sprintf("the pull request's head commit %s isn't in the local repository (check out with fetch-depth: 0)", head[:min(7, len(head))])
 	}
@@ -1332,6 +1450,9 @@ func (r ReviewDiff) goVersionHeader(ctx context.Context) string {
 		}
 	}
 	if goMod == nil {
+		if r.elsewhere {
+			return ""
+		}
 		root, err := RepoRoot(ctx)
 		if err != nil {
 			return ""

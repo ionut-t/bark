@@ -10,6 +10,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/plain"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/bark/v2/tui"
@@ -36,7 +37,7 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().BoolP("skip-instruction", "k", false, "Skip the instructions selection step")
 	cmd.Flags().String("hash", "", "Specify a commit hash to review")
 	cmd.Flags().BoolP("stream", "S", false, "Stream the review output in real-time (only for plain mode)")
-	cmd.Flags().StringP("pr", "p", "", "Review a GitHub pull request by number (requires gh CLI)")
+	cmd.Flags().StringP("pr", "p", "", "Review a GitHub pull request by number, or by URL for one in another repository (requires gh CLI)")
 	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
 	cmd.Flags().Uint32("max-diff-lines", 0, "Maximum number of diff lines to include in the prompt (0 disables the limit)")
 	_ = cmd.Flags().MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
@@ -186,10 +187,11 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 			return err
 		}
 	}
+	otherRepository := pr != "" && useOwnConfigForOtherRepository(cmd.Context(), cfg, pr)
 	warnRepoLLM(os.Stderr, cfg)
 
 	pickedReviewer := false
-	if reviewerName == "" && !repoReviewerExists(cmd.Context()) {
+	if reviewerName == "" && (otherRepository || !repoReviewerExists(cmd.Context())) {
 		reviewerName = pickPreferredReviewer(cfg.GetPreferredReviewers(), rand.IntN)
 		pickedReviewer = reviewerName != ""
 	}
@@ -221,6 +223,7 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 			Stream:            stream,
 			PR:                pr,
 			WithPRDescription: withDescription,
+			OtherRepository:   otherRepository,
 			Comment:           comment,
 			Full:              full,
 			Approve:           approve,
@@ -258,7 +261,20 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		ReviewOption:      reviewOption,
 		PR:                pr,
 		WithPRDescription: withDescription,
+		OtherRepository:   otherRepository,
 	})
+}
+
+// useOwnConfigForOtherRepository reports whether pull request pr is in
+// another repository than the checked-out one (see git.PRElsewhere), and
+// if so drops the checked-out repository's .bark/config.toml from cfg: that
+// is another project's, so the review runs with the user's own config.
+func useOwnConfigForOtherRepository(ctx context.Context, cfg config.Config, pr string) bool {
+	if _, ok := git.PRElsewhere(ctx, pr); !ok {
+		return false
+	}
+	cfg.ApplyRepo("", config.RepoData{})
+	return true
 }
 
 // plainSourceError is why a plain review can't tell what to review, or nil

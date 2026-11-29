@@ -19,7 +19,7 @@ func TestLoaders(t *testing.T) {
 
 	t.Run("reviewers", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		msg := loadReviewersCmd(storage)().(reviewersLoadedMsg)
+		msg := loadReviewersCmd(storage, true)().(reviewersLoadedMsg)
 		require.NoError(t, msg.reviewersErr)
 		assert.NotEmpty(t, msg.reviewers)
 		assert.Error(t, msg.fileErr, "no .bark/reviewer.md")
@@ -27,9 +27,15 @@ func TestLoaders(t *testing.T) {
 
 		require.NoError(t, os.MkdirAll(".bark", 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(".bark", "reviewer.md"), []byte("Repo persona."), 0o644))
-		msg = loadReviewersCmd(storage)().(reviewersLoadedMsg)
+		msg = loadReviewersCmd(storage, true)().(reviewersLoadedMsg)
 		require.NoError(t, msg.fileErr)
 		assert.Equal(t, "Repo persona.", msg.fileReviewer.Prompt)
+
+		// Not for a pull request in another repository.
+		msg = loadReviewersCmd(storage, false)().(reviewersLoadedMsg)
+		require.NoError(t, msg.reviewersErr)
+		assert.ErrorIs(t, msg.fileErr, os.ErrNotExist)
+		assert.Nil(t, msg.fileReviewer)
 	})
 
 	// From a subdirectory of a repository, the reviewer file at its root
@@ -43,14 +49,14 @@ func TestLoaders(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join("internal", "pkg"), 0o755))
 		t.Chdir(filepath.Join(root, "internal", "pkg"))
 
-		msg := loadReviewersCmd(storage)().(reviewersLoadedMsg)
+		msg := loadReviewersCmd(storage, true)().(reviewersLoadedMsg)
 		require.NoError(t, msg.fileErr)
 		assert.Equal(t, "Repo persona.", msg.fileReviewer.Prompt)
 	})
 
 	t.Run("instructions", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		msg := loadReviewInstructionsCmd(storage)().(reviewInstructionsLoadedMsg)
+		msg := loadReviewInstructionsCmd(storage, true)().(reviewInstructionsLoadedMsg)
 		require.NoError(t, msg.instructionsErr)
 		assert.NotEmpty(t, msg.instructions)
 		require.NoError(t, msg.overrideErr)
@@ -58,14 +64,19 @@ func TestLoaders(t *testing.T) {
 
 		require.NoError(t, os.MkdirAll(".bark", 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(".bark", "review.md"), []byte("Repo rules."), 0o644))
-		msg = loadReviewInstructionsCmd(storage)().(reviewInstructionsLoadedMsg)
+		msg = loadReviewInstructionsCmd(storage, true)().(reviewInstructionsLoadedMsg)
 		assert.Equal(t, "Repo rules.", msg.override)
+
+		msg = loadReviewInstructionsCmd(storage, false)().(reviewInstructionsLoadedMsg)
+		require.NoError(t, msg.overrideErr)
+		assert.Empty(t, msg.override, "not for a pull request in another repository")
+		assert.NotEmpty(t, msg.instructions)
 	})
 
 	t.Run("missing storage", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
-		assert.Error(t, loadReviewersCmd(missing)().(reviewersLoadedMsg).reviewersErr)
-		assert.Error(t, loadReviewInstructionsCmd(missing)().(reviewInstructionsLoadedMsg).instructionsErr)
+		assert.Error(t, loadReviewersCmd(missing, true)().(reviewersLoadedMsg).reviewersErr)
+		assert.Error(t, loadReviewInstructionsCmd(missing, true)().(reviewInstructionsLoadedMsg).instructionsErr)
 	})
 
 	t.Run("commits outside a repository", func(t *testing.T) {
