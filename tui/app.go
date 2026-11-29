@@ -18,6 +18,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/instructions"
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -236,10 +237,15 @@ func New(options Options) *Model {
 }
 
 // needsGitRepo reports whether the TUI needs to run in a git repository for
-// options: everything does but a pull request's review, which reads it from
-// GitHub, like another repository's from anywhere.
+// options: everything does but the review of a pull request named by its
+// URL, which is read from GitHub. gh resolves a number or a branch in the
+// current repository, so those need one too.
 func needsGitRepo(options Options) bool {
-	return options.Task != TaskReview || options.PR == ""
+	if options.Task != TaskReview {
+		return true
+	}
+	_, err := github.ParsePullURL(options.PR)
+	return err != nil
 }
 
 // sizeLists fits every built list to the window, not only the one on screen,

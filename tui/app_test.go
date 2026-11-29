@@ -302,12 +302,15 @@ func asModel(m tea.Model) Model {
 	return m.(Model)
 }
 
-// A pull request's review reads it from GitHub, so it runs outside a git
-// repository; everything else needs one.
+// A pull request's review named by its URL reads it from GitHub, so it runs
+// outside a git repository; everything else needs one, a pull request's
+// number included: gh resolves it in the current repository.
 func TestNeedsGitRepo(t *testing.T) {
 	t.Parallel()
 
 	assert.False(t, needsGitRepo(Options{Task: TaskReview, PR: "https://github.com/o/r/pull/1"}))
+	assert.True(t, needsGitRepo(Options{Task: TaskReview, PR: "42"}))
+	assert.True(t, needsGitRepo(Options{Task: TaskReview, PR: "feature-branch"}))
 	assert.True(t, needsGitRepo(Options{Task: TaskReview}))
 	assert.True(t, needsGitRepo(Options{Task: TaskNone, PR: "7"}))
 	assert.True(t, needsGitRepo(Options{Task: TaskCommit}))
