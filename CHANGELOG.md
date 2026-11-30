@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.42.0](https://github.com/ionut-t/bark/compare/v2.41.0...v2.42.0) (2026-11-30)
+
+
+### Features
+
+* **reviewers:** add action hero personas ([#219](https://github.com/ionut-t/bark/issues/219)) ([605b850](https://github.com/ionut-t/bark/commit/605b850daaba7a56737a48d4c25f4defb0969d90))
+
 ## [2.41.0](https://github.com/ionut-t/bark/compare/v2.40.1...v2.41.0) (2026-11-29)
 
 
