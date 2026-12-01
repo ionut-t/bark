@@ -1093,6 +1093,10 @@ func (m *Model) handleCommitDataLoaded(msg commitDataLoadedMsg) (tea.Model, tea.
 
 	if msg.diff == "" {
 		m.message = "No changes to commit.\n"
+		if len(msg.ignored) > 0 {
+			note := git.CommitIgnoredOnly(msg.commitAll, msg.ignored)
+			m.message = strings.ToUpper(note[:1]) + note[1:] + ".\n"
+		}
 		if !msg.commitAll {
 			m.message += "Tip: use 'C' to commit all changes, including unstaged ones.\n"
 		}
