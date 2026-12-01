@@ -131,7 +131,7 @@ func TestReviewActionFailsOnFindingsLast(t *testing.T) {
 	require.NoError(t, err)
 
 	var action struct {
-		Inputs map[string]any `yaml:"inputs"`
+		Inputs          map[string]any `yaml:"inputs"`
 		compositeAction `yaml:",inline"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &action))
@@ -162,7 +162,7 @@ func TestApprovePassedOnlyWithInlineComments(t *testing.T) {
 	data, err := os.ReadFile(".github/actions/bark-review/action.yaml")
 	require.NoError(t, err)
 	var action struct {
-		Inputs map[string]any `yaml:"inputs"`
+		Inputs          map[string]any `yaml:"inputs"`
 		compositeAction `yaml:",inline"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &action))
@@ -187,6 +187,271 @@ func TestApprovePassedOnlyWithInlineComments(t *testing.T) {
 		require.Positive(t, i, name)
 		assert.Contains(t, run[:i], `"$BARK_INLINE_COMMENTS"`, "%s: --approve only with inline comments", name)
 		assert.Contains(t, run[i:], `ARGS+=(--approve-below "$BARK_APPROVE_BELOW")`, "%s: --approve-below only with --approve", name)
+	}
+}
+
+// TestProviderForModel checks the script the actions and Bark's workflow
+// use to pick the API key variable: an explicit provider wins, otherwise
+// the model name decides as Bark's own inference does, and a name that
+// says nothing prints nothing, so the step fails asking for the provider.
+func TestProviderForModel(t *testing.T) {
+	tests := []struct {
+		provider string
+		model    string
+		want     string
+	}{
+		{provider: "OpenAI", model: "claude-sonnet-4-5", want: "openai"},
+		{provider: " anthropic ", model: "", want: "anthropic"},
+		{provider: "open ai", model: "gpt-5.4-mini", want: "open ai"},
+		{provider: "-n", model: "gpt-5.4-mini", want: "-n"},
+		{provider: "-e", model: "gpt-5.4-mini", want: "-e"},
+		{model: "  gpt-5.4-mini  ", want: "openai"},
+		{model: "ge mini-2.5-pro", want: ""},
+		{provider: "openai\nextra", model: "gpt-5.4-mini", want: "openai\nextra"},
+		{provider: "\nanthropic\n", model: "gpt-5.4-mini", want: "anthropic"},
+		{model: "\n gpt-5.4-mini\n", want: "openai"},
+		{model: "gpt-5.4\nmini", want: ""},
+		{model: "claude-sonnet-4-5", want: "anthropic"},
+		{model: "Claude-Opus-4-1", want: "anthropic"},
+		{model: "gemini-2.5-pro", want: "gemini"},
+		{model: "models/gemini-2.5-flash", want: "gemini"},
+		{model: "gpt-5.4-mini", want: "openai"},
+		{model: "chatgpt-4o-latest", want: "openai"},
+		{model: "codex-mini-latest", want: "openai"},
+		{model: "o3-mini", want: "openai"},
+		{model: "o1", want: "openai"},
+		{model: "ft:gpt-4o-mini:org::id", want: "openai"},
+		{model: "gpt-oss-120b", want: ""},
+		{model: "gpt-oss:20b", want: ""},
+		{model: "llama3.1", want: ""},
+		{model: "omni-model", want: ""},
+		{model: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {
+			cmd := exec.Command("bash", ".github/actions/provider-for-model.sh")
+			cmd.Env = append(os.Environ(), "BARK_PROVIDER="+tt.provider, "BARK_MODEL="+tt.model)
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, strings.TrimSpace(string(out)))
+		})
+	}
+}
+
+// TestProviderInferredFromModel checks that each step that runs Bark with
+// the API key, in the actions and Bark's workflow, trims the model once and
+// fails when it's empty, picks the provider with provider-for-model.sh
+// (TestProviderPickedInSteps runs that part), logs the provider picked and
+// always passes --model. The steps are named, so one that goes
+// missing fails the test, and any other step handed the API key must be
+// added here. It also checks that the actions' provider input is optional.
+func TestProviderInferredFromModel(t *testing.T) {
+	want := map[string][]string{
+		".github/actions/bark-review/action.yaml":         {"Run bark review"},
+		".github/actions/bark-pr-description/action.yaml": {"Generate PR description"},
+		".github/workflows/bark.yaml":                     {"Generate PR description", "Run bark review"},
+	}
+
+	all := scriptSteps(t)
+	for file, steps := range all {
+		for _, s := range steps {
+			if strings.Contains(s.Run, "$BARK_API_KEY") {
+				assert.Contains(t, want[file], s.Name, "%s: step %q gets the API key but isn't checked here", file, s.Name)
+			}
+		}
+	}
+
+	for file, names := range want {
+		for _, name := range names {
+			var run string
+			found := 0
+			for _, s := range all[file] {
+				if s.Name == name {
+					run = s.Run
+					found++
+				}
+			}
+			require.Equal(t, 1, found, "%s: step %q", file, name)
+
+			trim := strings.Index(run, `BARK_MODEL=${BARK_MODEL#"${BARK_MODEL%%[![:space:]]*}"}`)
+			check := strings.Index(run, `case "$BARK_MODEL" in`)
+			pick := strings.Index(run, "PROVIDER=$(bash ")
+			require.GreaterOrEqual(t, trim, 0, "%s, step %q: the model isn't trimmed", file, name)
+			require.Greater(t, check, trim, "%s, step %q: the model is checked after the trim", file, name)
+			require.Greater(t, pick, check, "%s, step %q: the provider is picked after the model is checked", file, name)
+
+			assert.Regexp(t, `PROVIDER=\$\(bash [^)]*provider-for-model\.sh"?\)`, run, "%s, step %q", file, name)
+			assert.Contains(t, run, `echo "Provider: $PROVIDER, model: $BARK_MODEL"`, "%s, step %q: the log names the provider picked", file, name)
+			assert.NotContains(t, run, `[ -n "$BARK_MODEL" ]`, "%s, step %q: --model is always passed", file, name)
+			assert.Contains(t, run, `--model "$BARK_MODEL"`, "%s, step %q", file, name)
+		}
+	}
+
+	actions, err := filepath.Glob(".github/actions/*/action.yaml")
+	require.NoError(t, err)
+	for _, file := range actions {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		var action struct {
+			Inputs map[string]struct {
+				Required bool `yaml:"required"`
+			} `yaml:"inputs"`
+		}
+		require.NoError(t, yaml.Unmarshal(data, &action))
+		if input, ok := action.Inputs["provider"]; ok {
+			assert.False(t, input.Required, file)
+		}
+	}
+}
+
+// TestProviderPickedInSteps runs the provider lines of each step that runs
+// Bark, from picking the provider to logging it: a model whose name says
+// nothing, with no provider set, fails asking for the provider; an explicit
+// provider that isn't supported fails as unknown; and a known one is
+// logged, winning over the provider the model's name says.
+func TestProviderPickedInSteps(t *testing.T) {
+	steps := map[string]string{
+		".github/actions/bark-review/action.yaml":         "Run bark review",
+		".github/actions/bark-pr-description/action.yaml": "Generate PR description",
+	}
+	repo, err := os.Getwd()
+	require.NoError(t, err)
+
+	// actionPath is the GITHUB_ACTION_PATH GitHub sets for the step: the
+	// action's own folder, and none for a workflow step, which runs the
+	// script from the repo root.
+	type stepScript struct {
+		run        string
+		actionPath string
+	}
+	scripts := map[string]stepScript{}
+	all := scriptSteps(t)
+	for file, name := range steps {
+		for _, s := range all[file] {
+			if s.Name == name {
+				scripts[file] = stepScript{run: s.Run, actionPath: filepath.Join(repo, filepath.Dir(file))}
+			}
+		}
+	}
+	for _, s := range all[".github/workflows/bark.yaml"] {
+		if strings.Contains(s.Run, "$BARK_API_KEY") {
+			scripts[".github/workflows/bark.yaml: "+s.Name] = stepScript{run: s.Run}
+		}
+	}
+	require.Len(t, scripts, 4)
+
+	tests := []struct {
+		provider   string
+		model      string
+		wantErr    string
+		wantStdout string
+	}{
+		{model: "llama3.1", wantErr: "can't tell the provider from the model name 'llama3.1'"},
+		{provider: "-n", model: "llama3.1", wantErr: "unknown provider '-n'"},
+		{provider: "ollama", model: "llama3.1", wantErr: "provider 'ollama' needs more than an API key"},
+		{model: "gpt-5.4-mini", wantStdout: "Provider: openai, model: gpt-5.4-mini\n"},
+		{provider: "Anthropic", model: "gpt-5.4-mini", wantStdout: "Provider: anthropic, model: gpt-5.4-mini\n"},
+	}
+	for name, step := range scripts {
+		run := step.run
+		start := strings.Index(run, "PROVIDER=$(bash ")
+		log := `echo "Provider: $PROVIDER, model: $BARK_MODEL"`
+		end := strings.Index(run, log)
+		require.True(t, start >= 0 && end > start, name)
+		script := run[start : end+len(log)]
+
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.provider+"/"+tt.model, func(t *testing.T) {
+				cmd := exec.Command("bash", "-c", script)
+				cmd.Dir = repo
+				env := []string{}
+				for _, kv := range os.Environ() {
+					if !strings.HasPrefix(kv, "GITHUB_ACTION_PATH=") {
+						env = append(env, kv)
+					}
+				}
+				env = append(env,
+					"BARK_PROVIDER="+tt.provider,
+					"BARK_MODEL="+tt.model,
+					"BARK_API_KEY=test-key",
+				)
+				if step.actionPath != "" {
+					env = append(env, "GITHUB_ACTION_PATH="+step.actionPath)
+				}
+				cmd.Env = env
+				var stdout, stderr strings.Builder
+				cmd.Stdout = &stdout
+				cmd.Stderr = &stderr
+				err := cmd.Run()
+				if tt.wantErr != "" {
+					assert.Error(t, err)
+					assert.Contains(t, stderr.String(), tt.wantErr)
+					return
+				}
+				require.NoError(t, err, stderr.String())
+				assert.Equal(t, tt.wantStdout, stdout.String())
+			})
+		}
+	}
+}
+
+// TestModelTrimmedOnce runs the model lines of each step that runs Bark:
+// surrounding whitespace, newlines included, is trimmed before the provider
+// is picked and --model is passed, and an empty or blank model, or one with
+// whitespace inside, fails.
+func TestModelTrimmedOnce(t *testing.T) {
+	steps := map[string]string{
+		".github/actions/bark-review/action.yaml":         "Run bark review",
+		".github/actions/bark-pr-description/action.yaml": "Generate PR description",
+	}
+	scripts := map[string]string{}
+	all := scriptSteps(t)
+	for file, name := range steps {
+		for _, s := range all[file] {
+			if s.Name == name {
+				scripts[file] = s.Run
+			}
+		}
+	}
+	for _, s := range all[".github/workflows/bark.yaml"] {
+		if strings.Contains(s.Run, "$BARK_API_KEY") {
+			scripts[".github/workflows/bark.yaml: "+s.Name] = s.Run
+		}
+	}
+	require.Len(t, scripts, 4)
+
+	tests := []struct {
+		model   string
+		want    string
+		wantErr bool
+	}{
+		{model: "  gpt-5.4-mini\t", want: "gpt-5.4-mini"},
+		{model: "\n\ngpt-5.4-mini\n", want: "gpt-5.4-mini"},
+		{model: "gemini-3.8-flash", want: "gemini-3.8-flash"},
+		{model: "", wantErr: true},
+		{model: " \n ", wantErr: true},
+		{model: "gpt-5.4\nmini", wantErr: true},
+		{model: "ge mini-2.5-pro", wantErr: true},
+	}
+	for name, run := range scripts {
+		start := strings.Index(run, "BARK_MODEL=${BARK_MODEL#")
+		end := strings.Index(run, "PROVIDER=$(bash ")
+		require.True(t, start >= 0 && end > start, name)
+		script := run[start:end] + `printf '%s' "$BARK_MODEL"` + "\n"
+
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.model, func(t *testing.T) {
+				cmd := exec.Command("bash", "-c", script)
+				cmd.Env = append(os.Environ(), "BARK_MODEL="+tt.model)
+				out, err := cmd.Output()
+				if tt.wantErr {
+					assert.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, string(out))
+			})
+		}
 	}
 }
 
