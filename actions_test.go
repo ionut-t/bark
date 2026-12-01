@@ -190,6 +190,88 @@ func TestApprovePassedOnlyWithInlineComments(t *testing.T) {
 	}
 }
 
+// TestProviderForModel checks the script the actions and Bark's workflow
+// use to pick the API key variable: an explicit provider wins, otherwise
+// the model name decides as Bark's own inference does, and a name that
+// says nothing prints nothing, so the step fails asking for the provider.
+func TestProviderForModel(t *testing.T) {
+	tests := []struct {
+		provider string
+		model    string
+		want     string
+	}{
+		{provider: "OpenAI", model: "claude-sonnet-4-5", want: "openai"},
+		{provider: " anthropic ", model: "", want: "anthropic"},
+		{model: "claude-sonnet-4-5", want: "anthropic"},
+		{model: "Claude-Opus-4-1", want: "anthropic"},
+		{model: "gemini-2.5-pro", want: "gemini"},
+		{model: "models/gemini-2.5-flash", want: "gemini"},
+		{model: "gpt-5.4-mini", want: "openai"},
+		{model: "chatgpt-4o-latest", want: "openai"},
+		{model: "codex-mini-latest", want: "openai"},
+		{model: "o3-mini", want: "openai"},
+		{model: "o1", want: "openai"},
+		{model: "ft:gpt-4o-mini:org::id", want: "openai"},
+		{model: "gpt-oss-120b", want: ""},
+		{model: "gpt-oss:20b", want: ""},
+		{model: "llama3.1", want: ""},
+		{model: "omni-model", want: ""},
+		{model: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {
+			cmd := exec.Command("bash", ".github/actions/provider-for-model.sh")
+			cmd.Env = append(os.Environ(), "BARK_PROVIDER="+tt.provider, "BARK_MODEL="+tt.model)
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, strings.TrimSpace(string(out)))
+		})
+	}
+}
+
+// TestProviderInferredFromModel checks that the actions and Bark's workflow
+// fail on an empty model, pick the provider with provider-for-model.sh,
+// fail with a clear message when it prints nothing, and log the provider
+// picked, and that the actions' provider input is optional.
+func TestProviderInferredFromModel(t *testing.T) {
+	for file, steps := range scriptSteps(t) {
+		for _, s := range steps {
+			if !strings.Contains(s.Run, "$BARK_API_KEY") {
+				continue
+			}
+			assert.Regexp(t, `PROVIDER=\$\(bash [^)]*provider-for-model\.sh"?\)`, s.Run, "%s, step %q", file, s.Name)
+			assert.Contains(t, s.Run, `"")`, "%s, step %q: no provider inferred", file, s.Name)
+			assert.Contains(t, s.Run, `echo "Provider: $PROVIDER, model: $BARK_MODEL"`, "%s, step %q: the log names the provider picked", file, s.Name)
+
+			// The model is required: an empty one fails before the provider
+			// is picked, rather than leaving Bark to use a configured model.
+			check := strings.Index(s.Run, `if [ -z "${BARK_MODEL//[[:space:]]/}" ]; then`)
+			pick := strings.Index(s.Run, "PROVIDER=$(bash ")
+			if assert.GreaterOrEqual(t, check, 0, "%s, step %q: no check for an empty model", file, s.Name) {
+				assert.Less(t, check, pick, "%s, step %q: the model is checked before the provider is picked", file, s.Name)
+			}
+			assert.NotContains(t, s.Run, `[ -n "$BARK_MODEL" ]`, "%s, step %q: --model is always passed", file, s.Name)
+			assert.Contains(t, s.Run, `--model "$BARK_MODEL"`, "%s, step %q", file, s.Name)
+		}
+	}
+
+	actions, err := filepath.Glob(".github/actions/*/action.yaml")
+	require.NoError(t, err)
+	for _, file := range actions {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		var action struct {
+			Inputs map[string]struct {
+				Required bool `yaml:"required"`
+			} `yaml:"inputs"`
+		}
+		require.NoError(t, yaml.Unmarshal(data, &action))
+		if input, ok := action.Inputs["provider"]; ok {
+			assert.False(t, input.Required, file)
+		}
+	}
+}
+
 // TestWithContextPassedBothWays checks that the review action and Bark's
 // own workflow pass the with-context setting to Bark either way. Context is
 // on by default, so passing only --with-context when it's "true" leaves no

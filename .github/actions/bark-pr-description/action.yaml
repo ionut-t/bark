@@ -12,13 +12,18 @@ inputs:
     required: false
     default: ""
   provider:
-    description: "LLM provider to use: gemini, openai or anthropic."
-    required: true
+    description: |
+      LLM provider to use: gemini, openai or anthropic. Omit to infer it
+      from the model name: claude-* is anthropic, gemini-* is gemini, and
+      gpt-*, chatgpt-*, codex-* and o1, o3-mini... are openai. Set it for a
+      model whose name doesn't say.
+    required: false
+    default: ""
   api-key:
     description: API key for the configured provider.
     required: true
   model:
-    description: LLM model to use (e.g. gemini-2.5-pro, gpt-5.4-mini).
+    description: LLM model to use (e.g. gemini-3.8-flash, gpt-5.4-mini).
     required: true
   instructions:
     description: |
@@ -78,7 +83,11 @@ runs:
         BARK_TIMEOUT: ${{ inputs.timeout }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
-        PROVIDER=$(echo "$BARK_PROVIDER" | tr '[:upper:]' '[:lower:]')
+        if [ -z "${BARK_MODEL//[[:space:]]/}" ]; then
+          echo "Error: no model given. Set the model input, such as gemini-3.8-flash or gpt-5.4-mini." >&2
+          exit 1
+        fi
+        PROVIDER=$(bash "$GITHUB_ACTION_PATH/../provider-for-model.sh")
         case "$PROVIDER" in
           "gemini")
             export GEMINI_API_KEY="$BARK_API_KEY"
@@ -93,11 +102,16 @@ runs:
             echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported by this action. Use gemini, openai or anthropic." >&2
             exit 1
             ;;
+          "")
+            echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the provider input: gemini, openai or anthropic." >&2
+            exit 1
+            ;;
           *)
             echo "Error: unknown provider '$PROVIDER'. Use gemini, openai or anthropic." >&2
             exit 1
             ;;
         esac
+        echo "Provider: $PROVIDER, model: $BARK_MODEL"
         unset BARK_API_KEY
 
         ARGS=(pr --pr "$PR_NUMBER" --provider "$PROVIDER" --model "$BARK_MODEL")
