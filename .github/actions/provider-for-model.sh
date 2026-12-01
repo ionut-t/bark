@@ -10,17 +10,21 @@
 # with an Ollama tag (gpt-oss:20b) or gpt-oss says nothing.
 set -euo pipefail
 
-lower() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'
+# Lowercased, with surrounding whitespace trimmed. Whitespace inside is
+# kept: "open ai" is an unknown provider, not openai.
+normalize() {
+  local value
+  read -r value <<<"$1"
+  printf '%s' "$value" | tr '[:upper:]' '[:lower:]'
 }
 
-PROVIDER=$(lower "${BARK_PROVIDER:-}")
+PROVIDER=$(normalize "${BARK_PROVIDER:-}")
 if [ -n "$PROVIDER" ]; then
   echo "$PROVIDER"
   exit 0
 fi
 
-MODEL=$(lower "${BARK_MODEL:-}")
+MODEL=$(normalize "${BARK_MODEL:-}")
 MODEL=${MODEL#models/}
 
 case "$MODEL" in

@@ -83,7 +83,10 @@ runs:
         BARK_TIMEOUT: ${{ inputs.timeout }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
-        if [ -z "${BARK_MODEL//[[:space:]]/}" ]; then
+        # Trimmed once, so the provider picked from the name and --model
+        # get the same name.
+        read -r BARK_MODEL <<<"$BARK_MODEL"
+        if [ -z "$BARK_MODEL" ]; then
           echo "Error: no model given. Set the model input, such as gemini-3.8-flash or gpt-5.4-mini." >&2
           exit 1
         fi
