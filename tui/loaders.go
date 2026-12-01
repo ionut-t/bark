@@ -176,6 +176,7 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 type commitDataLoadedMsg struct {
 	instructions string
 	diff         string
+	ignored      []string
 	branch       string
 	commitAll    bool
 	err          error
@@ -192,10 +193,15 @@ func loadCommitDataCmd(fallbackInstructions string, commitAll bool) tea.Cmd {
 		}
 
 		diff, err := git.GetWorkingTreeDiff(ctx, commitAll)
+		var ignored []string
+		if err == nil && diff == "" {
+			ignored = git.WorkingTreePaths(ctx, commitAll)
+		}
 		branch, _ := git.GetCurrentBranch(ctx)
 		return commitDataLoadedMsg{
 			instructions: instr,
 			diff:         diff,
+			ignored:      ignored,
 			branch:       branch,
 			commitAll:    commitAll,
 			err:          err,

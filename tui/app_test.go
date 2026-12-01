@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"charm.land/bubbles/v2/list"
@@ -90,6 +91,53 @@ func TestReviewDiffLoadedEmptyDiff(t *testing.T) {
 			view := m.createView()
 			assert.Contains(t, view, tt.want)
 			assert.Contains(t, view, "Press Esc to go back, or ctrl+c to exit.")
+		})
+	}
+}
+
+// A commit whose changes are all in files Bark ignores has nothing to send
+// the model, but "No changes to commit." would be wrong: the TUI must say
+// the changes are ignored, as a review does.
+func TestCommitIgnoredOnlyChanges(t *testing.T) {
+	tests := []struct {
+		name      string
+		commitAll bool
+		stage     bool
+		want      string
+	}{
+		{
+			name: "staged", stage: true,
+			want: "The staged changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to write a commit message for.",
+		},
+		{
+			name: "all", commitAll: true,
+			want: "The uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to write a commit message for.",
+		},
+		{name: "nothing staged", want: "No changes to commit."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			gitRun(t, dir, "init", "-q", "-b", "main")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".barkignore"), []byte("CHANGELOG.md\n"), 0o644))
+			gitRun(t, dir, "add", ".")
+			gitRun(t, dir, "commit", "-q", "-m", "init")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte("# 1.0\n"), 0o644))
+			if tt.stage {
+				gitRun(t, dir, "add", "CHANGELOG.md")
+			}
+
+			m := &Model{config: config.New("", config.Data{}), width: 200, height: 24, selectedTask: TaskCommit}
+			_, cmd := m.handleCommitMessage(tt.commitAll)
+			msg, ok := findMsg[commitDataLoadedMsg](cmdMsgs(t, cmd))
+			require.True(t, ok)
+			require.NoError(t, msg.err)
+
+			_, cmd = m.handleCommitDataLoaded(msg)
+
+			assert.Nil(t, cmd, "nothing to commit must not call the model")
+			assert.Contains(t, m.createView(), tt.want)
 		})
 	}
 }

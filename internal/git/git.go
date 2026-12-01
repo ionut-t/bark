@@ -184,10 +184,11 @@ func workingTreeBase(ctx context.Context) string {
 	return strings.TrimSpace(string(out))
 }
 
-// workingTreePaths lists every file with uncommitted changes, ignored or
+// WorkingTreePaths lists every file with uncommitted changes, ignored or
 // not: staged ones only unless all, with untracked ones if all, as
-// GetWorkingTreeDiff diffs them.
-func workingTreePaths(ctx context.Context, all bool) []string {
+// GetWorkingTreeDiff diffs them. When that diff is empty, these are the
+// files .barkignore (or the defaults) left out of it.
+func WorkingTreePaths(ctx context.Context, all bool) []string {
 	if !all {
 		return changedPaths(exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--staged"))
 	}
@@ -963,12 +964,31 @@ type ReviewDiff struct {
 // touches is one Bark ignores (Ignored), naming the first few. change
 // names the change with its verb, e.g. "commit abc1234 changes".
 func (r ReviewDiff) IgnoredOnly(change string) string {
+	return IgnoredOnly(change, r.Ignored, "review")
+}
+
+// IgnoredOnly says that a change's diff is empty because every file it
+// touches (ignored) is one Bark ignores, naming the first few, so there's
+// nothing to do the task for. change names the change with its verb, e.g.
+// "the staged changes touch"; task is e.g. "review".
+func IgnoredOnly(change string, ignored []string, task string) string {
 	const shown = 3
-	files := strings.Join(r.Ignored[:min(shown, len(r.Ignored))], ", ")
-	if len(r.Ignored) > shown {
-		files += fmt.Sprintf(" and %d more", len(r.Ignored)-shown)
+	files := strings.Join(ignored[:min(shown, len(ignored))], ", ")
+	if len(ignored) > shown {
+		files += fmt.Sprintf(" and %d more", len(ignored)-shown)
 	}
-	return fmt.Sprintf("%s only files Bark ignores (%s), so there's nothing to review", change, files)
+	return fmt.Sprintf("%s only files Bark ignores (%s), so there's nothing to %s", change, files, task)
+}
+
+// CommitIgnoredOnly says that the diff a commit message is written from,
+// the uncommitted changes if all or else the staged ones, is empty because
+// every file it touches (ignored) is one Bark ignores.
+func CommitIgnoredOnly(all bool, ignored []string) string {
+	change := "the staged changes touch"
+	if all {
+		change = "the uncommitted changes touch"
+	}
+	return IgnoredOnly(change, ignored, "write a commit message for")
 }
 
 // PRHead returns the pull request's head commit the diff was made at, or ""
@@ -1265,7 +1285,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
 		r.Stat = GetWorkingTreeStat(ctx, all)
 		if r.Diff == "" {
-			r.Ignored = workingTreePaths(ctx, all)
+			r.Ignored = WorkingTreePaths(ctx, all)
 		}
 		branch, _ := GetCurrentBranch(ctx)
 		r.ContextHeader = FormatBranchHeader(branch)

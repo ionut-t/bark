@@ -625,6 +625,13 @@ func RunCommit(opts CommitOptions) error {
 	}
 
 	if diff == "" {
+		if opts.Diff == nil {
+			gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer gitCancel()
+			if ignored := git.WorkingTreePaths(gitCtx, opts.All); len(ignored) > 0 {
+				return errors.New(git.CommitIgnoredOnly(opts.All, ignored))
+			}
+		}
 		return fmt.Errorf("no changes to generate a commit message for")
 	}
 

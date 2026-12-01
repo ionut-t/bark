@@ -1076,6 +1076,40 @@ func TestRunReviewIgnoredOnlyChange(t *testing.T) {
 	assert.Contains(t, stderr, "nothing to review")
 }
 
+// A commit whose changes are all in files Bark ignores has no message to
+// write, so it fails, but it must say the changes are ignored rather than
+// that there are none.
+func TestRunCommitIgnoredOnlyChange(t *testing.T) {
+	isolateProvider(t)
+	gitRun := func(args ...string) {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gitRun("init", "-b", "main")
+	gitRun("config", "user.name", "Test")
+	gitRun("config", "user.email", "test@example.com")
+	require.NoError(t, os.WriteFile(".barkignore", []byte("CHANGELOG.md\n"), 0o644))
+	gitRun("add", ".barkignore")
+	gitRun("commit", "-m", "init")
+	cfg := config.New("", config.Data{})
+
+	err := RunCommit(CommitOptions{Config: cfg, All: true})
+	assert.EqualError(t, err, "no changes to generate a commit message for", "nothing changed")
+
+	require.NoError(t, os.WriteFile("CHANGELOG.md", []byte("# 1.0\n"), 0o644))
+	err = RunCommit(CommitOptions{Config: cfg, All: true})
+	assert.EqualError(t, err, "the uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to write a commit message for")
+
+	err = RunCommit(CommitOptions{Config: cfg})
+	assert.EqualError(t, err, "no changes to generate a commit message for", "nothing is staged")
+
+	gitRun("add", "CHANGELOG.md")
+	err = RunCommit(CommitOptions{Config: cfg})
+	assert.EqualError(t, err, "the staged changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to write a commit message for")
+}
+
 func TestIgnoredOnlyNote(t *testing.T) {
 	files := []string{"CHANGELOG.md"}
 	tests := []struct {
