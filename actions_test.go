@@ -131,7 +131,7 @@ func TestReviewActionFailsOnFindingsLast(t *testing.T) {
 	require.NoError(t, err)
 
 	var action struct {
-		Inputs map[string]any `yaml:"inputs"`
+		Inputs          map[string]any `yaml:"inputs"`
 		compositeAction `yaml:",inline"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &action))
@@ -162,7 +162,7 @@ func TestApprovePassedOnlyWithInlineComments(t *testing.T) {
 	data, err := os.ReadFile(".github/actions/bark-review/action.yaml")
 	require.NoError(t, err)
 	var action struct {
-		Inputs map[string]any `yaml:"inputs"`
+		Inputs          map[string]any `yaml:"inputs"`
 		compositeAction `yaml:",inline"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &action))
@@ -307,30 +307,38 @@ func TestProviderInferredFromModel(t *testing.T) {
 // TestProviderPickedInSteps runs the provider lines of each step that runs
 // Bark, from picking the provider to logging it: a model whose name says
 // nothing, with no provider set, fails asking for the provider; an explicit
-// provider that isn't supported fails as unknown; and a known one is logged.
+// provider that isn't supported fails as unknown; and a known one is
+// logged, winning over the provider the model's name says.
 func TestProviderPickedInSteps(t *testing.T) {
 	steps := map[string]string{
 		".github/actions/bark-review/action.yaml":         "Run bark review",
 		".github/actions/bark-pr-description/action.yaml": "Generate PR description",
 	}
-	scripts := map[string]string{}
+	repo, err := os.Getwd()
+	require.NoError(t, err)
+
+	// actionPath is the GITHUB_ACTION_PATH GitHub sets for the step: the
+	// action's own folder, and none for a workflow step, which runs the
+	// script from the repo root.
+	type stepScript struct {
+		run        string
+		actionPath string
+	}
+	scripts := map[string]stepScript{}
 	all := scriptSteps(t)
 	for file, name := range steps {
 		for _, s := range all[file] {
 			if s.Name == name {
-				scripts[file] = s.Run
+				scripts[file] = stepScript{run: s.Run, actionPath: filepath.Join(repo, filepath.Dir(file))}
 			}
 		}
 	}
 	for _, s := range all[".github/workflows/bark.yaml"] {
 		if strings.Contains(s.Run, "$BARK_API_KEY") {
-			scripts[".github/workflows/bark.yaml: "+s.Name] = s.Run
+			scripts[".github/workflows/bark.yaml: "+s.Name] = stepScript{run: s.Run}
 		}
 	}
 	require.Len(t, scripts, 4)
-
-	repo, err := os.Getwd()
-	require.NoError(t, err)
 
 	tests := []struct {
 		provider   string
@@ -342,9 +350,10 @@ func TestProviderPickedInSteps(t *testing.T) {
 		{provider: "-n", model: "llama3.1", wantErr: "unknown provider '-n'"},
 		{provider: "ollama", model: "llama3.1", wantErr: "provider 'ollama' needs more than an API key"},
 		{model: "gpt-5.4-mini", wantStdout: "Provider: openai, model: gpt-5.4-mini\n"},
-		{provider: "Anthropic", model: "my-claude-proxy", wantStdout: "Provider: anthropic, model: my-claude-proxy\n"},
+		{provider: "Anthropic", model: "gpt-5.4-mini", wantStdout: "Provider: anthropic, model: gpt-5.4-mini\n"},
 	}
-	for name, run := range scripts {
+	for name, step := range scripts {
+		run := step.run
 		start := strings.Index(run, "PROVIDER=$(bash ")
 		log := `echo "Provider: $PROVIDER, model: $BARK_MODEL"`
 		end := strings.Index(run, log)
@@ -354,15 +363,22 @@ func TestProviderPickedInSteps(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(name+"/"+tt.provider+"/"+tt.model, func(t *testing.T) {
 				cmd := exec.Command("bash", "-c", script)
-				// The workflow runs the script from the repo root; the
-				// actions find it from their own folder.
 				cmd.Dir = repo
-				cmd.Env = append(os.Environ(),
+				env := []string{}
+				for _, kv := range os.Environ() {
+					if !strings.HasPrefix(kv, "GITHUB_ACTION_PATH=") {
+						env = append(env, kv)
+					}
+				}
+				env = append(env,
 					"BARK_PROVIDER="+tt.provider,
 					"BARK_MODEL="+tt.model,
 					"BARK_API_KEY=test-key",
-					"GITHUB_ACTION_PATH="+filepath.Join(repo, ".github/actions/bark-review"),
 				)
+				if step.actionPath != "" {
+					env = append(env, "GITHUB_ACTION_PATH="+step.actionPath)
+				}
+				cmd.Env = env
 				var stdout, stderr strings.Builder
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr
