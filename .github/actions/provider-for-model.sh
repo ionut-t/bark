@@ -22,7 +22,8 @@ normalize() {
 
 PROVIDER=$(normalize "${BARK_PROVIDER:-}")
 if [ -n "$PROVIDER" ]; then
-  echo "$PROVIDER"
+  # printf, not echo: echo reads a provider such as -n as an option.
+  printf '%s\n' "$PROVIDER"
   exit 0
 fi
 

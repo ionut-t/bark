@@ -203,6 +203,8 @@ func TestProviderForModel(t *testing.T) {
 		{provider: "OpenAI", model: "claude-sonnet-4-5", want: "openai"},
 		{provider: " anthropic ", model: "", want: "anthropic"},
 		{provider: "open ai", model: "gpt-5.4-mini", want: "open ai"},
+		{provider: "-n", model: "gpt-5.4-mini", want: "-n"},
+		{provider: "-e", model: "gpt-5.4-mini", want: "-e"},
 		{model: "  gpt-5.4-mini  ", want: "openai"},
 		{model: "ge mini-2.5-pro", want: ""},
 		{provider: "openai\nextra", model: "gpt-5.4-mini", want: "openai\nextra"},

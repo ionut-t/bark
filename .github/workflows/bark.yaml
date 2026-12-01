@@ -58,11 +58,11 @@ jobs:
           BARK_MODEL=${BARK_MODEL%"${BARK_MODEL##*[![:space:]]}"}
           case "$BARK_MODEL" in
             "")
-              echo "Error: no model given. Set the BARK_MODEL variable, such as gemini-3.8-flash or gpt-5.4-mini." >&2
+              echo "Error: no model given. Set the BARK_MODEL variable (or BARK_DESCRIPTION_MODEL, which this job uses first), such as gemini-3.8-flash or gpt-5.4-mini." >&2
               exit 1
               ;;
             *[[:space:]]*)
-              echo "Error: the model name '$BARK_MODEL' has whitespace inside it. Set the BARK_MODEL variable to the name alone." >&2
+              echo "Error: the model name '$BARK_MODEL' has whitespace inside it. Set BARK_DESCRIPTION_MODEL to the name alone, or BARK_MODEL if BARK_DESCRIPTION_MODEL isn't set (this job uses it first)." >&2
               exit 1
               ;;
           esac
