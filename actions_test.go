@@ -240,9 +240,9 @@ func TestProviderForModel(t *testing.T) {
 
 // TestProviderInferredFromModel checks that each step that runs Bark with
 // the API key, in the actions and Bark's workflow, trims the model once and
-// fails when it's empty, picks the provider with provider-for-model.sh,
-// fails with a clear message when that prints nothing, logs the provider
-// picked and always passes --model. The steps are named, so one that goes
+// fails when it's empty, picks the provider with provider-for-model.sh
+// (TestProviderPickedInSteps runs that part), logs the provider picked and
+// always passes --model. The steps are named, so one that goes
 // missing fails the test, and any other step handed the API key must be
 // added here. It also checks that the actions' provider input is optional.
 func TestProviderInferredFromModel(t *testing.T) {
@@ -281,7 +281,6 @@ func TestProviderInferredFromModel(t *testing.T) {
 			require.Greater(t, pick, check, "%s, step %q: the provider is picked after the model is checked", file, name)
 
 			assert.Regexp(t, `PROVIDER=\$\(bash [^)]*provider-for-model\.sh"?\)`, run, "%s, step %q", file, name)
-			assert.Contains(t, run, `"")`, "%s, step %q: no provider inferred", file, name)
 			assert.Contains(t, run, `echo "Provider: $PROVIDER, model: $BARK_MODEL"`, "%s, step %q: the log names the provider picked", file, name)
 			assert.NotContains(t, run, `[ -n "$BARK_MODEL" ]`, "%s, step %q: --model is always passed", file, name)
 			assert.Contains(t, run, `--model "$BARK_MODEL"`, "%s, step %q", file, name)
@@ -301,6 +300,81 @@ func TestProviderInferredFromModel(t *testing.T) {
 		require.NoError(t, yaml.Unmarshal(data, &action))
 		if input, ok := action.Inputs["provider"]; ok {
 			assert.False(t, input.Required, file)
+		}
+	}
+}
+
+// TestProviderPickedInSteps runs the provider lines of each step that runs
+// Bark, from picking the provider to logging it: a model whose name says
+// nothing, with no provider set, fails asking for the provider; an explicit
+// provider that isn't supported fails as unknown; and a known one is logged.
+func TestProviderPickedInSteps(t *testing.T) {
+	steps := map[string]string{
+		".github/actions/bark-review/action.yaml":         "Run bark review",
+		".github/actions/bark-pr-description/action.yaml": "Generate PR description",
+	}
+	scripts := map[string]string{}
+	all := scriptSteps(t)
+	for file, name := range steps {
+		for _, s := range all[file] {
+			if s.Name == name {
+				scripts[file] = s.Run
+			}
+		}
+	}
+	for _, s := range all[".github/workflows/bark.yaml"] {
+		if strings.Contains(s.Run, "$BARK_API_KEY") {
+			scripts[".github/workflows/bark.yaml: "+s.Name] = s.Run
+		}
+	}
+	require.Len(t, scripts, 4)
+
+	repo, err := os.Getwd()
+	require.NoError(t, err)
+
+	tests := []struct {
+		provider   string
+		model      string
+		wantErr    string
+		wantStdout string
+	}{
+		{model: "llama3.1", wantErr: "can't tell the provider from the model name 'llama3.1'"},
+		{provider: "-n", model: "llama3.1", wantErr: "unknown provider '-n'"},
+		{provider: "ollama", model: "llama3.1", wantErr: "provider 'ollama' needs more than an API key"},
+		{model: "gpt-5.4-mini", wantStdout: "Provider: openai, model: gpt-5.4-mini\n"},
+		{provider: "Anthropic", model: "my-claude-proxy", wantStdout: "Provider: anthropic, model: my-claude-proxy\n"},
+	}
+	for name, run := range scripts {
+		start := strings.Index(run, "PROVIDER=$(bash ")
+		log := `echo "Provider: $PROVIDER, model: $BARK_MODEL"`
+		end := strings.Index(run, log)
+		require.True(t, start >= 0 && end > start, name)
+		script := run[start : end+len(log)]
+
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.provider+"/"+tt.model, func(t *testing.T) {
+				cmd := exec.Command("bash", "-c", script)
+				// The workflow runs the script from the repo root; the
+				// actions find it from their own folder.
+				cmd.Dir = repo
+				cmd.Env = append(os.Environ(),
+					"BARK_PROVIDER="+tt.provider,
+					"BARK_MODEL="+tt.model,
+					"BARK_API_KEY=test-key",
+					"GITHUB_ACTION_PATH="+filepath.Join(repo, ".github/actions/bark-review"),
+				)
+				var stdout, stderr strings.Builder
+				cmd.Stdout = &stdout
+				cmd.Stderr = &stderr
+				err := cmd.Run()
+				if tt.wantErr != "" {
+					assert.Error(t, err)
+					assert.Contains(t, stderr.String(), tt.wantErr)
+					return
+				}
+				require.NoError(t, err, stderr.String())
+				assert.Equal(t, tt.wantStdout, stdout.String())
+			})
 		}
 	}
 }
