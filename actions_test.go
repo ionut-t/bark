@@ -205,6 +205,10 @@ func TestProviderForModel(t *testing.T) {
 		{provider: "open ai", model: "gpt-5.4-mini", want: "open ai"},
 		{model: "  gpt-5.4-mini  ", want: "openai"},
 		{model: "ge mini-2.5-pro", want: ""},
+		{provider: "openai\nextra", model: "gpt-5.4-mini", want: "openai\nextra"},
+		{provider: "\nanthropic\n", model: "gpt-5.4-mini", want: "anthropic"},
+		{model: "\n gpt-5.4-mini\n", want: "openai"},
+		{model: "gpt-5.4\nmini", want: ""},
 		{model: "claude-sonnet-4-5", want: "anthropic"},
 		{model: "Claude-Opus-4-1", want: "anthropic"},
 		{model: "gemini-2.5-pro", want: "gemini"},
@@ -267,11 +271,11 @@ func TestProviderInferredFromModel(t *testing.T) {
 			}
 			require.Equal(t, 1, found, "%s: step %q", file, name)
 
-			trim := strings.Index(run, `read -r BARK_MODEL <<<"$BARK_MODEL"`)
-			check := strings.Index(run, `if [ -z "$BARK_MODEL" ]; then`)
+			trim := strings.Index(run, `BARK_MODEL=${BARK_MODEL#"${BARK_MODEL%%[![:space:]]*}"}`)
+			check := strings.Index(run, `case "$BARK_MODEL" in`)
 			pick := strings.Index(run, "PROVIDER=$(bash ")
 			require.GreaterOrEqual(t, trim, 0, "%s, step %q: the model isn't trimmed", file, name)
-			require.Greater(t, check, trim, "%s, step %q: the empty-model check comes after the trim", file, name)
+			require.Greater(t, check, trim, "%s, step %q: the model is checked after the trim", file, name)
 			require.Greater(t, pick, check, "%s, step %q: the provider is picked after the model is checked", file, name)
 
 			assert.Regexp(t, `PROVIDER=\$\(bash [^)]*provider-for-model\.sh"?\)`, run, "%s, step %q", file, name)
@@ -299,24 +303,30 @@ func TestProviderInferredFromModel(t *testing.T) {
 	}
 }
 
-// TestModelTrimmedOnce runs the model lines of the review action's step:
-// padding is trimmed before the provider is picked and --model is passed,
-// and an empty or blank model fails.
+// TestModelTrimmedOnce runs the model lines of each step that runs Bark:
+// surrounding whitespace, newlines included, is trimmed before the provider
+// is picked and --model is passed, and an empty or blank model, or one with
+// whitespace inside, fails.
 func TestModelTrimmedOnce(t *testing.T) {
-	data, err := os.ReadFile(".github/actions/bark-review/action.yaml")
-	require.NoError(t, err)
-	var action compositeAction
-	require.NoError(t, yaml.Unmarshal(data, &action))
-	var run string
-	for _, s := range action.Runs.Steps {
-		if s.Name == "Run bark review" {
-			run = s.Run
+	steps := map[string]string{
+		".github/actions/bark-review/action.yaml":         "Run bark review",
+		".github/actions/bark-pr-description/action.yaml": "Generate PR description",
+	}
+	scripts := map[string]string{}
+	all := scriptSteps(t)
+	for file, name := range steps {
+		for _, s := range all[file] {
+			if s.Name == name {
+				scripts[file] = s.Run
+			}
 		}
 	}
-	start := strings.Index(run, "read -r BARK_MODEL")
-	end := strings.Index(run, "PROVIDER=$(bash ")
-	require.True(t, start >= 0 && end > start)
-	script := run[start:end] + `printf '%s' "$BARK_MODEL"` + "\n"
+	for _, s := range all[".github/workflows/bark.yaml"] {
+		if strings.Contains(s.Run, "$BARK_API_KEY") {
+			scripts[".github/workflows/bark.yaml: "+s.Name] = s.Run
+		}
+	}
+	require.Len(t, scripts, 4)
 
 	tests := []struct {
 		model   string
@@ -324,22 +334,32 @@ func TestModelTrimmedOnce(t *testing.T) {
 		wantErr bool
 	}{
 		{model: "  gpt-5.4-mini\t", want: "gpt-5.4-mini"},
+		{model: "\n\ngpt-5.4-mini\n", want: "gpt-5.4-mini"},
 		{model: "gemini-3.8-flash", want: "gemini-3.8-flash"},
 		{model: "", wantErr: true},
-		{model: "   ", wantErr: true},
+		{model: " \n ", wantErr: true},
+		{model: "gpt-5.4\nmini", wantErr: true},
+		{model: "ge mini-2.5-pro", wantErr: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.model, func(t *testing.T) {
-			cmd := exec.Command("bash", "-c", script)
-			cmd.Env = append(os.Environ(), "BARK_MODEL="+tt.model)
-			out, err := cmd.Output()
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, string(out))
-		})
+	for name, run := range scripts {
+		start := strings.Index(run, "BARK_MODEL=${BARK_MODEL#")
+		end := strings.Index(run, "PROVIDER=$(bash ")
+		require.True(t, start >= 0 && end > start, name)
+		script := run[start:end] + `printf '%s' "$BARK_MODEL"` + "\n"
+
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.model, func(t *testing.T) {
+				cmd := exec.Command("bash", "-c", script)
+				cmd.Env = append(os.Environ(), "BARK_MODEL="+tt.model)
+				out, err := cmd.Output()
+				if tt.wantErr {
+					assert.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, string(out))
+			})
+		}
 	}
 }
 

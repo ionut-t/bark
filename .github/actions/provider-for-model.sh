@@ -10,11 +10,13 @@
 # with an Ollama tag (gpt-oss:20b) or gpt-oss says nothing.
 set -euo pipefail
 
-# Lowercased, with surrounding whitespace trimmed. Whitespace inside is
-# kept: "open ai" is an unknown provider, not openai.
+# Lowercased, with surrounding whitespace (newlines included) trimmed.
+# Whitespace inside is kept: "open ai" is an unknown provider, not openai,
+# and a model name with whitespace inside says nothing.
 normalize() {
-  local value
-  read -r value <<<"$1"
+  local value=$1
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
   printf '%s' "$value" | tr '[:upper:]' '[:lower:]'
 }
 
@@ -28,6 +30,7 @@ MODEL=$(normalize "${BARK_MODEL:-}")
 MODEL=${MODEL#models/}
 
 case "$MODEL" in
+  *[[:space:]]*) ;;
   ft:*) echo openai ;;
   *:*) ;;
   claude-*) echo anthropic ;;

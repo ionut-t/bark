@@ -52,13 +52,20 @@ jobs:
           BARK_TIMEOUT: ${{ vars.BARK_TIMEOUT }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          # Trimmed once, so the provider picked from the name and --model
-          # get the same name.
-          read -r BARK_MODEL <<<"$BARK_MODEL"
-          if [ -z "$BARK_MODEL" ]; then
-            echo "Error: no model given. Set the BARK_MODEL variable, such as gemini-3.8-flash or gpt-5.4-mini." >&2
-            exit 1
-          fi
+          # Surrounding whitespace (newlines included) trimmed once, so the
+          # provider picked from the name and --model get the same name.
+          BARK_MODEL=${BARK_MODEL#"${BARK_MODEL%%[![:space:]]*}"}
+          BARK_MODEL=${BARK_MODEL%"${BARK_MODEL##*[![:space:]]}"}
+          case "$BARK_MODEL" in
+            "")
+              echo "Error: no model given. Set the BARK_MODEL variable, such as gemini-3.8-flash or gpt-5.4-mini." >&2
+              exit 1
+              ;;
+            *[[:space:]]*)
+              echo "Error: the model name '$BARK_MODEL' has whitespace inside it. Set the BARK_MODEL variable to the name alone." >&2
+              exit 1
+              ;;
+          esac
           PROVIDER=$(bash .github/actions/provider-for-model.sh)
           case "$PROVIDER" in
             "gemini") export GEMINI_API_KEY="$BARK_API_KEY" ;;
@@ -148,13 +155,20 @@ jobs:
           WITH_DESCRIPTION: ${{ needs.pr-description.result == 'success' }}
           FULL_REVIEW: "${{ github.event.label.name == 'bark: full review' }}"
         run: |
-          # Trimmed once, so the provider picked from the name and --model
-          # get the same name.
-          read -r BARK_MODEL <<<"$BARK_MODEL"
-          if [ -z "$BARK_MODEL" ]; then
-            echo "Error: no model given. Set the BARK_MODEL variable, such as gemini-3.8-flash or gpt-5.4-mini." >&2
-            exit 1
-          fi
+          # Surrounding whitespace (newlines included) trimmed once, so the
+          # provider picked from the name and --model get the same name.
+          BARK_MODEL=${BARK_MODEL#"${BARK_MODEL%%[![:space:]]*}"}
+          BARK_MODEL=${BARK_MODEL%"${BARK_MODEL##*[![:space:]]}"}
+          case "$BARK_MODEL" in
+            "")
+              echo "Error: no model given. Set the BARK_MODEL variable, such as gemini-3.8-flash or gpt-5.4-mini." >&2
+              exit 1
+              ;;
+            *[[:space:]]*)
+              echo "Error: the model name '$BARK_MODEL' has whitespace inside it. Set the BARK_MODEL variable to the name alone." >&2
+              exit 1
+              ;;
+          esac
           PROVIDER=$(bash .github/actions/provider-for-model.sh)
           case "$PROVIDER" in
             "gemini") export GEMINI_API_KEY="$BARK_API_KEY" ;;
