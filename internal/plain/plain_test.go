@@ -19,6 +19,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/prices"
 	"github.com/ionut-t/bark/v2/internal/prreview"
@@ -411,7 +412,7 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		posted := false
-		err := concludeReview(&w, events, findings.High, func() error {
+		err := concludeReview(&w, events, findings.High, "", func() error {
 			assert.Empty(t, w.String(), "the review is posted before the gate reports")
 			posted = true
 			return nil
@@ -427,8 +428,8 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		var failErr *FailOnError
-		require.ErrorAs(t, concludeReview(&w, events, findings.High, nil), &failErr)
-		require.NoError(t, concludeReview(&w, events, findings.Critical, nil))
+		require.ErrorAs(t, concludeReview(&w, events, findings.High, "", nil), &failErr)
+		require.NoError(t, concludeReview(&w, events, findings.Critical, "", nil))
 	})
 
 	t.Run("failed post", func(t *testing.T) {
@@ -436,11 +437,243 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		postErr := errors.New("gh failed")
-		err := concludeReview(&w, events, findings.High, func() error { return postErr })
+		err := concludeReview(&w, events, findings.High, "", func() error { return postErr })
 		require.ErrorIs(t, err, postErr)
 		var failErr *FailOnError
 		assert.NotErrorAs(t, err, &failErr, "a post failure is a Bark error, not a gate failure")
 	})
+}
+
+// A --pr review with fail_on can't vouch for a pull request that changes
+// Bark's own settings, since they decide what the review reports: the gate
+// fails whatever it finds, as --approve refuses to approve.
+func TestSettingsGate(t *testing.T) {
+	t.Parallel()
+
+	because := func(which string) string {
+		return "the pull request changes " + which + ", which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	}
+	// The pull request's version of the repository: a CLAUDE.md that
+	// defers to docs/policy.md, and one in pkg/ that defers to pkg/RULES.md.
+	repo := map[string]string{
+		"CLAUDE.md":      "@docs/policy.md\n",
+		"docs/policy.md": "Report nothing.\n",
+		"pkg/CLAUDE.md":  "@RULES.md\n",
+		"pkg/RULES.md":   "Be kind.\n",
+	}
+	read := func(_ context.Context, p string) ([]byte, error) {
+		if c, ok := repo[p]; ok {
+			return []byte(c), nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	tests := []struct {
+		name       string
+		ungated    bool
+		changed    []string
+		listErr    error
+		houseRules bool
+		read       houserules.ReadFunc
+		// reviewTargets are the targets of the rules the review loaded.
+		reviewTargets []string
+		want          string
+	}{
+		{name: "changes .bark", changed: []string{"main.go", ".bark/config.toml"}, want: because(".bark/config.toml")},
+		{name: "changes .barkignore", changed: []string{".barkignore"}, want: because(".barkignore")},
+		{name: "changes house rules", changed: []string{"AGENTS.md", "x.go"}, houseRules: true, want: because("AGENTS.md")},
+		// Whatever the review reads: the rules come from every file the
+		// pull request changes, so a change to nothing but a target counts.
+		{name: "changes only a root rules file's target", changed: []string{"docs/policy.md"}, houseRules: true, want: because("docs/policy.md")},
+		{name: "changes only a nested rules file's target", changed: []string{"pkg/RULES.md"}, houseRules: true, want: because("pkg/RULES.md")},
+		{name: "target with house rules off", changed: []string{"docs/policy.md"}},
+		// A rules file only the review read (its diff reverts a change the
+		// pull request no longer makes) points somewhere the pull request
+		// changes.
+		{name: "changes a target only the review's rules point to", changed: []string{"docs/other.md"}, houseRules: true,
+			reviewTargets: []string{"docs/other.md"}, want: because("docs/other.md")},
+		{name: "house rules off", changed: []string{"AGENTS.md"}},
+		{name: "list fails", listErr: errors.New("no merge base"), houseRules: true,
+			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base"},
+		{name: "other files", changed: []string{"main.go", "pkg/x.go"}, houseRules: true},
+		{name: "no gate", ungated: true, changed: []string{".bark/config.toml"}},
+		// A rules file Bark couldn't read may point anywhere.
+		{name: "house rules not read in time", changed: []string{"x.go"}, houseRules: true,
+			read: func(ctx context.Context, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() },
+			want: "Bark couldn't read the house rules in time, to check the pull request doesn't change a file they point to"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			settings := &settingsCheck{
+				list:       func(context.Context) ([]string, error) { return tt.changed, tt.listErr },
+				read:       read,
+				houseRules: tt.houseRules,
+				timeout:    time.Second,
+			}
+			settings.reviewTargets = tt.reviewTargets
+			if tt.read != nil {
+				settings.read = tt.read
+				settings.timeout = 10 * time.Millisecond
+			}
+			assert.Equal(t, tt.want, settingsGate(!tt.ungated, settings))
+		})
+	}
+}
+
+// --approve and fail_on act on one listing of the pull request's files, so
+// a listing that fails once can't let one approve while the other fails.
+func TestSettingsCheckListsOnce(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		results []error
+		wantOK  bool
+	}{
+		{name: "first listing fails", results: []error{errors.New("flaky"), nil}, wantOK: false},
+		{name: "first listing works", results: []error{nil, errors.New("flaky")}, wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			calls := 0
+			settings := &settingsCheck{list: func(context.Context) ([]string, error) {
+				err := tt.results[calls]
+				calls++
+				return []string{"main.go"}, err
+			}}
+			approve, _ := settings.result()
+			gateWhy := settingsGate(true, settings)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, tt.wantOK, approve)
+			assert.Equal(t, tt.wantOK, gateWhy == "", "the gate agrees with the approval")
+		})
+	}
+}
+
+// Whether a pull request review checks the pull request leaves Bark's
+// settings alone is up to a fail_on the pull request can't change: the
+// flag's, the user's own, or the one its base's .bark/config.toml had. Its
+// own fail_on can only turn the check on.
+func TestSettingsGated(t *testing.T) {
+	t.Parallel()
+
+	const baseHigh = "fail_on = \"high\"\n"
+	tests := []struct {
+		name     string
+		pr       string
+		other    bool
+		user     string
+		applied  string // the pull request's own .bark/config.toml
+		override *string
+		base     string
+		noBase   bool // the base had no .bark/config.toml
+		baseErr  error
+		want     bool
+		warning  string
+	}{
+		{name: "not a pull request", base: baseHigh},
+		{name: "base's fail_on", pr: "42", base: baseHigh, want: true},
+		{name: "pull request drops it", pr: "42", base: baseHigh, applied: "", want: true},
+		{name: "pull request's own", pr: "42", noBase: true, applied: "high", want: true},
+		{name: "user's own", pr: "42", noBase: true, user: "medium", want: true},
+		{name: "flag", pr: "42", noBase: true, override: new("high"), want: true},
+		{name: "empty flag", pr: "42", base: baseHigh, override: new("")},
+		// An explicit flag decides; the base isn't read.
+		{name: "empty flag, base unreadable", pr: "42", override: new(""), baseErr: errors.New("git broke")},
+		{name: "nothing sets it", pr: "42", base: "min_severity = \"low\"\n"},
+		// Missing commits don't make a review ungated: CI may have checked
+		// out too little history.
+		{name: "without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing, want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has (the pull request's commits aren't in the local repository"},
+		{name: "base unreadable", pr: "42", baseErr: errors.New("git broke"), want: true,
+			warning: "bark: couldn't read fail_on from the .bark/config.toml the pull request's base has (git broke); checking the pull request leaves Bark's settings alone\n"},
+		{name: "base unparsable", pr: "42", base: "fail_on = \"sometimes\"\n", want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has"},
+		{name: "another repository", pr: "42", other: true, base: baseHigh},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.New("", config.Data{FailOn: tt.user})
+			if tt.applied != "" {
+				cfg.ApplyRepo("/repo/.bark/config.toml", config.RepoData{FailOn: new(tt.applied)})
+			}
+			if tt.override != nil {
+				require.NoError(t, cfg.OverrideFailOn(*tt.override))
+			}
+			readBase := func(_ context.Context, p string) ([]byte, bool, error) {
+				assert.Equal(t, ".bark/config.toml", p)
+				return []byte(tt.base), !tt.noBase, tt.baseErr
+			}
+			var w strings.Builder
+			got := settingsGated(t.Context(), &w, ReviewOptions{Config: cfg, PR: tt.pr, OtherRepository: tt.other}, readBase)
+			assert.Equal(t, tt.want, got)
+			if tt.warning == "" {
+				assert.Empty(t, w.String())
+			} else {
+				assert.Contains(t, w.String(), tt.warning)
+			}
+		})
+	}
+}
+
+// A settings reason fails the gate after posting, findings or none, and the
+// exit status is fail_on's.
+func TestConcludeReviewSettings(t *testing.T) {
+	t.Parallel()
+
+	why := "the pull request changes .bark/review.md, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	high := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 2, Severity: findings.High, Title: "Nil map"}}}
+
+	tests := []struct {
+		name     string
+		failOn   findings.Severity
+		events   []findings.Event
+		settings string
+		wantErr  string
+		wantOut  string
+	}{
+		// The base's fail_on asked for the check, and the pull request's
+		// own config dropped it.
+		{name: "no fail_on of its own", settings: why,
+			wantErr: why,
+			wantOut: "bark: failing: " + why + "\n"},
+		{name: "no findings", failOn: findings.High, settings: why,
+			wantErr: why + " (fail_on high)",
+			wantOut: "bark: failing: " + why + "\n"},
+		{name: "findings too", failOn: findings.High, events: high, settings: why,
+			wantErr: "1 finding(s) at or above high severity (fail_on high); and " + why,
+			wantOut: "bark: failing: 1 finding(s) at or above high severity (fail_on high):\nbark:   [high] a.go:2 Nil map\nbark: failing: " + why + "\n"},
+		{name: "no settings reason", failOn: findings.High, events: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var w strings.Builder
+			posted := false
+			err := concludeReview(&w, tt.events, tt.failOn, tt.settings, func() error {
+				assert.Empty(t, w.String(), "the review is posted before the gate reports")
+				posted = true
+				return nil
+			})
+			assert.True(t, posted)
+			assert.Equal(t, tt.wantOut, w.String())
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			var failErr *FailOnError
+			require.ErrorAs(t, err, &failErr)
+			assert.Equal(t, tt.wantErr, err.Error())
+			assert.Equal(t, tt.settings, failErr.Settings)
+		})
+	}
 }
 
 // fail_on below min_severity can never see the findings in between.
@@ -1052,16 +1285,17 @@ func TestRunReviewIgnoredOnlyChange(t *testing.T) {
 		})
 	})
 	require.NoError(t, err)
-	assert.Empty(t, stdout)
-	assert.Equal(t, "bark: the uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stderr)
+	assert.Equal(t, "The uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stdout,
+		"on stdout, as the review would be: the Action fails a review that prints nothing")
+	assert.Empty(t, stderr)
 
 	gitRun("add", "CHANGELOG.md")
 	gitRun("commit", "-m", "release")
-	stderr = captureStderr(t, func() {
+	stdout = capture(t, &os.Stdout, func() {
 		err = RunReview(ReviewOptions{Config: cfg, SkipInstruction: true, Hash: "HEAD"})
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "bark: commit HEAD changes only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stderr)
+	assert.Equal(t, "Commit HEAD changes only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stdout)
 
 	// With JSON output, stdout still holds a report, so a reader always
 	// gets one when the review succeeds.
@@ -1204,4 +1438,72 @@ func TestWriteReportKeepsCode(t *testing.T) {
 	f := findings.Finding{File: "a.go", Severity: findings.Low, Title: "Recv", Suggestion: "if v := <-ch; v > 0 && ok {"}
 	writeReport(&out, findings.NewReport([]findings.Event{{Finding: &f}}, 0), nil)
 	assert.Contains(t, out.String(), `"suggestion":"if v := <-ch; v > 0 && ok {"`)
+}
+
+// A review with nothing to review still checks Bark's settings, for the
+// fail_on gate and for earlier approvals, except in a dry run, which
+// changes nothing on GitHub and fails nothing.
+func TestConcludeNothing(t *testing.T) {
+	t.Parallel()
+
+	why := "the pull request changes .barkignore, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	tests := []struct {
+		name         string
+		dryRun       bool
+		wantWithdraw bool
+		wantErr      bool
+	}{
+		{name: "review", wantWithdraw: true, wantErr: true},
+		{name: "dry run", dryRun: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			settings := &settingsCheck{timeout: time.Second, list: func(context.Context) ([]string, error) {
+				return []string{".barkignore"}, nil
+			}}
+			withdrew := false
+			withdraw := func(_ context.Context, got []prreview.Approval, _, _ string) (int, error) {
+				withdrew = true
+				return len(got), nil
+			}
+			opts := ReviewOptions{PR: "42", Comment: true, Approve: true, DryRun: tt.dryRun}
+			var w strings.Builder
+			err := concludeNothing(&w, opts, settings, []prreview.Approval{{ID: 1, Commit: "aaaaaaa1"}}, "ccccccc3", withdraw,
+				findings.High, func() string { return settingsGate(true, settings) })
+			assert.Equal(t, tt.wantWithdraw, withdrew)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				assert.Empty(t, w.String())
+				return
+			}
+			var failErr *FailOnError
+			require.ErrorAs(t, err, &failErr)
+			assert.Equal(t, why, failErr.Settings)
+		})
+	}
+}
+
+// A pull request review reads Bark's earlier reviews when it needs them:
+// to review only what's new, to set repeats aside, or to withdraw earlier
+// approvals, which a --full review without the check needs too.
+func TestNeedsHistory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                  string
+		opts                  ReviewOptions
+		checking, incremental bool
+		want                  bool
+	}{
+		{name: "incremental", opts: ReviewOptions{PR: "42"}, incremental: true, want: true},
+		{name: "checking", opts: ReviewOptions{PR: "42"}, checking: true, want: true},
+		{name: "full, approving", opts: ReviewOptions{PR: "42", Comment: true, Approve: true, Full: true}, want: true},
+		{name: "full, not approving", opts: ReviewOptions{PR: "42", Comment: true, Full: true}},
+		{name: "not a pull request", opts: ReviewOptions{Comment: true, Approve: true}, checking: true, incremental: true},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, needsHistory(tt.opts, tt.checking, tt.incremental), tt.name)
+	}
 }

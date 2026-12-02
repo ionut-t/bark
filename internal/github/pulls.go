@@ -124,6 +124,18 @@ func (c *Client) PullRequestDiff(ctx context.Context, pr string) (string, error)
 	return string(out), nil
 }
 
+// ReadCommit fails if commit sha of repo can't be read, as when the token
+// can't read the repository's contents: GitHub then answers 404 for its
+// files as for missing ones.
+func (c *Client) ReadCommit(ctx context.Context, repo Repo, sha string) error {
+	base := "repos/{owner}/{repo}"
+	if repo != (Repo{}) {
+		base = repo.path()
+	}
+	_, err := c.run(ctx, nil, "api", "-H", "Accept: application/vnd.github.sha", base+"/commits/"+url.PathEscape(sha))
+	return err
+}
+
 // FileContent reads path at commit sha from repository repo, or from the
 // current repository if repo is the zero Repo.
 func (c *Client) FileContent(ctx context.Context, repo Repo, sha, path string) ([]byte, error) {

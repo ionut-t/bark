@@ -533,6 +533,55 @@ func TestReviewDiff_PRChangedPathsNeedsTheCommits(t *testing.T) {
 	assert.Contains(t, err.Error(), "fetch-depth: 0")
 }
 
+// PRBaseFile reads a file as the branch the pull request merges into has
+// it now, not where the pull request branched off: a setting added there
+// since counts. It reads from wherever in the repository Bark runs, tells a
+// missing file from one it couldn't read, and asks GitHub when that commit
+// isn't local.
+func TestReviewDiff_PRBaseFile(t *testing.T) {
+	dir, view, diff := newPRRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".bark"), 0o755))
+	commitFile(t, dir, ".bark/config.toml", "fail_on = \"high\"\n")
+	view.BaseRefOid = revParse(t, dir, "main")
+	fakeGH(t, view, diff)
+	r, err := GetReviewDiff(t.Context(), PRDiff("7"))
+	require.NoError(t, err)
+	sub := filepath.Join(dir, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	t.Chdir(sub)
+
+	got, found, err := r.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.NoError(t, err)
+	assert.True(t, found, "added to the base after the pull request branched off")
+	assert.Equal(t, "fail_on = \"high\"\n", string(got))
+
+	_, found, err = r.PRBaseFile(t.Context(), ".bark/review.md")
+	require.NoError(t, err)
+	assert.False(t, found, "the base has no such file")
+
+	notLocal := strings.Repeat("b", 40)
+	fakeGHAPI(t, nil, "", map[string]string{
+		"repos/{owner}/{repo}/contents/.bark/config.toml?ref=" + notLocal: "fail_on = \"low\"\n",
+		"repos/{owner}/{repo}/commits/" + notLocal:                        notLocal,
+	})
+	got, found, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "fail_on = \"low\"\n", string(got), "read from GitHub")
+
+	_, found, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/review.md")
+	require.NoError(t, err)
+	assert.False(t, found, "GitHub's 404, for a base it can read")
+
+	// GitHub also answers 404 for a repository the token can't read.
+	fakeGHAPI(t, nil, "", nil)
+	_, _, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.Error(t, err, "a 404 for the base commit too isn't a missing file")
+
+	_, _, err = ReviewDiff{}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.Error(t, err, "without the pull request's base, Bark can't tell")
+}
+
 func TestGetPRInfo(t *testing.T) {
 	_, view, diff := newPRRepo(t)
 	view.Commits = []any{

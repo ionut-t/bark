@@ -942,6 +942,9 @@ type ReviewDiff struct {
 	// no source.
 	source string
 	prHead string
+	// prBase is the commit the branch the pull request merges into points
+	// to, if known.
+	prBase string
 	// prRepo is the repository the pull request is in, if known.
 	prRepo github.Repo
 	// elsewhere says that prRepo isn't the local repository: its head
@@ -1012,7 +1015,7 @@ func (r ReviewDiff) PRMergeBase() string {
 // can be cut short and names only the new side of a rename.
 func (r ReviewDiff) PRChangedPaths(ctx context.Context) ([]string, error) {
 	if r.prHead == "" || r.prMergeBase == "" {
-		return nil, errors.New("the pull request's commits aren't in the local repository (check out with fetch-depth: 0)")
+		return nil, ErrPRCommitsMissing
 	}
 	out, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
 		r.prMergeBase, r.prHead, "--").Output()
@@ -1026,6 +1029,49 @@ func (r ReviewDiff) PRChangedPaths(ctx context.Context) ([]string, error) {
 		}
 	}
 	return paths, nil
+}
+
+// ErrPRCommitsMissing is why Bark can't list a pull request's files or
+// read its base: its commits aren't in the local repository.
+var ErrPRCommitsMissing = errors.New("the pull request's commits aren't in the local repository (check out with fetch-depth: 0)")
+
+// PRBaseFile reads path (from the repository's top level) as the branch
+// the pull request merges into has it now, which a pull request can't
+// change; found is false if it has no such file. It reads the local commit,
+// or asks GitHub when it isn't local.
+func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte, found bool, err error) {
+	if r.prBase == "" {
+		return nil, false, errors.New("couldn't tell which commit the pull request's base branch is at")
+	}
+	if !hasCommit(ctx, r.prBase) {
+		gh := github.New()
+		content, err := gh.FileContent(ctx, r.prRepo, r.prBase, path)
+		switch {
+		case err != nil && strings.Contains(err.Error(), "HTTP 404"):
+			// GitHub says 404 for a repository it won't show too.
+			if commitErr := gh.ReadCommit(ctx, r.prRepo, r.prBase); commitErr != nil {
+				return nil, false, fmt.Errorf("GitHub didn't find %s at the pull request's base, and couldn't read the base either: %w", path, commitErr)
+			}
+			return nil, false, nil
+		case err != nil:
+			return nil, false, fmt.Errorf("could not read %s at the pull request's base from GitHub: %w", path, err)
+		}
+		return content, true, nil
+	}
+	// ls-tree first, so a missing file isn't taken for one git couldn't
+	// read. --full-tree: path is from the top level, wherever Bark runs.
+	out, err := exec.CommandContext(ctx, "git", "ls-tree", "--full-tree", "--name-only", "-z", r.prBase, "--", path).Output()
+	if err != nil {
+		return nil, false, fmt.Errorf("could not look for %s at the pull request's base: %w", path, err)
+	}
+	if len(out) == 0 {
+		return nil, false, nil
+	}
+	content, err = exec.CommandContext(ctx, "git", "show", r.prBase+":"+path).Output()
+	if err != nil {
+		return nil, false, fmt.Errorf("could not read %s at the pull request's base: %w", path, err)
+	}
+	return content, true, nil
 }
 
 // CommentDiff returns the diff whose lines GitHub accepts review comments
@@ -1308,6 +1354,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	} else {
 		r.Commits = meta.Commits
 		r.prHead = meta.HeadSHA
+		r.prBase = meta.BaseSHA
 		r.prRepo = meta.Repo
 		if isElsewhere(ctx, meta.Repo, meta.HeadSHA) {
 			r.elsewhere = true

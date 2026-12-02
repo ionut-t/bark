@@ -583,3 +583,37 @@ func TestParseRepo_LLMTimeout(t *testing.T) {
 		assert.Contains(t, err.Error(), s)
 	}
 }
+
+// GetFailOnWithRepo is fail_on with another repository config in place of
+// the one the run applied (say, the one a pull request's base had): the
+// flag still beats it, and the user's own value still fills in.
+func TestGetFailOnWithRepo(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		user     string
+		applied  *string
+		other    *string
+		override *string
+		want     string
+	}{
+		{name: "applied config only", applied: new("high")},
+		{name: "user's own", user: "low", applied: new("critical"), want: "low"},
+		{name: "other config", user: "low", other: new("high"), want: "high"},
+		{name: "flag", other: new("high"), override: new("medium"), want: "medium"},
+		{name: "empty flag", other: new("high"), override: new(""), want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := New("", Data{FailOn: tt.user})
+			cfg.ApplyRepo("/repo/.bark/config.toml", RepoData{FailOn: tt.applied})
+			if tt.override != nil {
+				require.NoError(t, cfg.OverrideFailOn(*tt.override))
+			}
+			assert.Equal(t, tt.want, cfg.GetFailOnWithRepo(RepoData{FailOn: tt.other}))
+		})
+	}
+}

@@ -11,7 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ionut-t/bark/v2/internal/check"
 	"github.com/ionut-t/bark/v2/internal/config"
@@ -149,11 +152,32 @@ func RunReview(opts ReviewOptions) error {
 	incremental := opts.Comment && opts.Diff == nil && !opts.Full
 	var hist prreview.History
 	histOK := false
-	if opts.PR != "" && (incremental || checking) {
+	if needsHistory(opts, checking, incremental) {
 		hist, histOK = readHistory(opts.PR, checking, incremental)
 	}
 
 	var reviewDiff git.ReviewDiff
+	// Whether the pull request changes the settings Bark reads from its
+	// own checkout, decided once for both --approve and fail_on. Every way
+	// out of a --pr review with a fail_on gate checks it, the ones with
+	// nothing to review too: a pull request's .barkignore can leave out
+	// every file it changes. The functions read reviewDiff when called: it
+	// isn't set yet.
+	settings := &settingsCheck{
+		list:       func(ctx context.Context) ([]string, error) { return reviewDiff.PRChangedPaths(ctx) },
+		read:       func(ctx context.Context, path string) ([]byte, error) { return reviewDiff.RepoFile(ctx, path) },
+		houseRules: opts.Config.GetHouseRules(),
+		files:      opts.Config.GetHouseRulesFiles(),
+		timeout:    gitTimeout,
+	}
+	settingsWhy := func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		gated := settingsGated(ctx, os.Stderr, opts, func(ctx context.Context, path string) ([]byte, bool, error) {
+			return reviewDiff.PRBaseFile(ctx, path)
+		})
+		return settingsGate(gated, settings)
+	}
 
 	if opts.Diff == nil {
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
@@ -191,23 +215,33 @@ func RunReview(opts ReviewOptions) error {
 			// On stdout too, so CI can tell it from a review that failed
 			// to produce anything.
 			if opts.JSON {
-				writeReport(os.Stdout, findings.Report{Version: findings.ReportVersion, Findings: []findings.ReportFinding{},
-					Note: nothingToReview(reviewDiff)}, nil)
+				writeReport(os.Stdout, findings.Report{
+					Version:  findings.ReportVersion,
+					Findings: []findings.ReportFinding{},
+					Note:     nothingToReview(reviewDiff),
+				}, nil)
 			} else {
 				fmt.Println(nothingToReview(reviewDiff))
 			}
-			return nil
+			return concludeNothing(os.Stderr, opts, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw, failOn, settingsWhy)
 		}
 		if reviewDiff.Diff == "" && len(reviewDiff.Ignored) > 0 {
 			// Nothing to review isn't a failure: CI shouldn't fail a
 			// release that only edits CHANGELOG.md.
-			note := ignoredOnlyNote(opts, reviewDiff)
-			fmt.Fprintln(os.Stderr, note)
+			// On stdout, where the review would be: the Action takes a
+			// review that prints nothing for one that failed.
+			note := strings.TrimPrefix(ignoredOnlyNote(opts, reviewDiff), "bark: ")
 			if opts.JSON {
-				writeReport(os.Stdout, findings.Report{Version: findings.ReportVersion, Findings: []findings.ReportFinding{},
-					Note: strings.TrimPrefix(note, "bark: ")}, nil)
+				fmt.Fprintln(os.Stderr, "bark: "+note)
+				writeReport(os.Stdout, findings.Report{
+					Version:  findings.ReportVersion,
+					Findings: []findings.ReportFinding{},
+					Note:     note,
+				}, nil)
+			} else {
+				fmt.Println(capitalise(note))
 			}
-			return nil
+			return concludeNothing(os.Stderr, opts, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw, failOn, settingsWhy)
 		}
 	} else {
 		reviewDiff.Diff = *opts.Diff
@@ -248,6 +282,7 @@ func RunReview(opts ReviewOptions) error {
 		}
 		rules = houserules.ForReview(rulesCtx, read, reviewDiff.Diff, opts.Config.GetHouseRulesFiles())
 		rulesCancel()
+		settings.reviewTargets = rules.Targets
 		for _, w := range rules.Warnings() {
 			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", w)
 		}
@@ -406,10 +441,7 @@ func RunReview(opts ReviewOptions) error {
 					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
 				}
 				if approve {
-					listCtx, listCancel := context.WithTimeout(context.Background(), gitTimeout)
-					changed, err := reviewDiff.PRChangedPaths(listCtx)
-					listCancel()
-					approve, why = settingsApproval(changed, err, opts.Config.GetHouseRules(), opts.Config.GetHouseRulesFiles(), rules)
+					approve, why = settings.result()
 				}
 				if !approve {
 					fmt.Fprintf(os.Stderr, "bark: not approving: %s\n", why)
@@ -445,7 +477,7 @@ func RunReview(opts ReviewOptions) error {
 			return nil
 		}
 	}
-	return concludeReview(os.Stderr, events, failOn, post)
+	return concludeReview(os.Stderr, events, failOn, settingsWhy(), post)
 }
 
 // FailOnExitCode is the exit status of a review that fails its fail_on
@@ -454,27 +486,153 @@ func RunReview(opts ReviewOptions) error {
 const FailOnExitCode = 3
 
 // FailOnError is returned by a review that kept findings at or above its
-// fail_on severity.
+// fail_on severity, or that ran on a pull request that changes Bark's own
+// settings (Settings says which, as settingsGate does).
 type FailOnError struct {
 	Threshold findings.Severity
 	Findings  []findings.Finding
+	Settings  string
 }
 
 func (e *FailOnError) Error() string {
-	return fmt.Sprintf("%d finding(s) at or above %s severity (fail_on %s)", len(e.Findings), e.Threshold, e.Threshold)
+	if len(e.Findings) == 0 {
+		if e.Threshold == "" {
+			// The check ran on the base's fail_on, which the pull
+			// request's own config dropped.
+			return e.Settings
+		}
+		return fmt.Sprintf("%s (fail_on %s)", e.Settings, e.Threshold)
+	}
+	msg := fmt.Sprintf("%d finding(s) at or above %s severity (fail_on %s)", len(e.Findings), e.Threshold, e.Threshold)
+	if e.Settings != "" {
+		msg += "; and " + e.Settings
+	}
+	return msg
 }
 
 // concludeReview posts the review (if post is not nil), then fails it if
-// it kept findings at or above failOn. Posting comes first, so a review
-// that blocks a merge is still on the pull request; a failed post is
-// returned instead of the gate's result.
-func concludeReview(w io.Writer, events []findings.Event, failOn findings.Severity, post func() error) error {
+// it kept findings at or above failOn, or if settings (settingsGate's
+// reason) isn't empty. Posting comes first, so a review that blocks a merge
+// is still on the pull request; a failed post is returned instead of the
+// gate's result.
+func concludeReview(w io.Writer, events []findings.Event, failOn findings.Severity, settings string, post func() error) error {
 	if post != nil {
 		if err := post(); err != nil {
 			return err
 		}
 	}
-	return gate(w, events, failOn)
+	err := gate(w, events, failOn)
+	if settings == "" {
+		return err
+	}
+	_, _ = fmt.Fprintf(w, "bark: failing: %s\n", settings)
+	failErr, ok := errors.AsType[*FailOnError](err)
+	if !ok {
+		failErr = &FailOnError{Threshold: failOn}
+	}
+	failErr.Settings = settings
+	return failErr
+}
+
+// settingsGate returns why a pull request review with a fail_on gate
+// (gated, see settingsGated) must fail it whatever it finds, or "" if it
+// needn't: settings finds the pull request changes Bark's own settings, or
+// couldn't tell. Those settings decide what the review reports, so a pull
+// request could lower its own bar.
+func settingsGate(gated bool, settings *settingsCheck) string {
+	if !gated {
+		return ""
+	}
+	if ok, why := settings.result(); !ok {
+		return why
+	}
+	return ""
+}
+
+// settingsGated reports whether a review as opts asks has a fail_on gate
+// that must check the pull request leaves Bark's settings alone. The
+// pull request's own .bark/config.toml can't decide that alone, as it
+// could drop fail_on along with the check: a fail_on from the flag, the
+// user's own config or the .bark/config.toml its base branch has now
+// (readBase reads it) counts too. A base Bark can't read counts as gated,
+// and w says why.
+func settingsGated(ctx context.Context, w io.Writer, opts ReviewOptions, readBase func(context.Context, string) ([]byte, bool, error)) bool {
+	if opts.PR == "" {
+		return false
+	}
+	if failOn, ok := opts.Config.FailOnOverride(); ok {
+		// The flag beats any config, the base's too.
+		return failOn != ""
+	}
+	if opts.Config.GetFailOn() != "" || opts.OtherRepository {
+		// Another repository's pull request runs on the user's own
+		// config, which the pull request can't change.
+		return opts.Config.GetFailOn() != ""
+	}
+	content, found, err := readBase(ctx, config.RepoFile)
+	var base config.RepoData
+	if err == nil && found {
+		base, err = config.ParseRepo(config.RepoFile, content)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "bark: couldn't read fail_on from the %s the pull request's base has (%v); checking the pull request leaves Bark's settings alone\n",
+			config.RepoFile, err)
+		return true
+	}
+	return opts.Config.GetFailOnWithRepo(base) != ""
+}
+
+// settingsCheck decides, once, whether a pull request leaves Bark's own
+// settings alone (see settingsApproval), so --approve and fail_on act on
+// the same answer.
+type settingsCheck struct {
+	// list lists the files the whole pull request changes.
+	list func(context.Context) ([]string, error)
+	// read reads a file from the pull request's version of the repository.
+	read       houserules.ReadFunc
+	houseRules bool
+	// files is house_rules_files.
+	files []string
+	// timeout bounds listing the files and reading the rules.
+	timeout time.Duration
+	// reviewTargets are the targets of the rules the review loaded, which
+	// the pull request's files may not lead to: say, a rules file above a
+	// change a later commit reverted, which an incremental review reads.
+	reviewTargets []string
+
+	once sync.Once
+	ok   bool
+	why  string
+}
+
+func (c *settingsCheck) result() (bool, string) {
+	c.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+		defer cancel()
+		changed, err := c.list(ctx)
+		var rules houserules.Rules
+		if err == nil && c.houseRules {
+			// The rules for every file the pull request changes, not
+			// just the ones this review reads: a file they point to
+			// counts wherever the change is, and a review of only the
+			// latest commits, or of nothing, misses rules files above
+			// the rest.
+			rules = houserules.Load(ctx, c.read, houserules.Options{Files: c.files, Changed: changed})
+			for _, t := range c.reviewTargets {
+				if !slices.Contains(rules.Targets, t) {
+					rules.Targets = append(rules.Targets, t)
+				}
+			}
+			if ctx.Err() != nil {
+				// Load skips files it can't read, and one it didn't get
+				// to in time may point anywhere.
+				c.ok, c.why = false, "Bark couldn't read the house rules in time, to check the pull request doesn't change a file they point to"
+				return
+			}
+		}
+		c.ok, c.why = settingsApproval(changed, err, c.houseRules, c.files, rules)
+	})
+	return c.ok, c.why
 }
 
 // gate returns a *FailOnError if events hold findings at or above failOn
@@ -932,6 +1090,29 @@ func lineMapper(maps *lineMaps) prreview.MapLines {
 	}
 }
 
+// needsHistory reports whether a review as opts asks reads Bark's earlier
+// reviews of its pull request: to review only what's new (incremental), to
+// set repeats aside (checking), or to withdraw earlier approvals, which
+// --approve may do whatever it reviews.
+func needsHistory(opts ReviewOptions, checking, incremental bool) bool {
+	return opts.PR != "" && (incremental || checking || (opts.Comment && opts.Approve))
+}
+
+// concludeNothing ends a review that has nothing to review. Bark's settings
+// still need checking (settingsWhy, settings): for the fail_on gate, and,
+// with --comment --approve, for Bark's earlier approvals at head, which a
+// review that read the old ones made. A dry run changes nothing on GitHub
+// and fails nothing, as when it has something to review.
+func concludeNothing(w io.Writer, opts ReviewOptions, settings *settingsCheck, approvals []prreview.Approval, head string,
+	withdraw withdrawFunc, failOn findings.Severity, settingsWhy func() string,
+) error {
+	if opts.DryRun {
+		return nil
+	}
+	withdrawForSettings(w, opts.Comment && opts.Approve, settings, approvals, head, withdraw)
+	return concludeReview(w, nil, failOn, settingsWhy(), nil)
+}
+
 // readHistory returns what Bark's earlier reviews of pull request pr
 // recorded: the findings they raised, for the check to drop repeats of
 // (when checking), and where the last one says the next review can start
@@ -1051,6 +1232,15 @@ func ignoredOnlyNote(opts ReviewOptions, r git.ReviewDiff) string {
 		what = "the uncommitted changes touch"
 	}
 	return "bark: " + r.IgnoredOnly(what)
+}
+
+// capitalise returns s with its first letter in upper case.
+func capitalise(s string) string {
+	if s == "" {
+		return s
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
 }
 
 // nothingToReview is the output of a review with nothing to review: no

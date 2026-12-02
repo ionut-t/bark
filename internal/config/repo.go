@@ -15,6 +15,10 @@ import (
 // repoFileName is a repository's own config, in its .bark directory
 const repoFileName = "config.toml"
 
+// RepoFile is where a repository's config lives, relative to its top
+// level, as git names it.
+const RepoFile = rootDir + "/" + repoFileName
+
 // RepoFilePath returns where the config of the repository at root lives.
 func RepoFilePath(root string) string {
 	return filepath.Join(root, rootDir, repoFileName)
