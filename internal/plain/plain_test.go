@@ -19,6 +19,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/prices"
 	"github.com/ionut-t/bark/v2/internal/prreview"
@@ -469,27 +470,30 @@ func TestSettingsGate(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		failOn     findings.Severity
-		pr         string
+		ungated    bool
 		changed    []string
 		listErr    error
 		houseRules bool
+		read       houserules.ReadFunc
 		want       string
 	}{
-		{name: "changes .bark", failOn: findings.High, pr: "42", changed: []string{"main.go", ".bark/config.toml"}, want: because(".bark/config.toml")},
-		{name: "changes .barkignore", failOn: findings.High, pr: "42", changed: []string{".barkignore"}, want: because(".barkignore")},
-		{name: "changes house rules", failOn: findings.Critical, pr: "42", changed: []string{"AGENTS.md", "x.go"}, houseRules: true, want: because("AGENTS.md")},
+		{name: "changes .bark", changed: []string{"main.go", ".bark/config.toml"}, want: because(".bark/config.toml")},
+		{name: "changes .barkignore", changed: []string{".barkignore"}, want: because(".barkignore")},
+		{name: "changes house rules", changed: []string{"AGENTS.md", "x.go"}, houseRules: true, want: because("AGENTS.md")},
 		// Whatever the review reads: the rules come from every file the
 		// pull request changes, so a change to nothing but a target counts.
-		{name: "changes only a root rules file's target", failOn: findings.High, pr: "42", changed: []string{"docs/policy.md"}, houseRules: true, want: because("docs/policy.md")},
-		{name: "changes only a nested rules file's target", failOn: findings.High, pr: "42", changed: []string{"pkg/RULES.md"}, houseRules: true, want: because("pkg/RULES.md")},
-		{name: "target with house rules off", failOn: findings.High, pr: "42", changed: []string{"docs/policy.md"}},
-		{name: "house rules off", failOn: findings.High, pr: "42", changed: []string{"AGENTS.md"}},
-		{name: "list fails", failOn: findings.High, pr: "42", listErr: errors.New("no merge base"), houseRules: true,
+		{name: "changes only a root rules file's target", changed: []string{"docs/policy.md"}, houseRules: true, want: because("docs/policy.md")},
+		{name: "changes only a nested rules file's target", changed: []string{"pkg/RULES.md"}, houseRules: true, want: because("pkg/RULES.md")},
+		{name: "target with house rules off", changed: []string{"docs/policy.md"}},
+		{name: "house rules off", changed: []string{"AGENTS.md"}},
+		{name: "list fails", listErr: errors.New("no merge base"), houseRules: true,
 			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base"},
-		{name: "other files", failOn: findings.High, pr: "42", changed: []string{"main.go", "pkg/x.go"}, houseRules: true},
-		{name: "no fail_on", pr: "42", changed: []string{".bark/config.toml"}},
-		{name: "not a pull request", failOn: findings.High, changed: []string{".bark/config.toml"}},
+		{name: "other files", changed: []string{"main.go", "pkg/x.go"}, houseRules: true},
+		{name: "no gate", ungated: true, changed: []string{".bark/config.toml"}},
+		// A rules file Bark couldn't read may point anywhere.
+		{name: "house rules not read in time", changed: []string{"x.go"}, houseRules: true,
+			read: func(ctx context.Context, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() },
+			want: "Bark couldn't read the house rules in time, to check the pull request doesn't change a file they point to"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -499,8 +503,13 @@ func TestSettingsGate(t *testing.T) {
 				list:       func(context.Context) ([]string, error) { return tt.changed, tt.listErr },
 				read:       read,
 				houseRules: tt.houseRules,
+				timeout:    time.Second,
 			}
-			assert.Equal(t, tt.want, settingsGate(tt.failOn, tt.pr, settings))
+			if tt.read != nil {
+				settings.read = tt.read
+				settings.timeout = 10 * time.Millisecond
+			}
+			assert.Equal(t, tt.want, settingsGate(!tt.ungated, settings))
 		})
 	}
 }
@@ -529,10 +538,73 @@ func TestSettingsCheckListsOnce(t *testing.T) {
 				return []string{"main.go"}, err
 			}}
 			approve, _ := settings.result()
-			gateWhy := settingsGate(findings.High, "42", settings)
+			gateWhy := settingsGate(true, settings)
 			assert.Equal(t, 1, calls)
 			assert.Equal(t, tt.wantOK, approve)
 			assert.Equal(t, tt.wantOK, gateWhy == "", "the gate agrees with the approval")
+		})
+	}
+}
+
+// Whether a pull request review checks the pull request leaves Bark's
+// settings alone is up to a fail_on the pull request can't change: the
+// flag's, the user's own, or the one its base's .bark/config.toml had. Its
+// own fail_on can only turn the check on.
+func TestSettingsGated(t *testing.T) {
+	t.Parallel()
+
+	const baseHigh = "fail_on = \"high\"\n"
+	tests := []struct {
+		name     string
+		pr       string
+		other    bool
+		user     string
+		applied  string // the pull request's own .bark/config.toml
+		override *string
+		base     string
+		noBase   bool // the base had no .bark/config.toml
+		baseErr  error
+		want     bool
+		warning  string
+	}{
+		{name: "not a pull request", base: baseHigh},
+		{name: "base's fail_on", pr: "42", base: baseHigh, want: true},
+		{name: "pull request drops it", pr: "42", base: baseHigh, applied: "", want: true},
+		{name: "pull request's own", pr: "42", noBase: true, applied: "high", want: true},
+		{name: "user's own", pr: "42", noBase: true, user: "medium", want: true},
+		{name: "flag", pr: "42", noBase: true, override: new("high"), want: true},
+		{name: "empty flag", pr: "42", base: baseHigh, override: new("")},
+		{name: "nothing sets it", pr: "42", base: "min_severity = \"low\"\n"},
+		{name: "base without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing},
+		{name: "base unreadable", pr: "42", baseErr: errors.New("git broke"), want: true,
+			warning: "bark: couldn't read fail_on from the .bark/config.toml the pull request's base has (git broke); checking the pull request leaves Bark's settings alone\n"},
+		{name: "base unparsable", pr: "42", base: "fail_on = \"sometimes\"\n", want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has"},
+		{name: "another repository", pr: "42", other: true, base: baseHigh},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.New("", config.Data{FailOn: tt.user})
+			if tt.applied != "" {
+				cfg.ApplyRepo("/repo/.bark/config.toml", config.RepoData{FailOn: new(tt.applied)})
+			}
+			if tt.override != nil {
+				require.NoError(t, cfg.OverrideFailOn(*tt.override))
+			}
+			readBase := func(_ context.Context, p string) ([]byte, bool, error) {
+				assert.Equal(t, ".bark/config.toml", p)
+				return []byte(tt.base), !tt.noBase, tt.baseErr
+			}
+			var w strings.Builder
+			got := settingsGated(t.Context(), &w, ReviewOptions{Config: cfg, PR: tt.pr, OtherRepository: tt.other}, readBase)
+			assert.Equal(t, tt.want, got)
+			if tt.warning == "" {
+				assert.Empty(t, w.String())
+			} else {
+				assert.Contains(t, w.String(), tt.warning)
+			}
 		})
 	}
 }
@@ -547,18 +619,24 @@ func TestConcludeReviewSettings(t *testing.T) {
 
 	tests := []struct {
 		name     string
+		failOn   findings.Severity
 		events   []findings.Event
 		settings string
 		wantErr  string
 		wantOut  string
 	}{
-		{name: "no findings", settings: why,
+		// The base's fail_on asked for the check, and the pull request's
+		// own config dropped it.
+		{name: "no fail_on of its own", settings: why,
+			wantErr: why,
+			wantOut: "bark: failing: " + why + "\n"},
+		{name: "no findings", failOn: findings.High, settings: why,
 			wantErr: why + " (fail_on high)",
 			wantOut: "bark: failing: " + why + "\n"},
-		{name: "findings too", events: high, settings: why,
+		{name: "findings too", failOn: findings.High, events: high, settings: why,
 			wantErr: "1 finding(s) at or above high severity (fail_on high); and " + why,
 			wantOut: "bark: failing: 1 finding(s) at or above high severity (fail_on high):\nbark:   [high] a.go:2 Nil map\nbark: failing: " + why + "\n"},
-		{name: "no settings reason", events: nil},
+		{name: "no settings reason", failOn: findings.High, events: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -566,7 +644,7 @@ func TestConcludeReviewSettings(t *testing.T) {
 
 			var w strings.Builder
 			posted := false
-			err := concludeReview(&w, tt.events, findings.High, tt.settings, func() error {
+			err := concludeReview(&w, tt.events, tt.failOn, tt.settings, func() error {
 				assert.Empty(t, w.String(), "the review is posted before the gate reports")
 				posted = true
 				return nil
@@ -1194,16 +1272,17 @@ func TestRunReviewIgnoredOnlyChange(t *testing.T) {
 		})
 	})
 	require.NoError(t, err)
-	assert.Empty(t, stdout)
-	assert.Equal(t, "bark: the uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stderr)
+	assert.Equal(t, "The uncommitted changes touch only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stdout,
+		"on stdout, as the review would be: the Action fails a review that prints nothing")
+	assert.Empty(t, stderr)
 
 	gitRun("add", "CHANGELOG.md")
 	gitRun("commit", "-m", "release")
-	stderr = captureStderr(t, func() {
+	stdout = capture(t, &os.Stdout, func() {
 		err = RunReview(ReviewOptions{Config: cfg, SkipInstruction: true, Hash: "HEAD"})
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "bark: commit HEAD changes only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stderr)
+	assert.Equal(t, "Commit HEAD changes only files Bark ignores (CHANGELOG.md), so there's nothing to review\n", stdout)
 
 	// With JSON output, stdout still holds a report, so a reader always
 	// gets one when the review succeeds.

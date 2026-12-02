@@ -118,7 +118,8 @@ inputs:
       house-rules file such as AGENTS.md or CLAUDE.md, or a file one points
       to. Otherwise a pull request could lower its own bar. A person has to
       approve or override the merge. The job fails too if Bark can't list
-      the pull request's files.
+      the pull request's files. This also applies when fail-on is empty but
+      the base branch's .bark/config.toml sets fail_on.
 
       With inline-comments, only the commits since Bark's last review are
       reviewed, so a push that doesn't touch an unfixed issue's code can

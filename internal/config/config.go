@@ -96,6 +96,9 @@ type Config interface {
 	// "" never fails.
 	SetFailOn(severity string) error
 	GetFailOn() string
+	// GetFailOnWithRepo is GetFailOn with repo in place of the
+	// repository's config this run applied.
+	GetFailOnWithRepo(repo RepoData) string
 	OverrideFailOn(severity string) error
 	// SetHouseRules saves whether reviews read the repository's house
 	// rules (AGENTS.md, CLAUDE.md or the files GetHouseRulesFiles lists).
@@ -693,6 +696,13 @@ func (c *config) GetFailOn() string {
 	defer c.mu.Unlock()
 
 	return valueOr(c.overrides.failOn, valueOr(c.repo.FailOn, c.data.FailOn))
+}
+
+func (c *config) GetFailOnWithRepo(repo RepoData) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return valueOr(c.overrides.failOn, valueOr(repo.FailOn, c.data.FailOn))
 }
 
 func (c *config) OverrideFailOn(severity string) error {

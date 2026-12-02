@@ -1012,7 +1012,7 @@ func (r ReviewDiff) PRMergeBase() string {
 // can be cut short and names only the new side of a rename.
 func (r ReviewDiff) PRChangedPaths(ctx context.Context) ([]string, error) {
 	if r.prHead == "" || r.prMergeBase == "" {
-		return nil, errors.New("the pull request's commits aren't in the local repository (check out with fetch-depth: 0)")
+		return nil, ErrPRCommitsMissing
 	}
 	out, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
 		r.prMergeBase, r.prHead, "--").Output()
@@ -1026,6 +1026,34 @@ func (r ReviewDiff) PRChangedPaths(ctx context.Context) ([]string, error) {
 		}
 	}
 	return paths, nil
+}
+
+// ErrPRCommitsMissing is why Bark can't list a pull request's files or
+// read its base: its commits aren't in the local repository.
+var ErrPRCommitsMissing = errors.New("the pull request's commits aren't in the local repository (check out with fetch-depth: 0)")
+
+// PRBaseFile reads path (from the repository's top level) as the pull
+// request's base had it where the pull request branched off (see
+// PRMergeBase); found is false if it had no such file. That version is
+// the base's, so a pull request can't change it.
+func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte, found bool, err error) {
+	if r.prMergeBase == "" {
+		return nil, false, ErrPRCommitsMissing
+	}
+	// ls-tree first, so a missing file isn't taken for one git couldn't
+	// read. --full-tree: path is from the top level, wherever Bark runs.
+	out, err := exec.CommandContext(ctx, "git", "ls-tree", "--full-tree", "--name-only", "-z", r.prMergeBase, "--", path).Output()
+	if err != nil {
+		return nil, false, fmt.Errorf("could not look for %s at the pull request's base: %w", path, err)
+	}
+	if len(out) == 0 {
+		return nil, false, nil
+	}
+	content, err = exec.CommandContext(ctx, "git", "show", r.prMergeBase+":"+path).Output()
+	if err != nil {
+		return nil, false, fmt.Errorf("could not read %s at the pull request's base: %w", path, err)
+	}
+	return content, true, nil
 }
 
 // CommentDiff returns the diff whose lines GitHub accepts review comments

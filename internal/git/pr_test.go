@@ -533,6 +533,39 @@ func TestReviewDiff_PRChangedPathsNeedsTheCommits(t *testing.T) {
 	assert.Contains(t, err.Error(), "fetch-depth: 0")
 }
 
+// PRBaseFile reads a file as the pull request's base had it where the pull
+// request branched off, from wherever in the repository Bark runs, and
+// tells a missing file from one it couldn't read.
+func TestReviewDiff_PRBaseFile(t *testing.T) {
+	dir := newDivergedRepo(t)
+	runGit(t, dir, "checkout", "main")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".bark"), 0o755))
+	commitFile(t, dir, ".bark/config.toml", "fail_on = \"high\"\n")
+	with := revParse(t, dir, "HEAD")
+	runGit(t, dir, "rm", "-q", ".bark/config.toml")
+	runGit(t, dir, "commit", "-m", "drop config")
+	without := revParse(t, dir, "HEAD")
+	sub := filepath.Join(dir, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	t.Chdir(sub)
+
+	got, found, err := ReviewDiff{prMergeBase: with}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "fail_on = \"high\"\n", string(got))
+
+	_, found, err = ReviewDiff{prMergeBase: without}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.NoError(t, err)
+	assert.False(t, found, "the base had no such file")
+
+	_, _, err = ReviewDiff{}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.ErrorIs(t, err, ErrPRCommitsMissing)
+
+	_, _, err = ReviewDiff{prMergeBase: strings.Repeat("b", 40)}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.Error(t, err, "a base that isn't there isn't a missing file")
+	assert.NotErrorIs(t, err, ErrPRCommitsMissing)
+}
+
 func TestGetPRInfo(t *testing.T) {
 	_, view, diff := newPRRepo(t)
 	view.Commits = []any{
