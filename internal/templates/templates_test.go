@@ -1,10 +1,15 @@
 package templates
 
 import (
+	"maps"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestActionRef(t *testing.T) {
@@ -72,4 +77,61 @@ func TestDefaultInstructionsAreEmbedded(t *testing.T) {
 	assert.Equal(t, defaultCommitInstructions, GetDefaultCommitInstructions())
 	assert.NotEmpty(t, GetDefaultPRInstructions())
 	assert.Equal(t, defaultPRInstructions, GetDefaultPRInstructions())
+}
+
+// The review action resolves the threads of fixed findings by default
+// (inline-comments on, resolve-fixed on), and GitHub refuses that to a
+// token without contents: write. Jobs that only describe the PR keep
+// contents: read.
+func TestActionTemplatePermissions(t *testing.T) {
+	t.Parallel()
+
+	type workflow struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string `yaml:"uses"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+
+	// Each job's bark action and the contents permission it needs.
+	type job struct{ action, contents string }
+	review := job{"bark-review", "write"}
+	describe := job{"bark-pr-description", "read"}
+
+	tests := []struct {
+		name string
+		tmpl string
+		jobs map[string]job
+	}{
+		{"review", GetDefaultReviewActionTemplate(), map[string]job{"review": review}},
+		{"pr-description", GetDefaultPRDescriptionActionTemplate(), map[string]job{"pr-description": describe}},
+		{"combined", GetDefaultCombinedActionTemplate(), map[string]job{"pr-description": describe, "review": review}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var wf workflow
+			require.NoError(t, yaml.Unmarshal([]byte(tt.tmpl), &wf))
+			assert.ElementsMatch(t, slices.Collect(maps.Keys(tt.jobs)), slices.Collect(maps.Keys(wf.Jobs)))
+			for name, want := range tt.jobs {
+				got, ok := wf.Jobs[name]
+				if !assert.True(t, ok, "job %s missing", name) {
+					continue
+				}
+				var actions []string
+				for _, step := range got.Steps {
+					if strings.Contains(step.Uses, "ionut-t/bark/") {
+						actions = append(actions, step.Uses)
+					}
+				}
+				if assert.Len(t, actions, 1, "job %s: bark actions", name) {
+					assert.Contains(t, actions[0], "/"+want.action+"@", "job %s", name)
+				}
+				assert.Equal(t, want.contents, got.Permissions["contents"], "job %s: contents", name)
+				assert.Equal(t, "write", got.Permissions["pull-requests"], "job %s: pull-requests", name)
+			}
+		})
+	}
 }
