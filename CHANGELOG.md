@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.43.0](https://github.com/ionut-t/bark/compare/v2.42.0...v2.43.0) (2026-12-02)
+
+
+### Features
+
+* **actions:** infer LLM provider from model name ([#223](https://github.com/ionut-t/bark/issues/223)) ([e2e403d](https://github.com/ionut-t/bark/commit/e2e403df735e64f8dc71266bd09226780a8ba364))
+* **reviewers:** give Billy Butcher his catchphrases and a filthier mouth ([#227](https://github.com/ionut-t/bark/issues/227)) ([dc05635](https://github.com/ionut-t/bark/commit/dc05635da8a729b06d51ee983a04e2daeb0fcc07))
+
+
+### Bug Fixes
+
+* **commit:** report ignored files when diff is empty ([#225](https://github.com/ionut-t/bark/issues/225)) ([8aa4436](https://github.com/ionut-t/bark/commit/8aa4436f699298e84217cf53401501d0cdfccaa0))
+* **plain:** fail review when PR modifies Bark settings ([#226](https://github.com/ionut-t/bark/issues/226)) ([8df082e](https://github.com/ionut-t/bark/commit/8df082e0abb92c47de53f401bd2c66c720bc3d83))
+* **scaffold:** grant contents write permission to review actions ([#228](https://github.com/ionut-t/bark/issues/228)) ([943d21e](https://github.com/ionut-t/bark/commit/943d21efcc1d52c94f5f8ec7bfd265479bb5d847))
+
 ## [2.42.0](https://github.com/ionut-t/bark/compare/v2.41.0...v2.42.0) (2026-11-30)
 
 
