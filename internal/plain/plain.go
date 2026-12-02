@@ -552,10 +552,9 @@ func settingsGate(gated bool, settings *settingsCheck) string {
 // that must check the pull request leaves Bark's settings alone. The
 // pull request's own .bark/config.toml can't decide that alone, as it
 // could drop fail_on along with the check: a fail_on from the flag, the
-// user's own config or the .bark/config.toml its base has (readBase reads
-// it) counts too. Problems are said on w; a base Bark can't read counts
-// as gated, except without the pull request's commits (a local review),
-// where the check couldn't list the files anyway.
+// user's own config or the .bark/config.toml its base branch has now
+// (readBase reads it) counts too. A base Bark can't read counts as gated,
+// and w says why.
 func settingsGated(ctx context.Context, w io.Writer, opts ReviewOptions, readBase func(context.Context, string) ([]byte, bool, error)) bool {
 	if opts.PR == "" {
 		return false
@@ -566,9 +565,6 @@ func settingsGated(ctx context.Context, w io.Writer, opts ReviewOptions, readBas
 		return opts.Config.GetFailOn() != ""
 	}
 	content, found, err := readBase(ctx, config.RepoFile)
-	if errors.Is(err, git.ErrPRCommitsMissing) {
-		return false
-	}
 	var base config.RepoData
 	if err == nil && found {
 		base, err = config.ParseRepo(config.RepoFile, content)

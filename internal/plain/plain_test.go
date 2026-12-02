@@ -575,7 +575,10 @@ func TestSettingsGated(t *testing.T) {
 		{name: "flag", pr: "42", noBase: true, override: new("high"), want: true},
 		{name: "empty flag", pr: "42", base: baseHigh, override: new("")},
 		{name: "nothing sets it", pr: "42", base: "min_severity = \"low\"\n"},
-		{name: "base without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing},
+		// Missing commits don't make a review ungated: CI may have checked
+		// out too little history.
+		{name: "without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing, want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has (the pull request's commits aren't in the local repository"},
 		{name: "base unreadable", pr: "42", baseErr: errors.New("git broke"), want: true,
 			warning: "bark: couldn't read fail_on from the .bark/config.toml the pull request's base has (git broke); checking the pull request leaves Bark's settings alone\n"},
 		{name: "base unparsable", pr: "42", base: "fail_on = \"sometimes\"\n", want: true,
