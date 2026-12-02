@@ -9,7 +9,12 @@ jobs:
     name: AI Code Review
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # Only for resolving the threads of findings Bark's check finds fixed
+      # (resolve-fixed, on by default with inline comments): GitHub refuses
+      # that to a token with only pull-requests: write. Pull requests from
+      # forks get a read-only token whatever this says. With resolve-fixed:
+      # false below, contents: read is enough.
+      contents: write
       pull-requests: write
     steps:
       # Pinned to the Bark release that wrote this workflow; the action
@@ -34,6 +39,9 @@ jobs:
           inline-comments: ${{ vars.BARK_INLINE_COMMENTS || 'true' }}
           # Review the whole pull request on every run, not only the new commits.
           # full-review: true
+          # Leave the threads of findings fixed since open instead of
+          # resolving them (then the job needs only contents: read).
+          # resolve-fixed: false
           # Fail the job when the review keeps a finding of this severity or
           # higher (critical, high, medium or low), after posting it. With
           # inline comments, only new commits are reviewed: add full-review

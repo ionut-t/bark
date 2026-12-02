@@ -285,7 +285,7 @@ The check decides, so resolving is off when the check is (`--check=false`). It h
 
 If the problem comes back after Bark resolved it, Bark posts it again as a new finding. If you unresolve a thread, Bark leaves it alone.
 
-In GitHub Actions, resolving needs `contents: write` on top of `pull-requests: write`. Without it, threads stay open and the run warns. To turn it off:
+In GitHub Actions, resolving needs `contents: write` on top of `pull-requests: write`. The workflows [`bark actions`](#github-actions) writes grant it to the review job for this alone. Without it, threads stay open and the run warns. To turn it off:
 
 ```bash
 bark review --pr 42 --comment --no-resolve
@@ -340,7 +340,13 @@ A later review that doesn't approve dismisses Bark's earlier approvals and says 
 
 `bark actions` walks you through writing workflows for your repo (`bark-review.yaml`, `bark-pr-description.yaml`, or both), and can create a `.bark/` folder with a starter `reviewer.md`, `review.md` and `pr.md`.
 
-The workflows use the `bark-review` and `bark-pr-description` actions from this repo, and read their settings from repository variables (`BARK_MODEL`, `BARK_REVIEWER`, `BARK_TIMEOUT`…) and the `BARK_API_KEY` secret. `BARK_PROVIDER` is optional: the actions tell the provider from the model name (`claude-*`, `gemini-*`, `gpt-*`…), so set it only for a model whose name doesn't say. The action's `inline-comments` input (what `--comment` does) is off by default, but the workflows `bark actions` writes turn it on; set `BARK_INLINE_COMMENTS` to `false` to get one plain comment with the whole review instead. Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
+The workflows use the `bark-review` and `bark-pr-description` actions from this repo. They read their settings from repository variables (`BARK_MODEL`, `BARK_REVIEWER`, `BARK_TIMEOUT`…) and the `BARK_API_KEY` secret.
+
+- **Provider:** `BARK_PROVIDER` is optional; the model name (`claude-*`, `gpt-*`…) usually provides it.
+- **Inline comments:** on (like `--comment`). Set `BARK_INLINE_COMMENTS` to `false` for one plain comment.
+- **Permissions:** `contents: write`, only to [resolve fixed threads](#resolving-fixed-threads). With `resolve-fixed: false`, `contents: read` will do.
+
+Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
 
 The `bark-review` action's `reviewer` input sets the reviewer for every pull request. To pick one for a single PR, add a `bark: as <name>` label, such as `bark: as Yoda`. The label stays, so every later review of that PR uses the same reviewer. It has to be a built-in or saved reviewer (not a file path), and a PR can have only one. Set `reviewer-from-label: false` to ignore these labels.
 

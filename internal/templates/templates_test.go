@@ -2,9 +2,12 @@ package templates
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestActionRef(t *testing.T) {
@@ -72,4 +75,49 @@ func TestDefaultInstructionsAreEmbedded(t *testing.T) {
 	assert.Equal(t, defaultCommitInstructions, GetDefaultCommitInstructions())
 	assert.NotEmpty(t, GetDefaultPRInstructions())
 	assert.Equal(t, defaultPRInstructions, GetDefaultPRInstructions())
+}
+
+// The review action resolves the threads of fixed findings by default
+// (inline-comments on, resolve-fixed on), and GitHub refuses that to a
+// token without contents: write. Jobs that only describe the PR keep
+// contents: read.
+func TestActionTemplatePermissions(t *testing.T) {
+	t.Parallel()
+
+	type workflow struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string `yaml:"uses"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+
+	templates := map[string]string{
+		"review":         GetDefaultReviewActionTemplate(),
+		"pr-description": GetDefaultPRDescriptionActionTemplate(),
+		"combined":       GetDefaultCombinedActionTemplate(),
+	}
+	for name, tmpl := range templates {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var wf workflow
+			require.NoError(t, yaml.Unmarshal([]byte(tmpl), &wf))
+			require.NotEmpty(t, wf.Jobs)
+			for jobName, job := range wf.Jobs {
+				reviews := false
+				for _, step := range job.Steps {
+					if strings.Contains(step.Uses, "/bark-review@") {
+						reviews = true
+					}
+				}
+				want := "read"
+				if reviews {
+					want = "write"
+				}
+				assert.Equal(t, want, job.Permissions["contents"], "job %s: contents", jobName)
+				assert.Equal(t, "write", job.Permissions["pull-requests"], "job %s: pull-requests", jobName)
+			}
+		})
+	}
 }
