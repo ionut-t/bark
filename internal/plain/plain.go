@@ -152,7 +152,7 @@ func RunReview(opts ReviewOptions) error {
 	incremental := opts.Comment && opts.Diff == nil && !opts.Full
 	var hist prreview.History
 	histOK := false
-	if opts.PR != "" && (incremental || checking) {
+	if needsHistory(opts, checking, incremental) {
 		hist, histOK = readHistory(opts.PR, checking, incremental)
 	}
 
@@ -177,12 +177,6 @@ func RunReview(opts ReviewOptions) error {
 			return reviewDiff.PRBaseFile(ctx, path)
 		})
 		return settingsGate(gated, settings)
-	}
-	// With nothing to review, the settings still need checking: for the
-	// fail_on gate, and for approvals from a review that read the old ones.
-	concludeNothing := func() error {
-		withdrawForSettings(os.Stderr, opts.Comment && opts.Approve, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw)
-		return concludeReview(os.Stderr, nil, failOn, settingsWhy(), nil)
 	}
 
 	if opts.Diff == nil {
@@ -229,7 +223,7 @@ func RunReview(opts ReviewOptions) error {
 			} else {
 				fmt.Println(nothingToReview(reviewDiff))
 			}
-			return concludeNothing()
+			return concludeNothing(os.Stderr, opts, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw, failOn, settingsWhy)
 		}
 		if reviewDiff.Diff == "" && len(reviewDiff.Ignored) > 0 {
 			// Nothing to review isn't a failure: CI shouldn't fail a
@@ -247,7 +241,7 @@ func RunReview(opts ReviewOptions) error {
 			} else {
 				fmt.Println(capitalise(note))
 			}
-			return concludeNothing()
+			return concludeNothing(os.Stderr, opts, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw, failOn, settingsWhy)
 		}
 	} else {
 		reviewDiff.Diff = *opts.Diff
@@ -1094,6 +1088,29 @@ func lineMapper(maps *lineMaps) prreview.MapLines {
 		s, e, ok := m.Map(start, end)
 		return s, e, ok, nil
 	}
+}
+
+// needsHistory reports whether a review as opts asks reads Bark's earlier
+// reviews of its pull request: to review only what's new (incremental), to
+// set repeats aside (checking), or to withdraw earlier approvals, which
+// --approve may do whatever it reviews.
+func needsHistory(opts ReviewOptions, checking, incremental bool) bool {
+	return opts.PR != "" && (incremental || checking || (opts.Comment && opts.Approve))
+}
+
+// concludeNothing ends a review that has nothing to review. Bark's settings
+// still need checking (settingsWhy, settings): for the fail_on gate, and,
+// with --comment --approve, for Bark's earlier approvals at head, which a
+// review that read the old ones made. A dry run changes nothing on GitHub
+// and fails nothing, as when it has something to review.
+func concludeNothing(w io.Writer, opts ReviewOptions, settings *settingsCheck, approvals []prreview.Approval, head string,
+	withdraw withdrawFunc, failOn findings.Severity, settingsWhy func() string,
+) error {
+	if opts.DryRun {
+		return nil
+	}
+	withdrawForSettings(w, opts.Comment && opts.Approve, settings, approvals, head, withdraw)
+	return concludeReview(w, nil, failOn, settingsWhy(), nil)
 }
 
 // readHistory returns what Bark's earlier reviews of pull request pr

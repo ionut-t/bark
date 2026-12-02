@@ -1439,3 +1439,71 @@ func TestWriteReportKeepsCode(t *testing.T) {
 	writeReport(&out, findings.NewReport([]findings.Event{{Finding: &f}}, 0), nil)
 	assert.Contains(t, out.String(), `"suggestion":"if v := <-ch; v > 0 && ok {"`)
 }
+
+// A review with nothing to review still checks Bark's settings, for the
+// fail_on gate and for earlier approvals, except in a dry run, which
+// changes nothing on GitHub and fails nothing.
+func TestConcludeNothing(t *testing.T) {
+	t.Parallel()
+
+	why := "the pull request changes .barkignore, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	tests := []struct {
+		name         string
+		dryRun       bool
+		wantWithdraw bool
+		wantErr      bool
+	}{
+		{name: "review", wantWithdraw: true, wantErr: true},
+		{name: "dry run", dryRun: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			settings := &settingsCheck{timeout: time.Second, list: func(context.Context) ([]string, error) {
+				return []string{".barkignore"}, nil
+			}}
+			withdrew := false
+			withdraw := func(_ context.Context, got []prreview.Approval, _, _ string) (int, error) {
+				withdrew = true
+				return len(got), nil
+			}
+			opts := ReviewOptions{PR: "42", Comment: true, Approve: true, DryRun: tt.dryRun}
+			var w strings.Builder
+			err := concludeNothing(&w, opts, settings, []prreview.Approval{{ID: 1, Commit: "aaaaaaa1"}}, "ccccccc3", withdraw,
+				findings.High, func() string { return settingsGate(true, settings) })
+			assert.Equal(t, tt.wantWithdraw, withdrew)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				assert.Empty(t, w.String())
+				return
+			}
+			var failErr *FailOnError
+			require.ErrorAs(t, err, &failErr)
+			assert.Equal(t, why, failErr.Settings)
+		})
+	}
+}
+
+// A pull request review reads Bark's earlier reviews when it needs them:
+// to review only what's new, to set repeats aside, or to withdraw earlier
+// approvals, which a --full review without the check needs too.
+func TestNeedsHistory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                  string
+		opts                  ReviewOptions
+		checking, incremental bool
+		want                  bool
+	}{
+		{name: "incremental", opts: ReviewOptions{PR: "42"}, incremental: true, want: true},
+		{name: "checking", opts: ReviewOptions{PR: "42"}, checking: true, want: true},
+		{name: "full, approving", opts: ReviewOptions{PR: "42", Comment: true, Approve: true, Full: true}, want: true},
+		{name: "full, not approving", opts: ReviewOptions{PR: "42", Comment: true, Full: true}},
+		{name: "not a pull request", opts: ReviewOptions{Comment: true, Approve: true}, checking: true, incremental: true},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, needsHistory(tt.opts, tt.checking, tt.incremental), tt.name)
+	}
+}
