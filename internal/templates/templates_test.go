@@ -1,7 +1,9 @@
 package templates
 
 import (
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,30 +95,42 @@ func TestActionTemplatePermissions(t *testing.T) {
 		} `yaml:"jobs"`
 	}
 
-	templates := map[string]string{
-		"review":         GetDefaultReviewActionTemplate(),
-		"pr-description": GetDefaultPRDescriptionActionTemplate(),
-		"combined":       GetDefaultCombinedActionTemplate(),
+	// Each job's bark action and the contents permission it needs.
+	type job struct{ action, contents string }
+	review := job{"bark-review", "write"}
+	describe := job{"bark-pr-description", "read"}
+
+	tests := []struct {
+		name string
+		tmpl string
+		jobs map[string]job
+	}{
+		{"review", GetDefaultReviewActionTemplate(), map[string]job{"review": review}},
+		{"pr-description", GetDefaultPRDescriptionActionTemplate(), map[string]job{"pr-description": describe}},
+		{"combined", GetDefaultCombinedActionTemplate(), map[string]job{"pr-description": describe, "review": review}},
 	}
-	for name, tmpl := range templates {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var wf workflow
-			require.NoError(t, yaml.Unmarshal([]byte(tmpl), &wf))
-			require.NotEmpty(t, wf.Jobs)
-			for jobName, job := range wf.Jobs {
-				reviews := false
-				for _, step := range job.Steps {
-					if strings.Contains(step.Uses, "/bark-review@") {
-						reviews = true
+			require.NoError(t, yaml.Unmarshal([]byte(tt.tmpl), &wf))
+			assert.ElementsMatch(t, slices.Collect(maps.Keys(tt.jobs)), slices.Collect(maps.Keys(wf.Jobs)))
+			for name, want := range tt.jobs {
+				got, ok := wf.Jobs[name]
+				if !assert.True(t, ok, "job %s missing", name) {
+					continue
+				}
+				var actions []string
+				for _, step := range got.Steps {
+					if strings.Contains(step.Uses, "ionut-t/bark/") {
+						actions = append(actions, step.Uses)
 					}
 				}
-				want := "read"
-				if reviews {
-					want = "write"
+				if assert.Len(t, actions, 1, "job %s: bark actions", name) {
+					assert.Contains(t, actions[0], "/"+want.action+"@", "job %s", name)
 				}
-				assert.Equal(t, want, job.Permissions["contents"], "job %s: contents", jobName)
-				assert.Equal(t, "write", job.Permissions["pull-requests"], "job %s: pull-requests", jobName)
+				assert.Equal(t, want.contents, got.Permissions["contents"], "job %s: contents", name)
+				assert.Equal(t, "write", got.Permissions["pull-requests"], "job %s: pull-requests", name)
 			}
 		})
 	}

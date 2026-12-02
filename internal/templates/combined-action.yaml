@@ -33,9 +33,10 @@ jobs:
     permissions:
       # Only for resolving the threads of findings Bark's check finds fixed
       # (resolve-fixed, on by default with inline comments): GitHub refuses
-      # that to a token with only pull-requests: write. Pull requests from
-      # forks get a read-only token whatever this says. With resolve-fixed:
-      # false below, contents: read is enough.
+      # that to a token with only pull-requests: write. Fork pull requests
+      # get read-only tokens by default; private repositories can allow write
+      # tokens in their Actions settings. With resolve-fixed: false below,
+      # contents: read is enough.
       contents: write
       pull-requests: write
     steps:
