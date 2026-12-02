@@ -19,6 +19,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/prices"
 	"github.com/ionut-t/bark/v2/internal/prreview"
@@ -411,7 +412,7 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		posted := false
-		err := concludeReview(&w, events, findings.High, func() error {
+		err := concludeReview(&w, events, findings.High, "", func() error {
 			assert.Empty(t, w.String(), "the review is posted before the gate reports")
 			posted = true
 			return nil
@@ -427,8 +428,8 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		var failErr *FailOnError
-		require.ErrorAs(t, concludeReview(&w, events, findings.High, nil), &failErr)
-		require.NoError(t, concludeReview(&w, events, findings.Critical, nil))
+		require.ErrorAs(t, concludeReview(&w, events, findings.High, "", nil), &failErr)
+		require.NoError(t, concludeReview(&w, events, findings.Critical, "", nil))
 	})
 
 	t.Run("failed post", func(t *testing.T) {
@@ -436,11 +437,100 @@ func TestConcludeReview(t *testing.T) {
 
 		var w strings.Builder
 		postErr := errors.New("gh failed")
-		err := concludeReview(&w, events, findings.High, func() error { return postErr })
+		err := concludeReview(&w, events, findings.High, "", func() error { return postErr })
 		require.ErrorIs(t, err, postErr)
 		var failErr *FailOnError
 		assert.NotErrorAs(t, err, &failErr, "a post failure is a Bark error, not a gate failure")
 	})
+}
+
+// A --pr review with fail_on can't vouch for a pull request that changes
+// Bark's own settings, since they decide what the review reports: the gate
+// fails whatever it finds, as --approve refuses to approve.
+func TestSettingsGate(t *testing.T) {
+	t.Parallel()
+
+	settings := "the pull request changes .bark/config.toml, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	listErr := errors.New("no merge base")
+	list := func(paths []string, err error) func(context.Context) ([]string, error) {
+		return func(context.Context) ([]string, error) { return paths, err }
+	}
+
+	tests := []struct {
+		name       string
+		failOn     findings.Severity
+		pr         string
+		list       func(context.Context) ([]string, error)
+		houseRules bool
+		want       string
+	}{
+		{name: "changes .bark", failOn: findings.High, pr: "42", list: list([]string{"main.go", ".bark/config.toml"}, nil), want: settings},
+		{name: "changes .barkignore", failOn: findings.High, pr: "42", list: list([]string{".barkignore"}, nil),
+			want: "the pull request changes .barkignore, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"},
+		{name: "changes house rules", failOn: findings.Critical, pr: "42", list: list([]string{"AGENTS.md", "x.go"}, nil), houseRules: true,
+			want: "the pull request changes AGENTS.md, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"},
+		{name: "house rules off", failOn: findings.High, pr: "42", list: list([]string{"AGENTS.md"}, nil)},
+		{name: "list fails", failOn: findings.High, pr: "42", list: list(nil, listErr),
+			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base"},
+		{name: "other files", failOn: findings.High, pr: "42", list: list([]string{"main.go"}, nil), houseRules: true},
+		{name: "no fail_on", pr: "42", list: list([]string{".bark/config.toml"}, nil)},
+		{name: "not a pull request", failOn: findings.High, list: list([]string{".bark/config.toml"}, nil)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, settingsGate(tt.failOn, tt.pr, tt.list, tt.houseRules, nil, houserules.Rules{}))
+		})
+	}
+}
+
+// A settings reason fails the gate after posting, findings or none, and the
+// exit status is fail_on's.
+func TestConcludeReviewSettings(t *testing.T) {
+	t.Parallel()
+
+	why := "the pull request changes .bark/review.md, which Bark reads from the pull request's own checkout to decide how to review it; a person needs to approve it"
+	high := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 2, Severity: findings.High, Title: "Nil map"}}}
+
+	tests := []struct {
+		name     string
+		events   []findings.Event
+		settings string
+		wantErr  string
+		wantOut  string
+	}{
+		{name: "no findings", settings: why,
+			wantErr: why + " (fail_on high)",
+			wantOut: "bark: failing: " + why + "\n"},
+		{name: "findings too", events: high, settings: why,
+			wantErr: "1 finding(s) at or above high severity (fail_on high); and " + why,
+			wantOut: "bark: failing: 1 finding(s) at or above high severity (fail_on high):\nbark:   [high] a.go:2 Nil map\nbark: failing: " + why + "\n"},
+		{name: "no settings reason", events: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var w strings.Builder
+			posted := false
+			err := concludeReview(&w, tt.events, findings.High, tt.settings, func() error {
+				assert.Empty(t, w.String(), "the review is posted before the gate reports")
+				posted = true
+				return nil
+			})
+			assert.True(t, posted)
+			assert.Equal(t, tt.wantOut, w.String())
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			var failErr *FailOnError
+			require.ErrorAs(t, err, &failErr)
+			assert.Equal(t, tt.wantErr, err.Error())
+			assert.Equal(t, tt.settings, failErr.Settings)
+		})
+	}
 }
 
 // fail_on below min_severity can never see the findings in between.

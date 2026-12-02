@@ -154,6 +154,14 @@ func RunReview(opts ReviewOptions) error {
 	}
 
 	var reviewDiff git.ReviewDiff
+	// Why a --pr review's fail_on gate fails whatever the review finds:
+	// it reads Bark's settings from the pull request's own checkout. Every
+	// way out of a --pr review with fail_on checks it, the ones with
+	// nothing to review too: a pull request's .barkignore can leave out
+	// every file it changes.
+	prSettings := func(rules houserules.Rules) string {
+		return settingsGate(failOn, opts.PR, reviewDiff.PRChangedPaths, opts.Config.GetHouseRules(), opts.Config.GetHouseRulesFiles(), rules)
+	}
 
 	if opts.Diff == nil {
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
@@ -191,12 +199,15 @@ func RunReview(opts ReviewOptions) error {
 			// On stdout too, so CI can tell it from a review that failed
 			// to produce anything.
 			if opts.JSON {
-				writeReport(os.Stdout, findings.Report{Version: findings.ReportVersion, Findings: []findings.ReportFinding{},
-					Note: nothingToReview(reviewDiff)}, nil)
+				writeReport(os.Stdout, findings.Report{
+					Version:  findings.ReportVersion,
+					Findings: []findings.ReportFinding{},
+					Note:     nothingToReview(reviewDiff),
+				}, nil)
 			} else {
 				fmt.Println(nothingToReview(reviewDiff))
 			}
-			return nil
+			return concludeReview(os.Stderr, nil, failOn, prSettings(houserules.Rules{}), nil)
 		}
 		if reviewDiff.Diff == "" && len(reviewDiff.Ignored) > 0 {
 			// Nothing to review isn't a failure: CI shouldn't fail a
@@ -204,10 +215,13 @@ func RunReview(opts ReviewOptions) error {
 			note := ignoredOnlyNote(opts, reviewDiff)
 			fmt.Fprintln(os.Stderr, note)
 			if opts.JSON {
-				writeReport(os.Stdout, findings.Report{Version: findings.ReportVersion, Findings: []findings.ReportFinding{},
-					Note: strings.TrimPrefix(note, "bark: ")}, nil)
+				writeReport(os.Stdout, findings.Report{
+					Version:  findings.ReportVersion,
+					Findings: []findings.ReportFinding{},
+					Note:     strings.TrimPrefix(note, "bark: "),
+				}, nil)
 			}
-			return nil
+			return concludeReview(os.Stderr, nil, failOn, prSettings(houserules.Rules{}), nil)
 		}
 	} else {
 		reviewDiff.Diff = *opts.Diff
@@ -445,7 +459,7 @@ func RunReview(opts ReviewOptions) error {
 			return nil
 		}
 	}
-	return concludeReview(os.Stderr, events, failOn, post)
+	return concludeReview(os.Stderr, events, failOn, prSettings(rules), post)
 }
 
 // FailOnExitCode is the exit status of a review that fails its fail_on
@@ -454,27 +468,65 @@ func RunReview(opts ReviewOptions) error {
 const FailOnExitCode = 3
 
 // FailOnError is returned by a review that kept findings at or above its
-// fail_on severity.
+// fail_on severity, or that ran on a pull request that changes Bark's own
+// settings (Settings says which, as settingsGate does).
 type FailOnError struct {
 	Threshold findings.Severity
 	Findings  []findings.Finding
+	Settings  string
 }
 
 func (e *FailOnError) Error() string {
-	return fmt.Sprintf("%d finding(s) at or above %s severity (fail_on %s)", len(e.Findings), e.Threshold, e.Threshold)
+	if len(e.Findings) == 0 {
+		return fmt.Sprintf("%s (fail_on %s)", e.Settings, e.Threshold)
+	}
+	msg := fmt.Sprintf("%d finding(s) at or above %s severity (fail_on %s)", len(e.Findings), e.Threshold, e.Threshold)
+	if e.Settings != "" {
+		msg += "; and " + e.Settings
+	}
+	return msg
 }
 
 // concludeReview posts the review (if post is not nil), then fails it if
-// it kept findings at or above failOn. Posting comes first, so a review
-// that blocks a merge is still on the pull request; a failed post is
-// returned instead of the gate's result.
-func concludeReview(w io.Writer, events []findings.Event, failOn findings.Severity, post func() error) error {
+// it kept findings at or above failOn, or if settings (settingsGate's
+// reason) isn't empty. Posting comes first, so a review that blocks a merge
+// is still on the pull request; a failed post is returned instead of the
+// gate's result.
+func concludeReview(w io.Writer, events []findings.Event, failOn findings.Severity, settings string, post func() error) error {
 	if post != nil {
 		if err := post(); err != nil {
 			return err
 		}
 	}
-	return gate(w, events, failOn)
+	err := gate(w, events, failOn)
+	if settings == "" {
+		return err
+	}
+	_, _ = fmt.Fprintf(w, "bark: failing: %s\n", settings)
+	failErr, ok := errors.AsType[*FailOnError](err)
+	if !ok {
+		failErr = &FailOnError{Threshold: failOn}
+	}
+	failErr.Settings = settings
+	return failErr
+}
+
+// settingsGate returns why a review of pull request pr with a fail_on
+// gate must fail it whatever it finds, or "" if it needn't: the pull
+// request changes Bark's own settings, or its files (from list) couldn't be
+// listed, as settingsApproval decides for --approve. Those settings decide
+// what the review reports, so a pull request could lower its own bar.
+func settingsGate(failOn findings.Severity, pr string, list func(context.Context) ([]string, error), houseRules bool, files []string, rules houserules.Rules) string {
+	if failOn == "" || pr == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	changed, err := list(ctx)
+	if ok, why := settingsApproval(changed, err, houseRules, files, rules); !ok {
+		return why
+	}
+	return ""
 }
 
 // gate returns a *FailOnError if events hold findings at or above failOn

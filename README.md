@@ -309,6 +309,7 @@ If the review keeps a finding at that severity or above, Bark exits with **statu
 - `--fail-on` implies structured findings and plain output, since the TUI has no exit status to give. A `fail_on` in a config file only applies when the review is in plain mode anyway.
 - With `--comment`, the review is posted before Bark exits, so it's on the PR when the job goes red.
 - Findings below `min_severity` are dropped before counting, so a `fail_on` lower than `min_severity` warns and behaves like `min_severity`.
+- With `--pr`, Bark also fails if the PR edits its settings (`.bark/`, `.barkignore`, house rules), even with no findings. Bark reads them from the PR, so the PR could lower its own bar.
 
 The catch: incremental reviews only look at new commits. A push that doesn't touch the code an old finding is about won't find it again, so the job can pass with the problem still there. Use `--full` (or the `full-review` input) to re-review the whole PR each time, and [dismiss](#dismissing-a-finding) whatever you've decided to live with.
 

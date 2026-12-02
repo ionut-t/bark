@@ -112,6 +112,14 @@ inputs:
       request do, since they're still in the code. The review is posted
       first, so it's on the pull request when the job fails.
 
+      The job also fails, findings or not, when the pull request changes
+      what Bark reads from its checkout to decide how to review it:
+      anything in .bark/, .barkignore, or (with house rules on) a
+      house-rules file such as AGENTS.md or CLAUDE.md, or a file one points
+      to. Otherwise a pull request could lower its own bar. A person has to
+      approve or override the merge. The job fails too if Bark can't list
+      the pull request's files.
+
       With inline-comments, only the commits since Bark's last review are
       reviewed, so a push that doesn't touch an unfixed issue's code can
       pass. Set full-review to review the whole pull request every time.
@@ -281,7 +289,8 @@ runs:
           [ -n "$BARK_APPROVE_BELOW" ] && ARGS+=(--approve-below "$BARK_APPROVE_BELOW")
         fi
 
-        # Exit status 3 means the review kept findings at or above fail-on.
+        # Exit status 3 means the review kept findings at or above fail-on,
+        # or the pull request changes Bark's own settings.
         # The review is still posted and labelled; the last step fails the
         # job. Any other failure stops here. Bark's messages are copied to a
         # file as they print, to read the reviewer it picked from
