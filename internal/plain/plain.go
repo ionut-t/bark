@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/check"
@@ -154,13 +155,16 @@ func RunReview(opts ReviewOptions) error {
 	}
 
 	var reviewDiff git.ReviewDiff
-	// Why a --pr review's fail_on gate fails whatever the review finds:
-	// it reads Bark's settings from the pull request's own checkout. Every
-	// way out of a --pr review with fail_on checks it, the ones with
-	// nothing to review too: a pull request's .barkignore can leave out
-	// every file it changes.
-	prSettings := func(rules houserules.Rules) string {
-		return settingsGate(failOn, opts.PR, reviewDiff.PRChangedPaths, opts.Config.GetHouseRules(), opts.Config.GetHouseRulesFiles(), rules)
+	// Whether the pull request changes the settings Bark reads from its
+	// own checkout, decided once for both --approve and fail_on. Every way
+	// out of a --pr review with fail_on checks it, the ones with nothing to
+	// review too: a pull request's .barkignore can leave out every file it
+	// changes. The functions read reviewDiff when called: it isn't set yet.
+	settings := &settingsCheck{
+		list:       func(ctx context.Context) ([]string, error) { return reviewDiff.PRChangedPaths(ctx) },
+		read:       func(ctx context.Context, path string) ([]byte, error) { return reviewDiff.RepoFile(ctx, path) },
+		houseRules: opts.Config.GetHouseRules(),
+		files:      opts.Config.GetHouseRulesFiles(),
 	}
 
 	if opts.Diff == nil {
@@ -207,7 +211,7 @@ func RunReview(opts ReviewOptions) error {
 			} else {
 				fmt.Println(nothingToReview(reviewDiff))
 			}
-			return concludeReview(os.Stderr, nil, failOn, prSettings(houserules.Rules{}), nil)
+			return concludeReview(os.Stderr, nil, failOn, settingsGate(failOn, opts.PR, settings), nil)
 		}
 		if reviewDiff.Diff == "" && len(reviewDiff.Ignored) > 0 {
 			// Nothing to review isn't a failure: CI shouldn't fail a
@@ -221,7 +225,7 @@ func RunReview(opts ReviewOptions) error {
 					Note:     strings.TrimPrefix(note, "bark: "),
 				}, nil)
 			}
-			return concludeReview(os.Stderr, nil, failOn, prSettings(houserules.Rules{}), nil)
+			return concludeReview(os.Stderr, nil, failOn, settingsGate(failOn, opts.PR, settings), nil)
 		}
 	} else {
 		reviewDiff.Diff = *opts.Diff
@@ -420,10 +424,7 @@ func RunReview(opts ReviewOptions) error {
 					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
 				}
 				if approve {
-					listCtx, listCancel := context.WithTimeout(context.Background(), gitTimeout)
-					changed, err := reviewDiff.PRChangedPaths(listCtx)
-					listCancel()
-					approve, why = settingsApproval(changed, err, opts.Config.GetHouseRules(), opts.Config.GetHouseRulesFiles(), rules)
+					approve, why = settings.result()
 				}
 				if !approve {
 					fmt.Fprintf(os.Stderr, "bark: not approving: %s\n", why)
@@ -459,7 +460,7 @@ func RunReview(opts ReviewOptions) error {
 			return nil
 		}
 	}
-	return concludeReview(os.Stderr, events, failOn, prSettings(rules), post)
+	return concludeReview(os.Stderr, events, failOn, settingsGate(failOn, opts.PR, settings), post)
 }
 
 // FailOnExitCode is the exit status of a review that fails its fail_on
@@ -512,21 +513,54 @@ func concludeReview(w io.Writer, events []findings.Event, failOn findings.Severi
 }
 
 // settingsGate returns why a review of pull request pr with a fail_on
-// gate must fail it whatever it finds, or "" if it needn't: the pull
-// request changes Bark's own settings, or its files (from list) couldn't be
-// listed, as settingsApproval decides for --approve. Those settings decide
-// what the review reports, so a pull request could lower its own bar.
-func settingsGate(failOn findings.Severity, pr string, list func(context.Context) ([]string, error), houseRules bool, files []string, rules houserules.Rules) string {
+// gate must fail it whatever it finds, or "" if it needn't: settings finds
+// the pull request changes Bark's own settings, or couldn't list its files.
+// Those settings decide what the review reports, so a pull request could
+// lower its own bar.
+func settingsGate(failOn findings.Severity, pr string, settings *settingsCheck) string {
 	if failOn == "" || pr == "" {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
-	changed, err := list(ctx)
-	if ok, why := settingsApproval(changed, err, houseRules, files, rules); !ok {
+	if ok, why := settings.result(); !ok {
 		return why
 	}
 	return ""
+}
+
+// settingsCheck decides, once, whether a pull request leaves Bark's own
+// settings alone (see settingsApproval), so --approve and fail_on act on
+// the same answer.
+type settingsCheck struct {
+	// list lists the files the whole pull request changes.
+	list func(context.Context) ([]string, error)
+	// read reads a file from the pull request's version of the repository.
+	read       houserules.ReadFunc
+	houseRules bool
+	// files is house_rules_files.
+	files []string
+
+	once sync.Once
+	ok   bool
+	why  string
+}
+
+func (c *settingsCheck) result() (bool, string) {
+	c.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		changed, err := c.list(ctx)
+		var rules houserules.Rules
+		if err == nil && c.houseRules {
+			// The rules for every file the pull request changes, not
+			// just the ones this review reads: a file they point to
+			// counts wherever the change is, and a review of only the
+			// latest commits, or of nothing, misses rules files above
+			// the rest.
+			rules = houserules.Load(ctx, c.read, houserules.Options{Files: c.files, Changed: changed})
+		}
+		c.ok, c.why = settingsApproval(changed, err, c.houseRules, c.files, rules)
+	})
+	return c.ok, c.why
 }
 
 // gate returns a *FailOnError if events hold findings at or above failOn
