@@ -475,7 +475,9 @@ func TestSettingsGate(t *testing.T) {
 		listErr    error
 		houseRules bool
 		read       houserules.ReadFunc
-		want       string
+		// reviewTargets are the targets of the rules the review loaded.
+		reviewTargets []string
+		want          string
 	}{
 		{name: "changes .bark", changed: []string{"main.go", ".bark/config.toml"}, want: because(".bark/config.toml")},
 		{name: "changes .barkignore", changed: []string{".barkignore"}, want: because(".barkignore")},
@@ -485,6 +487,11 @@ func TestSettingsGate(t *testing.T) {
 		{name: "changes only a root rules file's target", changed: []string{"docs/policy.md"}, houseRules: true, want: because("docs/policy.md")},
 		{name: "changes only a nested rules file's target", changed: []string{"pkg/RULES.md"}, houseRules: true, want: because("pkg/RULES.md")},
 		{name: "target with house rules off", changed: []string{"docs/policy.md"}},
+		// A rules file only the review read (its diff reverts a change the
+		// pull request no longer makes) points somewhere the pull request
+		// changes.
+		{name: "changes a target only the review's rules point to", changed: []string{"docs/other.md"}, houseRules: true,
+			reviewTargets: []string{"docs/other.md"}, want: because("docs/other.md")},
 		{name: "house rules off", changed: []string{"AGENTS.md"}},
 		{name: "list fails", listErr: errors.New("no merge base"), houseRules: true,
 			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base"},
@@ -505,6 +512,7 @@ func TestSettingsGate(t *testing.T) {
 				houseRules: tt.houseRules,
 				timeout:    time.Second,
 			}
+			settings.reviewTargets = tt.reviewTargets
 			if tt.read != nil {
 				settings.read = tt.read
 				settings.timeout = 10 * time.Millisecond
@@ -574,6 +582,8 @@ func TestSettingsGated(t *testing.T) {
 		{name: "user's own", pr: "42", noBase: true, user: "medium", want: true},
 		{name: "flag", pr: "42", noBase: true, override: new("high"), want: true},
 		{name: "empty flag", pr: "42", base: baseHigh, override: new("")},
+		// An explicit flag decides; the base isn't read.
+		{name: "empty flag, base unreadable", pr: "42", override: new(""), baseErr: errors.New("git broke")},
 		{name: "nothing sets it", pr: "42", base: "min_severity = \"low\"\n"},
 		// Missing commits don't make a review ungated: CI may have checked
 		// out too little history.

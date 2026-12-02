@@ -562,6 +562,7 @@ func TestReviewDiff_PRBaseFile(t *testing.T) {
 	notLocal := strings.Repeat("b", 40)
 	fakeGHAPI(t, nil, "", map[string]string{
 		"repos/{owner}/{repo}/contents/.bark/config.toml?ref=" + notLocal: "fail_on = \"low\"\n",
+		"repos/{owner}/{repo}/commits/" + notLocal:                        notLocal,
 	})
 	got, found, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/config.toml")
 	require.NoError(t, err)
@@ -570,7 +571,12 @@ func TestReviewDiff_PRBaseFile(t *testing.T) {
 
 	_, found, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/review.md")
 	require.NoError(t, err)
-	assert.False(t, found, "GitHub's 404")
+	assert.False(t, found, "GitHub's 404, for a base it can read")
+
+	// GitHub also answers 404 for a repository the token can't read.
+	fakeGHAPI(t, nil, "", nil)
+	_, _, err = ReviewDiff{prBase: notLocal}.PRBaseFile(t.Context(), ".bark/config.toml")
+	require.Error(t, err, "a 404 for the base commit too isn't a missing file")
 
 	_, _, err = ReviewDiff{}.PRBaseFile(t.Context(), ".bark/config.toml")
 	require.Error(t, err, "without the pull request's base, Bark can't tell")

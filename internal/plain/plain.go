@@ -178,6 +178,12 @@ func RunReview(opts ReviewOptions) error {
 		})
 		return settingsGate(gated, settings)
 	}
+	// With nothing to review, the settings still need checking: for the
+	// fail_on gate, and for approvals from a review that read the old ones.
+	concludeNothing := func() error {
+		withdrawForSettings(os.Stderr, opts.Comment && opts.Approve, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw)
+		return concludeReview(os.Stderr, nil, failOn, settingsWhy(), nil)
+	}
 
 	if opts.Diff == nil {
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
@@ -223,7 +229,7 @@ func RunReview(opts ReviewOptions) error {
 			} else {
 				fmt.Println(nothingToReview(reviewDiff))
 			}
-			return concludeReview(os.Stderr, nil, failOn, settingsWhy(), nil)
+			return concludeNothing()
 		}
 		if reviewDiff.Diff == "" && len(reviewDiff.Ignored) > 0 {
 			// Nothing to review isn't a failure: CI shouldn't fail a
@@ -241,7 +247,7 @@ func RunReview(opts ReviewOptions) error {
 			} else {
 				fmt.Println(capitalise(note))
 			}
-			return concludeReview(os.Stderr, nil, failOn, settingsWhy(), nil)
+			return concludeNothing()
 		}
 	} else {
 		reviewDiff.Diff = *opts.Diff
@@ -282,6 +288,7 @@ func RunReview(opts ReviewOptions) error {
 		}
 		rules = houserules.ForReview(rulesCtx, read, reviewDiff.Diff, opts.Config.GetHouseRulesFiles())
 		rulesCancel()
+		settings.reviewTargets = rules.Targets
 		for _, w := range rules.Warnings() {
 			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", w)
 		}
@@ -559,6 +566,10 @@ func settingsGated(ctx context.Context, w io.Writer, opts ReviewOptions, readBas
 	if opts.PR == "" {
 		return false
 	}
+	if failOn, ok := opts.Config.FailOnOverride(); ok {
+		// The flag beats any config, the base's too.
+		return failOn != ""
+	}
 	if opts.Config.GetFailOn() != "" || opts.OtherRepository {
 		// Another repository's pull request runs on the user's own
 		// config, which the pull request can't change.
@@ -590,6 +601,10 @@ type settingsCheck struct {
 	files []string
 	// timeout bounds listing the files and reading the rules.
 	timeout time.Duration
+	// reviewTargets are the targets of the rules the review loaded, which
+	// the pull request's files may not lead to: say, a rules file above a
+	// change a later commit reverted, which an incremental review reads.
+	reviewTargets []string
 
 	once sync.Once
 	ok   bool
@@ -609,6 +624,11 @@ func (c *settingsCheck) result() (bool, string) {
 			// latest commits, or of nothing, misses rules files above
 			// the rest.
 			rules = houserules.Load(ctx, c.read, houserules.Options{Files: c.files, Changed: changed})
+			for _, t := range c.reviewTargets {
+				if !slices.Contains(rules.Targets, t) {
+					rules.Targets = append(rules.Targets, t)
+				}
+			}
 			if ctx.Err() != nil {
 				// Load skips files it can't read, and one it didn't get
 				// to in time may point anywhere.

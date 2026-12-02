@@ -96,6 +96,9 @@ type Config interface {
 	// "" never fails.
 	SetFailOn(severity string) error
 	GetFailOn() string
+	// FailOnOverride is the fail_on this run's flag set, empty included,
+	// and whether it set one.
+	FailOnOverride() (string, bool)
 	// GetFailOnWithRepo is GetFailOn with repo in place of the
 	// repository's config this run applied.
 	GetFailOnWithRepo(repo RepoData) string
@@ -696,6 +699,16 @@ func (c *config) GetFailOn() string {
 	defer c.mu.Unlock()
 
 	return valueOr(c.overrides.failOn, valueOr(c.repo.FailOn, c.data.FailOn))
+}
+
+func (c *config) FailOnOverride() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.overrides.failOn == nil {
+		return "", false
+	}
+	return *c.overrides.failOn, true
 }
 
 func (c *config) GetFailOnWithRepo(repo RepoData) string {

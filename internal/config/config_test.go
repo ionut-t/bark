@@ -613,3 +613,23 @@ func TestLLMTimeout(t *testing.T) {
 	assert.Equal(t, 15*time.Minute, cfg.GetLLMTimeout(3*time.Minute), "setting replaces the override")
 	assert.Empty(t, readSaved(t, path).LLMTimeout)
 }
+
+// FailOnOverride says whether this run's flag set fail_on, empty included.
+func TestFailOnOverride(t *testing.T) {
+	t.Parallel()
+
+	cfg := New("", Data{FailOn: "low"})
+	cfg.ApplyRepo("/repo/.bark/config.toml", RepoData{FailOn: new("high")})
+	_, ok := cfg.FailOnOverride()
+	assert.False(t, ok, "the user's and repository's values aren't a flag")
+
+	require.NoError(t, cfg.OverrideFailOn(""))
+	got, ok := cfg.FailOnOverride()
+	assert.True(t, ok)
+	assert.Empty(t, got)
+
+	require.NoError(t, cfg.OverrideFailOn("HIGH"))
+	got, ok = cfg.FailOnOverride()
+	assert.True(t, ok)
+	assert.Equal(t, "high", got)
+}

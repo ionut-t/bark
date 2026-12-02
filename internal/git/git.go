@@ -1044,9 +1044,14 @@ func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte
 		return nil, false, errors.New("couldn't tell which commit the pull request's base branch is at")
 	}
 	if !hasCommit(ctx, r.prBase) {
-		content, err := github.New().FileContent(ctx, r.prRepo, r.prBase, path)
+		gh := github.New()
+		content, err := gh.FileContent(ctx, r.prRepo, r.prBase, path)
 		switch {
 		case err != nil && strings.Contains(err.Error(), "HTTP 404"):
+			// GitHub says 404 for a repository it won't show too.
+			if commitErr := gh.ReadCommit(ctx, r.prRepo, r.prBase); commitErr != nil {
+				return nil, false, fmt.Errorf("GitHub didn't find %s at the pull request's base, and couldn't read the base either: %w", path, commitErr)
+			}
 			return nil, false, nil
 		case err != nil:
 			return nil, false, fmt.Errorf("could not read %s at the pull request's base from GitHub: %w", path, err)
