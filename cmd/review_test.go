@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/config"
+	"github.com/ionut-t/bark/v2/internal/plain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,10 +30,10 @@ func TestPickPreferredReviewer(t *testing.T) {
 	}
 }
 
-// The review action and Bark's own workflow read the picked reviewer from
-// Bark's messages for their "Reviewed by" label, so they must match the line
-// Bark prints.
-func TestReviewActionReadsPickedReviewer(t *testing.T) {
+// The review action and Bark's own workflow read the reviewer's name from
+// Bark's messages for the heading of their comment and their "Reviewed by"
+// label, so they must match the line Bark prints.
+func TestReviewActionReadsReviewer(t *testing.T) {
 	t.Parallel()
 
 	for _, path := range []string{
@@ -41,7 +42,11 @@ func TestReviewActionReadsPickedReviewer(t *testing.T) {
 	} {
 		script, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.Contains(t, string(script), "PICKED_PREFIX='"+pickedReviewerPrefix+"'", path)
+		assert.Contains(t, string(script), "REVIEWER_PREFIX='"+plain.ReviewerPrefix+"'", path)
+		assert.Contains(t, string(script), `HEADING="$HEADING · $REVIEWER"`, path)
+		assert.NotContains(t, string(script), "reviewer-label-name.sh", path)
+		// The footer Bark gives a review it posts itself (prreview.Footer).
+		assert.Contains(t, string(script), `FOOTER=$'\n\n'"<sub>Reviewed with $MODEL</sub>"`, path)
 	}
 }
 

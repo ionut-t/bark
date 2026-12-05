@@ -249,6 +249,20 @@ func TestPartialReviewNote(t *testing.T) {
 	assert.Contains(t, body, "## Bark AI Code Review\n\n"+note, "the note comes first in the posted review")
 }
 
+// The review action reads the reviewer's name from this line for the
+// heading of its comment and its "Reviewed by" label.
+func TestNoteReviewer(t *testing.T) {
+	t.Parallel()
+
+	var out strings.Builder
+	noteReviewer(&out, &reviewers.Reviewer{Name: "Yoda"})
+	assert.Equal(t, ReviewerPrefix+"Yoda\n", out.String())
+
+	out.Reset()
+	noteReviewer(&out, &reviewers.Reviewer{Name: "reviewer", Path: ".bark/reviewer.md"})
+	assert.Empty(t, out.String(), "a reviewer read from a file has no name to show")
+}
+
 // Warnings about the diff go to stderr, so the review on stdout stays
 // clean for pipes.
 func TestWarnReviewDiff(t *testing.T) {
@@ -318,10 +332,13 @@ func TestPostScope(t *testing.T) {
 
 	var r git.ReviewDiff
 	r.Since = "0001111"
-	assert.Equal(t, prreview.Scope{Since: "0001111"}, postScope(r, false))
-	assert.True(t, postScope(r, true).Partial, "the model's output ended early")
+	assert.Equal(t, prreview.Scope{Since: "0001111"}, postScope(r, false, "", ""))
+	named := postScope(r, false, "Yoda", "gemini-3.8-flash")
+	assert.Equal(t, "Yoda", named.Reviewer)
+	assert.Equal(t, "gemini-3.8-flash", named.Model)
+	assert.True(t, postScope(r, true, "", "").Partial, "the model's output ended early")
 	r.Cut = &git.DiffCut{Files: 3, Kept: 1}
-	assert.True(t, postScope(r, false).Partial, "the diff was cut")
+	assert.True(t, postScope(r, false, "", "").Partial, "the diff was cut")
 }
 
 // Reading earlier reviews says only what applies to this review.
@@ -808,7 +825,7 @@ func TestResolveReviewer(t *testing.T) {
 		writeFile(t, path, "Be strict.")
 		r, err := resolveReviewer(path, storage, false, true)
 		require.NoError(t, err)
-		assert.Equal(t, &reviewers.Reviewer{Name: "Mine", Prompt: "Be strict."}, r)
+		assert.Equal(t, &reviewers.Reviewer{Name: "Mine", Prompt: "Be strict.", Path: path}, r)
 	})
 
 	t.Run("by name", func(t *testing.T) {
@@ -852,7 +869,7 @@ func TestResolveReviewer(t *testing.T) {
 		writeFile(t, filepath.Join(".bark", "reviewer.md"), "Repo persona.")
 		r, err := resolveReviewer("", storage, false, true)
 		require.NoError(t, err)
-		assert.Equal(t, &reviewers.Reviewer{Name: "reviewer", Prompt: "Repo persona."}, r)
+		assert.Equal(t, &reviewers.Reviewer{Name: "reviewer", Prompt: "Repo persona.", Path: filepath.Join(".bark", "reviewer.md")}, r)
 	})
 
 	// A pull request in another repository than the checked-out one

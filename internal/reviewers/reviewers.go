@@ -20,6 +20,19 @@ const assetDirName = "reviewers"
 type Reviewer struct {
 	Name   string
 	Prompt string
+	// Path is the file the reviewer was read from with FromFile, and ""
+	// for a built-in or saved one.
+	Path string
+}
+
+// DisplayName is the name a posted review shows for r: its name if it's a
+// built-in or saved reviewer, and "" for one read from a file, whose name
+// is only the file's (the repository's .bark/reviewer.md is "reviewer").
+func (r Reviewer) DisplayName() string {
+	if r.Path != "" {
+		return ""
+	}
+	return r.Name
 }
 
 func Config(storage string, reset bool) error {
@@ -40,7 +53,7 @@ func Get(storage string) ([]Reviewer, error) {
 
 	var reviewersList []Reviewer
 	for _, asset := range assetList {
-		reviewersList = append(reviewersList, Reviewer(asset))
+		reviewersList = append(reviewersList, Reviewer{Name: asset.Name, Prompt: asset.Prompt})
 	}
 
 	return reviewersList, nil
@@ -62,7 +75,7 @@ func FromFile(path string) (*Reviewer, error) {
 		return nil, fmt.Errorf("error reading reviewer file: %w", err)
 	}
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	return &Reviewer{Name: name, Prompt: string(content)}, nil
+	return &Reviewer{Name: name, Prompt: string(content), Path: path}, nil
 }
 
 // RepoFile is where a repository keeps its own reviewer, relative to the
