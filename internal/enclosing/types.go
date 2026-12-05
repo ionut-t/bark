@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -342,7 +343,9 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 
 // classesOf returns the classes a TypeScript or Python value annotated ty
 // may be: Observable for Observable<T>, Store for Optional[Store], and
-// every branch of a union (A | B, Union[A, B]).
+// every branch of a union (A | B, Union[A, B]). It returns none, the
+// receiver unknown, when a branch can be anything or can't be told:
+// Store | any, Store | Any.
 func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []call {
 	if ty == nil {
 		return nil
@@ -352,7 +355,7 @@ func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []
 			ty = ty.NamedChild(0)
 		}
 		if op := ty.ChildByFieldName("operator", lang); ty.Type(lang) == "binary_operator" && op != nil && op.Text(src) == "|" {
-			return append(classesOf(fam, ty.ChildByFieldName("left", lang), lang, src), classesOf(fam, ty.ChildByFieldName("right", lang), lang, src)...)
+			return union(fam, []*node{ty.ChildByFieldName("left", lang), ty.ChildByFieldName("right", lang)}, lang, src)
 		}
 		var refs []call
 		pyHintRefs(ty, lang, src, func(c call) {
@@ -360,17 +363,37 @@ func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []
 				refs = append(refs, c)
 			}
 		})
-		return pyClassOf(refs)
-	}
-	switch ty.Type(lang) {
-	case "type_annotation", "parenthesized_type", "union_type", "intersection_type":
-		var out []call
-		for _, c := range namedChildren(ty) {
-			out = append(out, classesOf(fam, c, lang, src)...)
+		out := pyClassOf(refs)
+		if slices.ContainsFunc(out, func(c call) bool { return c.name == "Any" || c.name == "object" }) {
+			return nil
 		}
 		return out
 	}
+	switch ty.Type(lang) {
+	case "type_annotation", "parenthesized_type", "union_type", "intersection_type":
+		return union(fam, namedChildren(ty), lang, src)
+	}
 	return firstRef(typeRefs(fam, ty, lang, src))
+}
+
+// noValues are the union branches that add no receiver: Store | null.
+var noValues = map[string]bool{"null": true, "undefined": true, "void": true, "never": true, "None": true}
+
+// union returns the classes of a union's branches, or none if a branch's
+// can't be told.
+func union(fam string, branches []*node, lang *gotreesitter.Language, src []byte) []call {
+	var out []call
+	for _, b := range branches {
+		if b == nil || noValues[b.Text(src)] {
+			continue
+		}
+		cs := classesOf(fam, b, lang, src)
+		if len(cs) == 0 {
+			return nil
+		}
+		out = append(out, cs...)
+	}
+	return out
 }
 
 // structFields returns a Go struct type's field declarations.

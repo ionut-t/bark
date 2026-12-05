@@ -891,6 +891,43 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/pick.ts:4-10 pick calls selectTeammate"},
 		},
 		{
+			name: "a Go var shadowed in an inner block",
+			repo: fakeRepo{"go.mod": goMod, "tui/size.go": sizeGo, "tui/resize.go": "package tui\n\nfunc resize(l *listModel, ready bool) {\n\tif ready {\n\t\tvar l otherModel\n\t\tl.setSize(2)\n\t}\n\tl.setSize(1)\n}\n"},
+			path: "tui/size.go", line: "func (l *listModel) setSize",
+			has: []string{"tui/resize.go:3-9 resize calls setSize"},
+		},
+		{
+			name: "a superclass named like its subclass",
+			repo: fakeRepo{
+				"app/base.ts":  "export class Root {\n  refresh() {\n    return 1;\n  }\n}\n\nexport class Store extends Root {}\n",
+				"app/child.ts": "import { Store as Base } from './base';\n\nexport class Store extends Base {}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './child';\n\nexport function run(s: Store) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/base.ts:2-4 definition of refresh"}, hasNot: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a TypeScript union with any",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run(s: Store | any) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a Python union with Any",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/use.py"] = "from typing import Any\n\nfrom .store import LedgerStore\n\n\ndef run(s: LedgerStore | Any):\n    s.refresh()\n"
+				return repo
+			}(),
+			path: "pkg/use.py", line: "s.refresh()",
+			has: []string{"pkg/other.py:5-6 definition of refresh"},
+		},
+		{
 			name: "Go embedding passes methods outward only",
 			repo: fakeRepo{
 				"go.mod": goMod, "tui/size.go": sizeGo,
@@ -944,6 +981,16 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			repo: fakeRepo{"app/ui.tsx": uiTSX, "app/card.tsx": "import { Badge as StatusBadge } from './ui';\n\nexport function Card() {\n  return <StatusBadge tone=\"c\" />;\n}\n"},
 			path: "app/ui.tsx", line: "<span>",
 			has: []string{"app/card.tsx:3-5 Card calls Badge"},
+		},
+		{
+			name: "an alias's spelling that isn't the import",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts":    "import { format as fmt } from './helper';\n\nexport function log(logger: any) {\n  logger.fmt('a');\n}\n\nexport function local() {\n  const fmt = (s: string) => s;\n  return fmt('b');\n}\n\nexport function show() {\n  return fmt('c');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has:    []string{"app/use.ts:12-14 show calls format"},
+			hasNot: []string{"app/use.ts:3-5 log calls format", "app/use.ts:7-10 local calls format"},
 		},
 		{
 			name: "a function imported under an alias",

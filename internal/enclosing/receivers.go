@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
@@ -20,8 +21,8 @@ import (
 // the type is an interface, every method of the name still counts.
 
 // binding is a local variable: its name, the lines it is visible on, and
-// the types it may have. A type of kind refCall stands for the result of
-// calling that function.
+// the types it may have, none when they can't be told. A type of kind
+// refCall stands for the result of calling that function.
 type binding struct {
 	name string
 	// line declares it, and it is visible up to line end: the end of its
@@ -48,7 +49,7 @@ func scopeEnd(f *parsedFile, n *node, lang *gotreesitter.Language) int {
 	}
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		switch t := p.Type(lang); {
-		case t == "variable_declaration": // var
+		case t == "variable_declaration" && f.spec.family == famJS: // var
 			return math.MaxInt
 		case scopes[t]:
 			return int(p.EndPoint().Row) + 1
@@ -69,9 +70,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if f.spec.family != famPython || name == nil || name.Type(lang) != "identifier" {
 			return
 		}
-		if types := pyValueClass(n, lang, src); len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: math.MaxInt, types: types})
-		}
+		f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: math.MaxInt, types: pyValueClass(n, lang, src)})
 		return
 	case "variable_declarator":
 		name := n.ChildByFieldName("name", lang)
@@ -84,9 +83,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				types = valueTypes(v, lang, src)
 			}
 		}
-		if len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: scopeEnd(f, n, lang), types: types})
-		}
+		f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: scopeEnd(f, n, lang), types: types})
 		return
 	case "short_var_declaration":
 		names = namedChildren(n.ChildByFieldName("left", lang))
@@ -116,9 +113,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				types = valueTypes(values[0], lang, src)
 			}
 		}
-		if len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: row, end: scopeEnd(f, n, lang), types: types})
-		}
+		f.bindings = append(f.bindings, binding{name: name.Text(src), line: row, end: scopeEnd(f, n, lang), types: types})
 	}
 }
 
@@ -310,8 +305,11 @@ const maxSuperDepth = 6
 // is deeper than it follows.
 func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
 	out := map[string]bool{}
+	visited := map[string]bool{} // by declaration: two may share a name
+	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
 	for _, d := range ds {
 		out[d.name] = true
+		visited[key(d)] = true
 	}
 	partial := false
 	for depth := 0; len(ds) > 0; depth++ {
@@ -335,7 +333,8 @@ func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
 					partial = true
 				}
 				for _, sd := range sds {
-					if !out[sd.name] {
+					if !visited[key(sd)] {
+						visited[key(sd)] = true
 						out[sd.name] = true
 						next = append(next, sd)
 					}

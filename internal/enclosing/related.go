@@ -738,20 +738,22 @@ func (r *related) callers(d decl) []Piece {
 		if f == nil {
 			continue
 		}
-		callRe := callRe
-		if aliases := r.importAliases(f, d); len(aliases) > 0 {
-			// import { Badge as StatusBadge }: <StatusBadge />, StatusBadge().
-			alts := []string{pattern}
+		// import { Badge as StatusBadge }: <StatusBadge />, StatusBadge().
+		var aliasRe *regexp.Regexp
+		aliases := r.importAliases(f, d)
+		if len(aliases) > 0 {
+			var alts []string
 			for _, a := range aliases {
 				q := regexp.QuoteMeta(a)
-				alts = append(alts, `\b`+q+`\s*(?:\[[^\]]*\]\s*)?\(`, `<(?:[\w$]+\.)*`+q+`\b`)
+				alts = append(alts, `\b`+q+`\s*\(`, `<`+q+`\b`)
 			}
-			callRe = regexp.MustCompile(strings.Join(alts, "|"))
+			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
 		seen := map[int]bool{}
 		for i, line := range f.lines {
 			n := i + 1
-			if !callRe.MatchString(line) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
+			byAlias := !callRe.MatchString(line) && aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases)
+			if (!callRe.MatchString(line) && !byAlias) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
 				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
 				continue
 			}
@@ -1467,6 +1469,18 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// usesAlias reports whether line n of f calls or renders one of the names
+// aliases, as imported: not a property (logger.fmt()) or a local or
+// parameter of the same name.
+func (f *parsedFile) usesAlias(n int, aliases []string) bool {
+	for _, c := range f.uses[n] {
+		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // isComponent reports whether a JSX element's name is a component's, not
