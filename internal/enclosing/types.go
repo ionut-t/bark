@@ -32,6 +32,10 @@ type span struct{ start, end int }
 type member struct {
 	span
 	types []call
+	// exact, for a TypeScript field, is its class as far as it can be told:
+	// its type annotation, or T in = inject(T) or = new T(); see
+	// receivers.go.
+	exact []call
 }
 
 // lang families, from spec.family.
@@ -358,7 +362,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 		if name == "" || at == nil {
 			return
 		}
-		out[name] = append(out[name], member{span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1}, types})
+		out[name] = append(out[name], member{span: span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1}, types: types})
 	}
 	text := func(n *node) string {
 		if n == nil {
@@ -378,6 +382,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 			switch m.Type(lang) {
 			case "public_field_definition", "property_signature":
 				add(text(name), m, append(typeRefs(fam, m, lang, src), injected(m.ChildByFieldName("value", lang), lang, src)...))
+				setExact(out, text(name), fieldClass(m, lang, src))
 			case "method_definition":
 				add(text(name), m, nil)
 				if text(name) == "constructor" {
@@ -387,6 +392,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 						p := ps.NamedChild(j)
 						if hasChild(p, lang, "accessibility_modifier") {
 							add(text(p.ChildByFieldName("pattern", lang)), p, typeRefs(fam, p, lang, src))
+							setExact(out, text(p.ChildByFieldName("pattern", lang)), firstRef(typeRefs(fam, p.ChildByFieldName("type", lang), lang, src)))
 						}
 					}
 				}
@@ -408,17 +414,18 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 			case "assignment":
 				if l := m.ChildByFieldName("left", lang); l != nil && l.Type(lang) == "identifier" {
 					add(l.Text(src), m, typeRefs(fam, m.ChildByFieldName("type", lang), lang, src))
+					setExact(out, l.Text(src), pyValueClass(m, lang, src))
 				}
 			case "function_definition":
 				add(text(m.ChildByFieldName("name", lang)), m, nil)
-				pyInstanceFields(m, lang, src, add)
+				pyInstanceFields(m, lang, src, add, func(name string, exact []call) { setExact(out, name, exact) })
 			case "decorated_definition":
 				def := m.ChildByFieldName("definition", lang)
 				if def == nil || def.Type(lang) != "function_definition" {
 					continue
 				}
 				add(text(def.ChildByFieldName("name", lang)), m, nil)
-				pyInstanceFields(def, lang, src, add)
+				pyInstanceFields(def, lang, src, add, func(name string, exact []call) { setExact(out, name, exact) })
 				// A validator: @field_validator('team_members').
 				for j := 0; j < m.NamedChildCount(); j++ {
 					d := m.NamedChild(j)
@@ -468,7 +475,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 // pyInstanceFields adds the fields a Python method sets on self: with
 // their annotation, or the annotation of the parameter they are set from
 // (self.repo = repo).
-func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add func(string, *node, []call)) {
+func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add func(string, *node, []call), exact func(string, []call)) {
 	params := map[string][]call{}
 	if ps := fn.ChildByFieldName("parameters", lang); ps != nil {
 		for i := 0; i < ps.NamedChildCount(); i++ {
@@ -498,6 +505,11 @@ func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add fun
 			types = params[r.Text(src)]
 		}
 		add(attr.Text(src), a, types)
+		if cls := pyValueClass(a, lang, src); cls != nil {
+			exact(attr.Text(src), cls)
+		} else {
+			exact(attr.Text(src), pyClassOf(types))
+		}
 	}
 }
 
@@ -577,6 +589,30 @@ func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byt
 			typ = refs[0].name
 		}
 		return typ, self
+	case fam == famJS && (t == "method_definition" || t == "public_field_definition" || t == "pair"):
+		for p := n.Parent(); p != nil; p = p.Parent() {
+			switch p.Type(lang) {
+			case "class_declaration", "abstract_class_declaration", "class":
+				if name := p.ChildByFieldName("name", lang); name != nil {
+					return name.Text(src), "this"
+				}
+				return "", ""
+			case "object":
+				return objectOwner(p, lang, src), "" // export const api = {...}, or ""
+			}
+		}
+	case fam == famPython && t == "function_definition":
+		for p := n.Parent(); p != nil; p = p.Parent() {
+			switch p.Type(lang) {
+			case "class_definition":
+				if name := p.ChildByFieldName("name", lang); name != nil {
+					return name.Text(src), "self"
+				}
+				return "", ""
+			case "function_definition":
+				return "", "" // a nested function
+			}
+		}
 	case fam == famRust && t == "function_item":
 		for p := n.Parent(); p != nil; p = p.Parent() {
 			if p.Type(lang) == "impl_item" {
@@ -618,4 +654,79 @@ func isSelf(fam string, obj *node, lang *gotreesitter.Language, src []byte, recv
 		return recv != "" && obj.Type(lang) == "identifier" && obj.Text(src) == recv
 	}
 	return false
+}
+
+// setExact sets the exact types of the last member named name.
+func setExact(ms map[string][]member, name string, exact []call) {
+	if l := len(ms[name]); l > 0 && len(exact) > 0 {
+		ms[name][l-1].exact = exact
+	}
+}
+
+// firstRef returns the outermost of a type's references: Observable in
+// Observable<Project>, the type a value of it has.
+func firstRef(refs []call) []call {
+	if len(refs) == 0 {
+		return nil
+	}
+	return refs[:1]
+}
+
+// fieldClass returns a TypeScript field's class: from its type annotation,
+// or from its value when that is inject(T) or new T().
+func fieldClass(m *node, lang *gotreesitter.Language, src []byte) []call {
+	if ty := firstRef(typeRefs(famJS, m.ChildByFieldName("type", lang), lang, src)); ty != nil {
+		return ty
+	}
+	return tsValueClass(m.ChildByFieldName("value", lang), lang, src)
+}
+
+// tsValueClass returns T for a TypeScript value inject(T) or new T().
+func tsValueClass(v *node, lang *gotreesitter.Language, src []byte) []call {
+	if v == nil {
+		return nil
+	}
+	switch v.Type(lang) {
+	case "new_expression":
+		if c := v.ChildByFieldName("constructor", lang); c != nil && c.Type(lang) == "identifier" {
+			return []call{{name: c.Text(src), kind: refType}}
+		}
+	case "call_expression":
+		fn, args := v.ChildByFieldName("function", lang), v.ChildByFieldName("arguments", lang)
+		if fn != nil && fn.Text(src) == "inject" && args != nil && args.NamedChildCount() > 0 {
+			if a := args.NamedChild(0); a.Type(lang) == "identifier" {
+				return []call{{name: a.Text(src), kind: refType}}
+			}
+		}
+	}
+	return nil
+}
+
+// pyWrappers are typing forms whose arguments are the value's classes:
+// Optional[Store] is a Store (or None).
+var pyWrappers = map[string]bool{"Optional": true, "Union": true, "Annotated": true}
+
+// pyClassOf returns a Python annotation's class: Store for Store,
+// Optional[Store] or Store | None; the container for list[Store].
+func pyClassOf(refs []call) []call {
+	if len(refs) > 0 && pyWrappers[refs[0].name] {
+		return refs[1:]
+	}
+	return firstRef(refs)
+}
+
+// pyValueClass returns the class of a Python assignment's target as far as
+// it can be told: its annotation, or the callee of a call it is assigned
+// from (Store() or make_store()), a refCall to resolve.
+func pyValueClass(a *node, lang *gotreesitter.Language, src []byte) []call {
+	if ann := pyClassOf(typeRefs(famPython, a.ChildByFieldName("type", lang), lang, src)); ann != nil {
+		return ann
+	}
+	if r := a.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "call" {
+		if c, ok := readCall(r.ChildByFieldName("function", lang), lang, src); ok && (c.qualifier == "" || isIdent(c.qualifier)) {
+			c.kind = refCall
+			return []call{c}
+		}
+	}
+	return nil
 }
