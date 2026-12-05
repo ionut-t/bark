@@ -407,12 +407,11 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.declareIn(n, n, id, nil, true)
 		}
 	case "function_declaration", "generator_function_declaration":
-		// Hoisted to the start of its block. In code that isn't strict, a
-		// plain function's (not a generator's or an async one's) also sets
-		// a variable of its function (Annex B.3.3), which becomes unknown.
+		// Hoisted to the start of its block. It may also set a variable
+		// of its function, which becomes unknown.
 		if name := n.ChildByFieldName("name", lang); name != nil {
 			f.declare(n, name.Text(src), nil, true, true, lang)
-			if t == "function_declaration" && !hasToken(n, "async", lang) && !f.strict(n, lang, src) {
+			if f.annexB(n, t, name.Text(src), lang, src) {
 				f.declare(n, name.Text(src), nil, false, true, lang)
 			}
 		}
@@ -443,6 +442,81 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 	}
 }
 
+// annexB reports whether the function declaration n of type t, named name,
+// also sets a variable of its function when its block runs (Annex B.3.3):
+// a plain function (not a generator or an async one) in code that isn't
+// strict, unless a var of its name would clash with a let, const or class
+// of a block around it, or the function has a parameter of its name.
+func (f *parsedFile) annexB(n *node, t, name string, lang *gotreesitter.Language, src []byte) bool {
+	if t != "function_declaration" || hasToken(n, "async", lang) || f.strict(n, lang, src) {
+		return false
+	}
+	for p := f.parent(n); p != nil; p = f.parent(p) {
+		switch p.Type(lang) {
+		case "program":
+			return !declaresLexically(p, name, lang, src)
+		case "statement_block", "switch_body":
+			if declaresLexically(p, name, lang, src) {
+				return false
+			}
+			if fn := f.parent(p); fn != nil && funcScopes[famJS][fn.Type(lang)] {
+				return !slices.Contains(paramNames(fn, lang, src), name)
+			}
+		case "for_statement": // for (let i = 0; ...)
+			if init := p.ChildByFieldName("initializer", lang); init != nil && init.Type(lang) == "lexical_declaration" &&
+				declaresLexically(p, name, lang, src) {
+				return false
+			}
+		case "for_in_statement": // for (const s of xs)
+			if (hasToken(p, "let", lang) || hasToken(p, "const", lang)) &&
+				slices.Contains(boundNames(p.ChildByFieldName("left", lang), lang, src), name) {
+				return false
+			}
+		}
+	}
+	return true // can't tell: the variable may be set
+}
+
+// declaresLexically reports whether the block, switch body, for statement
+// or program n declares name with let, const or class among its own
+// statements (and a switch's cases').
+func declaresLexically(n *node, name string, lang *gotreesitter.Language, src []byte) bool {
+	for _, c := range namedChildren(n) {
+		switch c.Type(lang) {
+		case "switch_case", "switch_default":
+			if declaresLexically(c, name, lang, src) {
+				return true
+			}
+		case "lexical_declaration":
+			for _, d := range namedChildren(c) {
+				if d.Type(lang) == "variable_declarator" && slices.Contains(boundNames(d.ChildByFieldName("name", lang), lang, src), name) {
+					return true
+				}
+			}
+		case "class_declaration":
+			if cn := c.ChildByFieldName("name", lang); cn != nil && cn.Text(src) == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// paramNames returns the names the parameters of the function fn bind.
+func paramNames(fn *node, lang *gotreesitter.Language, src []byte) []string {
+	if p := fn.ChildByFieldName("parameter", lang); p != nil {
+		return boundNames(p, lang, src) // x => ...
+	}
+	var out []string
+	for _, p := range namedChildren(fn.ChildByFieldName("parameters", lang)) {
+		if pat := p.ChildByFieldName("pattern", lang); pat != nil {
+			p = pat // TypeScript's required and optional parameters
+		}
+		out = append(out, boundNames(p, lang, src)...)
+	}
+	return out
+}
+
 // strict reports whether the JavaScript or TypeScript code n is in is
 // strict: in a class, a module, or a function or file whose directives
 // say "use strict".
@@ -457,7 +531,7 @@ func (f *parsedFile) strict(n *node, lang *gotreesitter.Language, src []byte) bo
 			}
 		case "program":
 			if f.strictFile == nil {
-				s := f.isModule(p, lang) || useStrict(p, lang, src)
+				s := f.isModule(p, lang, src) || useStrict(p, lang, src)
 				f.strictFile = &s
 			}
 			return *f.strictFile
@@ -467,17 +541,34 @@ func (f *parsedFile) strict(n *node, lang *gotreesitter.Language, src []byte) bo
 }
 
 // isModule reports whether the file whose program is root is an ES module:
-// a .mjs file, or one that imports or exports.
-func (f *parsedFile) isModule(root *node, lang *gotreesitter.Language) bool {
+// a .mjs file, or one with syntax only a module has, as Node tells: an
+// import or export statement, import.meta, or an await outside functions.
+func (f *parsedFile) isModule(root *node, lang *gotreesitter.Language, src []byte) bool {
 	if strings.HasSuffix(f.path, ".mjs") {
 		return true
 	}
-	for _, c := range namedChildren(root) {
-		if t := c.Type(lang); t == "import_statement" || t == "export_statement" {
+	var module func(n *node, inFunc bool) bool
+	module = func(n *node, inFunc bool) bool {
+		switch t := n.Type(lang); {
+		case t == "import_statement" || t == "export_statement":
 			return true
+		case t == "meta_property":
+			return strings.HasPrefix(n.Text(src), "import")
+		case t == "await_expression" && !inFunc:
+			return true
+		case t == "for_in_statement" && !inFunc && hasToken(n, "await", lang):
+			return true // for await (...) at the top level
+		case funcScopes[famJS][t] || t == "class_body":
+			inFunc = true // a class's await would be a syntax error anyway
 		}
+		for i := 0; i < n.NamedChildCount(); i++ {
+			if module(n.NamedChild(i), inFunc) {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	return module(root, false)
 }
 
 // useStrict reports whether the directive prologue of body, a program or a
@@ -486,8 +577,8 @@ func (f *parsedFile) isModule(root *node, lang *gotreesitter.Language) bool {
 func useStrict(body *node, lang *gotreesitter.Language, src []byte) bool {
 	for i := 0; i < body.NamedChildCount(); i++ {
 		c := body.NamedChild(i)
-		if c.IsExtra() {
-			continue // a comment
+		if c.IsExtra() || i == 0 && c.Type(lang) == "hash_bang_line" {
+			continue // a comment, a shebang
 		}
 		e := namedChildren(c)
 		if c.Type(lang) != "expression_statement" || len(e) != 1 || e[0].Type(lang) != "string" {
