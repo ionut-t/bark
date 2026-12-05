@@ -295,9 +295,9 @@ func RunReview(opts ReviewOptions) error {
 			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", w)
 		}
 	}
-	system := prompt.FormatReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text)
+	system := prompt.FormatReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes)
 	if structured {
-		system = prompt.FormatStructuredReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text)
+		system = prompt.FormatStructuredReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes)
 	}
 
 	var enclosingContext enclosing.Context

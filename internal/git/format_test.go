@@ -44,3 +44,14 @@ func TestFormatBranchInfo(t *testing.T) {
 		"\nDiffs:\n"+
 		"diff --git a/x b/x\n", got)
 }
+
+func TestFormatReviewNotes(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, FormatReviewNotes(""))
+
+	got := FormatReviewNotes("## Go version\n\ngo.mod targets Go 1.27.\n\n")
+	assert.Equal(t, "\n\n# About this review\n\n"+
+		"Bark, the tool running this review, wrote this section: it isn't part of the change, and the change's author didn't write it.\n\n"+
+		"## Go version\n\ngo.mod targets Go 1.27.\n", got)
+}
