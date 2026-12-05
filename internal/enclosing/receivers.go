@@ -25,10 +25,16 @@ import (
 // refCall stands for the result of calling that function.
 type binding struct {
 	name string
-	// line declares it, and it is visible up to line end: the end of its
-	// block.
-	line, end int
-	types     []call
+	// line and col declare it, and it is visible up to line end, column
+	// endCol: the end of its block. A column of 0 is the whole line.
+	line, col, end, endCol int
+	types                  []call
+}
+
+// atOrBefore reports whether line l1, column c1 is at or before line l2,
+// column c2. An unknown column (0) takes in its whole line.
+func atOrBefore(l1, c1, l2, c2 int) bool {
+	return l1 < l2 || (l1 == l2 && (c1 == 0 || c2 == 0 || c1 <= c2))
 }
 
 // scopes are the nodes whose end ends a variable declared in them: Go and
@@ -40,22 +46,29 @@ var scopes = map[string]bool{
 	"statement_block": true, "for_in_statement": true, "switch_case": true, "switch_default": true, "catch_clause": true,
 }
 
-// scopeEnd returns the last line a variable the declaration n declares is
-// visible on: the end of the innermost block around it. A TypeScript var,
-// and a Python variable, is the function's.
-func scopeEnd(f *parsedFile, n *node, lang *gotreesitter.Language) int {
+// scopeEnd returns the line and column up to which a variable the
+// declaration n declares is visible: the end of the innermost block around
+// it. A TypeScript var, and a Python variable, is the function's.
+func scopeEnd(f *parsedFile, n *node, lang *gotreesitter.Language) (int, int) {
 	if f.spec.family == famPython {
-		return math.MaxInt
+		return math.MaxInt, 0
 	}
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		switch t := p.Type(lang); {
 		case t == "variable_declaration" && f.spec.family == famJS: // var
-			return math.MaxInt
+			return math.MaxInt, 0
 		case scopes[t]:
-			return int(p.EndPoint().Row) + 1
+			return int(p.EndPoint().Row) + 1, int(p.EndPoint().Column) + 1
 		}
 	}
-	return math.MaxInt
+	return math.MaxInt, 0
+}
+
+// newBinding returns the binding of name the declaration n declares, with
+// the types it may have.
+func newBinding(f *parsedFile, n *node, name string, types []call, lang *gotreesitter.Language) binding {
+	end, endCol := scopeEnd(f, n, lang)
+	return binding{name: name, line: int(n.StartPoint().Row) + 1, col: int(n.StartPoint().Column) + 1, end: end, endCol: endCol, types: types}
 }
 
 // readBindings records the variables a Go short variable declaration
@@ -70,7 +83,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if f.spec.family != famPython || name == nil || name.Type(lang) != "identifier" {
 			return
 		}
-		f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: math.MaxInt, types: pyValueClass(n, lang, src)})
+		f.bindings = append(f.bindings, newBinding(f, n, name.Text(src), pyValueClass(n, lang, src), lang))
 		return
 	case "variable_declarator":
 		name := n.ChildByFieldName("name", lang)
@@ -86,7 +99,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				types = valueTypes(v, lang, src)
 			}
 		}
-		f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: scopeEnd(f, n, lang), types: types})
+		f.bindings = append(f.bindings, newBinding(f, n, name.Text(src), types, lang))
 		return
 	case "short_var_declaration":
 		names = namedChildren(n.ChildByFieldName("left", lang))
@@ -102,7 +115,6 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	default:
 		return
 	}
-	row := int(n.StartPoint().Row) + 1
 	for i, name := range names {
 		if name.Type(lang) != "identifier" || name.Text(src) == "_" {
 			continue
@@ -116,7 +128,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				types = valueTypes(values[0], lang, src)
 			}
 		}
-		f.bindings = append(f.bindings, binding{name: name.Text(src), line: row, end: scopeEnd(f, n, lang), types: types})
+		f.bindings = append(f.bindings, newBinding(f, n, name.Text(src), types, lang))
 	}
 }
 
@@ -212,29 +224,29 @@ func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 	switch f.spec.family {
 	case famPython:
 		imp, ok := f.py.imported(q)
-		if !ok || f.shadows(q, line) {
+		if !ok || f.shadows(q, line, c.col) {
 			return true
 		}
 		// import m as q, or from pkg import q where q is a module.
 		return imp.name != "" && r.pyImportedModule(f.path, imp) == ""
 	case famGo:
 		_, pkg := f.imports[q]
-		return !pkg || f.shadows(q, line)
+		return !pkg || f.shadows(q, line, c.col)
 	case famJS:
 		imp, ok := f.ts.imports[q]
-		return !ok || imp.name != "*" || f.shadows(q, line)
+		return !ok || imp.name != "*" || f.shadows(q, line, c.col)
 	}
 	return false
 }
 
 // shadows reports whether the function around line declares name: a
 // parameter, the Go receiver or a local.
-func (f *parsedFile) shadows(name string, line int) bool {
+func (f *parsedFile) shadows(name string, line, col int) bool {
 	fn, ok := f.enclosingCallable(line)
 	if !ok {
 		return false
 	}
-	_, local := f.local(name, fn.start, line)
+	_, local := f.local(name, fn.start, line, col)
 	return fn.paramNames[name] || fn.self == name || local
 }
 
@@ -268,13 +280,13 @@ func (f *parsedFile) shadowsQualifier(c call) bool {
 		return false
 	}
 	first, _, _ := strings.Cut(c.qualifier, ".")
-	return f.shadows(first, c.at)
+	return f.shadows(first, c.at, c.col)
 }
 
 // receiverOf types the receiver q of a method call on line of the Go file
 // f.
-func (r *related) receiverOf(f *parsedFile, line int, q string) receiver {
-	types, ok := r.receiverTypes(f, line, q)
+func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
+	types, ok := r.receiverTypes(f, line, col, q)
 	if !ok || len(types) == 0 {
 		return receiver{}
 	}
@@ -353,14 +365,14 @@ func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
 // used on line of f, may have: from a local variable or parameter of the
 // function around line, then the fields read through it. It reports false
 // when it can't tell.
-func (r *related) receiverTypes(f *parsedFile, line int, q string) ([]ref, bool) {
+func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, bool) {
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || !receiverRe.MatchString(q) {
 		return nil, false
 	}
 	parts := strings.Split(q, ".")
 	var cur []ref
 	fn, inFunc := f.enclosingCallable(line)
-	if b, ok := f.local(parts[0], fn.start, line); inFunc && ok {
+	if b, ok := f.local(parts[0], fn.start, line, col); inFunc && ok {
 		cur = r.bindingTypes(b, f)
 	} else if ts := fn.params[parts[0]]; inFunc && ts != nil {
 		if f.spec.family != famGo {
@@ -385,13 +397,14 @@ func (r *related) receiverTypes(f *parsedFile, line int, q string) ([]ref, bool)
 	return cur, true
 }
 
-// local returns the last binding of name declared between line from and
-// line to of f, and still visible on line to.
-func (f *parsedFile) local(name string, from, to int) (binding, bool) {
+// local returns the last binding of name declared from line from of f up
+// to line to, column col, and still visible there.
+func (f *parsedFile) local(name string, from, to, col int) (binding, bool) {
 	var found binding
 	ok := false
 	for _, b := range f.bindings {
-		if b.name == name && from <= b.line && b.line <= to && to <= b.end && (!ok || b.line >= found.line) {
+		if b.name == name && from <= b.line && atOrBefore(b.line, b.col, to, col) && atOrBefore(to, col, b.end, b.endCol) &&
+			(!ok || atOrBefore(found.line, found.col, b.line, b.col)) {
 			found, ok = b, true
 		}
 	}
@@ -598,7 +611,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		case !topLevelFunc && !r.methodCall(f, c, n):
 			// A plain call, or a function of a package or namespace
 			// (Actions.acknowledge()): not a method.
-		case !r.methodCall(f, c, n) || !r.receiverOf(f, n, c.qualifier).excludes(related):
+		case !r.methodCall(f, c, n) || !r.receiverOf(f, n, c.col, c.qualifier).excludes(related):
 			return false
 		}
 	}

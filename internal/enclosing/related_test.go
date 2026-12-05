@@ -958,6 +958,32 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"pkg/other.py:5-6 definition of refresh"},
 		},
 		{
+			name: "a TypeScript variable shadowed in a block on one line",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) { const s = new PlannerStore(); s.selectTeammate('b'); } s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a Go result typed by a generic function's type argument",
+			repo: fakeRepo{
+				"go.mod":      goMod,
+				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n",
+				"app/use.go":  "package app\n\nimport \"errors\"\n\nfunc code(err error) int {\n\tif e, ok := errors.AsType[*codeErr](err); ok {\n\t\treturn e.Code()\n\t}\n\treturn 0\n}\n",
+			},
+			path: "app/errs.go", line: "return 1",
+			has: []string{"app/use.go:5-10 code calls Code"},
+		},
+		{
+			name: "a parameter shadowing a package picks its own type's override",
+			repo: fakeRepo{
+				"go.mod": goMod, "store/store.go": storeGo,
+				"cache/cache.go": "package cache\n\nimport \"example.com/m/store\"\n\ntype Cache struct {\n\tstore.Store\n}\n\nfunc (c *Cache) Load(key string) string {\n\treturn key\n}\n",
+				"app/run.go":     "package app\n\nimport (\n\t\"example.com/m/cache\"\n\t\"example.com/m/store\"\n)\n\nvar _ = store.Store{}\n\nfunc run(store *cache.Cache) string {\n\treturn store.Load(\"k\")\n}\n",
+			},
+			path: "app/run.go", line: "return store.Load",
+			has: []string{"cache/cache.go:9-11 definition of Load"},
+		},
+		{
 			name: "Go embedding passes methods outward only",
 			repo: fakeRepo{
 				"go.mod": goMod, "tui/size.go": sizeGo,
@@ -1031,6 +1057,20 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			},
 			path: "pkg/helper.py", line: "return x",
 			has: []string{"pkg/use.py:8-9 real calls format"}, hasNot: []string{"pkg/use.py:4-5 show calls format"},
+		},
+		{
+			name: "destructured TypeScript parameters shadowing an alias",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts": "import { format as fmt } from './helper';\n\n" +
+					"export function show({ fmt }: { fmt: (s: string) => string }) {\n  return fmt('a');\n}\n\n" +
+					"export function list([fmt]: Array<(s: string) => string>) {\n  return fmt('b');\n}\n\n" +
+					"export function pick({ f: fmt }: { f: (s: string) => string }) {\n  return fmt('c');\n}\n\n" +
+					"export function real() {\n  return fmt('d');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has:    []string{"app/use.ts:15-17 real calls format"},
+			hasNot: []string{"app/use.ts:3-5 show calls format", "app/use.ts:7-9 list calls format", "app/use.ts:11-13 pick calls format"},
 		},
 		{
 			name: "a function imported under an alias",

@@ -309,15 +309,16 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 			var ty *node
 			switch fam {
 			case famJS, famRust:
-				if pat := p.ChildByFieldName("pattern", lang); pat != nil && pat.Type(lang) == "identifier" {
-					names = []string{pat.Text(src)}
+				pat := p.ChildByFieldName("pattern", lang)
+				if pat != nil && pat.Type(lang) == "identifier" {
+					names = []string{pat.Text(src)} // typed by the annotation
 				}
-				switch p.Type(lang) {
-				case "identifier": // JavaScript: function f(a)
-					names = []string{p.Text(src)}
-				case "assignment_pattern": // function f(a = 1)
-					if l := p.ChildByFieldName("left", lang); l != nil && l.Type(lang) == "identifier" {
-						names = []string{l.Text(src)}
+				if fam == famJS {
+					if pat == nil {
+						pat = p // JavaScript: function f(a), f({ a }), f(a = 1)
+					}
+					for _, name := range boundNames(pat, lang, src) {
+						all[name] = true // ({ fmt }: Opts) binds fmt, untyped
 					}
 				}
 				ty = p.ChildByFieldName("type", lang)
@@ -362,6 +363,34 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 		}
 	}
 	return out, classes, all
+}
+
+// boundNames returns the names a TypeScript parameter pattern binds: a, the
+// fmt of { fmt } and { f: fmt }, [fmt], ...rest, and a = 1's a, not the
+// default's names.
+func boundNames(n *node, lang *gotreesitter.Language, src []byte) []string {
+	if n == nil {
+		return nil
+	}
+	switch n.Type(lang) {
+	case "identifier", "shorthand_property_identifier_pattern":
+		return []string{n.Text(src)}
+	case "object_pattern", "array_pattern":
+		var out []string
+		for _, c := range namedChildren(n) {
+			out = append(out, boundNames(c, lang, src)...)
+		}
+		return out
+	case "pair_pattern":
+		return boundNames(n.ChildByFieldName("value", lang), lang, src)
+	case "assignment_pattern", "object_assignment_pattern":
+		return boundNames(n.ChildByFieldName("left", lang), lang, src)
+	case "rest_pattern":
+		if n.NamedChildCount() > 0 {
+			return boundNames(n.NamedChild(0), lang, src)
+		}
+	}
+	return nil
 }
 
 // classesOf returns the classes a TypeScript or Python value annotated ty

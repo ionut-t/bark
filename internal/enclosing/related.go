@@ -412,7 +412,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		// After the search above, so typing a receiver mostly finds its
 		// types in the cache.
 		if rf.c.at > 0 {
-			rc := r.receiverOf(rf.from, rf.c.at, rf.c.qualifier)
+			rc := r.receiverOf(rf.from, rf.c.at, rf.c.col, rf.c.qualifier)
 			if rc.onlyOutside() {
 				continue // no method of the repository
 			}
@@ -696,10 +696,14 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 		return cands, true
 	}
 	var picked []decl
+	// A parameter or local named like a package is a value: its type's
+	// method, not the package's, is meant.
+	value := from.shadowsQualifier(c)
 	for _, d := range cands {
 		dir := path.Dir(d.path)
 		imp, imported := from.imports[c.qualifier]
 		switch {
+		case value:
 		case c.qualifier != "" && imported:
 			if r.importsDir(imp, dir) {
 				picked = append(picked, d)
@@ -1133,6 +1137,9 @@ type call struct {
 	at     int
 	owners string
 	closed bool
+	// col is the column a use starts at, 0 when unknown: which of two
+	// variables of one name on its line it means.
+	col int
 }
 
 type parsedFile struct {
@@ -1276,6 +1283,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if field, ok := sp.calls[t]; ok {
 			if c, ok := readCall(n.ChildByFieldName(field, lang), lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
+				c.col = int(n.StartPoint().Column) + 1
 				f.uses[row] = append(f.uses[row], c)
 			}
 		}
@@ -1478,7 +1486,7 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 // parameter of the same name.
 func (f *parsedFile) usesAlias(n int, aliases []string) bool {
 	for _, c := range f.uses[n] {
-		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, n) {
+		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, n, c.col) {
 			return true
 		}
 	}
