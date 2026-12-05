@@ -204,6 +204,608 @@ func TestRelated_ImportedPackageCalls(t *testing.T) {
 	}, labels(got))
 }
 
+// sizeGo declares two models with a setSize method each, and an interface
+// that both satisfy.
+const sizeGo = `package tui
+
+type Sizer interface {
+	setSize(n int)
+}
+
+type listModel struct{}
+
+func (l *listModel) setSize(n int) {
+	_ = n
+}
+
+type otherModel struct{}
+
+func (o *otherModel) setSize(n int) {
+	_ = n
+}
+`
+
+func TestRelated_MethodCallsByReceiverType(t *testing.T) {
+	// A method call is looked up among the methods of its receiver's type,
+	// when the receiver's type is known: a parameter, the method's
+	// receiver, a local variable, a field of one, or the result of a call.
+	// A type from outside the repository has no methods here.
+	tests := []struct {
+		name, code string
+		fn         string // the function whose body the diff adds
+		want       []string
+	}{
+		{
+			name: "receivers of types from outside the repository",
+			code: "package tui\n\nimport (\n\t\"bytes\"\n\t\"os\"\n\t\"sync/atomic\"\n\t\"time\"\n)\n\n" +
+				"type flags struct {\n\tstarted atomic.Bool\n}\n\n" +
+				"func run(f *flags) {\n\tr, w, _ := os.Pipe()\n\t_ = r.Close()\n\t_ = w.Close()\n" +
+				"\tvar buf bytes.Buffer\n\t_ = buf.Bytes()\n\t_ = f.started.Load()\n" +
+				"\ttimer := time.NewTimer(time.Second)\n\ttimer.Stop()\n}\n",
+			fn:   "func run",
+			want: []string{"tui/use.go:10-12 definition of flags"},
+		},
+		{
+			name: "a field's type picks the method",
+			code: "package tui\n\ntype model struct {\n\tlist listModel\n}\n\nfunc (m *model) resize() {\n\tm.list.setSize(1)\n}\n",
+			fn:   "func (m *model) resize",
+			want: []string{"tui/use.go:3-5 definition of model", "tui/size.go:7-7 definition of listModel", "tui/size.go:9-11 definition of setSize"},
+		},
+		{
+			name: "a local variable's type picks the method",
+			code: "package tui\n\nfunc resize() {\n\to := &otherModel{}\n\to.setSize(1)\n}\n",
+			fn:   "func resize",
+			want: []string{"tui/size.go:13-13 definition of otherModel", "tui/size.go:15-17 definition of setSize"},
+		},
+		{
+			name: "an interface keeps every method of the name",
+			code: "package tui\n\nfunc resize(s Sizer) {\n\ts.setSize(1)\n}\n",
+			fn:   "func resize",
+			want: []string{"tui/size.go:3-5 definition of Sizer", "tui/size.go:9-11 definition of setSize", "tui/size.go:15-17 definition of setSize"},
+		},
+		{
+			name: "the result of a function returning an outside type",
+			code: "package tui\n\nimport \"github.com/spf13/cobra\"\n\nfunc newCmd() *cobra.Command {\n\treturn nil\n}\n\n" +
+				"func main() {\n\tcmd := newCmd()\n\t_ = cmd.Execute()\n}\n",
+			fn:   "func main",
+			want: []string{"tui/use.go:5-7 definition of newCmd"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"go.mod":      "module example.com/m\n",
+				"tui/size.go": sizeGo,
+				"tui/use.go":  tt.code,
+				// Same-named methods elsewhere in the repository.
+				"tui/render.go": "package tui\n\ntype renderer struct{}\n\nfunc (r *renderer) Close() string {\n\treturn \"\"\n}\n\n" +
+					"func (r *renderer) Bytes() int {\n\treturn 0\n}\n\nfunc (r *renderer) Load() int {\n\treturn 0\n}\n\n" +
+					"func (r *renderer) Stop() {\n}\n\nfunc Execute() {\n}\n",
+			}
+			lines := strings.Split(strings.TrimSuffix(tt.code, "\n"), "\n")
+			first := lineOf(t, tt.code, tt.fn) + 1
+			got := findRelated(t, repo, addDiff(repo, "tui/use.go", first, len(lines)-1), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_MethodCallersByReceiverType(t *testing.T) {
+	// Only calls whose receiver can be the changed method's type count:
+	// calls on another type's values are neither shown nor counted towards
+	// maxCallSites, and calls through an interface still count.
+	callers := "package tui\n\ntype model struct {\n\tlist  listModel\n\tother otherModel\n}\n\n" +
+		"func (m *model) resize() {\n\tm.list.setSize(1)\n}\n\n" +
+		"func (m *model) resizeOther() {\n\tm.other.setSize(1)\n}\n\n" +
+		"func resizeAny(s Sizer) {\n\ts.setSize(1)\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "tui/size.go": sizeGo, "tui/model.go": callers}
+	for i := range maxCallSites + 1 {
+		repo[fmt.Sprintf("tui/other%d.go", i)] = fmt.Sprintf("package tui\n\nfunc other%d(o *otherModel) {\n\to.setSize(1)\n}\n", i)
+	}
+	changed := lineOf(t, sizeGo, "func (l *listModel) setSize") + 1
+
+	got := findRelated(t, repo, addDiff(repo, "tui/size.go", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"tui/model.go:8-10 resize calls setSize", "tui/model.go:16-18 resizeAny calls setSize"}, labels(got))
+}
+
+// teamStoreTS and plannerStoreTS are two Angular stores with a
+// selectTeammate method each; teamComponentTS calls both, and a method of an
+// rxjs Observable that the repository also declares (subscribe).
+const (
+	teamStoreTS = `export class TeamStore {
+  selectTeammate(id: string) {
+    return id;
+  }
+}
+`
+	plannerStoreTS = `export class PlannerStore {
+  selectTeammate(id: string) {
+    return id;
+  }
+
+  changeView() {
+    this.selectTeammate('a');
+  }
+}
+`
+	eventsTS = `export class Events {
+  subscribe() {
+    return 1;
+  }
+}
+`
+	teamComponentTS = `import { inject } from '@angular/core';
+import { Observable } from 'rxjs';
+import { PlannerStore } from './planner.store';
+import { TeamStore } from './team.store';
+
+export class TeamComponent {
+  private readonly _planner = inject(PlannerStore);
+
+  constructor(private readonly _store: TeamStore, private readonly _items$: Observable<string>) {}
+
+  select() {
+    this._store.selectTeammate('a');
+    this._items$.subscribe();
+  }
+
+  plan() {
+    this._planner.selectTeammate('b');
+  }
+
+  local() {
+    const s = new PlannerStore();
+    s.selectTeammate('c');
+  }
+}
+`
+)
+
+func tsStores() fakeRepo {
+	return fakeRepo{
+		"app/team.store.ts":     teamStoreTS,
+		"app/planner.store.ts":  plannerStoreTS,
+		"app/events.ts":         eventsTS,
+		"app/team.component.ts": teamComponentTS,
+	}
+}
+
+func TestRelated_TSMethodCallsByReceiverType(t *testing.T) {
+	// A TypeScript method call is looked up among the methods of its
+	// receiver's class: this, a field typed or injected (inject(T),
+	// constructor(private x: T)), or a local; a class from a package
+	// (rxjs) has no methods in the repository.
+	tests := []struct {
+		name, fn string
+		want     []string
+	}{
+		{
+			name: "an injected field's class, and none for a package's class",
+			fn:   "select() {",
+			want: []string{"app/team.store.ts:1-5 definition of TeamStore", "app/team.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "a field from inject()",
+			fn:   "plan() {",
+			want: []string{"app/planner.store.ts:1-9 definition of PlannerStore", "app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "a local from new",
+			fn:   "local() {",
+			want: []string{"app/planner.store.ts:1-9 definition of PlannerStore", "app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tsStores()
+			first := lineOf(t, teamComponentTS, tt.fn) + 1
+			last := first + 1
+			if tt.fn == "plan() {" {
+				last = first
+			}
+			got := findRelated(t, repo, addDiff(repo, "app/team.component.ts", first, last), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_TSMethodCallersByReceiverType(t *testing.T) {
+	// Only calls on receivers that can be TeamStore call its
+	// selectTeammate: PlannerStore's own this.selectTeammate, and calls on
+	// PlannerStore fields and locals, don't.
+	repo := tsStores()
+	changed := lineOf(t, teamStoreTS, "return id")
+
+	got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"app/team.component.ts:11-14 select calls selectTeammate"}, labels(got))
+}
+
+func TestRelated_TSCallersOutsideMethods(t *testing.T) {
+	// this in a class field's initialiser (an NgRx effect) is the class,
+	// and a method call on a value of a known class, or on this, can't
+	// call a top-level function of the same name.
+	effects := `export class OtherStore {
+  readonly pick = this.effect(() => {
+    this.selectTeammate('a');
+  });
+
+  selectTeammate(id: string) {
+    return id;
+  }
+}
+`
+	util := "export const selectTeammate = (id: string) => {\n  return id;\n};\n"
+	tests := []struct {
+		name, path, content, changed string
+	}{
+		{name: "this in a field's initialiser", path: "app/team.store.ts", content: teamStoreTS, changed: "return id"},
+		{name: "a top-level function", path: "app/util.ts", content: util, changed: "return id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tsStores()
+			repo["app/other.store.ts"] = effects
+			repo[tt.path] = tt.content
+			repo["app/planner.store.ts"] = strings.ReplaceAll(plannerStoreTS, "selectTeammate", "selectPlanner")
+			changed := lineOf(t, tt.content, tt.changed)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, changed, changed), RelatedOptions{})
+
+			want := []string{"app/team.component.ts:11-14 select calls selectTeammate"}
+			if tt.path == "app/util.ts" {
+				want = nil
+			}
+			assert.Equal(t, want, labels(got))
+		})
+	}
+}
+
+func TestRelated_CallersByImport(t *testing.T) {
+	// A caller of a top-level TypeScript or Python function must reach it
+	// through its imports: a file that declares or imports another function
+	// of the name calls that one. A call Bark can't follow (CommonJS
+	// require, a star import) still counts, and so does one in the same file.
+	tests := []struct {
+		name string
+		repo fakeRepo
+		path string // the changed file
+		want []string
+	}{
+		{
+			name: "TypeScript",
+			repo: fakeRepo{
+				"app/util.ts":      "export function sortData(x: number) {\n  return x;\n}\n\nexport function all() {\n  return sortData(0);\n}\n",
+				"app/named.ts":     "import { sortData } from './util';\n\nexport function a() {\n  sortData(1);\n}\n",
+				"app/local.ts":     "function sortData(x: number) {\n  return x;\n}\n\nexport function b() {\n  sortData(2);\n}\n",
+				"app/other.ts":     "export function sortData(x: number) {\n  return x;\n}\n",
+				"app/elsewhere.ts": "import { sortData } from './other';\n\nexport function c() {\n  sortData(3);\n}\n",
+				"app/ns.ts":        "import * as util from './util';\n\nexport function d() {\n  util.sortData(4);\n}\n",
+				"app/cjs.js":       "const { sortData } = require('./util');\n\nfunction e() {\n  sortData(5);\n}\n",
+			},
+			path: "app/util.ts",
+			want: []string{"app/cjs.js:3-5 e calls sortData", "app/named.ts:3-5 a calls sortData", "app/ns.ts:3-5 d calls sortData", "app/util.ts:5-7 all calls sortData"},
+		},
+		{
+			name: "Python",
+			repo: fakeRepo{
+				"pkg/__init__.py":  "",
+				"pkg/util.py":      "def describe(x):\n    return x\n",
+				"pkg/named.py":     "from .util import describe\n\n\ndef a():\n    describe(1)\n",
+				"pkg/module.py":    "from . import util\n\n\ndef b():\n    util.describe(2)\n",
+				"pkg/local.py":     "def describe(x):\n    return x\n\n\ndef c():\n    describe(3)\n",
+				"pkg/other.py":     "def describe(x):\n    return x\n",
+				"pkg/elsewhere.py": "from .other import describe\n\n\ndef d():\n    describe(4)\n",
+				"pkg/method.py":    "class Report:\n    def describe(self):\n        return 1\n\n    def run(self):\n        self.describe()\n",
+			},
+			path: "pkg/util.py",
+			want: []string{"pkg/module.py:4-5 b calls describe", "pkg/named.py:4-5 a calls describe"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], "return x")
+
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_ParameterNamedLikeAPackage(t *testing.T) {
+	// The parameter store, named like the package it comes from, is a
+	// value: store.Load() calls the method.
+	caller := "package app\n\nimport \"example.com/m/store\"\n\nfunc Run(store *store.Store) string {\n\treturn store.Load(\"k\")\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": storeGo, "app/app.go": caller}
+	changed := lineOf(t, storeGo, "return s.data[key]")
+
+	got := findRelated(t, repo, addDiff(repo, "store/store.go", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "app/app.go:5-7 Run calls Load"}, labels(got))
+}
+
+func TestRelated_NamespaceCallsAreNotMethodCallers(t *testing.T) {
+	// Actions.acknowledge(), a function of a namespace import, isn't a call
+	// of a class's acknowledge method.
+	service := "export class Service {\n  acknowledge(id: number) {\n    return id;\n  }\n}\n"
+	actions := "export function acknowledge(id: number) {\n  return id;\n}\n"
+	facade := "import * as Actions from './actions';\n\nexport function ack() {\n  Actions.acknowledge(1);\n}\n"
+	repo := fakeRepo{"app/service.ts": service, "app/actions.ts": actions, "app/facade.ts": facade}
+	changed := lineOf(t, service, "return id")
+
+	got := findRelated(t, repo, addDiff(repo, "app/service.ts", changed, changed), RelatedOptions{})
+
+	assert.Empty(t, labels(got))
+}
+
+// pyStores are two Python stores with a list_bets method each, and a
+// service that calls them through a typed parameter, fields set in
+// __init__, locals and a factory.
+func pyStores() fakeRepo {
+	return fakeRepo{
+		"pkg/__init__.py": "",
+		"pkg/store.py":    "class LedgerStore:\n    def list_bets(self):\n        return []\n",
+		"pkg/other.py":    "class ResultsStore:\n    def list_bets(self):\n        return []\n\n    def refresh(self):\n        self.list_bets()\n",
+		"pkg/service.py": `from .other import ResultsStore
+from .store import LedgerStore
+
+
+def make_store() -> LedgerStore:
+    return LedgerStore()
+
+
+class Service:
+    def __init__(self, ledger: LedgerStore):
+        self.ledger = ledger
+        self.results = ResultsStore()
+
+    def a(self):
+        self.ledger.list_bets()
+
+    def b(self):
+        self.results.list_bets()
+
+    def c(self):
+        store = ResultsStore()
+        store.list_bets()
+
+    def d(self):
+        store = make_store()
+        store.list_bets()
+`,
+	}
+}
+
+func TestRelated_PyMethodCallsByReceiverType(t *testing.T) {
+	// A Python method call is looked up among the methods of its
+	// receiver's class: self, a typed parameter, a field set in __init__,
+	// or a local made by calling a class or a function returning one.
+	tests := []struct {
+		fn   string
+		want []string
+	}{
+		{fn: "def a(self):", want: []string{"pkg/store.py:1-3 definition of LedgerStore", "pkg/store.py:2-3 definition of list_bets"}},
+		{fn: "def b(self):", want: []string{"pkg/other.py:2-3 definition of list_bets"}},
+		{fn: "def c(self):", want: []string{"pkg/other.py:1-6 definition of ResultsStore", "pkg/other.py:2-3 definition of list_bets"}},
+		{fn: "def d(self):", want: []string{"pkg/service.py:5-6 definition of make_store", "pkg/store.py:2-3 definition of list_bets", "pkg/store.py:1-3 definition of LedgerStore"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fn, func(t *testing.T) {
+			repo := pyStores()
+			code := repo["pkg/service.py"]
+			first := lineOf(t, code, tt.fn) + 1
+			last := first
+			if tt.fn == "def c(self):" || tt.fn == "def d(self):" {
+				last++
+			}
+			got := findRelated(t, repo, addDiff(repo, "pkg/service.py", first, last), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_PyMethodCallersByReceiverType(t *testing.T) {
+	// Only calls on receivers that can be LedgerStore call its list_bets:
+	// a subclass's caller too, not ResultsStore's own self.list_bets() or
+	// calls on ResultsStore fields and locals.
+	repo := pyStores()
+	repo["pkg/special.py"] = "from .store import LedgerStore\n\n\nclass SpecialStore(LedgerStore):\n    def total(self):\n        return len(self.list_bets())\n"
+	changed := lineOf(t, repo["pkg/store.py"], "return []")
+
+	got := findRelated(t, repo, addDiff(repo, "pkg/store.py", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"pkg/service.py:14-15 a calls list_bets", "pkg/service.py:24-26 d calls list_bets", "pkg/special.py:5-6 total calls list_bets"}, labels(got))
+}
+
+func TestRelated_PyModuleFunctionsAreNotMethodCallers(t *testing.T) {
+	// ledger_db is a module (from . import ledger as ledger_db):
+	// ledger_db.list_bets() calls its function, not a class's method.
+	repo := pyStores()
+	repo["pkg/ledger.py"] = "def list_bets():\n    return []\n"
+	repo["pkg/cli.py"] = "from . import ledger as ledger_db\n\n\ndef show():\n    ledger_db.list_bets()\n"
+	changed := lineOf(t, repo["pkg/store.py"], "return []")
+
+	got := findRelated(t, repo, addDiff(repo, "pkg/store.py", changed, changed), RelatedOptions{})
+
+	assert.NotContains(t, labels(got), "pkg/cli.py:4-5 show calls list_bets")
+}
+
+// uiTSX declares a component, and pageTSX renders it, self-closing and
+// with children, next to HTML elements.
+const (
+	uiTSX = `export function Badge(props: { tone: string }) {
+  return <span>{props.tone}</span>;
+}
+`
+	pageTSX = `import { Badge } from './ui';
+
+export function Page() {
+  return <Badge tone="a" />;
+}
+
+export function List() {
+  return (
+    <div>
+      <Badge tone="b"></Badge>
+    </div>
+  );
+}
+`
+)
+
+func TestRelated_JSXElements(t *testing.T) {
+	// A capitalised JSX element is a use of the component: its definition
+	// is shown for the lines that render it, and the components rendering
+	// it are its callers. Lowercase elements are HTML.
+	repo := fakeRepo{"app/ui.tsx": uiTSX, "app/page.tsx": pageTSX}
+
+	t.Run("definition", func(t *testing.T) {
+		line := lineOf(t, pageTSX, "<Badge tone=\"a\"")
+		got := findRelated(t, repo, addDiff(repo, "app/page.tsx", line, line), RelatedOptions{})
+		assert.Equal(t, []string{"app/ui.tsx:1-3 definition of Badge"}, labels(got))
+	})
+	t.Run("callers", func(t *testing.T) {
+		line := lineOf(t, uiTSX, "<span>")
+		got := findRelated(t, repo, addDiff(repo, "app/ui.tsx", line, line), RelatedOptions{})
+		assert.Equal(t, []string{"app/page.tsx:3-5 Page calls Badge", "app/page.tsx:7-13 List calls Badge"}, labels(got))
+	})
+}
+
+func TestRelated_ObjectAndFieldFunctions(t *testing.T) {
+	// Functions declared as members of a top-level object (an API client,
+	// imported here through a barrel) or as class fields (NgRx updaters and
+	// effects, arrow functions) are looked up and have callers like
+	// methods. A same-named function elsewhere isn't them.
+	apiTS := `export const api = {
+  fixtures: (day: string) => fetch(day),
+  ledger(limit: number) {
+    return fetch(String(limit));
+  },
+};
+`
+	storeTS := `import { ComponentStore } from '@ngrx/component-store';
+import { Observable } from 'rxjs';
+
+export class ChartStore extends ComponentStore<object> {
+  readonly setNodes = this.updater((state, nodes: string[]) => ({ ...state, nodes }));
+
+  readonly load = this.effect((id$: Observable<string>) => id$);
+
+  readonly reset = () => {
+    this.setNodes([]);
+  };
+
+  init() {
+    this.setNodes([]);
+    this.load('a');
+  }
+}
+`
+	pageTS := `import { api } from './api';
+import { ChartStore } from './chart.store';
+
+export function showFixtures() {
+  return api.fixtures('d');
+}
+
+export function showLedger() {
+  return api.ledger(1);
+}
+
+export function start(store: ChartStore) {
+  store.load('b');
+}
+`
+	decoys := "export function fixtures() {\n  return 1;\n}\n\nexport function load() {\n  return 2;\n}\n"
+	repo := fakeRepo{
+		"app/client/api.ts": apiTS, "app/client/index.ts": "export * from './api';\n",
+		"app/chart.store.ts": storeTS, "app/page.ts": strings.Replace(pageTS, "'./api'", "'./client'", 1), "app/decoys.ts": decoys,
+	}
+
+	tests := []struct {
+		name, path, line string
+		lines            int
+		want             []string
+	}{
+		{
+			name: "an object member's definition, through its import", path: "app/page.ts", line: "return api.fixtures", lines: 1,
+			want: []string{"app/client/api.ts:2-2 definition of fixtures"},
+		},
+		{
+			name: "a class field's definition", path: "app/page.ts", line: "store.load('b')", lines: 1,
+			want: []string{"app/chart.store.ts:4-17 definition of ChartStore", "app/chart.store.ts:7-7 definition of load"},
+		},
+		{
+			name: "an object member's callers", path: "app/client/api.ts", line: "return fetch(String(limit))", lines: 1,
+			want: []string{"app/page.ts:8-10 showLedger calls ledger"},
+		},
+		{
+			name: "an NgRx updater's callers", path: "app/chart.store.ts", line: "readonly setNodes", lines: 1,
+			want: []string{"app/chart.store.ts:9-11 reset calls setNodes", "app/chart.store.ts:13-16 init calls setNodes"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first := lineOf(t, repo[tt.path], tt.line)
+			got := findRelated(t, repo, addDiff(repo, tt.path, first, first+tt.lines-1), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_ReceiverTypesKeepCallers(t *testing.T) {
+	// A method of a type that may be reached through another type's name
+	// keeps those callers: a TypeScript class extending the receiver's
+	// class, and a Go type embedded in the receiver's struct; extending the
+	// same package class doesn't relate two classes. A class the
+	// repository declares isn't a package's, however it is imported.
+	t.Run("a TypeScript subclass", func(t *testing.T) {
+		special := "import { TeamStore } from './team.store';\n\nexport class SpecialStore extends TeamStore {\n  selectTeammate(id: string) {\n    return id + '!';\n  }\n}\n"
+		caller := "import { TeamStore } from './team.store';\n\nexport function pick(s: TeamStore) {\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "app/special.store.ts": special, "app/pick.ts": caller}
+		changed := lineOf(t, special, "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/special.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"app/pick.ts:3-5 pick calls selectTeammate"}, labels(got))
+	})
+	t.Run("not classes extending the same package class", func(t *testing.T) {
+		store := func(name string) string {
+			return "import { ComponentStore } from '@ngrx/component-store';\n\nexport class " + name +
+				" extends ComponentStore<object> {\n  selectTeammate(id: string) {\n    return id;\n  }\n}\n"
+		}
+		caller := "import { OtherStore } from './other.store';\n\nexport function pick(s: OtherStore) {\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": store("TeamStore"), "app/other.store.ts": store("OtherStore"), "app/pick.ts": caller}
+		changed := lineOf(t, repo["app/team.store.ts"], "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Empty(t, labels(got))
+	})
+	t.Run("a class imported through a workspace package", func(t *testing.T) {
+		// @m/js isn't mapped in a tsconfig (a pnpm workspace link), but the
+		// repository declares the class: it isn't a package's.
+		caller := "import { TeamStore } from '@m/js/app/team.store';\n\nexport function pick() {\n  const s = new TeamStore();\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "tools/pick.ts": caller}
+		changed := lineOf(t, teamStoreTS, "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"tools/pick.ts:3-6 pick calls selectTeammate"}, labels(got))
+	})
+	t.Run("a Go embedded type", func(t *testing.T) {
+		outer := "package tui\n\ntype outerModel struct {\n\tlistModel\n}\n\nfunc resize(o *outerModel) {\n\to.setSize(1)\n}\n"
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "tui/size.go": sizeGo, "tui/outer.go": outer}
+		changed := lineOf(t, sizeGo, "func (l *listModel) setSize") + 1
+
+		got := findRelated(t, repo, addDiff(repo, "tui/size.go", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"tui/outer.go:7-9 resize calls setSize"}, labels(got))
+	})
+}
+
 func TestRelated_Callers(t *testing.T) {
 	storeLoad := lineOf(t, storeGo, "return s.data[key]")
 	storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"
