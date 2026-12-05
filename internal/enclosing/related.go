@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
@@ -189,6 +190,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			}
 			types = append(types, r.importedClasses(f, l)...)
 			for _, c := range f.uses[l] {
+				if r.methodCall(f, c, l) {
+					c.at = l // lookupAll types its receiver
+				}
 				calls = append(calls, ref{c, f})
 				if t, ok := typeQualifier(c); ok {
 					types = append(types, ref{t, f})
@@ -404,7 +408,16 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		if skip(rf) {
 			continue
 		}
-		if ds, ok := r.resolveImport(rf.c, rf.from); ok {
+		// After the search above, so typing a receiver mostly finds its
+		// types in the cache.
+		if rf.c.at > 0 {
+			rc := r.receiverOf(rf.from, rf.c.at, rf.c.col, rf.c.qualifier)
+			if rc.onlyOutside() {
+				continue // no method of the repository
+			}
+			rf.c.recv = &rc
+		}
+		if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
 			out[i] = ds
 		} else {
 			out[i] = r.definitions(rf.from.unalias(rf.c), rf.from)
@@ -612,28 +625,19 @@ func (r *related) read(p string) ([]byte, error) {
 // too many candidates is skipped,
 // unless leaving out files .barkignore leaves out makes it few enough.
 func (r *related) definitions(c call, from *parsedFile) []decl {
-	if from.spec.builtins[c.name] {
+	// Go's builtins include method names (Error, String) that a package
+	// may declare a type of.
+	if from.spec.builtins[c.name] && (c.kind != refType || from.spec.family != famGo || goPredeclared[c.name]) {
 		return nil
 	}
-	var cands []decl
-	paths := r.grep(c.name, from.spec.globs)
-	for _, p := range paths {
-		if isTestFile(p) {
-			continue
-		}
-		f := r.file(p, false)
-		if f == nil {
-			continue
-		}
-		for _, d := range f.decls {
-			if d.name == c.name && (c.kind != refType || d.isType) {
-				cands = append(cands, d)
-			}
-		}
-	}
+	cands := r.candidates(c, from)
+	// A method call on a receiver of a known type calls the method of that
+	// type, or of the nearest supertype declaring it.
+	cands = c.recv.reachable(cands, c.name)
 	// A Go call qualified by an imported package (time.Since) refers to
-	// that package only: outside the repository, nothing here is it.
-	if imp, ok := from.imports[c.qualifier]; ok && c.qualifier != "" {
+	// that package only: outside the repository, nothing here is it. A
+	// parameter or local named like the package isn't it.
+	if imp, ok := from.imports[c.qualifier]; ok && c.qualifier != "" && !from.shadowsQualifier(c) {
 		cands = slices.DeleteFunc(cands, func(d decl) bool {
 			return !r.importsDir(imp, path.Dir(d.path))
 		})
@@ -657,6 +661,27 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	return nil
 }
 
+// candidates returns the repository's declarations of c's name, of the
+// kind c names, outside test files.
+func (r *related) candidates(c call, from *parsedFile) []decl {
+	var cands []decl
+	for _, p := range r.grep(c.name, from.spec.globs) {
+		if isTestFile(p) {
+			continue
+		}
+		f := r.file(p, false)
+		if f == nil {
+			continue
+		}
+		for _, d := range f.decls {
+			if d.name == c.name && (c.kind != refType || d.isType) {
+				cands = append(cands, d)
+			}
+		}
+	}
+	return cands
+}
+
 // pick chooses among same-named candidates for c: those a qualifier or
 // from's directory picks, or all of them, if few enough. It reports false
 // when too many are left.
@@ -665,10 +690,14 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 		return cands, true
 	}
 	var picked []decl
+	// A parameter or local named like a package is a value: its type's
+	// method, not the package's, is meant.
+	value := from.shadowsQualifier(c)
 	for _, d := range cands {
 		dir := path.Dir(d.path)
 		imp, imported := from.imports[c.qualifier]
 		switch {
+		case value:
 		case c.qualifier != "" && imported:
 			if r.importsDir(imp, dir) {
 				picked = append(picked, d)
@@ -695,7 +724,11 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
 	paths := r.grep(d.name, from.spec.globs)
-	callRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(d.name) + `\s*(\[[^\]]*\]\s*)?\(`)
+	pattern := `\b` + regexp.QuoteMeta(d.name) + `\s*(\[[^\]]*\]\s*)?\(`
+	if from.spec.family == famJS && isComponent(call{name: d.name}) {
+		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + `\b` // rendered: <Badge />
+	}
+	callRe := regexp.MustCompile(pattern)
 	var prod, test []Piece
 	sites := 0
 	for _, p := range paths {
@@ -703,11 +736,23 @@ func (r *related) callers(d decl) []Piece {
 		if f == nil {
 			continue
 		}
+		// import { Badge as StatusBadge }: <StatusBadge />, StatusBadge().
+		var aliasRe *regexp.Regexp
+		aliases := r.importAliases(f, d)
+		if len(aliases) > 0 {
+			var alts []string
+			for _, a := range aliases {
+				q := regexp.QuoteMeta(a)
+				alts = append(alts, `\b`+q+`\s*(?:\[[^\]]*\]\s*)?\(`, `<`+q+`\b`)
+			}
+			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
+		}
 		seen := map[int]bool{}
 		for i, line := range f.lines {
 			n := i + 1
-			if !callRe.MatchString(line) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
-				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) {
+			byAlias := !callRe.MatchString(line) && aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases)
+			if (!callRe.MatchString(line) && !byAlias) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
+				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
 				continue
 			}
 			enc, ok := f.enclosing(n)
@@ -772,6 +817,32 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 		}
 	}
 	return false
+}
+
+// otherFunction reports whether the calls of the top-level TypeScript or
+// Python function d's name on line n of f all reach another declaration
+// through f's imports: one f declares, or imports from another module. A
+// call that can't be followed (CommonJS require, a star import) may be d's.
+// A Python call on self or cls is a method's.
+func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
+	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
+		return false
+	}
+	seen := false
+	for _, c := range f.uses[n] {
+		if c.name != d.name {
+			continue
+		}
+		seen = true
+		if f.py != nil && (c.qualifier == "self" || c.qualifier == "cls") {
+			continue
+		}
+		ds, ok := r.resolveImport(c, f)
+		if !ok || slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+			return false
+		}
+	}
+	return seen
 }
 
 // importsDir reports whether the import path imp names the repository
@@ -932,16 +1003,24 @@ var jsSpec = spec{
 	family: famJS,
 	globs:  []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"},
 	decls: map[string]declKind{
-		"function_declaration":       {callable: true},
-		"method_definition":          {callable: true},
-		"variable_declarator":        {callable: true, outer: "lexical_declaration"},
+		"function_declaration": {callable: true},
+		"method_definition":    {callable: true},
+		"variable_declarator":  {callable: true, outer: "lexical_declaration"},
+		// Functions as members of a top-level object (an API client) and
+		// as class fields (NgRx updaters and effects, arrow functions).
+		"pair":                       {callable: true},
+		"public_field_definition":    {callable: true},
 		"class_declaration":          {isType: true},
 		"abstract_class_declaration": {isType: true},
 		"interface_declaration":      {isType: true},
 		"type_alias_declaration":     {isType: true},
 		"enum_declaration":           {isType: true},
 	},
-	calls:      map[string]string{"call_expression": "function", "new_expression": "constructor"},
+	// A JSX element renders a component: <Badge />, <UI.Panel>.
+	calls: map[string]string{
+		"call_expression": "function", "new_expression": "constructor",
+		"jsx_opening_element": "name", "jsx_self_closing_element": "name",
+	},
 	signatures: set("method_signature", "abstract_method_signature"),
 	builtins: set("require", "log", "push", "map", "filter", "then", "catch", "toString", "parseInt", "String", "Number", "Error", "Promise", "Array", "Object", "Map", "Set",
 		// Types from the language, the DOM, RxJS and Angular.
@@ -1021,11 +1100,24 @@ type decl struct {
 	// and params a function's parameter types by name.
 	sig    []call
 	params map[string][]call
+	// results are a function's results' classes (classesOf), by
+	// position: one for a TypeScript or Python function.
+	results [][]call
 	// members are a type's fields and methods (see members).
 	members map[string][]member
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
+	// open is an interface or TypeScript type alias: a call on it matches
+	// methods by name (receivers.go). supers are the types whose methods a
+	// type's values have too: the types a Go struct embeds, the class a
+	// TypeScript class extends.
+	open   bool
+	supers []call
+	// incomplete reports whether a type's values may have methods neither
+	// it nor its supers declare: a base that can't be read (a mixin call),
+	// a TypeScript abstract class, a Python class with __getattr__.
+	incomplete bool
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1033,6 +1125,14 @@ type decl struct {
 type call struct {
 	qualifier, name string
 	kind            refKind
+	// at is the line of a Go, TypeScript or Python method call, whose
+	// receiver lookupAll types into recv: only the methods it can reach
+	// are looked up (see receivers.go).
+	at   int
+	recv *receiver
+	// col is the column a use starts at, 0 when unknown: which of two
+	// variables of one name on its line it means.
+	col int
 }
 
 type parsedFile struct {
@@ -1040,6 +1140,9 @@ type parsedFile struct {
 	spec  spec
 	lines []string
 	decls []decl
+	// parents are the nodes whose parent link is wrong: the JavaScript
+	// grammar puts an if's block under a statement node that has no parent.
+	parents map[*node]*node
 	// uses are the calls and composite literals in the file, and types the
 	// type references, by line.
 	uses, types map[int][]call
@@ -1064,6 +1167,12 @@ type parsedFile struct {
 	// plainImports are the Go import paths without an alias, and
 	// dotImports those imported with ".".
 	plainImports, dotImports []string
+	// bindings are the parameters and locals of f's functions, by name;
+	// assigns, where TypeScript variables are assigned to; thisScopes,
+	// what TypeScript's this is where (see receivers.go).
+	bindings   map[string][]binding
+	assigns    map[string][]pos
+	thisScopes []thisScope
 }
 
 func parse(p string, src []byte) *parsedFile {
@@ -1085,6 +1194,7 @@ func parse(p string, src []byte) *parsedFile {
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
 		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
+		parents: map[*node]*node{},
 	}
 	if sp.family == famJS {
 		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}}
@@ -1101,8 +1211,15 @@ func parse(p string, src []byte) *parsedFile {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
 				d.sig = signature(sp.family, n, t, lang, src)
+				if d.callable {
+					d.results = results(sp.family, n, t, lang, src)
+				}
 				if d.isType {
-					d.members = members(sp.family, n, t, lang, src)
+					d.members = members(sp.family, n, lang, src)
+					d.open = isOpen(sp.family, n, t, lang, src)
+					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
+					d.incomplete = d.incomplete || t == "abstract_class_declaration" ||
+						len(d.members["__getattr__"]) > 0 || len(d.members["__getattribute__"]) > 0
 				}
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
@@ -1119,6 +1236,9 @@ func parse(p string, src []byte) *parsedFile {
 			if isSelf(sp.family, obj, lang, src, recv) {
 				f.selfs[row] = append(f.selfs[row], name.Text(src))
 			}
+		}
+		if sp.family == famGo || sp.family == famJS || sp.family == famPython {
+			readBindings(f, n, t, lang, src)
 		}
 		switch t {
 		case "identifier":
@@ -1168,7 +1288,8 @@ func parse(p string, src []byte) *parsedFile {
 			f.signatures[row] = true
 		}
 		if field, ok := sp.calls[t]; ok {
-			if c, ok := readCall(n.ChildByFieldName(field, lang), lang, src); ok {
+			if c, ok := readCall(n.ChildByFieldName(field, lang), lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
+				c.col = int(n.StartPoint().Column) + 1
 				f.uses[row] = append(f.uses[row], c)
 			}
 		}
@@ -1182,7 +1303,11 @@ func parse(p string, src []byte) *parsedFile {
 			return // a type reference holds no declarations or calls
 		}
 		for i := 0; i < n.ChildCount(); i++ {
-			visit(n.Child(i), recv)
+			c := n.Child(i)
+			if c.Parent() != n {
+				f.parents[c] = n // see parsedFile.parents
+			}
+			visit(c, recv)
 		}
 	}
 	visit(tree.RootNode(), "")
@@ -1206,7 +1331,18 @@ func (f *parsedFile) unalias(c call) call {
 
 func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Language, src []byte) (decl, bool) {
 	name := n.ChildByFieldName("name", lang)
-	if name == nil {
+	switch t {
+	case "pair":
+		name = n.ChildByFieldName("key", lang)
+		if objectOwner(n.Parent(), lang, src) == "" || !isFunctionValue(n.ChildByFieldName("value", lang), lang, src) {
+			return decl{}, false
+		}
+	case "public_field_definition":
+		if !isFunctionValue(n.ChildByFieldName("value", lang), lang, src) {
+			return decl{}, false // a field; members records it
+		}
+	}
+	if name == nil || !isIdent(name.Text(src)) {
 		return decl{}, false
 	}
 	if t == "variable_declarator" {
@@ -1234,6 +1370,43 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 		start:         int(shown.StartPoint().Row) + 1,
 		end:           int(shown.EndPoint().Row) + 1,
 	}, true
+}
+
+// isFunctionValue reports whether a TypeScript value is a function: an arrow
+// function or function expression, or an NgRx updater or effect
+// (this.updater(...), this.effect(...)).
+func isFunctionValue(v *gotreesitter.Node, lang *gotreesitter.Language, src []byte) bool {
+	if v == nil {
+		return false
+	}
+	switch v.Type(lang) {
+	case "arrow_function", "function_expression", "function":
+		return true
+	case "call_expression":
+		fn := v.ChildByFieldName("function", lang)
+		if fn == nil || fn.Type(lang) != "member_expression" {
+			return false
+		}
+		obj, prop := fn.ChildByFieldName("object", lang), fn.ChildByFieldName("property", lang)
+		return obj != nil && obj.Type(lang) == "this" && prop != nil && (prop.Text(src) == "updater" || prop.Text(src) == "effect")
+	}
+	return false
+}
+
+// objectOwner returns the name of the top-level constant whose value is the
+// TypeScript object obj (export const api = {...}), or "".
+func objectOwner(obj *gotreesitter.Node, lang *gotreesitter.Language, src []byte) string {
+	if obj == nil || obj.Type(lang) != "object" {
+		return ""
+	}
+	d := obj.Parent()
+	if d == nil || d.Type(lang) != "variable_declarator" || !isTopLevel(d.Parent(), lang) {
+		return ""
+	}
+	if name := d.ChildByFieldName("name", lang); name != nil && name.Type(lang) == "identifier" {
+		return name.Text(src)
+	}
+	return ""
 }
 
 // isTopLevel reports whether n is at the top of its file, exported or not.
@@ -1285,6 +1458,56 @@ var (
 	nameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]+$`)
 	identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
+
+// importAliases returns the names f imports d under, other than its own:
+// import { Badge as StatusBadge }, from .ui import badge as status_badge.
+func (r *related) importAliases(f *parsedFile, d decl) []string {
+	if !d.topLevel || d.owner != "" || f.path == d.path {
+		return nil
+	}
+	var locals []string
+	switch {
+	case f.ts != nil:
+		for local, imp := range f.ts.imports {
+			if local != d.name && imp.name == d.name {
+				locals = append(locals, local)
+			}
+		}
+	case f.py != nil:
+		for local, imp := range f.py.imports {
+			if local != d.name && imp.name == d.name {
+				locals = append(locals, local)
+			}
+		}
+	}
+	var out []string
+	for _, local := range locals {
+		ds, ok := r.resolveImport(call{name: local}, f)
+		if ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+			out = append(out, local)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// usesAlias reports whether line n of f calls or renders one of the names
+// aliases, as imported: not a property (logger.fmt()) or a local or
+// parameter of the same name.
+func (f *parsedFile) usesAlias(n int, aliases []string) bool {
+	for _, c := range f.uses[n] {
+		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, n, c.col) {
+			return true
+		}
+	}
+	return false
+}
+
+// isComponent reports whether a JSX element's name is a component's, not
+// an HTML element's: capitalised, or qualified (<UI.Panel>).
+func isComponent(c call) bool {
+	return c.qualifier != "" || (c.name != "" && unicode.IsUpper(rune(c.name[0])))
+}
 
 // isName reports whether s is an identifier worth looking up: at least two
 // characters, so a one-letter variable isn't searched for.

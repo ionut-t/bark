@@ -133,8 +133,16 @@ func (r *related) resolveImportUncached(c call, from *parsedFile) []decl {
 	var source, name string
 	if c.qualifier != "" {
 		imp, ok := from.ts.imports[c.qualifier]
-		if !ok || imp.name != "*" {
-			return nil
+		if !ok {
+			return r.objectMembers(exported(from, c.qualifier, refValue), c.name)
+		}
+		if imp.name != "*" {
+			// A member of an imported object: api.fixtures().
+			mod := r.resolveModule(from.path, imp.source)
+			if mod == "" {
+				return nil
+			}
+			return r.objectMembers(r.findExport(mod, imp.name, refValue, map[string]bool{}), c.name)
 		}
 		source, name = imp.source, c.name
 	} else {
@@ -152,6 +160,25 @@ func (r *related) resolveImportUncached(c call, from *parsedFile) []decl {
 		return nil
 	}
 	return r.findExport(mod, name, c.kind, map[string]bool{})
+}
+
+// objectMembers returns the declarations named name that are members of
+// the top-level objects objs, in the files declaring them (through a
+// barrel, not the file imported from).
+func (r *related) objectMembers(objs []decl, name string) []decl {
+	var out []decl
+	for _, o := range objs {
+		of := r.file(o.path, false)
+		if of == nil {
+			continue
+		}
+		for _, d := range of.decls {
+			if d.owner == o.name && d.name == name && !o.isType {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 // exported returns f's top-level declarations named name, of the kind a

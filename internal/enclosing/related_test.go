@@ -54,7 +54,9 @@ func addDiff(repo fakeRepo, p string, first, last int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,0 +%d,%d @@\n", p, p, p, p, first-1, first, last-first+1)
 	for _, l := range lines[first-1 : last] {
-		b.WriteString("+" + l + "\n")
+		b.WriteString("+")
+		b.WriteString(l)
+		b.WriteString("\n")
 	}
 	return b.String()
 }
@@ -202,6 +204,181 @@ func TestRelated_ImportedPackageCalls(t *testing.T) {
 		"review/diff.go:5-7 definition of Grep",
 		"store/store.go:3-5 definition of Open",
 	}, labels(got))
+}
+
+func TestRelated_CallersByImport(t *testing.T) {
+	// A caller of a top-level TypeScript or Python function must reach it
+	// through its imports: a file that declares or imports another function
+	// of the name calls that one. A call Bark can't follow (CommonJS
+	// require, a star import) still counts, and so does one in the same file.
+	tests := []struct {
+		name string
+		repo fakeRepo
+		path string // the changed file
+		want []string
+	}{
+		{
+			name: "TypeScript",
+			repo: fakeRepo{
+				"app/util.ts":      "export function sortData(x: number) {\n  return x;\n}\n\nexport function all() {\n  return sortData(0);\n}\n",
+				"app/named.ts":     "import { sortData } from './util';\n\nexport function a() {\n  sortData(1);\n}\n",
+				"app/local.ts":     "function sortData(x: number) {\n  return x;\n}\n\nexport function b() {\n  sortData(2);\n}\n",
+				"app/other.ts":     "export function sortData(x: number) {\n  return x;\n}\n",
+				"app/elsewhere.ts": "import { sortData } from './other';\n\nexport function c() {\n  sortData(3);\n}\n",
+				"app/ns.ts":        "import * as util from './util';\n\nexport function d() {\n  util.sortData(4);\n}\n",
+				"app/cjs.js":       "const { sortData } = require('./util');\n\nfunction e() {\n  sortData(5);\n}\n",
+			},
+			path: "app/util.ts",
+			want: []string{"app/cjs.js:3-5 e calls sortData", "app/named.ts:3-5 a calls sortData", "app/ns.ts:3-5 d calls sortData", "app/util.ts:5-7 all calls sortData"},
+		},
+		{
+			name: "Python",
+			repo: fakeRepo{
+				"pkg/__init__.py":  "",
+				"pkg/util.py":      "def describe(x):\n    return x\n",
+				"pkg/named.py":     "from .util import describe\n\n\ndef a():\n    describe(1)\n",
+				"pkg/module.py":    "from . import util\n\n\ndef b():\n    util.describe(2)\n",
+				"pkg/local.py":     "def describe(x):\n    return x\n\n\ndef c():\n    describe(3)\n",
+				"pkg/other.py":     "def describe(x):\n    return x\n",
+				"pkg/elsewhere.py": "from .other import describe\n\n\ndef d():\n    describe(4)\n",
+				"pkg/method.py":    "class Report:\n    def describe(self):\n        return 1\n\n    def run(self):\n        self.describe()\n",
+			},
+			path: "pkg/util.py",
+			want: []string{"pkg/module.py:4-5 b calls describe", "pkg/named.py:4-5 a calls describe"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], "return x")
+
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// uiTSX declares a component, and pageTSX renders it, self-closing and
+// with children, next to HTML elements.
+const (
+	uiTSX = `export function Badge(props: { tone: string }) {
+  return <span>{props.tone}</span>;
+}
+`
+	pageTSX = `import { Badge } from './ui';
+
+export function Page() {
+  return <Badge tone="a" />;
+}
+
+export function List() {
+  return (
+    <div>
+      <Badge tone="b"></Badge>
+    </div>
+  );
+}
+`
+)
+
+func TestRelated_JSXElements(t *testing.T) {
+	// A capitalised JSX element is a use of the component: its definition
+	// is shown for the lines that render it, and the components rendering
+	// it are its callers. Lowercase elements are HTML.
+	repo := fakeRepo{"app/ui.tsx": uiTSX, "app/page.tsx": pageTSX}
+
+	t.Run("definition", func(t *testing.T) {
+		line := lineOf(t, pageTSX, "<Badge tone=\"a\"")
+		got := findRelated(t, repo, addDiff(repo, "app/page.tsx", line, line), RelatedOptions{})
+		assert.Equal(t, []string{"app/ui.tsx:1-3 definition of Badge"}, labels(got))
+	})
+	t.Run("callers", func(t *testing.T) {
+		line := lineOf(t, uiTSX, "<span>")
+		got := findRelated(t, repo, addDiff(repo, "app/ui.tsx", line, line), RelatedOptions{})
+		assert.Equal(t, []string{"app/page.tsx:3-5 Page calls Badge", "app/page.tsx:7-13 List calls Badge"}, labels(got))
+	})
+}
+
+func TestRelated_ObjectAndFieldFunctions(t *testing.T) {
+	// Functions declared as members of a top-level object (an API client,
+	// imported here through a barrel) or as class fields (NgRx updaters and
+	// effects, arrow functions) are looked up and have callers like
+	// methods. A same-named function elsewhere isn't them.
+	apiTS := `export const api = {
+  fixtures: (day: string) => fetch(day),
+  ledger(limit: number) {
+    return fetch(String(limit));
+  },
+};
+`
+	storeTS := `import { ComponentStore } from '@ngrx/component-store';
+import { Observable } from 'rxjs';
+
+export class ChartStore extends ComponentStore<object> {
+  readonly setNodes = this.updater((state, nodes: string[]) => ({ ...state, nodes }));
+
+  readonly load = this.effect((id$: Observable<string>) => id$);
+
+  readonly reset = () => {
+    this.setNodes([]);
+  };
+
+  init() {
+    this.setNodes([]);
+    this.load('a');
+  }
+}
+`
+	pageTS := `import { api } from './api';
+import { ChartStore } from './chart.store';
+
+export function showFixtures() {
+  return api.fixtures('d');
+}
+
+export function showLedger() {
+  return api.ledger(1);
+}
+
+export function start(store: ChartStore) {
+  store.load('b');
+}
+`
+	decoys := "export function fixtures() {\n  return 1;\n}\n\nexport function load() {\n  return 2;\n}\n"
+	repo := fakeRepo{
+		"app/client/api.ts": apiTS, "app/client/index.ts": "export * from './api';\n",
+		"app/chart.store.ts": storeTS, "app/page.ts": strings.Replace(pageTS, "'./api'", "'./client'", 1), "app/decoys.ts": decoys,
+	}
+
+	tests := []struct {
+		name, path, line string
+		lines            int
+		want             []string
+	}{
+		{
+			name: "an object member's definition, through its import", path: "app/page.ts", line: "return api.fixtures", lines: 1,
+			want: []string{"app/client/api.ts:2-2 definition of fixtures"},
+		},
+		{
+			name: "a class field's definition", path: "app/page.ts", line: "store.load('b')", lines: 1,
+			want: []string{"app/chart.store.ts:4-17 definition of ChartStore", "app/chart.store.ts:7-7 definition of load"},
+		},
+		{
+			name: "an object member's callers", path: "app/client/api.ts", line: "return fetch(String(limit))", lines: 1,
+			want: []string{"app/page.ts:8-10 showLedger calls ledger"},
+		},
+		{
+			name: "an NgRx updater's callers", path: "app/chart.store.ts", line: "readonly setNodes", lines: 1,
+			want: []string{"app/chart.store.ts:9-11 reset calls setNodes", "app/chart.store.ts:13-16 init calls setNodes"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first := lineOf(t, repo[tt.path], tt.line)
+			got := findRelated(t, repo, addDiff(repo, tt.path, first, first+tt.lines-1), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
 }
 
 func TestRelated_Callers(t *testing.T) {
