@@ -1143,6 +1143,9 @@ type parsedFile struct {
 	// parents are the nodes whose parent link is wrong: the JavaScript
 	// grammar puts an if's block under a statement node that has no parent.
 	parents map[*node]*node
+	// strictFile caches whether a JavaScript or TypeScript file is strict
+	// code, once known.
+	strictFile *bool
 	// uses are the calls and composite literals in the file, and types the
 	// type references, by line.
 	uses, types map[int][]call

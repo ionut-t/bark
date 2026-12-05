@@ -117,6 +117,12 @@ func TestReceivers_GoScopes(t *testing.T) {
 }
 
 // TypeScript: Panel and Draft both declare close and save.
+// blockFunction is a script's function whose block declares item with
+// the keyword kw (function, function*, async function).
+func blockFunction(kw string) string {
+	return "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    " + kw + " item() {}\n  }\n  item.save();\n}\n"
+}
+
 var tsScopeRepo = fakeRepo{
 	"src/types.ts": "export class Panel {\n  close() {}\n  save() {}\n}\nexport class Draft {\n  close() {}\n  save() {}\n}\n",
 	"src/api.ts":   "export function reload() {}\n",
@@ -188,10 +194,64 @@ func TestReceivers_TSScopes(t *testing.T) {
 			keep: []site{{"src/store.ts", 2, "reload"}}, reject: []site{{"src/api.ts", 1, "reload"}},
 		},
 		{
+			name: "a file-level declaration leaves a parameter be",
+			path: "src/use.ts",
+			code: imp + "export function run(Panel: unknown, item: Panel) {\n  item.save();\n}\nconst item = new Draft();\n",
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
 			name: "a function declared in a block of a script",
 			path: "src/legacy.js",
-			code: "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    function item() {}\n  }\n  item.save();\n}\n",
+			code: blockFunction("function"),
 			keep: []site{panelSave, draftSave},
+		},
+		{
+			name: "use strict after a statement isn't a directive",
+			path: "src/legacy.js",
+			code: "0;\n\"use strict\";\n" + blockFunction("function"),
+			keep: []site{panelSave, draftSave},
+		},
+		{
+			name: "a parenthesized use strict isn't a directive",
+			path: "src/legacy.js",
+			code: "(\"use strict\");\n" + blockFunction("function"),
+			keep: []site{panelSave, draftSave},
+		},
+		{
+			name: "use strict after another directive",
+			path: "src/legacy.js",
+			code: "// legacy\n'use asm';\n'use strict' /* for run */;\n" + blockFunction("function"),
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "use strict in the function",
+			path: "src/legacy.js",
+			code: strings.Replace(blockFunction("function"), "{\n", "{\n  \"use strict\";\n", 1),
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "an export after the function",
+			path: "src/legacy.js",
+			code: blockFunction("function") + "export { run };\n",
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "an ES module file",
+			path: "src/legacy.mjs",
+			code: blockFunction("function"),
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "a generator in a block of a script stays there",
+			path: "src/legacy.js",
+			code: blockFunction("function*"),
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "an async function in a block of a script stays there",
+			path: "src/legacy.js",
+			code: blockFunction("async function"),
+			keep: []site{panelSave}, reject: []site{draftSave},
 		},
 		{
 			name: "a var belongs to its own function",
@@ -488,6 +548,12 @@ func TestReceivers_GoCallResults(t *testing.T) {
 			path: "app/use.go",
 			code: "package app\n\nimport \"time\"\n\nfunc Run(sv *Server) {\n\t_ = time.Now()\n\tsv.Stop()\n\ttime := Clock{}\n\ttm := time.NewTimer()\n\ttm.Tick()\n}\n",
 			keep: []site{serverStop, clockTick}, reject: []site{storeStop},
+		},
+		{
+			name: "a package-level var leaves a local be",
+			path: "app/use.go",
+			code: "package app\n\nfunc Make() (*Server, *Store) {\n\treturn nil, nil\n}\n\nfunc Run() {\n\tsv, _ := Make()\n\tsv.Stop()\n}\n\nvar st, sv = Both()\n",
+			keep: []site{serverStop}, reject: []site{storeStop},
 		},
 		{
 			name: "a comment among the variables",

@@ -138,24 +138,29 @@ func (f *parsedFile) parent(n *node) *node {
 // declare records the binding of name, declared at n, in the scope around
 // n. Visible from n's end, or from the scope's start when hoisted (a
 // parameter, a TypeScript var or function, a Python local).
-func (f *parsedFile) declare(n *node, name string, types []call, block, hoisted bool, lang *gotreesitter.Language) {
-	f.declareTyped(n, name, types, false, block, hoisted, lang)
+func (f *parsedFile) declare(n *node, name string, types []call, block, hoisted bool, lang *gotreesitter.Language) *binding {
+	return f.declareTyped(n, name, types, false, block, hoisted, lang)
 }
 
 // declareTyped is declare for a TypeScript variable that may be annotated.
-func (f *parsedFile) declareTyped(n *node, name string, types []call, annotated, block, hoisted bool, lang *gotreesitter.Language) {
-	if sc, ok := f.enclosingScope(n, block, lang); ok {
-		f.declareIn(sc, n, name, types, hoisted)
-		if bs := f.bindings[name]; len(bs) > 0 && annotated {
-			bs[len(bs)-1].annotated = true
-		}
+func (f *parsedFile) declareTyped(n *node, name string, types []call, annotated, block, hoisted bool, lang *gotreesitter.Language) *binding {
+	sc, ok := f.enclosingScope(n, block, lang)
+	if !ok {
+		return nil // a file-level name
 	}
+	b := f.declareIn(sc, n, name, types, hoisted)
+	if b != nil {
+		b.annotated = annotated
+	}
+	return b
 }
 
 // declareIn records the binding of name, declared at n, in the scope sc.
-func (f *parsedFile) declareIn(sc, n *node, name string, types []call, hoisted bool) {
+// It returns the binding, to complete before the next is recorded, or nil
+// if it records none.
+func (f *parsedFile) declareIn(sc, n *node, name string, types []call, hoisted bool) *binding {
 	if name == "" || name == "_" {
-		return
+		return nil
 	}
 	b := binding{name: name, scope: scopeOf(sc), from: endPos(n), types: types, at: startPos(n)}
 	if hoisted {
@@ -165,6 +170,8 @@ func (f *parsedFile) declareIn(sc, n *node, name string, types []call, hoisted b
 		f.bindings = map[string][]binding{}
 	}
 	f.bindings[name] = append(f.bindings[name], b)
+	bs := f.bindings[name]
+	return &bs[len(bs)-1]
 }
 
 // nearest returns the binding name has at p, and how many bindings of
@@ -341,9 +348,8 @@ func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 				types, result = valueTypes(values[0], lang, src), i
 			}
 		}
-		f.declare(n, name.Text(src), types, true, false, lang)
-		if bs := f.bindings[name.Text(src)]; len(bs) > 0 && result > 0 {
-			bs[len(bs)-1].result = result
+		if b := f.declare(n, name.Text(src), types, true, false, lang); b != nil {
+			b.result = result
 		}
 	}
 }
@@ -378,9 +384,8 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 				fromValue = true
 			}
 		}
-		f.declareTyped(n, name.Text(src), types, ann != nil, block, !block, lang)
-		if bs := f.bindings[name.Text(src)]; fromValue && len(bs) > 0 {
-			bs[len(bs)-1].fromValue = true
+		if b := f.declareTyped(n, name.Text(src), types, ann != nil, block, !block, lang); b != nil {
+			b.fromValue = fromValue
 		}
 	case "for_in_statement": // for (const s of xs), for (s of xs)
 		left := n.ChildByFieldName("left", lang)
@@ -402,12 +407,12 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.declareIn(n, n, id, nil, true)
 		}
 	case "function_declaration", "generator_function_declaration":
-		// Hoisted to the start of its block in strict code (a module, a
-		// class). Elsewhere a block's function also sets a variable of its
-		// function: that one becomes unknown.
+		// Hoisted to the start of its block. In code that isn't strict, a
+		// plain function's (not a generator's or an async one's) also sets
+		// a variable of its function (Annex B.3.3), which becomes unknown.
 		if name := n.ChildByFieldName("name", lang); name != nil {
 			f.declare(n, name.Text(src), nil, true, true, lang)
-			if !f.strict(n, lang, src) {
+			if t == "function_declaration" && !hasToken(n, "async", lang) && !f.strict(n, lang, src) {
 				f.declare(n, name.Text(src), nil, false, true, lang)
 			}
 		}
@@ -439,32 +444,57 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 }
 
 // strict reports whether the JavaScript or TypeScript code n is in is
-// strict: in a class, a module (one that imports or exports), or under a
-// "use strict" directive of its file or of a function around it.
+// strict: in a class, a module, or a function or file whose directives
+// say "use strict".
 func (f *parsedFile) strict(n *node, lang *gotreesitter.Language, src []byte) bool {
 	for p := f.parent(n); p != nil; p = f.parent(p) {
 		switch p.Type(lang) {
 		case "class_body":
 			return true
-		case "statement_block", "program":
-			if pp := f.parent(p); p.Type(lang) == "statement_block" && (pp == nil || !funcScopes[famJS][pp.Type(lang)]) {
-				continue // not a function's body
+		case "statement_block":
+			if pp := f.parent(p); pp != nil && funcScopes[famJS][pp.Type(lang)] && useStrict(p, lang, src) {
+				return true
 			}
-			for _, c := range namedChildren(p) {
-				t := c.Type(lang)
-				if p.Type(lang) == "program" && (t == "import_statement" || t == "export_statement") {
-					return true
-				}
-				if t == "expression_statement" && c.NamedChildCount() == 1 && c.NamedChild(0).Type(lang) == "string" {
-					if s := strings.Trim(c.NamedChild(0).Text(src), `'"`); s == "use strict" {
-						return true
-					}
-					continue // another directive
-				}
-				if p.Type(lang) == "statement_block" {
-					break // directives come first
-				}
+		case "program":
+			if f.strictFile == nil {
+				s := f.isModule(p, lang) || useStrict(p, lang, src)
+				f.strictFile = &s
 			}
+			return *f.strictFile
+		}
+	}
+	return false
+}
+
+// isModule reports whether the file whose program is root is an ES module:
+// a .mjs file, or one that imports or exports.
+func (f *parsedFile) isModule(root *node, lang *gotreesitter.Language) bool {
+	if strings.HasSuffix(f.path, ".mjs") {
+		return true
+	}
+	for _, c := range namedChildren(root) {
+		if t := c.Type(lang); t == "import_statement" || t == "export_statement" {
+			return true
+		}
+	}
+	return false
+}
+
+// useStrict reports whether the directive prologue of body, a program or a
+// function's, holds "use strict": the statements that are a bare string,
+// before any other.
+func useStrict(body *node, lang *gotreesitter.Language, src []byte) bool {
+	for i := 0; i < body.NamedChildCount(); i++ {
+		c := body.NamedChild(i)
+		if c.IsExtra() {
+			continue // a comment
+		}
+		e := namedChildren(c)
+		if c.Type(lang) != "expression_statement" || len(e) != 1 || e[0].Type(lang) != "string" {
+			return false
+		}
+		if s := e[0].Text(src); s == `"use strict"` || s == `'use strict'` {
+			return true
 		}
 	}
 	return false
@@ -545,9 +575,8 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 func readParams(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
 	fam := f.spec.family
 	add := func(p *node, name string, types []call, annotated bool) {
-		f.declareIn(n, p, name, types, true)
-		if bs := f.bindings[name]; len(bs) > 0 && annotated && name != "_" {
-			bs[len(bs)-1].annotated = true
+		if b := f.declareIn(n, p, name, types, true); b != nil {
+			b.annotated = annotated
 		}
 	}
 	switch fam {
