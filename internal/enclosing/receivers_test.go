@@ -1,0 +1,1461 @@
+package enclosing
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// site is a one-line method definition: the file and line it is on.
+type site struct {
+	path string
+	line int
+	name string
+}
+
+func (s site) String() string {
+	return fmt.Sprintf("%s:%d-%d definition of %s", s.path, s.line, s.line, s.name)
+}
+
+// receiverCase is a file whose lines the diff adds, from the first one
+// holding from (from the first line when empty), and the method definitions
+// that must and must not be found for its calls.
+type receiverCase struct {
+	name, path, code, from string
+	keep, reject           []site
+}
+
+func runReceiverCases(t *testing.T, base fakeRepo, cases []receiverCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeRepo{tc.path: tc.code}
+			maps.Copy(repo, base)
+			n := len(strings.Split(strings.TrimSuffix(tc.code, "\n"), "\n"))
+			first := 1
+			if tc.from != "" {
+				first = lineOf(t, tc.code, tc.from)
+			}
+			got := labels(findRelated(t, repo, addDiff(repo, tc.path, first, n), RelatedOptions{}))
+			for _, s := range tc.keep {
+				assert.Contains(t, got, s.String())
+			}
+			for _, s := range tc.reject {
+				assert.NotContains(t, got, s.String())
+			}
+		})
+	}
+}
+
+// Go: Store and Server both declare Load and Stop.
+var goScopeRepo = fakeRepo{
+	"go.mod": "module example.com/m\n",
+	"app/types.go": "package app\n\ntype Store struct{}\n\nfunc (st *Store) Load() {}\n\nfunc (st *Store) Stop() {}\n\n" +
+		"type Server struct{}\n\nfunc (sv *Server) Load() {}\n\nfunc (sv *Server) Stop() {}\n\n" +
+		"type Clock struct{}\n\nfunc (ck *Clock) Tick() {}\n",
+}
+
+var (
+	storeLoad  = site{"app/types.go", 5, "Load"}
+	storeStop  = site{"app/types.go", 7, "Stop"}
+	serverLoad = site{"app/types.go", 11, "Load"}
+	serverStop = site{"app/types.go", 13, "Stop"}
+	clockTick  = site{"app/types.go", 17, "Tick"}
+)
+
+func TestReceivers_GoScopes(t *testing.T) {
+	// Every form that declares a name hides an outer one of that name. A
+	// form whose type isn't told makes the receiver unknown: every method
+	// of the name is kept.
+	runReceiverCases(t, goScopeRepo, []receiverCase{
+		{
+			name: "a range variable",
+			path: "app/use.go",
+			code: "package app\n\nfunc (s *Server) Run(stores []*Store) {\n\ts.Stop()\n\tfor _, s := range stores {\n\t\ts.Load()\n\t}\n}\n",
+			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a closure's typed parameter",
+			path: "app/use.go",
+			code: "package app\n\nfunc each(f func(*Store)) {}\n\nfunc (s *Server) Run() {\n\teach(func(s *Store) {\n\t\ts.Load()\n\t})\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		},
+		{
+			name: "a type switch's variable",
+			path: "app/use.go",
+			code: "package app\n\nfunc (s *Server) Run(v any) {\n\ts.Stop()\n\tswitch s := v.(type) {\n\tcase *Store:\n\t\ts.Load()\n\t}\n}\n",
+			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a select case's variable",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(s *Server, ch chan *Store) {\n\ts.Stop()\n\tselect {\n\tcase s := <-ch:\n\t\ts.Load()\n\t}\n}\n",
+			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a named result",
+			path: "app/use.go",
+			code: "package app\n\nfunc Open() (st *Store) {\n\tst.Load()\n\treturn\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		},
+		{
+			name: "a range variable named like a package",
+			path: "app/use.go",
+			code: "package app\n\nimport \"time\"\n\nfunc Run(clocks []*Clock) {\n\t_ = time.Now()\n\tfor _, time := range clocks {\n\t\ttime.Tick()\n\t}\n}\n",
+			keep: []site{clockTick},
+		},
+	})
+}
+
+// TypeScript: Panel and Draft both declare close and save.
+var tsScopeRepo = fakeRepo{
+	"src/types.ts": "export class Panel {\n  close() {}\n  save() {}\n}\nexport class Draft {\n  close() {}\n  save() {}\n}\n",
+}
+
+var (
+	panelClose = site{"src/types.ts", 2, "close"}
+	panelSave  = site{"src/types.ts", 3, "save"}
+	draftClose = site{"src/types.ts", 6, "close"}
+	draftSave  = site{"src/types.ts", 7, "save"}
+)
+
+func TestReceivers_TSScopes(t *testing.T) {
+	const imp = "import { Panel, Draft } from './types';\n\n"
+	runReceiverCases(t, tsScopeRepo, []receiverCase{
+		{
+			name: "an arrow function's untyped parameter",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Panel, drafts: Draft[]) {\n  item.close();\n  drafts.forEach((item) => item.save());\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "an arrow function's typed parameter",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Panel, drafts: Draft[]) {\n  drafts.forEach((item: Draft) => item.save());\n}\n",
+			keep: []site{draftSave}, reject: []site{panelSave},
+		},
+		{
+			name: "a for-of variable",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Panel, drafts: Draft[]) {\n  item.close();\n  for (const item of drafts) {\n    item.save();\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a catch parameter",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Panel) {\n  try {\n    item.close();\n  } catch (item) {\n    item.save();\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a destructured variable",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Panel, deps: any) {\n  item.close();\n  {\n    const { item } = deps;\n    item.save();\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a var belongs to its own function",
+			path: "src/use.ts",
+			code: imp + "export function run(item: Draft, xs: Draft[]) {\n  xs.forEach(() => {\n    var item = new Panel();\n  });\n  item.save();\n}\n",
+			keep: []site{draftSave}, reject: []site{panelSave},
+		},
+		{
+			name: "an unannotated let assigned again",
+			path: "src/use.ts",
+			code: imp + "export function run() {\n  let item = new Panel();\n  item = new Draft();\n  item.save();\n  const other = new Panel();\n  other.close();\n}\n",
+			keep: []site{panelSave, draftSave, panelClose}, reject: []site{draftClose},
+		},
+		{
+			name: "an annotated let assigned again",
+			path: "src/use.ts",
+			code: imp + "export function run(make: () => Panel) {\n  let item: Panel = new Panel();\n  item = make();\n  item.save();\n}\n",
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "this in a function expression",
+			path: "src/use.ts",
+			code: imp + "export class Board extends Panel {\n  run(xs: Draft[]) {\n    this.close();\n    xs.forEach(function () {\n      this.save();\n    });\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "this in an object's method",
+			path: "src/use.ts",
+			code: imp + "export class Board extends Panel {\n  run() {\n    this.close();\n    const handler = {\n      go() {\n        this.save();\n      },\n    };\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+	})
+}
+
+// Python: Panel and Draft both declare close and save.
+var pyScopeRepo = fakeRepo{
+	"app/types.py": "class Panel:\n    def close(self): pass\n    def save(self): pass\n\n\nclass Draft:\n    def close(self): pass\n    def save(self): pass\n",
+}
+
+var (
+	pyPanelClose = site{"app/types.py", 2, "close"}
+	pyPanelSave  = site{"app/types.py", 3, "save"}
+	pyDraftClose = site{"app/types.py", 7, "close"}
+	pyDraftSave  = site{"app/types.py", 8, "save"}
+)
+
+func TestReceivers_PyScopes(t *testing.T) {
+	const imp = "from app.types import Panel, Draft\n\n\n"
+	runReceiverCases(t, pyScopeRepo, []receiverCase{
+		{
+			name: "a name assigned in two branches",
+			path: "app/use.py",
+			code: imp + "def run(flag, other: Panel):\n    other.close()\n    if flag:\n        item = Panel()\n    else:\n        item = Draft()\n    item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a parameter assigned again",
+			path: "app/use.py",
+			code: imp + "def run(item: Panel, other: Panel):\n    other.close()\n    item = Draft()\n    item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a for target",
+			path: "app/use.py",
+			code: imp + "def run(item: Panel, other: Panel, items):\n    other.close()\n    for item in items:\n        item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a with target",
+			path: "app/use.py",
+			code: imp + "def run(item: Panel, other: Panel):\n    other.close()\n    with open_item() as item:\n        item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "an except target",
+			path: "app/use.py",
+			code: imp + "def run(item: Panel, other: Panel):\n    other.close()\n    try:\n        pass\n    except ValueError as item:\n        item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a comprehension's variable is its own",
+			path: "app/use.py",
+			code: imp + "def run(item: Panel, items):\n    item.close()\n    return [item.save() for item in items]\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a nested function's variable is its own",
+			path: "app/use.py",
+			code: imp + "def run(item: Draft):\n    def inner():\n        item = Panel()\n        return item\n    item.save()\n",
+			keep: []site{pyDraftSave}, reject: []site{pyPanelSave},
+		},
+		{
+			name: "self captured by a nested function",
+			path: "app/use.py",
+			code: imp + "class Board(Panel):\n    def run(self):\n        def inner():\n            self.close()\n        return inner\n",
+			keep: []site{pyPanelClose}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "a static method's first parameter",
+			path: "app/use.py",
+			code: imp + "class Board(Panel):\n    @staticmethod\n    def make(self):\n        self.save()\n\n    def run(self):\n        self.close()\n",
+			keep: []site{pyPanelSave, pyDraftSave, pyPanelClose}, reject: []site{pyDraftClose},
+		},
+	})
+}
+
+// with returns base with more files.
+func with(base fakeRepo, files fakeRepo) fakeRepo {
+	out := maps.Clone(base)
+	maps.Copy(out, files)
+	return out
+}
+
+func TestReceivers_GoTypeExpressions(t *testing.T) {
+	// A type's outer name is the value's type: Box in Box[Tag] and
+	// *Box[Tag]. A type parameter is unknown, whatever its name.
+	repo := with(goScopeRepo, fakeRepo{
+		"app/box.go": "package app\n\ntype Box[T any] struct{}\n\nfunc (bx *Box[T]) Open() {}\n\ntype Tag struct{}\n\n" +
+			"type Door struct{}\n\nfunc (dr *Door) Open() {}\n\ntype Pair[T any] struct{}\n\nfunc (pr *Pair[T]) Fetch() {}\n\n" +
+			"func (dr *Door) Fetch() {}\n",
+	})
+	boxOpen, doorOpen := site{"app/box.go", 5, "Open"}, site{"app/box.go", 11, "Open"}
+	pairFetch, doorFetch := site{"app/box.go", 15, "Fetch"}, site{"app/box.go", 17, "Fetch"}
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "an embedded generic type",
+			path: "app/use.go",
+			code: "package app\n\ntype Crate struct {\n\tBox[Tag]\n}\n\nfunc Run(cr *Crate) {\n\tcr.Open()\n}\n",
+			keep: []site{boxOpen}, reject: []site{doorOpen},
+		},
+		{
+			name: "a generic parameter",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(pr *Pair[Door]) {\n\tpr.Fetch()\n}\n",
+			keep: []site{pairFetch}, reject: []site{doorFetch},
+		},
+		{
+			name: "a type parameter named like a type",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run[Store any](st Store, sv *Server) {\n\tsv.Stop()\n\tst.Load()\n}\n",
+			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a receiver's type parameter",
+			path: "app/use.go",
+			code: "package app\n\nfunc (bx *Box[Server]) Run(sv Server) {\n\tsv.Load()\n}\n",
+			keep: []site{storeLoad, serverLoad},
+		},
+	})
+}
+
+func TestReceivers_TSTypeExpressions(t *testing.T) {
+	// An array, a tuple or a string has no method of the repository; a
+	// type parameter, or typeof, isn't known.
+	repo := with(tsScopeRepo, fakeRepo{"src/grid.ts": "export class Grid {\n  find() {}\n}\n"})
+	gridFind := site{"src/grid.ts", 2, "find"}
+	const imp = "import { Panel, Draft } from './types';\nimport { Grid } from './grid';\n\n"
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "arrays and tuples",
+			path: "src/use.ts",
+			code: imp + "export function run(rows: Grid[], cols: readonly Grid[], pair: [Grid], item: Panel) {\n" +
+				"  rows.find();\n  cols.find();\n  pair.find();\n  item.save();\n}\n",
+			keep: []site{panelSave}, reject: []site{gridFind, draftSave},
+		},
+		{
+			name: "a union with an array",
+			path: "src/use.ts",
+			code: imp + "export function run(rows: Grid | Grid[]) {\n  rows.find();\n}\n",
+			keep: []site{gridFind},
+		},
+		{
+			name: "a function's type parameter named like a class",
+			path: "src/use.ts",
+			code: imp + "export function run<Panel>(item: Panel, other: Grid) {\n  other.find();\n  item.save();\n}\n",
+			keep: []site{gridFind, panelSave, draftSave},
+		},
+		{
+			name: "a class's type parameter named like a class",
+			path: "src/use.ts",
+			code: imp + "export class Holder<Draft> {\n  run(item: Draft) {\n    item.save();\n  }\n}\n",
+			keep: []site{panelSave, draftSave},
+		},
+		{
+			name: "typeof",
+			path: "src/use.ts",
+			code: imp + "export function run(kind: typeof Panel, item: Panel) {\n  kind.save();\n  item.close();\n}\n",
+			keep: []site{panelSave, draftSave, panelClose}, reject: []site{draftClose},
+		},
+	})
+}
+
+func TestReceivers_PyTypeExpressions(t *testing.T) {
+	// Optional[X], Annotated[X, ...] and a string are X; Union[...] each
+	// of its branches, by their outer names; type[X] isn't known.
+	const imp = "from typing import Annotated, Optional, Union\nfrom app.types import Panel, Draft\n\n\n"
+	runReceiverCases(t, pyScopeRepo, []receiverCase{
+		{
+			name: "type[X]",
+			path: "app/use.py",
+			code: imp + "def run(kind: type[Panel], other: Panel):\n    other.close()\n    kind.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "Annotated with metadata",
+			path: "app/use.py",
+			code: imp + "def run(item: Annotated[Panel, Depends(get_draft)]):\n    item.save()\n",
+			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
+		},
+		{
+			name: "a Union with a generic branch",
+			path: "app/use.py",
+			code: imp + "def run(item: Union[Panel, list[Draft]]):\n    item.save()\n",
+			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
+		},
+		{
+			name: "Optional",
+			path: "app/use.py",
+			code: imp + "def run(item: Optional[Panel]):\n    item.save()\n",
+			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
+		},
+		{
+			name: "a forward reference",
+			path: "app/use.py",
+			code: imp + "def run(item: \"Panel\"):\n    item.save()\n",
+			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
+		},
+	})
+}
+
+func TestReceivers_GoCallResults(t *testing.T) {
+	// A variable is typed by the result of the function it is assigned
+	// from: its own result, by position. A method's result isn't followed,
+	// and neither is a package's function through a parameter named like
+	// the package.
+	repo := with(goScopeRepo, fakeRepo{
+		"app/make.go": "package app\n\nfunc Both() (*Store, *Server) {\n\treturn nil, nil\n}\n\n" +
+			"type Factory struct{}\n\nfunc (fc *Factory) Build() *Server {\n\treturn nil\n}\n\n" +
+			"func (ck *Clock) NewTimer() *Clock {\n\treturn ck\n}\n",
+	})
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "results by position",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run() {\n\tst, sv := Both()\n\tst.Load()\n\tsv.Stop()\n}\n",
+			keep: []site{storeLoad, serverStop}, reject: []site{serverLoad, storeStop},
+		},
+		{
+			name: "a method's result",
+			path: "app/use.go",
+			code: "package app\n\nimport \"bytes\"\n\nfunc Run(bf *bytes.Buffer, sv *Server) {\n\tsv.Stop()\n\tres := bf.Build()\n\tres.Load()\n}\n",
+			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a parameter named like a package",
+			path: "app/use.go",
+			code: "package app\n\nimport \"time\"\n\nfunc Run(time *Clock, sv *Server) {\n\tsv.Stop()\n\ttm := time.NewTimer()\n\ttm.Tick()\n}\n",
+			keep: []site{serverStop, clockTick}, reject: []site{storeStop},
+		},
+	})
+}
+
+func TestReceivers_TSCallResults(t *testing.T) {
+	repo := with(tsScopeRepo, fakeRepo{
+		"src/make.ts": "import { Panel, Draft } from './types';\n\nexport function either(): Panel | Draft {\n  return new Panel();\n}\n" +
+			"export function later(): Promise<Panel> {\n  return Promise.resolve(new Panel());\n}\n" +
+			"export class Shop {\n  build(): Panel {\n    return new Panel();\n  }\n}\n",
+	})
+	const imp = "import { Panel, Draft } from './types';\nimport { either, later, Shop } from './make';\n\n"
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "a union result",
+			path: "src/use.ts",
+			code: imp + "export function run() {\n  const item = either();\n  item.save();\n}\n",
+			keep: []site{panelSave, draftSave},
+		},
+		{
+			name:   "a promise isn't its value",
+			path:   "src/use.ts",
+			code:   imp + "export function run() {\n  const item = later();\n  item.save();\n}\n",
+			reject: []site{panelSave, draftSave},
+		},
+		{
+			name: "a method's result",
+			path: "src/use.ts",
+			code: imp + "export function run(shop: any, other: Panel) {\n  other.close();\n  const item = shop.build();\n  item.save();\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+	})
+}
+
+func TestReceivers_PyCallResults(t *testing.T) {
+	repo := with(pyScopeRepo, fakeRepo{
+		"app/make.py": "from app.types import Panel, Draft\n\n\ndef either() -> Panel | Draft:\n    return Panel()\n\n\n" +
+			"class Shop:\n    def build(self) -> Panel:\n        return Panel()\n",
+	})
+	const imp = "from app.types import Panel, Draft\nfrom app.make import either\n\n\n"
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "a union result",
+			path: "app/use.py",
+			code: imp + "def run():\n    item = either()\n    item.save()\n",
+			keep: []site{pyPanelSave, pyDraftSave},
+		},
+		{
+			name: "a method's result",
+			path: "app/use.py",
+			code: imp + "def run(shop, other: Panel):\n    other.close()\n    item = shop.build()\n    item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+	})
+}
+
+func TestReceivers_Outside(t *testing.T) {
+	// A type named like a builtin is the repository's when the file, or
+	// its Go package, declares it. Go's error is an interface: any type of
+	// the repository may be behind it.
+	goRepo := with(goScopeRepo, fakeRepo{
+		"app/errors.go": "package app\n\ntype Error struct{}\n\nfunc (er *Error) Unwrap() error { return nil }\n\n" +
+			"type AppError struct{}\n\nfunc (ae *AppError) Unwrap() error { return nil }\n",
+	})
+	errorUnwrap, appErrorUnwrap := site{"app/errors.go", 5, "Unwrap"}, site{"app/errors.go", 9, "Unwrap"}
+	runReceiverCases(t, goRepo, []receiverCase{
+		{
+			name: "a Go type named Error",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(er *Error) {\n\ter.Unwrap()\n}\n",
+			keep: []site{errorUnwrap}, reject: []site{appErrorUnwrap},
+		},
+		{
+			name: "Go's error",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(err error, sv *Server) {\n\tsv.Stop()\n\t_ = err.Unwrap()\n}\n",
+			keep: []site{serverStop, errorUnwrap, appErrorUnwrap}, reject: []site{storeStop},
+		},
+	})
+	runReceiverCases(t, tsScopeRepo, []receiverCase{
+		{
+			name: "a TypeScript class named like a builtin",
+			path: "src/use.ts",
+			code: "import { Panel, Draft } from './types';\n\nexport class Signal {\n  save() {}\n}\n\n" +
+				"export function run(sg: Signal) {\n  sg.save();\n}\n",
+			from: "export function run",
+			keep: []site{{"src/use.ts", 4, "save"}}, reject: []site{panelSave, draftSave},
+		},
+	})
+	runReceiverCases(t, pyScopeRepo, []receiverCase{
+		{
+			name: "a Python class named like a builtin",
+			path: "app/use.py",
+			code: "from app.types import Panel, Draft\n\n\nclass Field:\n    def save(self): pass\n\n\n" +
+				"def run(fd: Field):\n    fd.save()\n",
+			from: "def run",
+			keep: []site{{"app/use.py", 5, "save"}}, reject: []site{pyPanelSave, pyDraftSave},
+		},
+	})
+}
+
+func TestReceivers_GoChains(t *testing.T) {
+	// A struct's own method hides the ones it embeds. One that only an
+	// embedded interface has may be any type's. A type defined from, or
+	// aliasing, another isn't followed: unknown.
+	repo := with(goScopeRepo, fakeRepo{
+		"app/chain.go": "package app\n\ntype Loader interface{ Fetch() }\n\ntype FileLoader struct{}\n\nfunc (fl *FileLoader) Fetch() {}\n\n" +
+			"type NetLoader struct{}\n\nfunc (nl *NetLoader) Fetch() {}\n",
+	})
+	fileFetch, netFetch := site{"app/chain.go", 7, "Fetch"}, site{"app/chain.go", 11, "Fetch"}
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "an embedded interface's method",
+			path: "app/use.go",
+			code: "package app\n\ntype Service struct {\n\tLoader\n}\n\nfunc Run(sv *Service, st *Store) {\n\tst.Stop()\n\tsv.Fetch()\n}\n",
+			keep: []site{storeStop, fileFetch, netFetch}, reject: []site{serverStop},
+		},
+		{
+			name: "an override of an embedded interface's method",
+			path: "app/use.go",
+			code: "package app\n\ntype Service struct {\n\tLoader\n}\n\nfunc (sv *Service) Fetch() {}\n\nfunc Run(sv *Service) {\n\tsv.Fetch()\n}\n",
+			from: "func Run",
+			keep: []site{{"app/use.go", 7, "Fetch"}}, reject: []site{fileFetch, netFetch},
+		},
+		{
+			name: "an alias",
+			path: "app/use.go",
+			code: "package app\n\ntype Cache = Store\n\nfunc Run(ca *Cache, st *Store) {\n\tst.Stop()\n\tca.Load()\n}\n",
+			keep: []site{storeStop, storeLoad, serverLoad}, reject: []site{serverStop},
+		},
+		{
+			name: "a type defined from another",
+			path: "app/use.go",
+			code: "package app\n\ntype Cache Store\n\nfunc Run(ca *Cache, st *Store) {\n\tst.Stop()\n\tca.Load()\n}\n",
+			keep: []site{storeStop, storeLoad, serverLoad}, reject: []site{serverStop},
+		},
+		{
+			name: "a field holding a function",
+			path: "app/use.go",
+			code: "package app\n\nfunc Tick() {}\n\ntype Hooks struct {\n\tTick func()\n}\n\nfunc Run(hk *Hooks) {\n\thk.Tick()\n}\n",
+			from: "func Run",
+			keep: []site{{"app/use.go", 3, "Tick"}, clockTick},
+		},
+	})
+	// Two types of one name, through a dot import: neither hides the
+	// other's supertypes.
+	dotted := fakeRepo{
+		"go.mod":       "module example.com/m\n",
+		"lib/store.go": "package lib\n\ntype Base struct{}\n\nfunc (bs *Base) Load() {}\n\ntype Store struct {\n\tBase\n}\n",
+		"alt/store.go": "package alt\n\ntype Store struct{}\n\nfunc (st *Store) Load() {}\n",
+	}
+	runReceiverCases(t, dotted, []receiverCase{
+		{
+			name: "a type name with two declarations",
+			path: "app/use.go",
+			code: "package app\n\nimport (\n\t. \"example.com/m/alt\"\n\t. \"example.com/m/lib\"\n)\n\nfunc Run(st *Store) {\n\tst.Load()\n}\n",
+			keep: []site{{"lib/store.go", 5, "Load"}, {"alt/store.go", 5, "Load"}},
+		},
+	})
+}
+
+func TestReceivers_TSChains(t *testing.T) {
+	const imp = "import { Panel, Draft } from './types';\n\n"
+	runReceiverCases(t, tsScopeRepo, []receiverCase{
+		{
+			name: "a mixin's base",
+			path: "src/use.ts",
+			code: imp + "function Mixin(base: any) {\n  return base;\n}\n\nexport class Board extends Mixin(Panel) {\n" +
+				"  run(other: Panel) {\n    other.close();\n    this.save();\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a namespace's class as base",
+			path: "src/use.ts",
+			code: "import * as types from './types';\n\nexport class Board extends types.Panel {\n  run() {\n    this.save();\n  }\n}\n",
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "an abstract method",
+			path: "src/use.ts",
+			code: imp + "export abstract class Base {\n  abstract save(): void;\n\n  run(other: Panel) {\n    other.close();\n    this.save();\n  }\n}\n",
+			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a field holding a function",
+			path: "src/use.ts",
+			code: imp + "export function check() {}\n\nexport class Form {\n  check = check;\n\n  run() {\n    this.check();\n  }\n}\n",
+			from: "  run()",
+			keep: []site{{"src/use.ts", 3, "check"}},
+		},
+	})
+}
+
+func TestReceivers_PyChains(t *testing.T) {
+	// With more than one base, Python's lookup order (C3) isn't followed:
+	// every base's method counts. A base that can't be read, or
+	// __getattr__, may supply any method.
+	repo := with(pyScopeRepo, fakeRepo{
+		"app/mro.py": "class Root:\n    def load(self): pass\n\n\nclass Left(Root):\n    pass\n\n\nclass Right:\n    def load(self): pass\n\n\n" +
+			"class Child(Left, Right):\n    pass\n\n\nclass Other:\n    def load(self): pass\n",
+		"app/repo.py": "from typing import Generic, TypeVar\n\nTT = TypeVar(\"TT\")\n\n\nclass BaseRepo(Generic[TT]):\n    def save(self): pass\n\n\n" +
+			"class UserRepo(BaseRepo[int]):\n    pass\n",
+		"app/vl.py": "def validate(): pass\n",
+	})
+	const imp = "from app.types import Panel, Draft\n\n\n"
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "multiple bases",
+			path: "app/use.py",
+			code: "from app.mro import Child\n\n\ndef run(ch: Child):\n    ch.load()\n",
+			keep: []site{{"app/mro.py", 2, "load"}, {"app/mro.py", 10, "load"}}, reject: []site{{"app/mro.py", 18, "load"}},
+		},
+		{
+			name: "a generic base",
+			path: "app/use.py",
+			code: "from app.repo import UserRepo\n\n\ndef run(rp: UserRepo):\n    rp.save()\n",
+			keep: []site{{"app/repo.py", 7, "save"}}, reject: []site{pyPanelSave, pyDraftSave},
+		},
+		{
+			name: "a base that can't be read",
+			path: "app/use.py",
+			code: imp + "class Board(make_base()):\n    pass\n\n\ndef run(bd: Board, other: Draft):\n    other.save()\n    bd.close()\n",
+			from: "def run",
+			keep: []site{pyDraftSave, pyPanelClose, pyDraftClose}, reject: []site{pyPanelSave},
+		},
+		{
+			name: "__getattr__",
+			path: "app/use.py",
+			code: imp + "class Proxy:\n    def __getattr__(self, name):\n        return None\n\n\ndef run(px: Proxy, other: Draft):\n    other.save()\n    px.close()\n",
+			from: "def run",
+			keep: []site{pyDraftSave, pyPanelClose, pyDraftClose}, reject: []site{pyPanelSave},
+		},
+		{
+			name: "a field holding a function",
+			path: "app/use.py",
+			code: imp + "from app.vl import validate\n\n\nclass Form:\n    def __init__(self):\n        self.validate = validate\n\n" +
+				"    def run(self, other: Panel):\n        other.close()\n        self.validate()\n",
+			from: "    def run",
+			keep: []site{pyPanelClose, {"app/vl.py", 1, "validate"}}, reject: []site{pyDraftClose},
+		},
+	})
+}
+
+// assertCallers changes the line of path holding changed, and checks which
+// functions are shown calling it: "viaStore calls Load".
+func assertCallers(t *testing.T, repo fakeRepo, path, changed string, keep, reject []string) {
+	t.Helper()
+	n := lineOf(t, repo[path], changed)
+	got := strings.Join(labels(findRelated(t, repo, addDiff(repo, path, n, n), RelatedOptions{})), "\n")
+	for _, k := range keep {
+		assert.Contains(t, got, " "+k)
+	}
+	for _, r := range reject {
+		assert.NotContains(t, got, " "+r)
+	}
+}
+
+func TestReceivers_Callers(t *testing.T) {
+	// A call reaches the changed method when the receiver's type finds it
+	// first (its own type's, or the nearest supertype's), and in
+	// TypeScript and Python when the receiver's type is a superclass of
+	// the method's class: a value of the subclass may be behind it.
+	t.Run("go", func(t *testing.T) {
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n",
+			"app/store.go": "package app\n\ntype Store struct{}\n\nfunc (st *Store) Load() {\n\t_ = 1\n}\n\n" +
+				"type Cache struct {\n\tStore\n}\n\nfunc (ca *Cache) Load() {\n\t_ = 2\n}\n\ntype Mirror struct {\n\tStore\n}\n",
+			"app/use.go": "package app\n\nfunc viaStore(st *Store) {\n\tst.Load()\n}\n\nfunc viaCache(ca *Cache) {\n\tca.Load()\n}\n\n" +
+				"func viaMirror(mr *Mirror) {\n\tmr.Load()\n}\n\nfunc viaAny(v interface{ Load() }) {\n\tv.Load()\n}\n",
+		}
+		assertCallers(t, repo, "app/store.go", "_ = 1",
+			[]string{"viaStore calls Load", "viaMirror calls Load", "viaAny calls Load"}, []string{"viaCache calls Load"})
+	})
+	tsRepo := fakeRepo{
+		"src/types.ts": "export class Base {\n  load() {\n    return 1;\n  }\n}\nexport class Sub1 extends Base {\n  load() {\n    return 2;\n  }\n}\n" +
+			"export class Sub2 extends Base {}\n",
+		"src/use.ts": "import { Base, Sub1, Sub2 } from './types';\n\nexport function viaBase(bs: Base) {\n  bs.load();\n}\n" +
+			"export function viaSub1(s1: Sub1) {\n  s1.load();\n}\nexport function viaSub2(s2: Sub2) {\n  s2.load();\n}\n",
+	}
+	t.Run("ts, a subclass's method", func(t *testing.T) {
+		assertCallers(t, tsRepo, "src/types.ts", "return 2;",
+			[]string{"viaBase calls load", "viaSub1 calls load"}, []string{"viaSub2 calls load"})
+	})
+	t.Run("ts, an overridden method", func(t *testing.T) {
+		assertCallers(t, tsRepo, "src/types.ts", "return 1;",
+			[]string{"viaBase calls load", "viaSub2 calls load"}, []string{"viaSub1 calls load"})
+	})
+	t.Run("python, an overridden method", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/types.py": "class Base:\n    def load(self):\n        return 1\n\n\nclass Sub1(Base):\n    def load(self):\n        return 2\n\n\n" +
+				"class Sub2(Base):\n    pass\n",
+			"app/use.py": "from app.types import Base, Sub1, Sub2\n\n\ndef via_base(bs: Base):\n    bs.load()\n\n\n" +
+				"def via_sub1(s1: Sub1):\n    s1.load()\n\n\ndef via_sub2(s2: Sub2):\n    s2.load()\n",
+		}
+		assertCallers(t, repo, "app/types.py", "return 1",
+			[]string{"via_base calls load", "via_sub2 calls load"}, []string{"via_sub1 calls load"})
+	})
+}
+
+// sizeGo declares two models with a setSize method each, and an interface
+// that both satisfy.
+const sizeGo = `package tui
+
+type Sizer interface {
+	setSize(n int)
+}
+
+type listModel struct{}
+
+func (l *listModel) setSize(n int) {
+	_ = n
+}
+
+type otherModel struct{}
+
+func (o *otherModel) setSize(n int) {
+	_ = n
+}
+`
+
+func TestRelated_MethodCallsByReceiverType(t *testing.T) {
+	// A method call is looked up among the methods of its receiver's type,
+	// when the receiver's type is known: a parameter, the method's
+	// receiver, a local variable, a field of one, or the result of a call.
+	// A type from outside the repository has no methods here.
+	tests := []struct {
+		name, code string
+		fn         string // the function whose body the diff adds
+		want       []string
+	}{
+		{
+			name: "receivers of types from outside the repository",
+			code: "package tui\n\nimport (\n\t\"bytes\"\n\t\"os\"\n\t\"sync/atomic\"\n\t\"time\"\n)\n\n" +
+				"type flags struct {\n\tstarted atomic.Bool\n}\n\n" +
+				"func run(f *flags) {\n\tr, w, _ := os.Pipe()\n\t_ = r.Close()\n\t_ = w.Close()\n" +
+				"\tvar buf bytes.Buffer\n\t_ = buf.Bytes()\n\t_ = f.started.Load()\n" +
+				"\ttimer := time.NewTimer(time.Second)\n\ttimer.Stop()\n}\n",
+			fn:   "func run",
+			want: []string{"tui/use.go:10-12 definition of flags"},
+		},
+		{
+			name: "a field's type picks the method",
+			code: "package tui\n\ntype model struct {\n\tlist listModel\n}\n\nfunc (m *model) resize() {\n\tm.list.setSize(1)\n}\n",
+			fn:   "func (m *model) resize",
+			want: []string{"tui/use.go:3-5 definition of model", "tui/size.go:7-7 definition of listModel", "tui/size.go:9-11 definition of setSize"},
+		},
+		{
+			name: "a local variable's type picks the method",
+			code: "package tui\n\nfunc resize() {\n\to := &otherModel{}\n\to.setSize(1)\n}\n",
+			fn:   "func resize",
+			want: []string{"tui/size.go:13-13 definition of otherModel", "tui/size.go:15-17 definition of setSize"},
+		},
+		{
+			name: "an interface keeps every method of the name",
+			code: "package tui\n\nfunc resize(s Sizer) {\n\ts.setSize(1)\n}\n",
+			fn:   "func resize",
+			want: []string{"tui/size.go:3-5 definition of Sizer", "tui/size.go:9-11 definition of setSize", "tui/size.go:15-17 definition of setSize"},
+		},
+		{
+			name: "the result of a function returning an outside type",
+			code: "package tui\n\nimport \"github.com/spf13/cobra\"\n\nfunc newCmd() *cobra.Command {\n\treturn nil\n}\n\n" +
+				"func main() {\n\tcmd := newCmd()\n\t_ = cmd.Execute()\n}\n",
+			fn:   "func main",
+			want: []string{"tui/use.go:5-7 definition of newCmd"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"go.mod":      "module example.com/m\n",
+				"tui/size.go": sizeGo,
+				"tui/use.go":  tt.code,
+				// Same-named methods elsewhere in the repository.
+				"tui/render.go": "package tui\n\ntype renderer struct{}\n\nfunc (r *renderer) Close() string {\n\treturn \"\"\n}\n\n" +
+					"func (r *renderer) Bytes() int {\n\treturn 0\n}\n\nfunc (r *renderer) Load() int {\n\treturn 0\n}\n\n" +
+					"func (r *renderer) Stop() {\n}\n\nfunc Execute() {\n}\n",
+			}
+			lines := strings.Split(strings.TrimSuffix(tt.code, "\n"), "\n")
+			first := lineOf(t, tt.code, tt.fn) + 1
+			got := findRelated(t, repo, addDiff(repo, "tui/use.go", first, len(lines)-1), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_MethodCallersByReceiverType(t *testing.T) {
+	// Only calls whose receiver can be the changed method's type count:
+	// calls on another type's values are neither shown nor counted towards
+	// maxCallSites, and calls through an interface still count.
+	callers := "package tui\n\ntype model struct {\n\tlist  listModel\n\tother otherModel\n}\n\n" +
+		"func (m *model) resize() {\n\tm.list.setSize(1)\n}\n\n" +
+		"func (m *model) resizeOther() {\n\tm.other.setSize(1)\n}\n\n" +
+		"func resizeAny(s Sizer) {\n\ts.setSize(1)\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "tui/size.go": sizeGo, "tui/model.go": callers}
+	for i := range maxCallSites + 1 {
+		repo[fmt.Sprintf("tui/other%d.go", i)] = fmt.Sprintf("package tui\n\nfunc other%d(o *otherModel) {\n\to.setSize(1)\n}\n", i)
+	}
+	changed := lineOf(t, sizeGo, "func (l *listModel) setSize") + 1
+
+	got := findRelated(t, repo, addDiff(repo, "tui/size.go", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"tui/model.go:8-10 resize calls setSize", "tui/model.go:16-18 resizeAny calls setSize"}, labels(got))
+}
+
+// teamStoreTS and plannerStoreTS are two Angular stores with a
+// selectTeammate method each; teamComponentTS calls both, and a method of an
+// rxjs Observable that the repository also declares (subscribe).
+const (
+	teamStoreTS = `export class TeamStore {
+  selectTeammate(id: string) {
+    return id;
+  }
+}
+`
+	plannerStoreTS = `export class PlannerStore {
+  selectTeammate(id: string) {
+    return id;
+  }
+
+  changeView() {
+    this.selectTeammate('a');
+  }
+}
+`
+	eventsTS = `export class Events {
+  subscribe() {
+    return 1;
+  }
+}
+`
+	teamComponentTS = `import { inject } from '@angular/core';
+import { Observable } from 'rxjs';
+import { PlannerStore } from './planner.store';
+import { TeamStore } from './team.store';
+
+export class TeamComponent {
+  private readonly _planner = inject(PlannerStore);
+
+  constructor(private readonly _store: TeamStore, private readonly _items$: Observable<string>) {}
+
+  select() {
+    this._store.selectTeammate('a');
+    this._items$.subscribe();
+  }
+
+  plan() {
+    this._planner.selectTeammate('b');
+  }
+
+  local() {
+    const s = new PlannerStore();
+    s.selectTeammate('c');
+  }
+}
+`
+)
+
+func tsStores() fakeRepo {
+	return fakeRepo{
+		"app/team.store.ts":     teamStoreTS,
+		"app/planner.store.ts":  plannerStoreTS,
+		"app/events.ts":         eventsTS,
+		"app/team.component.ts": teamComponentTS,
+	}
+}
+
+func TestRelated_TSMethodCallsByReceiverType(t *testing.T) {
+	// A TypeScript method call is looked up among the methods of its
+	// receiver's class: this, a field typed or injected (inject(T),
+	// constructor(private x: T)), or a local; a class from a package
+	// (rxjs) has no methods in the repository.
+	tests := []struct {
+		name, fn string
+		want     []string
+	}{
+		{
+			name: "an injected field's class, and none for a package's class",
+			fn:   "select() {",
+			want: []string{"app/team.store.ts:1-5 definition of TeamStore", "app/team.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "a field from inject()",
+			fn:   "plan() {",
+			want: []string{"app/planner.store.ts:1-9 definition of PlannerStore", "app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "a local from new",
+			fn:   "local() {",
+			want: []string{"app/planner.store.ts:1-9 definition of PlannerStore", "app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tsStores()
+			first := lineOf(t, teamComponentTS, tt.fn) + 1
+			last := first + 1
+			if tt.fn == "plan() {" {
+				last = first
+			}
+			got := findRelated(t, repo, addDiff(repo, "app/team.component.ts", first, last), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_TSMethodCallersByReceiverType(t *testing.T) {
+	// Only calls on receivers that can be TeamStore call its
+	// selectTeammate: PlannerStore's own this.selectTeammate, and calls on
+	// PlannerStore fields and locals, don't.
+	repo := tsStores()
+	changed := lineOf(t, teamStoreTS, "return id")
+
+	got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"app/team.component.ts:11-14 select calls selectTeammate"}, labels(got))
+}
+
+func TestRelated_TSCallersOutsideMethods(t *testing.T) {
+	// this in a class field's initialiser (an NgRx effect) is the class,
+	// and a method call on a value of a known class, or on this, can't
+	// call a top-level function of the same name.
+	effects := `export class OtherStore {
+  readonly pick = this.effect(() => {
+    this.selectTeammate('a');
+  });
+
+  selectTeammate(id: string) {
+    return id;
+  }
+}
+`
+	util := "export const selectTeammate = (id: string) => {\n  return id;\n};\n"
+	tests := []struct {
+		name, path, content, changed string
+	}{
+		{name: "this in a field's initialiser", path: "app/team.store.ts", content: teamStoreTS, changed: "return id"},
+		{name: "a top-level function", path: "app/util.ts", content: util, changed: "return id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tsStores()
+			repo["app/other.store.ts"] = effects
+			repo[tt.path] = tt.content
+			repo["app/planner.store.ts"] = strings.ReplaceAll(plannerStoreTS, "selectTeammate", "selectPlanner")
+			changed := lineOf(t, tt.content, tt.changed)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, changed, changed), RelatedOptions{})
+
+			want := []string{"app/team.component.ts:11-14 select calls selectTeammate"}
+			if tt.path == "app/util.ts" {
+				want = nil
+			}
+			assert.Equal(t, want, labels(got))
+		})
+	}
+}
+
+func TestRelated_ParameterNamedLikeAPackage(t *testing.T) {
+	// The parameter store, named like the package it comes from, is a
+	// value: store.Load() calls the method.
+	caller := "package app\n\nimport \"example.com/m/store\"\n\nfunc Run(store *store.Store) string {\n\treturn store.Load(\"k\")\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": storeGo, "app/app.go": caller}
+	changed := lineOf(t, storeGo, "return s.data[key]")
+
+	got := findRelated(t, repo, addDiff(repo, "store/store.go", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "app/app.go:5-7 Run calls Load"}, labels(got))
+}
+
+func TestRelated_NamespaceCallsAreNotMethodCallers(t *testing.T) {
+	// Actions.acknowledge(), a function of a namespace import, isn't a call
+	// of a class's acknowledge method.
+	service := "export class Service {\n  acknowledge(id: number) {\n    return id;\n  }\n}\n"
+	actions := "export function acknowledge(id: number) {\n  return id;\n}\n"
+	facade := "import * as Actions from './actions';\n\nexport function ack() {\n  Actions.acknowledge(1);\n}\n"
+	repo := fakeRepo{"app/service.ts": service, "app/actions.ts": actions, "app/facade.ts": facade}
+	changed := lineOf(t, service, "return id")
+
+	got := findRelated(t, repo, addDiff(repo, "app/service.ts", changed, changed), RelatedOptions{})
+
+	assert.Empty(t, labels(got))
+}
+
+// pyStores are two Python stores with a list_bets method each, and a
+// service that calls them through a typed parameter, fields set in
+// __init__, locals and a factory.
+func pyStores() fakeRepo {
+	return fakeRepo{
+		"pkg/__init__.py": "",
+		"pkg/store.py":    "class LedgerStore:\n    def list_bets(self):\n        return []\n",
+		"pkg/other.py":    "class ResultsStore:\n    def list_bets(self):\n        return []\n\n    def refresh(self):\n        self.list_bets()\n",
+		"pkg/service.py": `from .other import ResultsStore
+from .store import LedgerStore
+
+
+def make_store() -> LedgerStore:
+    return LedgerStore()
+
+
+class Service:
+    def __init__(self, ledger: LedgerStore):
+        self.ledger = ledger
+        self.results = ResultsStore()
+
+    def a(self):
+        self.ledger.list_bets()
+
+    def b(self):
+        self.results.list_bets()
+
+    def c(self):
+        store = ResultsStore()
+        store.list_bets()
+
+    def d(self):
+        store = make_store()
+        store.list_bets()
+`,
+	}
+}
+
+func TestRelated_PyMethodCallsByReceiverType(t *testing.T) {
+	// A Python method call is looked up among the methods of its
+	// receiver's class: self, a typed parameter, a field set in __init__,
+	// or a local made by calling a class or a function returning one.
+	tests := []struct {
+		fn   string
+		want []string
+	}{
+		{fn: "def a(self):", want: []string{"pkg/store.py:1-3 definition of LedgerStore", "pkg/store.py:2-3 definition of list_bets"}},
+		{fn: "def b(self):", want: []string{"pkg/other.py:2-3 definition of list_bets"}},
+		{fn: "def c(self):", want: []string{"pkg/other.py:1-6 definition of ResultsStore", "pkg/other.py:2-3 definition of list_bets"}},
+		{fn: "def d(self):", want: []string{"pkg/service.py:5-6 definition of make_store", "pkg/store.py:2-3 definition of list_bets", "pkg/store.py:1-3 definition of LedgerStore"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fn, func(t *testing.T) {
+			repo := pyStores()
+			code := repo["pkg/service.py"]
+			first := lineOf(t, code, tt.fn) + 1
+			last := first
+			if tt.fn == "def c(self):" || tt.fn == "def d(self):" {
+				last++
+			}
+			got := findRelated(t, repo, addDiff(repo, "pkg/service.py", first, last), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_PyMethodCallersByReceiverType(t *testing.T) {
+	// Only calls on receivers that can be LedgerStore call its list_bets:
+	// a subclass's caller too, not ResultsStore's own self.list_bets() or
+	// calls on ResultsStore fields and locals.
+	repo := pyStores()
+	repo["pkg/special.py"] = "from .store import LedgerStore\n\n\nclass SpecialStore(LedgerStore):\n    def total(self):\n        return len(self.list_bets())\n"
+	changed := lineOf(t, repo["pkg/store.py"], "return []")
+
+	got := findRelated(t, repo, addDiff(repo, "pkg/store.py", changed, changed), RelatedOptions{})
+
+	assert.Equal(t, []string{"pkg/service.py:14-15 a calls list_bets", "pkg/service.py:24-26 d calls list_bets", "pkg/special.py:5-6 total calls list_bets"}, labels(got))
+}
+
+func TestRelated_PyModuleFunctionsAreNotMethodCallers(t *testing.T) {
+	// ledger_db is a module (from . import ledger as ledger_db):
+	// ledger_db.list_bets() calls its function, not a class's method.
+	repo := pyStores()
+	repo["pkg/ledger.py"] = "def list_bets():\n    return []\n"
+	repo["pkg/cli.py"] = "from . import ledger as ledger_db\n\n\ndef show():\n    ledger_db.list_bets()\n"
+	changed := lineOf(t, repo["pkg/store.py"], "return []")
+
+	got := findRelated(t, repo, addDiff(repo, "pkg/store.py", changed, changed), RelatedOptions{})
+
+	assert.NotContains(t, labels(got), "pkg/cli.py:4-5 show calls list_bets")
+}
+
+func TestRelated_ReceiverTypesKeepCallers(t *testing.T) {
+	// A method of a type that may be reached through another type's name
+	// keeps those callers: a TypeScript class extending the receiver's
+	// class, and a Go type embedded in the receiver's struct; extending the
+	// same package class doesn't relate two classes. A class the
+	// repository declares isn't a package's, however it is imported.
+	t.Run("a TypeScript subclass", func(t *testing.T) {
+		special := "import { TeamStore } from './team.store';\n\nexport class SpecialStore extends TeamStore {\n  selectTeammate(id: string) {\n    return id + '!';\n  }\n}\n"
+		caller := "import { TeamStore } from './team.store';\n\nexport function pick(s: TeamStore) {\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "app/special.store.ts": special, "app/pick.ts": caller}
+		changed := lineOf(t, special, "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/special.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"app/pick.ts:3-5 pick calls selectTeammate"}, labels(got))
+	})
+	t.Run("not classes extending the same package class", func(t *testing.T) {
+		store := func(name string) string {
+			return "import { ComponentStore } from '@ngrx/component-store';\n\nexport class " + name +
+				" extends ComponentStore<object> {\n  selectTeammate(id: string) {\n    return id;\n  }\n}\n"
+		}
+		caller := "import { OtherStore } from './other.store';\n\nexport function pick(s: OtherStore) {\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": store("TeamStore"), "app/other.store.ts": store("OtherStore"), "app/pick.ts": caller}
+		changed := lineOf(t, repo["app/team.store.ts"], "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Empty(t, labels(got))
+	})
+	t.Run("a class imported through a workspace package", func(t *testing.T) {
+		// @m/js isn't mapped in a tsconfig (a pnpm workspace link), but the
+		// repository declares the class: it isn't a package's.
+		caller := "import { TeamStore } from '@m/js/app/team.store';\n\nexport function pick() {\n  const s = new TeamStore();\n  s.selectTeammate('a');\n}\n"
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "tools/pick.ts": caller}
+		changed := lineOf(t, teamStoreTS, "return id")
+
+		got := findRelated(t, repo, addDiff(repo, "app/team.store.ts", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"tools/pick.ts:3-6 pick calls selectTeammate"}, labels(got))
+	})
+	t.Run("a Go embedded type", func(t *testing.T) {
+		outer := "package tui\n\ntype outerModel struct {\n\tlistModel\n}\n\nfunc resize(o *outerModel) {\n\to.setSize(1)\n}\n"
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "tui/size.go": sizeGo, "tui/outer.go": outer}
+		changed := lineOf(t, sizeGo, "func (l *listModel) setSize") + 1
+
+		got := findRelated(t, repo, addDiff(repo, "tui/size.go", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"tui/outer.go:7-9 resize calls setSize"}, labels(got))
+	})
+}
+
+func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
+	// Typing a receiver must not drop a call it can't rule out: through an
+	// import alias, a union, a function whose result it can't see, or a
+	// variable an inner block shadowed. Where it can rule a declaration
+	// out, it does: Go embedding passes methods outward only, a closed
+	// receiver's method isn't a same-named one elsewhere, and a parameter
+	// shadowing an import isn't the import.
+	goMod := "module example.com/m\n"
+	pick := func(sig, body string) string {
+		return "import { PlannerStore } from './planner.store';\nimport { TeamStore } from './team.store';\n\nexport function pick(" + sig + ") {\n" + body + "}\n"
+	}
+	stores := func(extra fakeRepo) fakeRepo {
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "app/planner.store.ts": plannerStoreTS}
+		maps.Copy(repo, extra)
+		return repo
+	}
+	tests := []struct {
+		name        string
+		repo        fakeRepo
+		path, line  string
+		has, hasNot []string
+	}{
+		{
+			name: "a class imported under an alias",
+			repo: stores(fakeRepo{"app/pick.ts": "import { TeamStore as Store } from './team.store';\n\nexport function pick(s: Store) {\n  s.selectTeammate('a');\n}\n"}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:3-5 pick calls selectTeammate"},
+		},
+		{
+			name: "a superclass imported under an alias",
+			repo: stores(fakeRepo{
+				"app/special.ts": "import { TeamStore as Base } from './team.store';\n\nexport class Special extends Base {}\n",
+				"app/pick.ts":    "import { Special } from './special';\n\nexport function pick(s: Special) {\n  s.selectTeammate('a');\n}\n",
+			}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:3-5 pick calls selectTeammate"},
+		},
+		{
+			name: "a TypeScript union",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: PlannerStore | TeamStore", "  s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a Python union",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/pick.py"] = "from .other import ResultsStore\nfrom .store import LedgerStore\n\n\ndef pick(s: ResultsStore | LedgerStore):\n    s.list_bets()\n"
+				return repo
+			}(),
+			path: "pkg/store.py", line: "return []",
+			has: []string{"pkg/pick.py:5-6 pick calls list_bets"},
+		},
+		{
+			name: "a local from inject() is the injected class",
+			repo: stores(fakeRepo{"app/pick.ts": "import { inject } from '@angular/core';\n" + pick("", "  const s = inject(TeamStore);\n  s.selectTeammate('a');\n")}),
+			path: "app/pick.ts", line: "s.selectTeammate('a')",
+			has: []string{"app/team.store.ts:2-4 definition of selectTeammate"}, hasNot: []string{"app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "the result of a package function may be a repository type",
+			repo: fakeRepo{
+				"go.mod":       goMod,
+				"tui/items.go": "package tui\n\ntype items []int\n\nfunc (i items) refresh() {\n\t_ = i\n}\n",
+				"tui/use.go":   "package tui\n\nimport \"slices\"\n\nfunc use(x items) {\n\ty := slices.Clone(x)\n\ty.refresh()\n}\n",
+			},
+			path: "tui/items.go", line: "_ = i",
+			has: []string{"tui/use.go:5-8 use calls refresh"},
+		},
+		{
+			name: "a Go variable shadowed in an inner block",
+			repo: fakeRepo{"go.mod": goMod, "tui/size.go": sizeGo, "tui/resize.go": "package tui\n\nfunc resize(l *listModel, ready bool) {\n\tif ready {\n\t\tl := &otherModel{}\n\t\tl.setSize(2)\n\t}\n\tl.setSize(1)\n}\n"},
+			path: "tui/size.go", line: "func (l *listModel) setSize",
+			has: []string{"tui/resize.go:3-9 resize calls setSize"},
+		},
+		{
+			name: "a TypeScript variable shadowed in an inner block",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) {\n    const s = new PlannerStore();\n    s.selectTeammate('b');\n  }\n  s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-10 pick calls selectTeammate"},
+		},
+		{
+			name: "a Go var shadowed in an inner block",
+			repo: fakeRepo{"go.mod": goMod, "tui/size.go": sizeGo, "tui/resize.go": "package tui\n\nfunc resize(l *listModel, ready bool) {\n\tif ready {\n\t\tvar l otherModel\n\t\tl.setSize(2)\n\t}\n\tl.setSize(1)\n}\n"},
+			path: "tui/size.go", line: "func (l *listModel) setSize",
+			has: []string{"tui/resize.go:3-9 resize calls setSize"},
+		},
+		{
+			name: "a superclass named like its subclass",
+			repo: fakeRepo{
+				"app/base.ts":  "export class Root {\n  refresh() {\n    return 1;\n  }\n}\n\nexport class Store extends Root {}\n",
+				"app/child.ts": "import { Store as Base } from './base';\n\nexport class Store extends Base {}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './child';\n\nexport function run(s: Store) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/base.ts:2-4 definition of refresh"}, hasNot: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a TypeScript union with any",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run(s: Store | any) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "an initializer doesn't type a variable annotated any",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run() {\n  let s: Store | any = new Store();\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "None is a TypeScript class name",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/none.ts":  "export class None {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\nimport { None } from './none';\n\nexport function run(s: Store | None) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/none.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a grouped union of null and undefined",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  refresh() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run(s: Store | (null | undefined)) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/store.ts:2-4 definition of refresh"}, hasNot: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a Python union with Any",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/use.py"] = "from typing import Any\n\nfrom .store import LedgerStore\n\n\ndef run(s: LedgerStore | Any):\n    s.refresh()\n"
+				return repo
+			}(),
+			path: "pkg/use.py", line: "s.refresh()",
+			has: []string{"pkg/other.py:5-6 definition of refresh"},
+		},
+		{
+			name: "a TypeScript variable shadowed in a block on one line",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) { const s = new PlannerStore(); s.selectTeammate('b'); } s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a generic function's result stays unknown, keeping its callers",
+			repo: fakeRepo{
+				"go.mod":      goMod,
+				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n\nfunc (e *codeErr) Error() string {\n\treturn \"code\"\n}\n",
+				"app/use.go":  "package app\n\nimport \"errors\"\n\nfunc code(err error) int {\n\tif e, ok := errors.AsType[*codeErr](err); ok {\n\t\treturn e.Code()\n\t}\n\treturn 0\n}\n",
+			},
+			path: "app/errs.go", line: "return 1",
+			has: []string{"app/use.go:5-10 code calls Code"},
+		},
+		{
+			name: "a parameter shadowing a package picks its own type's override",
+			repo: fakeRepo{
+				"go.mod": goMod, "store/store.go": storeGo,
+				"cache/cache.go": "package cache\n\nimport \"example.com/m/store\"\n\ntype Cache struct {\n\tstore.Store\n}\n\nfunc (c *Cache) Load(key string) string {\n\treturn key\n}\n",
+				"app/run.go":     "package app\n\nimport (\n\t\"example.com/m/cache\"\n\t\"example.com/m/store\"\n)\n\nvar _ = store.Store{}\n\nfunc run(store *cache.Cache) string {\n\treturn store.Load(\"k\")\n}\n",
+			},
+			path: "app/run.go", line: "return store.Load",
+			has: []string{"cache/cache.go:9-11 definition of Load"}, hasNot: []string{"store/store.go:8-13 definition of Load"},
+		},
+		{
+			name: "a use right after a block's closing brace",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) { const s = new PlannerStore(); }s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a Go declaration's initializer sees the outer variable",
+			repo: fakeRepo{
+				"go.mod":   goMod,
+				"app/a.go": "package app\n\ntype Alpha struct{}\n\nfunc (a Alpha) Measure() int {\n\treturn 1\n}\n\ntype Beta struct{ n int }\n\nfunc (b Beta) Measure() int {\n\treturn 2\n}\n",
+				"app/f.go": "package app\n\nfunc f(s Alpha) {\n\t{\n\t\tvar s Beta = Beta{n: s.Measure()}\n\t\t_ = s\n\t}\n}\n\nfunc g(s Alpha) {\n\t{\n\t\ts := Beta{n: s.Measure()}\n\t\t_ = s\n\t}\n}\n\nfunc h(s Alpha) {\n\t{\n\t\ts := Beta{}\n\t\t_ = s.Measure()\n\t}\n}\n",
+			},
+			path: "app/a.go", line: "return 1",
+			has: []string{"app/f.go:3-8 f calls Measure", "app/f.go:10-15 g calls Measure"}, hasNot: []string{"app/f.go:17-22 h calls Measure"},
+		},
+		{
+			name: "a Python assignment's right side sees the earlier value",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/run.py"] = "from .other import ResultsStore\nfrom .store import LedgerStore\n\n\ndef run(s: LedgerStore):\n    s = ResultsStore(s.list_bets())\n"
+				return repo
+			}(),
+			path: "pkg/store.py", line: "return []",
+			has: []string{"pkg/run.py:5-6 run calls list_bets"},
+		},
+		{
+			name: "Go embedding passes methods outward only",
+			repo: fakeRepo{
+				"go.mod": goMod, "tui/size.go": sizeGo,
+				"tui/outer.go":  "package tui\n\ntype outerModel struct {\n\tlistModel\n}\n\nfunc (o *outerModel) setSize(n int) {\n\t_ = n + 1\n}\n",
+				"tui/shrink.go": "package tui\n\nfunc shrink(l *listModel) {\n\tl.setSize(1)\n}\n",
+			},
+			path: "tui/outer.go", line: "_ = n + 1",
+			hasNot: []string{"tui/shrink.go:3-5 shrink calls setSize"},
+		},
+		{
+			name: "a method promoted from a package type isn't a repository one",
+			repo: fakeRepo{
+				"go.mod":      goMod,
+				"app/wrap.go": "package app\n\nimport \"os\"\n\ntype Wrapper struct {\n\t*os.File\n}\n\nfunc shut(w *Wrapper) {\n\tw.Close()\n}\n",
+				"app/rend.go": "package app\n\ntype Renderer struct{}\n\nfunc (r *Renderer) Close() error {\n\treturn nil\n}\n",
+			},
+			path: "app/wrap.go", line: "w.Close()",
+			hasNot: []string{"app/rend.go:5-7 definition of Close"},
+		},
+		{
+			name: "a TypeScript parameter shadowing a namespace import",
+			repo: fakeRepo{
+				"app/api.ts":    "export function load() {\n  return 1;\n}\n",
+				"app/store.ts":  "export class Store {\n  load() {\n    return 2;\n  }\n}\n",
+				"app/render.ts": "import * as api from './api';\nimport { Store } from './store';\n\nexport function render(api: Store) {\n  return api.load();\n}\n",
+			},
+			path: "app/render.ts", line: "return api.load()",
+			has: []string{"app/store.ts:2-4 definition of load"}, hasNot: []string{"app/api.ts:1-3 definition of load"},
+		},
+		{
+			name: "a Go parameter shadowing a package",
+			repo: fakeRepo{
+				"go.mod": goMod, "store/store.go": storeGo,
+				"cache/cache.go": "package cache\n\ntype Cache struct{}\n\nfunc (c *Cache) Load(key string) string {\n\treturn key\n}\n",
+				"app/run.go":     "package app\n\nimport (\n\t\"example.com/m/cache\"\n\t\"example.com/m/store\"\n)\n\nvar _ = store.Store{}\n\nfunc run(store *cache.Cache) string {\n\treturn store.Load(\"k\")\n}\n",
+			},
+			path: "app/run.go", line: "return store.Load",
+			has: []string{"cache/cache.go:5-7 definition of Load"},
+		},
+		{
+			name: "a namespace call in the function's own file",
+			repo: fakeRepo{
+				"app/other.ts": "export function sortData(a: number[]) {\n  return a;\n}\n",
+				"app/util.ts":  "import * as other from './other';\n\nexport function sortData(a: number[]) {\n  return a.sort();\n}\n\nexport function view() {\n  return other.sortData([]);\n}\n\nexport function main() {\n  return sortData([1]);\n}\n",
+			},
+			path: "app/util.ts", line: "return a.sort()",
+			has: []string{"app/util.ts:11-13 main calls sortData"}, hasNot: []string{"app/util.ts:7-9 view calls sortData"},
+		},
+		{
+			name: "a component imported under an alias",
+			repo: fakeRepo{"app/ui.tsx": uiTSX, "app/card.tsx": "import { Badge as StatusBadge } from './ui';\n\nexport function Card() {\n  return <StatusBadge tone=\"c\" />;\n}\n"},
+			path: "app/ui.tsx", line: "<span>",
+			has: []string{"app/card.tsx:3-5 Card calls Badge"},
+		},
+		{
+			name: "an alias's spelling that isn't the import",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts":    "import { format as fmt } from './helper';\n\nexport function log(logger: any) {\n  logger.fmt('a');\n}\n\nexport function local() {\n  const fmt = (s: string) => s;\n  return fmt('b');\n}\n\nexport function show() {\n  return fmt('c');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has:    []string{"app/use.ts:12-14 show calls format"},
+			hasNot: []string{"app/use.ts:3-5 log calls format", "app/use.ts:7-10 local calls format"},
+		},
+		{
+			name: "an untyped Python parameter shadowing an alias",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/helper.py":   "def format(x):\n    return x\n",
+				"pkg/use.py":      "from .helper import format as fmt\n\n\ndef show(fmt):\n    return fmt('a')\n\n\ndef real():\n    return fmt('b')\n",
+			},
+			path: "pkg/helper.py", line: "return x",
+			has: []string{"pkg/use.py:8-9 real calls format"}, hasNot: []string{"pkg/use.py:4-5 show calls format"},
+		},
+		{
+			name: "destructured TypeScript parameters shadowing an alias",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts": "import { format as fmt } from './helper';\n\n" +
+					"export function show({ fmt }: { fmt: (s: string) => string }) {\n  return fmt('a');\n}\n\n" +
+					"export function list([fmt]: Array<(s: string) => string>) {\n  return fmt('b');\n}\n\n" +
+					"export function pick({ f: fmt }: { f: (s: string) => string }) {\n  return fmt('c');\n}\n\n" +
+					"export function real() {\n  return fmt('d');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has:    []string{"app/use.ts:15-17 real calls format"},
+			hasNot: []string{"app/use.ts:3-5 show calls format", "app/use.ts:7-9 list calls format", "app/use.ts:11-13 pick calls format"},
+		},
+		{
+			name: "a Python local shadows an alias in its whole function",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/helper.py":   "def format(x):\n    return x\n",
+				"pkg/use.py":      "from .helper import format as fmt\n\n\ndef show(items):\n    for i in items:\n        if i:\n            fmt('a')\n        fmt = str\n\n\ndef real():\n    return fmt('b')\n",
+			},
+			path: "pkg/helper.py", line: "return x",
+			has: []string{"pkg/use.py:11-12 real calls format"}, hasNot: []string{"pkg/use.py:4-8 show calls format"},
+		},
+		{
+			name: "a function imported under an alias",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts":    "import { format as fmt } from './helper';\n\nexport function show() {\n  return fmt('a');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has: []string{"app/use.ts:3-5 show calls format"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], tt.line)
+			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{}))
+			for _, want := range tt.has {
+				assert.Contains(t, got, want)
+			}
+			for _, unwanted := range tt.hasNot {
+				assert.NotContains(t, got, unwanted)
+			}
+		})
+	}
+}

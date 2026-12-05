@@ -415,10 +415,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			if rc.onlyOutside() {
 				continue // no method of the repository
 			}
-			if rc.known && !rc.open {
-				rf.c.owners = strings.Join(rc.chains, ";")
-				rf.c.closed = !rc.partial
-			}
+			rf.c.recv = &rc
 		}
 		if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
 			out[i] = ds
@@ -628,59 +625,15 @@ func (r *related) read(p string) ([]byte, error) {
 // too many candidates is skipped,
 // unless leaving out files .barkignore leaves out makes it few enough.
 func (r *related) definitions(c call, from *parsedFile) []decl {
-	if from.spec.builtins[c.name] {
+	// Go's builtins include method names (Error, String) that a package
+	// may declare a type of.
+	if from.spec.builtins[c.name] && (c.kind != refType || from.spec.family != famGo || goPredeclared[c.name]) {
 		return nil
 	}
-	var cands []decl
-	paths := r.grep(c.name, from.spec.globs)
-	for _, p := range paths {
-		if isTestFile(p) {
-			continue
-		}
-		f := r.file(p, false)
-		if f == nil {
-			continue
-		}
-		for _, d := range f.decls {
-			if d.name == c.name && (c.kind != refType || d.isType) {
-				cands = append(cands, d)
-			}
-		}
-	}
-	// A method call on a receiver of a known type calls one of that type's
-	// methods. If none is found, the method is one of a supertype outside
-	// the repository (an os.File embedded in a struct) when every supertype
-	// was found, and every candidate stays when one wasn't.
-	if c.owners != "" {
-		// For each type the receiver may have, the nearest owner that
-		// declares the method: one a type declares hides one it embeds or
-		// inherits.
-		chosen := map[*decl]bool{}
-		for _, chain := range strings.Split(c.owners, ";") {
-			for _, level := range strings.Split(chain, "|") {
-				names := strings.Split(level, ",")
-				found := false
-				for i := range cands {
-					if slices.Contains(names, cands[i].owner) {
-						chosen[&cands[i]] = true
-						found = true
-					}
-				}
-				if found {
-					break
-				}
-			}
-		}
-		var kept []decl
-		for i := range cands {
-			if chosen[&cands[i]] {
-				kept = append(kept, cands[i])
-			}
-		}
-		if len(kept) > 0 || c.closed {
-			cands = kept
-		}
-	}
+	cands := r.candidates(c, from)
+	// A method call on a receiver of a known type calls the method of that
+	// type, or of the nearest supertype declaring it.
+	cands = c.recv.reachable(cands, c.name)
 	// A Go call qualified by an imported package (time.Since) refers to
 	// that package only: outside the repository, nothing here is it. A
 	// parameter or local named like the package isn't it.
@@ -706,6 +659,27 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		}
 	}
 	return nil
+}
+
+// candidates returns the repository's declarations of c's name, of the
+// kind c names, outside test files.
+func (r *related) candidates(c call, from *parsedFile) []decl {
+	var cands []decl
+	for _, p := range r.grep(c.name, from.spec.globs) {
+		if isTestFile(p) {
+			continue
+		}
+		f := r.file(p, false)
+		if f == nil {
+			continue
+		}
+		for _, d := range f.decls {
+			if d.name == c.name && (c.kind != refType || d.isType) {
+				cands = append(cands, d)
+			}
+		}
+	}
+	return cands
 }
 
 // pick chooses among same-named candidates for c: those a qualifier or
@@ -1126,11 +1100,9 @@ type decl struct {
 	// and params a function's parameter types by name.
 	sig    []call
 	params map[string][]call
-	// paramClasses are the classes a TypeScript or Python parameter may
-	// be, by name: each branch of a union, the outer class of a generic.
-	paramClasses map[string][]call
-	// paramNames are all its parameters' names, typed or not.
-	paramNames map[string]bool
+	// results are a function's results' classes (classesOf), by
+	// position: one for a TypeScript or Python function.
+	results [][]call
 	// members are a type's fields and methods (see members).
 	members map[string][]member
 	// owner is the type a Go method's receiver or a Rust impl names, and
@@ -1142,6 +1114,10 @@ type decl struct {
 	// TypeScript class extends.
 	open   bool
 	supers []call
+	// incomplete reports whether a type's values may have methods neither
+	// it nor its supers declare: a base that can't be read (a mixin call),
+	// a TypeScript abstract class, a Python class with __getattr__.
+	incomplete bool
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1150,14 +1126,10 @@ type call struct {
 	qualifier, name string
 	kind            refKind
 	// at is the line of a Go, TypeScript or Python method call, whose
-	// receiver lookupAll types, and owners the repository types the
-	// receiver may be, each type's by depth (see withSupers), types
-	// separated by ";": only their methods are looked up, the nearest of
-	// each type's (see receivers.go). closed reports whether every supertype of the
-	// owners was found, so a method none declares isn't the repository's.
-	at     int
-	owners string
-	closed bool
+	// receiver lookupAll types into recv: only the methods it can reach
+	// are looked up (see receivers.go).
+	at   int
+	recv *receiver
 	// col is the column a use starts at, 0 when unknown: which of two
 	// variables of one name on its line it means.
 	col int
@@ -1192,8 +1164,12 @@ type parsedFile struct {
 	// plainImports are the Go import paths without an alias, and
 	// dotImports those imported with ".".
 	plainImports, dotImports []string
-	// bindings are the Go local variables whose types can be told.
-	bindings []binding
+	// bindings are the parameters and locals of f's functions, by name;
+	// assigns, where TypeScript variables are assigned to; thisScopes,
+	// what TypeScript's this is where (see receivers.go).
+	bindings   map[string][]binding
+	assigns    map[string][]pos
+	thisScopes []thisScope
 }
 
 func parse(p string, src []byte) *parsedFile {
@@ -1231,13 +1207,18 @@ func parse(p string, src []byte) *parsedFile {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
 				d.sig = signature(sp.family, n, t, lang, src)
+				if d.callable {
+					d.results = results(sp.family, n, t, lang, src)
+				}
 				if d.isType {
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
-					d.supers = supers(sp.family, n, t, lang, src)
+					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
+					d.incomplete = d.incomplete || t == "abstract_class_declaration" ||
+						len(d.members["__getattr__"]) > 0 || len(d.members["__getattribute__"]) > 0
 				}
 				if d.callable {
-					d.params, d.paramClasses, d.paramNames = params(sp.family, n, lang, src)
+					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
 					if sp.family == famGo {
 						recv = d.self
