@@ -3,7 +3,6 @@ package enclosing
 import (
 	"context"
 	"fmt"
-	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -417,7 +416,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 				continue // no method of the repository
 			}
 			if rc.known && !rc.open {
-				rf.c.owners = strings.Join(slices.Sorted(maps.Keys(rc.owners)), ",")
+				rf.c.owners = strings.Join(rc.chains, ";")
 				rf.c.closed = !rc.partial
 			}
 		}
@@ -653,10 +652,31 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	// the repository (an os.File embedded in a struct) when every supertype
 	// was found, and every candidate stays when one wasn't.
 	if c.owners != "" {
-		owners := strings.Split(c.owners, ",")
-		kept := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool {
-			return !slices.Contains(owners, d.owner)
-		})
+		// For each type the receiver may have, the nearest owner that
+		// declares the method: one a type declares hides one it embeds or
+		// inherits.
+		chosen := map[*decl]bool{}
+		for _, chain := range strings.Split(c.owners, ";") {
+			for _, level := range strings.Split(chain, "|") {
+				names := strings.Split(level, ",")
+				found := false
+				for i := range cands {
+					if slices.Contains(names, cands[i].owner) {
+						chosen[&cands[i]] = true
+						found = true
+					}
+				}
+				if found {
+					break
+				}
+			}
+		}
+		var kept []decl
+		for i := range cands {
+			if chosen[&cands[i]] {
+				kept = append(kept, cands[i])
+			}
+		}
 		if len(kept) > 0 || c.closed {
 			cands = kept
 		}
@@ -1131,8 +1151,9 @@ type call struct {
 	kind            refKind
 	// at is the line of a Go, TypeScript or Python method call, whose
 	// receiver lookupAll types, and owners the repository types the
-	// receiver may be, comma-separated: only their methods are looked up
-	// (see receivers.go). closed reports whether every supertype of the
+	// receiver may be, each type's by depth (see withSupers), types
+	// separated by ";": only their methods are looked up, the nearest of
+	// each type's (see receivers.go). closed reports whether every supertype of the
 	// owners was found, so a method none declares isn't the repository's.
 	at     int
 	owners string

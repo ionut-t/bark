@@ -964,10 +964,10 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
 		},
 		{
-			name: "a Go result typed by a generic function's type argument",
+			name: "a generic function's result stays unknown, keeping its callers",
 			repo: fakeRepo{
 				"go.mod":      goMod,
-				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n",
+				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n\nfunc (e *codeErr) Error() string {\n\treturn \"code\"\n}\n",
 				"app/use.go":  "package app\n\nimport \"errors\"\n\nfunc code(err error) int {\n\tif e, ok := errors.AsType[*codeErr](err); ok {\n\t\treturn e.Code()\n\t}\n\treturn 0\n}\n",
 			},
 			path: "app/errs.go", line: "return 1",
@@ -981,7 +981,33 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 				"app/run.go":     "package app\n\nimport (\n\t\"example.com/m/cache\"\n\t\"example.com/m/store\"\n)\n\nvar _ = store.Store{}\n\nfunc run(store *cache.Cache) string {\n\treturn store.Load(\"k\")\n}\n",
 			},
 			path: "app/run.go", line: "return store.Load",
-			has: []string{"cache/cache.go:9-11 definition of Load"},
+			has: []string{"cache/cache.go:9-11 definition of Load"}, hasNot: []string{"store/store.go:8-13 definition of Load"},
+		},
+		{
+			name: "a use right after a block's closing brace",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) { const s = new PlannerStore(); }s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a Go declaration's initializer sees the outer variable",
+			repo: fakeRepo{
+				"go.mod":   goMod,
+				"app/a.go": "package app\n\ntype Alpha struct{}\n\nfunc (a Alpha) Measure() int {\n\treturn 1\n}\n\ntype Beta struct{ n int }\n\nfunc (b Beta) Measure() int {\n\treturn 2\n}\n",
+				"app/f.go": "package app\n\nfunc f(s Alpha) {\n\t{\n\t\tvar s Beta = Beta{n: s.Measure()}\n\t\t_ = s\n\t}\n}\n\nfunc g(s Alpha) {\n\t{\n\t\ts := Beta{n: s.Measure()}\n\t\t_ = s\n\t}\n}\n\nfunc h(s Alpha) {\n\t{\n\t\ts := Beta{}\n\t\t_ = s.Measure()\n\t}\n}\n",
+			},
+			path: "app/a.go", line: "return 1",
+			has: []string{"app/f.go:3-8 f calls Measure", "app/f.go:10-15 g calls Measure"}, hasNot: []string{"app/f.go:17-22 h calls Measure"},
+		},
+		{
+			name: "a Python assignment's right side sees the earlier value",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/run.py"] = "from .other import ResultsStore\nfrom .store import LedgerStore\n\n\ndef run(s: LedgerStore):\n    s = ResultsStore(s.list_bets())\n"
+				return repo
+			}(),
+			path: "pkg/store.py", line: "return []",
+			has: []string{"pkg/run.py:5-6 run calls list_bets"},
 		},
 		{
 			name: "Go embedding passes methods outward only",
@@ -1071,6 +1097,16 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			path: "app/helper.ts", line: "return x",
 			has:    []string{"app/use.ts:15-17 real calls format"},
 			hasNot: []string{"app/use.ts:3-5 show calls format", "app/use.ts:7-9 list calls format", "app/use.ts:11-13 pick calls format"},
+		},
+		{
+			name: "a Python local shadows an alias in its whole function",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/helper.py":   "def format(x):\n    return x\n",
+				"pkg/use.py":      "from .helper import format as fmt\n\n\ndef show(items):\n    for i in items:\n        if i:\n            fmt('a')\n        fmt = str\n\n\ndef real():\n    return fmt('b')\n",
+			},
+			path: "pkg/helper.py", line: "return x",
+			has: []string{"pkg/use.py:11-12 real calls format"}, hasNot: []string{"pkg/use.py:4-8 show calls format"},
 		},
 		{
 			name: "a function imported under an alias",

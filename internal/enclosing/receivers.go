@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,17 +59,24 @@ func scopeEnd(f *parsedFile, n *node, lang *gotreesitter.Language) (int, int) {
 		case t == "variable_declaration" && f.spec.family == famJS: // var
 			return math.MaxInt, 0
 		case scopes[t]:
-			return int(p.EndPoint().Row) + 1, int(p.EndPoint().Column) + 1
+			// EndPoint is just past the block's last character: as a
+			// 1-based column, the column of that character.
+			end := p.EndPoint()
+			if end.Column == 0 {
+				return int(end.Row), 0 // the block ends a line: all of it
+			}
+			return int(end.Row) + 1, int(end.Column)
 		}
 	}
 	return math.MaxInt, 0
 }
 
 // newBinding returns the binding of name the declaration n declares, with
-// the types it may have.
+// the types it may have. It is visible from the end of n: the value in
+// var s B = B{n: s.M()}, or s = Store(s.child()), still means the earlier s.
 func newBinding(f *parsedFile, n *node, name string, types []call, lang *gotreesitter.Language) binding {
 	end, endCol := scopeEnd(f, n, lang)
-	return binding{name: name, line: int(n.StartPoint().Row) + 1, col: int(n.StartPoint().Column) + 1, end: end, endCol: endCol, types: types}
+	return binding{name: name, line: int(n.EndPoint().Row) + 1, col: int(n.EndPoint().Column) + 1, end: end, endCol: endCol, types: types}
 }
 
 // readBindings records the variables a Go short variable declaration
@@ -187,6 +195,10 @@ type receiver struct {
 	// partial reports whether a supertype couldn't be found: a method
 	// none of the owners declares may still be the repository's.
 	partial bool
+	// chains are the owners of each type the receiver may have, by depth
+	// (see withSupers): the nearest that declares a method is the one
+	// called, Cache's Load rather than the Store's it embeds.
+	chains []string
 }
 
 // onlyOutside reports whether the receiver is known to have only types
@@ -247,6 +259,11 @@ func (f *parsedFile) shadows(name string, line, col int) bool {
 		return false
 	}
 	_, local := f.local(name, fn.start, line, col)
+	if f.spec.family == famPython {
+		// A name assigned anywhere in a Python function is its local
+		// everywhere in it: a loop may use it before the assignment.
+		local = slices.ContainsFunc(f.bindings, func(b binding) bool { return b.name == name && fn.start <= b.line && b.line <= fn.end })
+	}
 	return fn.paramNames[name] || fn.self == name || local
 }
 
@@ -303,10 +320,13 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		for _, d := range ds {
 			rc.open = rc.open || d.open
 		}
-		owners, partial := r.withSupers(ds)
+		owners, chain, partial := r.withSupers(ds)
 		maps.Copy(rc.owners, owners)
+		rc.chains = append(rc.chains, chain)
 		rc.partial = rc.partial || partial
 	}
+	slices.Sort(rc.chains)
+	rc.chains = slices.Compact(rc.chains)
 	return rc
 }
 
@@ -316,9 +336,11 @@ const maxSuperDepth = 6
 
 // withSupers returns the names of the types ds declare and of their
 // repository supertypes, as declared: TeamStore, not the alias an import
-// gives it. It reports whether a supertype couldn't be found, or the chain
-// is deeper than it follows.
-func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
+// gives it. It also returns them by depth, nearest first: names joined by
+// ",", depths by "|" (Cache|Store for a Cache embedding a Store). It
+// reports whether a supertype couldn't be found, or the chain is deeper
+// than it follows.
+func (r *related) withSupers(ds []decl) (map[string]bool, string, bool) {
 	out := map[string]bool{}
 	visited := map[string]bool{} // by declaration: two may share a name
 	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
@@ -327,9 +349,15 @@ func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
 		visited[key(d)] = true
 	}
 	partial := false
+	var levels []string // the names found at each depth, nearest first
 	for depth := 0; len(ds) > 0; depth++ {
+		names := map[string]bool{}
+		for _, d := range ds {
+			names[d.name] = true
+		}
+		levels = append(levels, strings.Join(slices.Sorted(maps.Keys(names)), ","))
 		if depth == maxSuperDepth {
-			return out, true
+			return out, strings.Join(levels, "|"), true
 		}
 		var next []decl
 		for _, d := range ds {
@@ -358,7 +386,7 @@ func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
 		}
 		ds = next
 	}
-	return out, partial
+	return out, strings.Join(levels, "|"), partial
 }
 
 // receiverTypes returns the types the Go expression q (x, x.f, x.f.g),
@@ -599,7 +627,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		related[d.owner] = true
 	default:
 		// A call on a superclass's value may reach a subclass's override.
-		related, _ = r.withSupers(owners)
+		related, _, _ = r.withSupers(owners)
 	}
 	seen := false
 	for _, c := range f.uses[n] {
