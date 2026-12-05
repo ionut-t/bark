@@ -96,6 +96,12 @@ func TestReceivers_GoScopes(t *testing.T) {
 			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
 		},
 		{
+			name: "a var whose written type isn't known",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(st *Store) {\n\tst.Stop()\n\tvar sv interface{ Load() } = &Store{}\n\tsv.Load()\n}\n",
+			keep: []site{storeStop, storeLoad, serverLoad}, reject: []site{serverStop},
+		},
+		{
 			name: "a named result",
 			path: "app/use.go",
 			code: "package app\n\nfunc Open() (st *Store) {\n\tst.Load()\n\treturn\n}\n",
@@ -113,6 +119,8 @@ func TestReceivers_GoScopes(t *testing.T) {
 // TypeScript: Panel and Draft both declare close and save.
 var tsScopeRepo = fakeRepo{
 	"src/types.ts": "export class Panel {\n  close() {}\n  save() {}\n}\nexport class Draft {\n  close() {}\n  save() {}\n}\n",
+	"src/api.ts":   "export function reload() {}\n",
+	"src/store.ts": "export class Store {\n  reload() {}\n}\n",
 }
 
 var (
@@ -154,6 +162,18 @@ func TestReceivers_TSScopes(t *testing.T) {
 			path: "src/use.ts",
 			code: imp + "export function run(item: Panel, deps: any) {\n  item.close();\n  {\n    const { item } = deps;\n    item.save();\n  }\n}\n",
 			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+		},
+		{
+			name: "a function declared in a block is the block's",
+			path: "src/use.ts",
+			code: "import * as api from './api';\n\nexport function run(ready: boolean) {\n  if (ready) {\n    function api() {}\n  }\n  api.reload();\n}\n",
+			keep: []site{{"src/api.ts", 1, "reload"}}, reject: []site{{"src/store.ts", 2, "reload"}},
+		},
+		{
+			name: "a class named like a parameter",
+			path: "src/use.ts",
+			code: imp + "export function run(Panel: any, other: Draft) {\n  other.close();\n  const item = new Panel();\n  item.save();\n}\n",
+			keep: []site{draftClose, panelSave, draftSave}, reject: []site{panelClose},
 		},
 		{
 			name: "a var belongs to its own function",
@@ -249,6 +269,12 @@ func TestReceivers_PyScopes(t *testing.T) {
 			name: "self captured by a nested function",
 			path: "app/use.py",
 			code: imp + "class Board(Panel):\n    def run(self):\n        def inner():\n            self.close()\n        return inner\n",
+			keep: []site{pyPanelClose}, reject: []site{pyDraftClose},
+		},
+		{
+			name: "self after a comment",
+			path: "app/use.py",
+			code: imp + "class Board(Panel):\n    def run(  # the board\n        self,\n    ):\n        self.close()\n",
 			keep: []site{pyPanelClose}, reject: []site{pyDraftClose},
 		},
 		{
@@ -370,6 +396,12 @@ func TestReceivers_PyTypeExpressions(t *testing.T) {
 			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
 		},
 		{
+			name: "a union with typing.Any",
+			path: "app/use.py",
+			code: "import typing\n" + imp + "def run(item: Union[Panel, typing.Any], other: Panel):\n    other.close()\n    item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
 			name: "Optional",
 			path: "app/use.py",
 			code: imp + "def run(item: Optional[Panel]):\n    item.save()\n",
@@ -406,6 +438,30 @@ func TestReceivers_GoCallResults(t *testing.T) {
 			path: "app/use.go",
 			code: "package app\n\nimport \"bytes\"\n\nfunc Run(bf *bytes.Buffer, sv *Server) {\n\tsv.Stop()\n\tres := bf.Build()\n\tres.Load()\n}\n",
 			keep: []site{serverStop, storeLoad, serverLoad}, reject: []site{storeStop},
+		},
+		{
+			name: "a parameter named like a function",
+			path: "app/use.go",
+			code: "package app\n\nfunc newStore() *Store {\n\treturn nil\n}\n\nfunc Run(newStore func() *Server, st *Store) {\n\tst.Stop()\n\tsv := newStore()\n\tsv.Load()\n}\n",
+			keep: []site{storeStop, storeLoad, serverLoad}, reject: []site{serverStop},
+		},
+		{
+			name: "a local named like a package",
+			path: "app/use.go",
+			code: "package app\n\nimport \"time\"\n\nfunc Run(sv *Server) {\n\t_ = time.Now()\n\tsv.Stop()\n\ttime := Clock{}\n\ttm := time.NewTimer()\n\ttm.Tick()\n}\n",
+			keep: []site{serverStop, clockTick}, reject: []site{storeStop},
+		},
+		{
+			name: "a comment among the variables",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run() {\n\tst, /* main */ sv := Both()\n\tst.Load()\n\tsv.Stop()\n}\n",
+			keep: []site{storeLoad, serverStop}, reject: []site{serverLoad, storeStop},
+		},
+		{
+			name: "a comment among the results",
+			path: "app/use.go",
+			code: "package app\n\nfunc twin() (*Store, /* fallback */ *Server) {\n\treturn nil, nil\n}\n\nfunc Run() {\n\t_, sv := twin()\n\tsv.Stop()\n}\n",
+			keep: []site{serverStop}, reject: []site{storeStop},
 		},
 		{
 			name: "a parameter named like a package",
@@ -1296,10 +1352,12 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			repo: fakeRepo{
 				"go.mod":      goMod,
 				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n\nfunc (e *codeErr) Error() string {\n\treturn \"code\"\n}\n",
-				"app/use.go":  "package app\n\nimport \"errors\"\n\nfunc code(err error) int {\n\tif e, ok := errors.AsType[*codeErr](err); ok {\n\t\treturn e.Code()\n\t}\n\treturn 0\n}\n",
+				"app/use.go": "package app\n\nimport \"errors\"\n\nfunc code(err error) int {\n\tif e, ok := errors.AsType[*codeErr](err); ok {\n\t\treturn e.Code()\n\t}\n\treturn 0\n}\n\n" +
+					"type sizer struct{}\n\nfunc (sz *sizer) Code() int {\n\treturn 2\n}\n\nfunc size(sz *sizer) int {\n\treturn sz.Code()\n}\n",
 			},
 			path: "app/errs.go", line: "return 1",
-			has: []string{"app/use.go:5-10 code calls Code"},
+			// A control: a typed receiver of another type is rejected.
+			has: []string{"app/use.go:5-10 code calls Code"}, hasNot: []string{"app/use.go:18-20 size calls Code"},
 		},
 		{
 			name: "a parameter shadowing a package picks its own type's override",

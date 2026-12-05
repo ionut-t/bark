@@ -500,6 +500,9 @@ func classesKnown(fam string, ty *node, lang *gotreesitter.Language, src []byte)
 				return []call{{name: name, kind: refType}}, true
 			}
 		case "attribute":
+			if a := ty.ChildByFieldName("attribute", lang); a != nil && (a.Text(src) == "Any" || a.Text(src) == "object") {
+				break // typing.Any, builtins.object
+			}
 			var out []call
 			addQualified(ty.ChildByFieldName("object", lang), ty.ChildByFieldName("attribute", lang), src, func(c call) { out = append(out, c) })
 			return out, len(out) > 0

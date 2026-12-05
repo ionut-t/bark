@@ -269,6 +269,7 @@ func identifiers(n *node, lang *gotreesitter.Language, src []byte) []string {
 func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
 	var names, values []*node
 	var declared []call
+	typed := false
 	switch t {
 	case "short_var_declaration":
 		names = namedChildren(n.ChildByFieldName("left", lang))
@@ -279,7 +280,12 @@ func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 				names = append(names, n.Child(i))
 			}
 		}
-		declared = classesOf(famGo, n.ChildByFieldName("type", lang), lang, src)
+		if ty := n.ChildByFieldName("type", lang); ty != nil {
+			// The written type, even one that can't be told: var s
+			// interface{ Load() } = &Store{} may hold another type.
+			typed = true
+			declared = classesOf(famGo, ty, lang, src)
+		}
 		values = namedChildren(n.ChildByFieldName("value", lang))
 	case "const_spec":
 		for i := 0; i < n.ChildCount(); i++ {
@@ -314,7 +320,7 @@ func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			continue
 		}
 		types, result := declared, 0
-		if types == nil {
+		if !typed {
 			switch {
 			case len(values) == len(names):
 				types = valueTypes(values[i], lang, src)
@@ -377,8 +383,9 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.declareIn(n, n, id, nil, true)
 		}
 	case "function_declaration", "generator_function_declaration":
+		// Hoisted to the start of its block: a module is strict code.
 		if name := n.ChildByFieldName("name", lang); name != nil {
-			f.declare(n, name.Text(src), nil, false, true, lang)
+			f.declare(n, name.Text(src), nil, true, true, lang)
 		}
 	case "class_declaration":
 		if name := n.ChildByFieldName("name", lang); name != nil {
@@ -603,10 +610,14 @@ func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 	return nil
 }
 
+// namedChildren returns n's named children, comments left out: they would
+// take a variable's, result's or parameter's place.
 func namedChildren(n *node) []*node {
 	var out []*node
 	for i := 0; n != nil && i < n.NamedChildCount(); i++ {
-		out = append(out, n.NamedChild(i))
+		if c := n.NamedChild(i); !c.IsExtra() {
+			out = append(out, c)
+		}
 	}
 	return out
 }
@@ -899,11 +910,17 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 	var out []ref
 	for _, c := range b.types {
 		if c.kind != refCall {
+			if c.qualifier == "" && b.at.line > 0 && f.shadows(c.name, b.at.line, b.at.col) {
+				return nil // new Store() with a parameter Store: not the class
+			}
 			out = append(out, ref{c, f})
 			continue
 		}
 		if c.qualifier != "" && (f.shadows(c.qualifier, b.at.line, b.at.col) || !r.isModule(f, c.qualifier)) {
 			return nil // a method: store.child(), a value named like a package
+		}
+		if c.qualifier == "" && f.shadows(c.name, b.at.line, b.at.col) {
+			return nil // a parameter or local named like the function
 		}
 		if r.outside(ref{c, f}) {
 			if !f.genericResult(c) {
