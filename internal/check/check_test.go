@@ -196,12 +196,14 @@ func TestLoadFiles(t *testing.T) {
 	assert.Equal(t, []string{"a.go", "gone.go", "image.png"}, read, "each file is read once")
 }
 
-// fakeLLM answers Generate with output, or err, and records the calls.
+// fakeLLM answers Generate with output, or err, and records the calls and,
+// if sent is set, the last system prompt and prompt it was given.
 type fakeLLM struct {
 	output    string
 	truncated bool
 	err       error
 	calls     *int
+	sent      *[2]string
 }
 
 func (f fakeLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
@@ -210,6 +212,9 @@ func (f fakeLLM) Stream(context.Context, string, string) (<-chan llm.Response, <
 
 func (f fakeLLM) Generate(_ context.Context, system, prompt string) (llm.Response, error) {
 	*f.calls++
+	if f.sent != nil {
+		*f.sent = [2]string{system, prompt}
+	}
 	if f.err != nil {
 		return llm.Response{}, f.err
 	}
@@ -226,14 +231,12 @@ func TestRunNotesInSystem(t *testing.T) {
 	in.Notes = "## Go version\n\ngo.mod targets Go 1.27.\n\n"
 	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
 
-	var system, prompt string
+	// What the model is sent, not what's logged.
+	var sent [2]string
 	calls := 0
-	_, err := Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls}, in, events,
-		func(s, p string) *debuglog.Log {
-			system, prompt = s, p
-			return nil
-		})
+	_, err := Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls, sent: &sent}, in, events, nil)
 	require.NoError(t, err)
+	system, prompt := sent[0], sent[1]
 
 	assert.True(t, strings.HasPrefix(system, System()), "the check's instructions come first")
 	assert.True(t, strings.HasSuffix(system, git.FormatReviewNotes(in.Notes)), system)
