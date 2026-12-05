@@ -1140,6 +1140,9 @@ type parsedFile struct {
 	spec  spec
 	lines []string
 	decls []decl
+	// parents are the nodes whose parent link is wrong: the JavaScript
+	// grammar puts an if's block under a statement node that has no parent.
+	parents map[*node]*node
 	// uses are the calls and composite literals in the file, and types the
 	// type references, by line.
 	uses, types map[int][]call
@@ -1191,6 +1194,7 @@ func parse(p string, src []byte) *parsedFile {
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
 		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
+		parents: map[*node]*node{},
 	}
 	if sp.family == famJS {
 		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}}
@@ -1299,7 +1303,11 @@ func parse(p string, src []byte) *parsedFile {
 			return // a type reference holds no declarations or calls
 		}
 		for i := 0; i < n.ChildCount(); i++ {
-			visit(n.Child(i), recv)
+			c := n.Child(i)
+			if c.Parent() != n {
+				f.parents[c] = n // see parsedFile.parents
+			}
+			visit(c, recv)
 		}
 	}
 	visit(tree.RootNode(), "")

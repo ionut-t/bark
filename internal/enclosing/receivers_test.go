@@ -176,6 +176,24 @@ func TestReceivers_TSScopes(t *testing.T) {
 			keep: []site{draftClose, panelSave, draftSave}, reject: []site{panelClose},
 		},
 		{
+			name: "an annotation isn't a parameter's value",
+			path: "src/use.ts",
+			code: imp + "export function run(Panel: unknown, input: Panel) {\n  const item: Panel = input;\n  item.save();\n}\n",
+			keep: []site{panelSave}, reject: []site{draftSave},
+		},
+		{
+			name: "a var in a block of a JavaScript file",
+			path: "src/use.js",
+			code: "import * as api from './api';\n\nexport function run(ready) {\n  if (ready) {\n    var api = new Store();\n  }\n  api.reload();\n}\n",
+			keep: []site{{"src/store.ts", 2, "reload"}}, reject: []site{{"src/api.ts", 1, "reload"}},
+		},
+		{
+			name: "a function declared in a block of a script",
+			path: "src/legacy.js",
+			code: "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    function item() {}\n  }\n  item.save();\n}\n",
+			keep: []site{panelSave, draftSave},
+		},
+		{
 			name: "a var belongs to its own function",
 			path: "src/use.ts",
 			code: imp + "export function run(item: Draft, xs: Draft[]) {\n  xs.forEach(() => {\n    var item = new Panel();\n  });\n  item.save();\n}\n",
@@ -402,6 +420,12 @@ func TestReceivers_PyTypeExpressions(t *testing.T) {
 			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
 		},
 		{
+			name: "typing.Any through an alias",
+			path: "app/use.py",
+			code: "import typing as tp\n" + imp + "def run(item: Union[Panel, tp.Any], other: Panel):\n    other.close()\n    item.save()\n",
+			keep: []site{pyPanelClose, pyPanelSave, pyDraftSave}, reject: []site{pyDraftClose},
+		},
+		{
 			name: "Optional",
 			path: "app/use.py",
 			code: imp + "def run(item: Optional[Panel]):\n    item.save()\n",
@@ -412,6 +436,20 @@ func TestReceivers_PyTypeExpressions(t *testing.T) {
 			path: "app/use.py",
 			code: imp + "def run(item: \"Panel\"):\n    item.save()\n",
 			keep: []site{pyPanelSave}, reject: []site{pyDraftSave},
+		},
+	})
+}
+
+func TestReceivers_PyRepositoryAny(t *testing.T) {
+	// Only typing's Any is any type: a module of the repository may declare
+	// a class of the name.
+	repo := with(pyScopeRepo, fakeRepo{"app/__init__.py": "", "app/models.py": "class Any:\n    def save(self): pass\n"})
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "a repository class named Any",
+			path: "app/use.py",
+			code: "from app import models\n\n\ndef run(item: models.Any):\n    item.save()\n",
+			keep: []site{{"app/models.py", 2, "save"}}, reject: []site{pyPanelSave, pyDraftSave},
 		},
 	})
 }

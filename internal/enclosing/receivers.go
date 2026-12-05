@@ -81,6 +81,10 @@ type binding struct {
 	from      pos
 	types     []call
 	annotated bool
+	// fromValue reports whether a TypeScript variable's class was read
+	// from its value (new Store()), whose name a parameter or local may
+	// shadow, unlike an annotation's.
+	fromValue bool
 	// at is where the declaration starts, and result which of a function's
 	// results a refCall type is: b in a, b := f().
 	at     pos
@@ -109,8 +113,9 @@ var blockScopes = map[string]map[string]bool{
 // innermost function around n, or block when blocks scope it. It reports
 // false at the top of a file, and in a Python class body, whose names a
 // method doesn't see.
-func enclosingScope(fam string, n *node, block bool, lang *gotreesitter.Language) (*node, bool) {
-	for p := n.Parent(); p != nil; p = p.Parent() {
+func (f *parsedFile) enclosingScope(n *node, block bool, lang *gotreesitter.Language) (*node, bool) {
+	fam := f.spec.family
+	for p := f.parent(n); p != nil; p = f.parent(p) {
 		t := p.Type(lang)
 		switch {
 		case funcScopes[fam][t], block && blockScopes[fam][t]:
@@ -122,6 +127,14 @@ func enclosingScope(fam string, n *node, block bool, lang *gotreesitter.Language
 	return nil, false
 }
 
+// parent returns n's parent.
+func (f *parsedFile) parent(n *node) *node {
+	if p, ok := f.parents[n]; ok {
+		return p
+	}
+	return n.Parent()
+}
+
 // declare records the binding of name, declared at n, in the scope around
 // n. Visible from n's end, or from the scope's start when hoisted (a
 // parameter, a TypeScript var or function, a Python local).
@@ -131,7 +144,7 @@ func (f *parsedFile) declare(n *node, name string, types []call, block, hoisted 
 
 // declareTyped is declare for a TypeScript variable that may be annotated.
 func (f *parsedFile) declareTyped(n *node, name string, types []call, annotated, block, hoisted bool, lang *gotreesitter.Language) {
-	if sc, ok := enclosingScope(f.spec.family, n, block, lang); ok {
+	if sc, ok := f.enclosingScope(n, block, lang); ok {
 		f.declareIn(sc, n, name, types, hoisted)
 		if bs := f.bindings[name]; len(bs) > 0 && annotated {
 			bs[len(bs)-1].annotated = true
@@ -355,14 +368,20 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		}
 		ann := n.ChildByFieldName("type", lang)
 		types := classesOf(famJS, ann, lang, src)
+		fromValue := false
 		// An annotation says what the value may be: let s: Store | any =
 		// new Store() may become anything.
 		if v := n.ChildByFieldName("value", lang); ann == nil && v != nil {
 			if types = tsValueClass(v, lang, src); types == nil {
 				types = valueTypes(v, lang, src)
+			} else {
+				fromValue = true
 			}
 		}
 		f.declareTyped(n, name.Text(src), types, ann != nil, block, !block, lang)
+		if bs := f.bindings[name.Text(src)]; fromValue && len(bs) > 0 {
+			bs[len(bs)-1].fromValue = true
+		}
 	case "for_in_statement": // for (const s of xs), for (s of xs)
 		left := n.ChildByFieldName("left", lang)
 		names := boundNames(left, lang, src)
@@ -383,9 +402,14 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.declareIn(n, n, id, nil, true)
 		}
 	case "function_declaration", "generator_function_declaration":
-		// Hoisted to the start of its block: a module is strict code.
+		// Hoisted to the start of its block in strict code (a module, a
+		// class). Elsewhere a block's function also sets a variable of its
+		// function: that one becomes unknown.
 		if name := n.ChildByFieldName("name", lang); name != nil {
 			f.declare(n, name.Text(src), nil, true, true, lang)
+			if !f.strict(n, lang, src) {
+				f.declare(n, name.Text(src), nil, false, true, lang)
+			}
 		}
 	case "class_declaration":
 		if name := n.ChildByFieldName("name", lang); name != nil {
@@ -412,6 +436,38 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.thisScopes = append(f.thisScopes, thisScope{scopeOf(n), ""}) // an object's method
 		}
 	}
+}
+
+// strict reports whether the JavaScript or TypeScript code n is in is
+// strict: in a class, a module (one that imports or exports), or under a
+// "use strict" directive of its file or of a function around it.
+func (f *parsedFile) strict(n *node, lang *gotreesitter.Language, src []byte) bool {
+	for p := f.parent(n); p != nil; p = f.parent(p) {
+		switch p.Type(lang) {
+		case "class_body":
+			return true
+		case "statement_block", "program":
+			if pp := f.parent(p); p.Type(lang) == "statement_block" && (pp == nil || !funcScopes[famJS][pp.Type(lang)]) {
+				continue // not a function's body
+			}
+			for _, c := range namedChildren(p) {
+				t := c.Type(lang)
+				if p.Type(lang) == "program" && (t == "import_statement" || t == "export_statement") {
+					return true
+				}
+				if t == "expression_statement" && c.NamedChildCount() == 1 && c.NamedChild(0).Type(lang) == "string" {
+					if s := strings.Trim(c.NamedChild(0).Text(src), `'"`); s == "use strict" {
+						return true
+					}
+					continue // another directive
+				}
+				if p.Type(lang) == "statement_block" {
+					break // directives come first
+				}
+			}
+		}
+	}
+	return false
 }
 
 // assign records that the TypeScript names are assigned to at n.
@@ -788,6 +844,11 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		if t.from.spec.family == famGo && t.c.qualifier == "" && goInterfaces[t.c.name] && !t.from.declaresType(t.c.name) {
 			return receiver{} // error: any type's method
 		}
+		if t.from.py != nil && (t.c.name == "Any" || t.c.name == "object") && t.c.qualifier != "" {
+			if imp, ok := t.from.py.imported(t.c.qualifier); ok && imp.name == "" && pyAnyModules[imp.module] {
+				return receiver{} // typing.Any, tp.Any: any type
+			}
+		}
 		if r.outside(t) {
 			rc.outside = true
 			continue
@@ -910,7 +971,7 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 	var out []ref
 	for _, c := range b.types {
 		if c.kind != refCall {
-			if c.qualifier == "" && b.at.line > 0 && f.shadows(c.name, b.at.line, b.at.col) {
+			if b.fromValue && c.qualifier == "" && f.shadows(c.name, b.at.line, b.at.col) {
 				return nil // new Store() with a parameter Store: not the class
 			}
 			out = append(out, ref{c, f})
@@ -1068,6 +1129,9 @@ var goPredeclared = set("bool", "byte", "complex64", "complex128", "error", "flo
 	"int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
 	"append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic",
 	"print", "println", "real", "recover")
+
+// pyAnyModules are the Python modules whose Any or object is any type.
+var pyAnyModules = set("typing", "typing_extensions", "builtins")
 
 // goInterfaces are Go's predeclared interfaces: a value of one may have any
 // type of the repository.
