@@ -62,14 +62,33 @@ func Get(storage string) ([]Reviewer, error) {
 	return reviewersList, nil
 }
 
+// Find returns the reviewer named name, ignoring case. If no name is equal
+// to it, a reviewer whose name contains it is taken when it is the only one;
+// when several contain it, Find fails and lists them.
 func Find(name string, reviewersList []Reviewer) (*Reviewer, error) {
 	for _, reviewer := range reviewersList {
-		if strings.Contains(strings.ToLower(reviewer.Name), strings.ToLower(name)) {
+		if strings.EqualFold(reviewer.Name, name) {
 			return &reviewer, nil
 		}
 	}
 
-	return nil, fmt.Errorf("reviewer '%s' not found", name)
+	var matches []Reviewer
+	for _, reviewer := range reviewersList {
+		if strings.Contains(strings.ToLower(reviewer.Name), strings.ToLower(name)) {
+			matches = append(matches, reviewer)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("reviewer '%s' not found", name)
+	case 1:
+		return &matches[0], nil
+	}
+	names := make([]string, len(matches))
+	for i, reviewer := range matches {
+		names[i] = reviewer.Name
+	}
+	return nil, fmt.Errorf("reviewer '%s' matches several reviewers: %s", name, strings.Join(names, ", "))
 }
 
 func FromFile(path string) (*Reviewer, error) {

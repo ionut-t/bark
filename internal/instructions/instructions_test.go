@@ -14,7 +14,7 @@ func TestResolve(t *testing.T) {
 	file := filepath.Join(dir, "extra.md")
 	require.NoError(t, os.WriteFile(file, []byte("From a file.\n"), 0o644))
 
-	saved := []Instruction{{Name: "security.md", Prompt: "Focus on security.\n"}}
+	saved := []Instruction{{Name: "security", Prompt: "Focus on security.\n"}}
 
 	tests := []struct {
 		name   string
@@ -33,6 +33,19 @@ func TestResolve(t *testing.T) {
 			want:   "Focus on security.\n\nFrom a file.\n\nBe brief, please.",
 		},
 		{name: "saved names are not looked up without a list", values: []string{"security"}, want: "security"},
+		{name: "saved names ignore case", values: []string{"SECURITY"}, saved: saved, want: "Focus on security."},
+		{
+			name:   "text containing a saved name stays text",
+			values: []string{"Check the security of the login."},
+			saved:  saved,
+			want:   "Check the security of the login.",
+		},
+		{
+			name:   "text inside a saved name stays text",
+			values: []string{"on"},
+			saved:  []Instruction{{Name: "Python", Prompt: "Python rules."}},
+			want:   "on",
+		},
 		{name: "blank values are skipped", values: []string{"  ", "Be brief."}, want: "Be brief."},
 	}
 
@@ -74,6 +87,9 @@ func TestFind(t *testing.T) {
 
 	_, err = Find("zig", list)
 	assert.Error(t, err)
+
+	_, err = Find("us", list)
+	assert.Error(t, err, "only a whole name is an instruction's name")
 }
 
 func TestGetEmbedded(t *testing.T) {
