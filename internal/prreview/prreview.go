@@ -26,6 +26,22 @@ const (
 // again.
 const Marker = "<!-- bark-review -->"
 
+// Heading is the title of a review by reviewer, or by Bark with no
+// reviewer's name. The review action builds the same one for the comment
+// it posts.
+func Heading(reviewer string) string {
+	if reviewer == "" {
+		return "Bark AI Code Review"
+	}
+	return "Bark AI Code Review · " + reviewer
+}
+
+// Footer is the small print ending a review made with model. The review
+// action builds the same one for the comment it posts.
+func Footer(model string) string {
+	return "<sub>Reviewed with " + model + "</sub>"
+}
+
 // Review is the request body of GitHub's "create a review for a pull
 // request" endpoint.
 type Review struct {
@@ -60,8 +76,14 @@ func Build(events []findings.Event, diff string) Review {
 	return build(events, diff, Scope{})
 }
 
-// Scope says what a review covered.
+// Scope says what a review covered, and who wrote it.
 type Scope struct {
+	// Reviewer is the reviewer's name the review's heading shows, or ""
+	// for none.
+	Reviewer string
+	// Model is the model that made the review, named in its footer, or ""
+	// for none.
+	Model string
 	// Head is the pull request's head commit the review was made at.
 	Head string
 	// Base is the pull request's merge base then, if known.
@@ -130,11 +152,14 @@ func build(events []findings.Event, diff string, scope Scope) Review {
 		"Someone with write access dismissed these points on an earlier review (👎 or \"won't fix\"), so they aren't posted again.",
 		findings.DismissedList))
 
-	body := Marker + "\n## Bark AI Code Review\n\n"
+	body := Marker + "\n## " + Heading(scope.Reviewer) + "\n\n"
 	if scope.Since != "" {
 		body += fmt.Sprintf("_Reviewed only the changes since the last review, at `%s`._\n\n", scope.Since[:min(shortHash, len(scope.Since))])
 	}
 	body += strings.TrimSpace(findings.Markdown(rest))
+	if scope.Model != "" {
+		body = strings.TrimSpace(body) + "\n\n" + Footer(scope.Model)
+	}
 	body = strings.TrimSpace(body) + "\n" + record(events, scope)
 	return Review{
 		Body:     body,

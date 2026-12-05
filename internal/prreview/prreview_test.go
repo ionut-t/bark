@@ -182,6 +182,32 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+func TestBuildHeadingNamesReviewer(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{{Intro: "Hello."}}
+	got := build(events, "", Scope{Reviewer: "Yoda"})
+	assert.True(t, strings.HasPrefix(got.Body, Marker+"\n## Bark AI Code Review · Yoda\n\nHello."), got.Body)
+
+	got = build(events, "", Scope{})
+	assert.True(t, strings.HasPrefix(got.Body, Marker+"\n## Bark AI Code Review\n\nHello."), got.Body)
+}
+
+// The model that made the review is named in small print at its end,
+// before the hidden block, which the next review still reads.
+func TestBuildFooterNamesModel(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{{Intro: "Hello."}, finding(2, 0, "x"), {Verdict: "Bye."}}
+	got := build(events, "", Scope{Head: "0123456789", Model: "gemini-3.8-flash"})
+	assert.True(t, strings.HasSuffix(visible(got.Body), "## Verdict\n\nBye.\n\n<sub>Reviewed with gemini-3.8-flash</sub>\n"), got.Body)
+	assert.Len(t, Recorded(got.Body), 1)
+	assert.Equal(t, "0123456789", RecordedScope(got.Body).Head)
+
+	got = build(events, "", Scope{})
+	assert.NotContains(t, got.Body, "Reviewed with")
+}
+
 func TestBuildWithoutDiffPutsEverythingInBody(t *testing.T) {
 	t.Parallel()
 

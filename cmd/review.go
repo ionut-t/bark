@@ -204,7 +204,9 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 			return err
 		}
 		if pickedReviewer {
-			// The Action reads this line for its "Reviewed by" label.
+			// Says why this reviewer: plain.ReviewerPrefix names the one used.
+			// The review action reads this line when it runs a Bark from
+			// before that one.
 			fmt.Fprintf(os.Stderr, "%s%s\n", pickedReviewerPrefix, reviewerName)
 		}
 		return plain.RunReview(plain.ReviewOptions{
@@ -319,7 +321,8 @@ func jsonFormat(format string, stream, dryRun bool) (bool, error) {
 }
 
 // pickedReviewerPrefix starts the message naming the reviewer picked from
-// preferred_reviewers. The GitHub Action matches it, so keep them in step.
+// preferred_reviewers. The review action matches it for a Bark from before
+// plain.ReviewerPrefix, so keep them in step.
 const pickedReviewerPrefix = "bark: reviewer picked from preferred_reviewers: "
 
 // repoReviewerExists reports whether the repository has its own reviewer,

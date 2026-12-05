@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Prints the reviewer's name for the "Reviewed by" label, spelled as its
-# file in Bark's config directory spells it: "guido van rossum" gives
-# "Guido van Rossum". The file is found the way `bark review --as` finds
-# it: the first one, by file name, whose name contains the given name,
-# ignoring case. Run it after Bark, which puts the reviewers there.
+# For a Bark from before it printed "bark: reviewer: <name>" (v2.43.0 and
+# older: a pinned bark-version, or the action used from main before the
+# next release): prints the reviewer's name for the review comment's
+# heading and the "Reviewed by" label, spelled as its file in Bark's config
+# directory spells it: "guido van rossum" gives "Guido van Rossum". The
+# file is found the way `bark review --as` finds it: the first one, by file
+# name, whose name contains the given name, ignoring case. Run it after
+# Bark, which puts the reviewers there.
 #
 # Without a matching file, the given name is printed with each word
-# capitalised. No reviewer, or a reviewer file path, gives "Bark".
+# capitalised. No reviewer, or a reviewer file path, prints nothing.
 #
 # Usage: reviewer-label-name.sh [reviewer]
 set -euo pipefail
 
 REVIEWER=${1:-}
 if [ -z "$REVIEWER" ] || [[ "$REVIEWER" == */* ]] || [[ "${REVIEWER,,}" == *.md ]]; then
-  echo "Bark"
   exit 0
 fi
 

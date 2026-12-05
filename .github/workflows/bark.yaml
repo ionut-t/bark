@@ -210,24 +210,27 @@ jobs:
           elif [ "$BARK_APPROVE" = "true" ]; then
             echo "::warning::BARK_APPROVE needs BARK_INLINE_COMMENTS=true; posting the review without approving."
           fi
-          # Bark's messages also go to a file, to read the reviewer it picked
-          # from preferred_reviewers. pipefail keeps a failed review failing
-          # the step instead of taking tee's status.
+          # Bark's messages also go to a file, to read the reviewer's name
+          # from. pipefail keeps a failed review failing the step instead of
+          # taking tee's status.
           set -o pipefail
           /tmp/bark "${ARGS[@]}" 2>&1 > /tmp/bark-review.txt | tee /tmp/bark-stderr.txt >&2
 
-          # For the "Reviewed by" label.
-          if [ -z "$BARK_REVIEWER" ]; then
-            PICKED_PREFIX='bark: reviewer picked from preferred_reviewers: '
-            PICKED=$(grep -m1 "^$PICKED_PREFIX" /tmp/bark-stderr.txt || true)
-            BARK_REVIEWER=${PICKED#"$PICKED_PREFIX"}
-          fi
-          echo "reviewer=$BARK_REVIEWER" >> "$GITHUB_OUTPUT"
+          # For the comment's heading and the "Reviewed by" label: the name
+          # of the reviewer Bark used, as Bark spells it. None for a reviewer
+          # read from a file, such as .bark/reviewer.md.
+          REVIEWER_PREFIX='bark: reviewer: '
+          REVIEWER_LINE=$(grep -m1 "^$REVIEWER_PREFIX" /tmp/bark-stderr.txt || true)
+          echo "reviewer=${REVIEWER_LINE#"$REVIEWER_PREFIX"}" >> "$GITHUB_OUTPUT"
+          # For the comment's footer.
+          echo "model=$BARK_MODEL" >> "$GITHUB_OUTPUT"
 
       - name: Post or update PR comment
         if: vars.BARK_INLINE_COMMENTS != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWER: ${{ steps.review.outputs.reviewer }}
+          MODEL: ${{ steps.review.outputs.model }}
         run: |
           if [ ! -s /tmp/bark-review.txt ]; then
             echo "Review output is empty. See the 'Run bark review' step log." >&2
@@ -235,7 +238,13 @@ jobs:
           fi
 
           MARKER="<!-- bark-review -->"
-          BODY=$(printf '%s\n## Bark AI Code Review\n\n%s' "$MARKER" "$(cat /tmp/bark-review.txt)")
+          # The heading Bark gives a review it posts itself (prreview.Heading).
+          HEADING="Bark AI Code Review"
+          [ -n "$REVIEWER" ] && HEADING="$HEADING · $REVIEWER"
+          # And the footer (prreview.Footer).
+          FOOTER=""
+          [ -n "$MODEL" ] && FOOTER=$'\n\n'"<sub>Reviewed with $MODEL</sub>"
+          BODY=$(printf '%s\n## %s\n\n%s%s' "$MARKER" "$HEADING" "$(cat /tmp/bark-review.txt)" "$FOOTER")
 
           # --paginate: without it gh returns only the first 30 comments, and on a
           # busy PR the earlier review is missed and a duplicate posted. The first
@@ -257,7 +266,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BARK_REVIEWER: ${{ steps.review.outputs.reviewer }}
         run: |
-          LABEL="Reviewed by $(bash .github/actions/reviewer-label-name.sh "$BARK_REVIEWER")"
+          LABEL="Reviewed by ${BARK_REVIEWER:-Bark}"
           gh label create "$LABEL" --repo "${{ github.repository }}" --color "0075ca" --force 2>/dev/null || true
           gh pr edit "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --add-label "$LABEL"
 

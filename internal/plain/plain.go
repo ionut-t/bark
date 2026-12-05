@@ -140,6 +140,15 @@ func RunReview(opts ReviewOptions) error {
 		return ErrJSONDryRun
 	}
 
+	// Named before anything can end the review early: the review action
+	// reads the name for its label also when there's nothing new to
+	// review. Without a reviewer, there's nothing to review is still said
+	// first: its error waits until a review needs it.
+	reviewer, reviewerErr := resolveReviewer(opts.ReviewerName, opts.Paths.Config, opts.FindReviewerByNameOnly, !opts.OtherRepository)
+	if reviewerErr == nil {
+		noteReviewer(os.Stderr, reviewer)
+	}
+
 	// fail_on needs findings to count, so it turns on structured findings
 	// as --comment and JSON output do.
 	failOn := findings.Severity(opts.Config.GetFailOn())
@@ -251,9 +260,8 @@ func RunReview(opts ReviewOptions) error {
 		return emptyDiffError(opts, reviewDiff)
 	}
 
-	reviewer, err := resolveReviewer(opts.ReviewerName, opts.Paths.Config, opts.FindReviewerByNameOnly, !opts.OtherRepository)
-	if err != nil {
-		return err
+	if reviewerErr != nil {
+		return reviewerErr
 	}
 
 	var reviewInstructions string
@@ -427,7 +435,7 @@ func RunReview(opts ReviewOptions) error {
 	var post func() error
 	if opts.Comment {
 		post = func() error {
-			scope := postScope(reviewDiff, truncated)
+			scope := postScope(reviewDiff, truncated, reviewer.DisplayName(), model)
 			// Before approving: a point fixed and resolved no longer
 			// holds an incremental approval back.
 			hist.MarkResolved(resolveFixed(os.Stderr, fixedThreads(threads, fixed), scope.Head), scope.Head)
@@ -1178,14 +1186,17 @@ func skipPost(w io.Writer, events []findings.Event, scope prreview.Scope, hist p
 	return true
 }
 
-// postScope is what a posted review of r covered. truncated says the
-// model's output ended early.
-func postScope(r git.ReviewDiff, truncated bool) prreview.Scope {
+// postScope is what a posted review of r covered, and who made it: the
+// reviewer's name for its heading and the model for its footer. truncated
+// says the model's output ended early.
+func postScope(r git.ReviewDiff, truncated bool, reviewer, model string) prreview.Scope {
 	return prreview.Scope{
-		Head:    r.PRHead(),
-		Base:    r.PRMergeBase(),
-		Since:   r.Since,
-		Partial: r.Cut != nil || truncated,
+		Reviewer: reviewer,
+		Model:    model,
+		Head:     r.PRHead(),
+		Base:     r.PRMergeBase(),
+		Since:    r.Since,
+		Partial:  r.Cut != nil || truncated,
 	}
 }
 
@@ -1272,6 +1283,29 @@ func noteReviewScope(w io.Writer, full bool, recorded string, r git.ReviewDiff) 
 	case r.FullReason != "":
 		_, _ = fmt.Fprintf(w, "bark: full review: %s\n", r.FullReason)
 	}
+}
+
+// ReviewerPrefix starts the message naming the reviewer of a review. The
+// review action reads the name from it for the heading of its comment and
+// its "Reviewed by" label, so keep them in step.
+const ReviewerPrefix = "bark: reviewer: "
+
+// ReviewerFilePrefix starts the message naming the file a reviewer was
+// read from, which has no name a review shows. The review action reads it
+// as "no name": without either line, it takes the Bark it runs for one from
+// before them and looks the reviewer up by name, which a file named like a
+// reviewer would fool.
+const ReviewerFilePrefix = "bark: reviewer file: "
+
+// noteReviewer names r on w: its name if it has one a review shows (see
+// reviewers.Reviewer.DisplayName), or else the file it was read from,
+// quoted so a line break in its path can't start a line of its own.
+func noteReviewer(w io.Writer, r *reviewers.Reviewer) {
+	if name := r.DisplayName(); name != "" {
+		_, _ = fmt.Fprintf(w, "%s%s\n", ReviewerPrefix, name)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "%s%q\n", ReviewerFilePrefix, r.Path)
 }
 
 // resolveReviewer loads a reviewer from a file path, by name, or from the

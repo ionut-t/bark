@@ -78,7 +78,7 @@ func TestFromFile(t *testing.T) {
 
 	got, err := FromFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, &Reviewer{Name: "Grumpy Dev", Prompt: "Be grumpy."}, got)
+	assert.Equal(t, &Reviewer{Name: "Grumpy Dev", Prompt: "Be grumpy.", Path: path}, got)
 
 	_, err = FromFile(filepath.Join(t.TempDir(), "missing.md"))
 	assert.ErrorContains(t, err, "error reading reviewer file")
@@ -100,7 +100,9 @@ func TestFromRepo(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, RepoFile), []byte("Repo persona."), 0o644))
 	r, err := FromRepo(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, &Reviewer{Name: "reviewer", Prompt: "Repo persona."}, r)
+	assert.Equal(t, "reviewer", r.Name)
+	assert.Equal(t, "Repo persona.", r.Prompt)
+	assert.NotEmpty(t, r.Path)
 
 	require.NoError(t, os.Remove(filepath.Join(root, RepoFile)))
 	require.NoError(t, os.Mkdir(filepath.Join(root, RepoFile), 0o755))
@@ -111,6 +113,31 @@ func TestFromRepo(t *testing.T) {
 }
 
 // Outside a repository, the working directory is the root.
+// The heading of a posted review names a built-in or saved reviewer. One
+// read from a file isn't named: the repository's .bark/reviewer.md would
+// be "reviewer".
+func TestDisplayName(t *testing.T) {
+	found, err := Find("pike", []Reviewer{{Name: "Rob Pike", Prompt: "rob"}})
+	require.NoError(t, err)
+	assert.Equal(t, "Rob Pike", found.DisplayName())
+
+	embedded, err := GetEmbedded("Yoda")
+	require.NoError(t, err)
+	assert.Equal(t, "Yoda", embedded.DisplayName())
+
+	// A saved reviewer's file name can hold a line break, which would end
+	// the "bark: reviewer:" line the review action reads it from.
+	multiline := Reviewer{Name: "Release\nAuditor\t ", Prompt: "p"}
+	assert.Equal(t, "Release Auditor", multiline.DisplayName())
+
+	path := filepath.Join(t.TempDir(), "reviewer.md")
+	require.NoError(t, os.WriteFile(path, []byte("Repo persona."), 0o644))
+	fromFile, err := FromFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "reviewer", fromFile.Name)
+	assert.Empty(t, fromFile.DisplayName())
+}
+
 func TestFromRepo_OutsideARepository(t *testing.T) {
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.MkdirAll(".bark", 0o755))
