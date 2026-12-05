@@ -305,13 +305,16 @@ runs:
         # the reviewer Bark used, as Bark spells it. None for a reviewer
         # read from a file, such as .bark/reviewer.md.
         REVIEWER_PREFIX='bark: reviewer: '
+        REVIEWER_FILE_PREFIX='bark: reviewer file: '
         REVIEWER_LINE=$(grep -m1 "^$REVIEWER_PREFIX" /tmp/bark-stderr.txt || true)
         if [ -n "$REVIEWER_LINE" ]; then
           REVIEWER=${REVIEWER_LINE#"$REVIEWER_PREFIX"}
+        elif grep -q "^$REVIEWER_FILE_PREFIX" /tmp/bark-stderr.txt; then
+          REVIEWER=""
         else
-          # A Bark from before it printed that line names no reviewer, or
-          # one read from a file: the reviewer asked for, or picked from
-          # preferred_reviewers, is looked up as Bark looked it up.
+          # A Bark from before it printed either line: the reviewer asked
+          # for, or picked from preferred_reviewers, is looked up as Bark
+          # looked it up.
           if [ -z "$BARK_REVIEWER" ]; then
             PICKED_PREFIX='bark: reviewer picked from preferred_reviewers: '
             PICKED=$(grep -m1 "^$PICKED_PREFIX" /tmp/bark-stderr.txt || true)

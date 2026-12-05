@@ -58,6 +58,8 @@ func TestReviewActionReadsPickedReviewer(t *testing.T) {
 	script, err := os.ReadFile("../.github/actions/bark-review/action.yaml")
 	require.NoError(t, err)
 	assert.Contains(t, string(script), "PICKED_PREFIX='"+pickedReviewerPrefix+"'")
+	// A Bark that names no reviewer because it read one from a file says so.
+	assert.Contains(t, string(script), "REVIEWER_FILE_PREFIX='"+plain.ReviewerFilePrefix+"'")
 	assert.Contains(t, string(script), "reviewer-label-name.sh")
 }
 

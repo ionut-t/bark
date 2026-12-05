@@ -1290,12 +1290,21 @@ func noteReviewScope(w io.Writer, full bool, recorded string, r git.ReviewDiff) 
 // its "Reviewed by" label, so keep them in step.
 const ReviewerPrefix = "bark: reviewer: "
 
-// noteReviewer names r on w, if r has a name a review shows (see
-// reviewers.Reviewer.DisplayName).
+// ReviewerFilePrefix starts the message naming the file a reviewer was
+// read from, which has no name a review shows. The review action reads it
+// as "no name": without either line, it takes the Bark it runs for one from
+// before them and looks the reviewer up by name, which a file named like a
+// reviewer would fool.
+const ReviewerFilePrefix = "bark: reviewer file: "
+
+// noteReviewer names r on w: its name if it has one a review shows (see
+// reviewers.Reviewer.DisplayName), or else the file it was read from.
 func noteReviewer(w io.Writer, r *reviewers.Reviewer) {
 	if name := r.DisplayName(); name != "" {
 		_, _ = fmt.Fprintf(w, "%s%s\n", ReviewerPrefix, name)
+		return
 	}
+	_, _ = fmt.Fprintf(w, "%s%s\n", ReviewerFilePrefix, r.Path)
 }
 
 // resolveReviewer loads a reviewer from a file path, by name, or from the

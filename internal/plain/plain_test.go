@@ -258,9 +258,12 @@ func TestNoteReviewer(t *testing.T) {
 	noteReviewer(&out, &reviewers.Reviewer{Name: "Yoda"})
 	assert.Equal(t, ReviewerPrefix+"Yoda\n", out.String())
 
+	// A reviewer read from a file has no name to show, but is still
+	// reported: the action takes a missing line for a Bark from before
+	// these lines, and looks the reviewer up by name.
 	out.Reset()
-	noteReviewer(&out, &reviewers.Reviewer{Name: "reviewer", Path: ".bark/reviewer.md"})
-	assert.Empty(t, out.String(), "a reviewer read from a file has no name to show")
+	noteReviewer(&out, &reviewers.Reviewer{Name: "linus", Path: "linus"})
+	assert.Equal(t, ReviewerFilePrefix+"linus\n", out.String())
 }
 
 // Warnings about the diff go to stderr, so the review on stdout stays
