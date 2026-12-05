@@ -811,7 +811,7 @@ func TestGetReviewDiff_UnbornHead(t *testing.T) {
 		assert.Contains(t, r.Diff, "+func helper() {}")
 		assert.Contains(t, r.Diff, "diff --git a/staged.go b/staged.go")
 		assert.Contains(t, r.Stat, "3 files changed")
-		assert.Contains(t, r.ContextHeader, "1.26")
+		assert.Contains(t, r.Notes, "1.26")
 
 		files, err := r.Grep(t.Context(), "helper", "*.go")
 		require.NoError(t, err)

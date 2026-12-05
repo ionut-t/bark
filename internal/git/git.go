@@ -916,7 +916,15 @@ type ReviewDiff struct {
 	Diff          string
 	Stat          string
 	Commits       []Commit
+	// ContextHeader is the branch, or the pull request's title and
+	// description: the author's text, which the review reads as part of
+	// the change.
 	ContextHeader string
+	// Notes are Bark's own notes on the review, such as the Go version and
+	// the scope of a diff since an earlier review. They aren't the
+	// author's, so they're kept out of ContextHeader (see
+	// FormatReviewNotes).
+	Notes string
 	// Cut says how much of the diff was kept if it was cut to fit its
 	// limit; nil if the whole diff is there.
 	Cut *DiffCut
@@ -1337,7 +1345,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.ContextHeader = FormatBranchHeader(branch)
 	}
 
-	r.ContextHeader += r.goVersionHeader(ctx)
+	r.Notes += r.goVersionHeader(ctx)
 
 	return r, nil
 }
@@ -1478,7 +1486,7 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	r.Diff, r.Cut, r.Since = diff, cut, since
 	r.Commits = parseCommits(out)
 	r.Stat = rangeStat(ctx, rng)
-	r.ContextHeader += fmt.Sprintf("### Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)
+	r.Notes += fmt.Sprintf("## Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)
 	return ""
 }
 

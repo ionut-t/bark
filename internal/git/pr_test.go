@@ -272,14 +272,15 @@ func TestGetReviewDiff_PRGoVersion(t *testing.T) {
 		fakeGH(t, view, string(diff))
 		r, err := GetReviewDiff(t.Context(), PRDiff("7"))
 		require.NoError(t, err)
-		assert.Contains(t, r.ContextHeader, "go.mod targets Go 1.26")
+		assert.Contains(t, r.Notes, "go.mod targets Go 1.26")
+		assert.NotContains(t, r.ContextHeader, "Go version", "Bark's notes stay apart from the pull request's text")
 	})
 
 	t.Run("checked out when the head can't be read", func(t *testing.T) {
 		fakeGH(t, &prView{Number: 7, HeadRefOid: strings.Repeat("a", 40), Commits: []any{}}, string(diff))
 		r, err := GetReviewDiff(t.Context(), PRDiff("7"))
 		require.NoError(t, err)
-		assert.Contains(t, r.ContextHeader, "go.mod targets Go 1.22")
+		assert.Contains(t, r.Notes, "go.mod targets Go 1.22")
 	})
 }
 
@@ -369,6 +370,8 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		assert.Equal(t, "add second.txt", r.Commits[0].Message)
 		assert.Equal(t, view.HeadRefOid, r.PRHead())
 		assert.Contains(t, r.ContextHeader, "Add feature", "the pull request header stays")
+		assert.Contains(t, r.Notes, "only the changes since Bark's last review")
+		assert.NotContains(t, r.ContextHeader, "Scope", "Bark's notes stay apart from the pull request's text")
 		assert.Equal(t, revParse(t, dir, "feature~2"), r.PRMergeBase(), "where feature branched off main")
 
 		// Comments can go on any line of the whole pull request's diff,
@@ -657,7 +660,7 @@ func TestGetReviewDiff_PRFromAnotherRepository(t *testing.T) {
 
 		assert.NotContains(t, r.Diff, "x.snap", "the pull request's repository's .barkignore applies")
 		assert.Contains(t, r.Diff, "local.gen", "the local .barkignore doesn't")
-		assert.Contains(t, r.ContextHeader, "go.mod targets Go 1.26", "go.mod comes from the pull request")
+		assert.Contains(t, r.Notes, "go.mod targets Go 1.26", "go.mod comes from the pull request")
 
 		content, err := r.NewSideFile(t.Context(), "a.go")
 		require.NoError(t, err)

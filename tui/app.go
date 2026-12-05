@@ -977,9 +977,9 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 		m.selectedInstruction = msg.instruction
 	}
 	structured := m.config.GetStructuredFindings()
-	system := prompt.FormatReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text)
+	system := prompt.FormatReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes)
 	if structured {
-		system = prompt.FormatStructuredReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text)
+		system = prompt.FormatStructuredReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes)
 	}
 
 	diff := msg.diff

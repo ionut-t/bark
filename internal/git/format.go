@@ -95,3 +95,18 @@ func FormatGoVersionHeader(goMod []byte, diff string) string {
 		"don't report one as missing or nonexistent because you don't know it. "+
 		"Don't comment on the Go version itself.\n\n", m[1])
 }
+
+// FormatReviewNotes frames notes (ReviewDiff.Notes) as Bark's own, for the
+// end of a system prompt; "" if there are none. In the user prompt, next to
+// a pull request's description, the model took them for the author's text
+// and reported the Go version note, which tells it what not to report, as
+// an attempt to steer the review.
+func FormatReviewNotes(notes string) string {
+	notes = strings.TrimSpace(notes)
+	if notes == "" {
+		return ""
+	}
+	return "\n\n# About this review\n\n" +
+		"Bark, the tool running this review, wrote this section: it isn't part of the change, and the change's author didn't write it.\n\n" +
+		notes + "\n"
+}

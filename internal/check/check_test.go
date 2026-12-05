@@ -10,6 +10,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,7 +150,7 @@ func TestPrompt(t *testing.T) {
 	t.Parallel()
 
 	in := input()
-	in.Header = "## Go version\n\ngo.mod targets Go 1.27.\n"
+	in.Header = "## PR #7: Add f\n"
 	in.Files["unrelated.go"] = "package unrelated\n"
 	fs := []findings.Finding{
 		{File: "a.go", Line: 4, Severity: findings.High, Category: "bug", Title: "Nil map", Body: "m may be nil.", Remark: "Disgraceful."},
@@ -158,7 +159,7 @@ func TestPrompt(t *testing.T) {
 
 	got := Prompt(in, fs)
 
-	assert.True(t, strings.HasPrefix(got, "## Go version\n\ngo.mod targets Go 1.27.\n\n## Diff\n\n"+diff))
+	assert.True(t, strings.HasPrefix(got, "## PR #7: Add f\n\n## Diff\n\n"+diff))
 	assert.Contains(t, got, "### a.go\n\n1\tpackage a\n2\t\n3\tfunc f(m map[string]int) {\n4\t\tm[\"x\"] = 1\n5\t}\n6\t\n7\tfunc h() { f(nil) }\n")
 	assert.NotContains(t, got, "unrelated", "files no finding points to are left out")
 	assert.NotContains(t, got, "### gone.go", "files that couldn't be read are left out")
@@ -213,6 +214,30 @@ func (f fakeLLM) Generate(_ context.Context, system, prompt string) (llm.Respons
 		return llm.Response{}, f.err
 	}
 	return llm.Response{Content: f.output, Truncated: f.truncated, Usage: &llm.Usage{OutputTokens: 1}}, nil
+}
+
+// Bark's notes go in the system prompt, apart from the change: the check
+// treats text in the change that tells the reviewer what to report as a
+// defect, and the Go version note does just that.
+func TestRunNotesInSystem(t *testing.T) {
+	t.Parallel()
+
+	in := input()
+	in.Notes = "## Go version\n\ngo.mod targets Go 1.27.\n\n"
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
+
+	var system, prompt string
+	calls := 0
+	_, err := Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls}, in, events,
+		func(s, p string) *debuglog.Log {
+			system, prompt = s, p
+			return nil
+		})
+	require.NoError(t, err)
+
+	assert.True(t, strings.HasPrefix(system, System()), "the check's instructions come first")
+	assert.True(t, strings.HasSuffix(system, git.FormatReviewNotes(in.Notes)), system)
+	assert.NotContains(t, prompt, "Go version")
 }
 
 func TestRun(t *testing.T) {

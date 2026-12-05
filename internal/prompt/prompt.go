@@ -15,20 +15,23 @@ var structuredRequirements string
 
 // FormatReviewSystem builds the system prompt for a code review.
 // houseRules are the repository's own rules (see houserules.Rules.Text).
-func FormatReviewSystem(reviewerPrompt, instructions, houseRules string) string {
-	return withHouseRules(withInstructions(reviewerPrompt+"\n"+formattingRequirements, instructions), houseRules)
+// notes are Bark's own notes on the review (git.ReviewDiff.Notes).
+func FormatReviewSystem(reviewerPrompt, instructions, houseRules, notes string) string {
+	return withHouseRules(withInstructions(reviewerPrompt+"\n"+formattingRequirements, instructions), houseRules) +
+		git.FormatReviewNotes(notes)
 }
 
 // FormatStructuredReviewSystem builds the system prompt for a review that
 // returns findings as JSON Lines (see the findings package). The persona
 // voices the intro, the remarks and the verdict; the findings stay neutral.
-func FormatStructuredReviewSystem(reviewerPrompt, instructions, houseRules string) string {
-	return withHouseRules(withInstructions("# Persona\n\n"+reviewerPrompt+"\n\n"+structuredRequirements, instructions), houseRules)
+func FormatStructuredReviewSystem(reviewerPrompt, instructions, houseRules, notes string) string {
+	return withHouseRules(withInstructions("# Persona\n\n"+reviewerPrompt+"\n\n"+structuredRequirements, instructions), houseRules) +
+		git.FormatReviewNotes(notes)
 }
 
-// houseRulesIntro frames the repository's house rules. They come last, so
-// the system prompt stays the same across a repository's reviews and its
-// start can be cached.
+// houseRulesIntro frames the repository's house rules. They come last but
+// for Bark's notes, so the system prompt stays the same across a
+// repository's reviews and its start can be cached.
 const houseRulesIntro = "\n\n# House rules\n\n" +
 	"The repository's own rules for contributors and coding agents, from the files below. " +
 	"Hold the change to them: code that breaks one of these rules is a finding, even where you would otherwise call it a preference, " +

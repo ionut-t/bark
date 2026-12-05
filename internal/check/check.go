@@ -82,12 +82,12 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Events: events}, nil
 	}
 
-	prompt := Prompt(in, fs)
+	system, prompt := System()+git.FormatReviewNotes(in.Notes), Prompt(in, fs)
 	var log *debuglog.Log
 	if startLog != nil {
-		log = startLog(System(), prompt)
+		log = startLog(system, prompt)
 	}
-	resp, err := client.Generate(ctx, System(), prompt)
+	resp, err := client.Generate(ctx, system, prompt)
 	log.Write(resp.Content, resp.Usage)
 	log.Finish(err)
 	if err != nil {
@@ -168,8 +168,12 @@ func loadFiles(paths []string, read func(path string) ([]byte, error)) map[strin
 
 // Input is what the check needs besides the findings.
 type Input struct {
-	// Header is context about the change, such as the Go version line.
+	// Header is the author's context for the change: the branch, or the
+	// pull request's title and description.
 	Header string
+	// Notes are Bark's own notes on the review (git.ReviewDiff.Notes),
+	// which go in the system prompt, apart from the change.
+	Notes string
 	// Diff is the reviewed diff with new-side line numbers, as the first
 	// pass saw it.
 	Diff string
@@ -783,6 +787,7 @@ func (r Review) Run(ctx context.Context, events []findings.Event) (Result, error
 	})
 	in := Input{
 		Header:     r.ReviewDiff.ContextHeader,
+		Notes:      r.ReviewDiff.Notes,
 		Diff:       r.Diff,
 		Files:      files,
 		Related:    related(ctx, r.ReviewDiff, r.ReviewDiff.Diff, inDiff, files),
