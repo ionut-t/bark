@@ -77,8 +77,11 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if f.spec.family != famJS || name == nil || name.Type(lang) != "identifier" {
 			return
 		}
-		types := classesOf(famJS, n.ChildByFieldName("type", lang), lang, src)
-		if v := n.ChildByFieldName("value", lang); types == nil && v != nil {
+		ann := n.ChildByFieldName("type", lang)
+		types := classesOf(famJS, ann, lang, src)
+		// An annotation says what the value may be: let s: Store | any =
+		// new Store() may become anything.
+		if v := n.ChildByFieldName("value", lang); ann == nil && v != nil {
 			if types = tsValueClass(v, lang, src); types == nil {
 				types = valueTypes(v, lang, src)
 			}
@@ -232,7 +235,7 @@ func (f *parsedFile) shadows(name string, line int) bool {
 		return false
 	}
 	_, local := f.local(name, fn.start, line)
-	return fn.params[name] != nil || fn.self == name || local
+	return fn.paramNames[name] || fn.self == name || local
 }
 
 // goGenericStd are the standard library's packages whose functions may

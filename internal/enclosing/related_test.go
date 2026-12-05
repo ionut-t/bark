@@ -918,6 +918,36 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/other.ts:2-4 definition of refresh"},
 		},
 		{
+			name: "an initializer doesn't type a variable annotated any",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run() {\n  let s: Store | any = new Store();\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "None is a TypeScript class name",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  load() {\n    return 1;\n  }\n}\n",
+				"app/none.ts":  "export class None {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\nimport { None } from './none';\n\nexport function run(s: Store | None) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/none.ts:2-4 definition of refresh"},
+		},
+		{
+			name: "a grouped union of null and undefined",
+			repo: fakeRepo{
+				"app/store.ts": "export class Store {\n  refresh() {\n    return 1;\n  }\n}\n",
+				"app/other.ts": "export class Other {\n  refresh() {\n    return 2;\n  }\n}\n",
+				"app/use.ts":   "import { Store } from './store';\n\nexport function run(s: Store | (null | undefined)) {\n  return s.refresh();\n}\n",
+			},
+			path: "app/use.ts", line: "return s.refresh()",
+			has: []string{"app/store.ts:2-4 definition of refresh"}, hasNot: []string{"app/other.ts:2-4 definition of refresh"},
+		},
+		{
 			name: "a Python union with Any",
 			repo: func() fakeRepo {
 				repo := pyStores()
@@ -991,6 +1021,16 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			path: "app/helper.ts", line: "return x",
 			has:    []string{"app/use.ts:12-14 show calls format"},
 			hasNot: []string{"app/use.ts:3-5 log calls format", "app/use.ts:7-10 local calls format"},
+		},
+		{
+			name: "an untyped Python parameter shadowing an alias",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/helper.py":   "def format(x):\n    return x\n",
+				"pkg/use.py":      "from .helper import format as fmt\n\n\ndef show(fmt):\n    return fmt('a')\n\n\ndef real():\n    return fmt('b')\n",
+			},
+			path: "pkg/helper.py", line: "return x",
+			has: []string{"pkg/use.py:8-9 real calls format"}, hasNot: []string{"pkg/use.py:4-5 show calls format"},
 		},
 		{
 			name: "a function imported under an alias",

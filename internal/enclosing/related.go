@@ -745,7 +745,7 @@ func (r *related) callers(d decl) []Piece {
 			var alts []string
 			for _, a := range aliases {
 				q := regexp.QuoteMeta(a)
-				alts = append(alts, `\b`+q+`\s*\(`, `<`+q+`\b`)
+				alts = append(alts, `\b`+q+`\s*(?:\[[^\]]*\]\s*)?\(`, `<`+q+`\b`)
 			}
 			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
@@ -1105,6 +1105,8 @@ type decl struct {
 	// paramClasses are the classes a TypeScript or Python parameter may
 	// be, by name: each branch of a union, the outer class of a generic.
 	paramClasses map[string][]call
+	// paramNames are all its parameters' names, typed or not.
+	paramNames map[string]bool
 	// members are a type's fields and methods (see members).
 	members map[string][]member
 	// owner is the type a Go method's receiver or a Rust impl names, and
@@ -1207,7 +1209,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.supers = supers(sp.family, n, t, lang, src)
 				}
 				if d.callable {
-					d.params, d.paramClasses = params(sp.family, n, lang, src)
+					d.params, d.paramClasses, d.paramNames = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
 					if sp.family == famGo {
 						recv = d.self

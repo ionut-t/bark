@@ -296,8 +296,8 @@ func signature(fam string, n *node, t string, lang *gotreesitter.Language, src [
 // params returns the types of a function's parameters by name, the Go
 // receiver's included. A change's function contributes the types of the
 // parameters the change uses.
-func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types, classes map[string][]call) {
-	out, classes := map[string][]call{}, map[string][]call{}
+func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types, classes map[string][]call, all map[string]bool) {
+	out, classes, all := map[string][]call{}, map[string][]call{}, map[string]bool{}
 	lists := []*node{n.ChildByFieldName("parameters", lang), n.ChildByFieldName("receiver", lang)}
 	if v := n.ChildByFieldName("value", lang); v != nil { // const f = (p: P) => ...
 		lists = append(lists, v.ChildByFieldName("parameters", lang))
@@ -311,6 +311,14 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 			case famJS, famRust:
 				if pat := p.ChildByFieldName("pattern", lang); pat != nil && pat.Type(lang) == "identifier" {
 					names = []string{pat.Text(src)}
+				}
+				switch p.Type(lang) {
+				case "identifier": // JavaScript: function f(a)
+					names = []string{p.Text(src)}
+				case "assignment_pattern": // function f(a = 1)
+					if l := p.ChildByFieldName("left", lang); l != nil && l.Type(lang) == "identifier" {
+						names = []string{l.Text(src)}
+					}
 				}
 				ty = p.ChildByFieldName("type", lang)
 			case famGo:
@@ -328,7 +336,22 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 					}
 					names = []string{name.Text(src)}
 				}
+				switch p.Type(lang) {
+				case "identifier": // def f(a)
+					names = []string{p.Text(src)}
+				case "default_parameter": // def f(a=1)
+					if name := p.ChildByFieldName("name", lang); name != nil {
+						names = []string{name.Text(src)}
+					}
+				case "list_splat_pattern", "dictionary_splat_pattern": // *args, **kwargs
+					if p.NamedChildCount() > 0 {
+						names = []string{p.NamedChild(0).Text(src)}
+					}
+				}
 				ty = p.ChildByFieldName("type", lang)
+			}
+			for _, name := range names {
+				all[name] = true
 			}
 			if types := typeRefs(fam, ty, lang, src); len(types) > 0 {
 				for _, name := range names {
@@ -338,7 +361,7 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 			}
 		}
 	}
-	return out, classes
+	return out, classes, all
 }
 
 // classesOf returns the classes a TypeScript or Python value annotated ty
@@ -347,8 +370,16 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types
 // receiver unknown, when a branch can be anything or can't be told:
 // Store | any, Store | Any.
 func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []call {
+	cs, _ := classesKnown(fam, ty, lang, src)
+	return cs
+}
+
+// classesKnown returns the classes as classesOf does, and reports whether
+// they are all a value annotated ty can be. A branch that adds no value
+// (null) is known; one that can be anything (any) or can't be told isn't.
+func classesKnown(fam string, ty *node, lang *gotreesitter.Language, src []byte) ([]call, bool) {
 	if ty == nil {
-		return nil
+		return nil, false
 	}
 	if fam == famPython {
 		if ty.Type(lang) == "type" && ty.NamedChildCount() == 1 {
@@ -356,6 +387,9 @@ func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []
 		}
 		if op := ty.ChildByFieldName("operator", lang); ty.Type(lang) == "binary_operator" && op != nil && op.Text(src) == "|" {
 			return union(fam, []*node{ty.ChildByFieldName("left", lang), ty.ChildByFieldName("right", lang)}, lang, src)
+		}
+		if ty.Type(lang) == "parenthesized_expression" {
+			return union(fam, namedChildren(ty), lang, src)
 		}
 		var refs []call
 		pyHintRefs(ty, lang, src, func(c call) {
@@ -365,35 +399,40 @@ func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []
 		})
 		out := pyClassOf(refs)
 		if slices.ContainsFunc(out, func(c call) bool { return c.name == "Any" || c.name == "object" }) {
-			return nil
+			return nil, false
 		}
-		return out
+		return out, len(out) > 0
 	}
 	switch ty.Type(lang) {
 	case "type_annotation", "parenthesized_type", "union_type", "intersection_type":
 		return union(fam, namedChildren(ty), lang, src)
 	}
-	return firstRef(typeRefs(fam, ty, lang, src))
+	out := firstRef(typeRefs(fam, ty, lang, src))
+	return out, len(out) > 0
 }
 
-// noValues are the union branches that add no receiver: Store | null.
-var noValues = map[string]bool{"null": true, "undefined": true, "void": true, "never": true, "None": true}
+// noValues are, by language, the union branches that add no receiver:
+// Store | null, Store | None.
+var noValues = map[string]map[string]bool{
+	famJS:     {"null": true, "undefined": true, "void": true, "never": true},
+	famPython: {"None": true},
+}
 
-// union returns the classes of a union's branches, or none if a branch's
-// can't be told.
-func union(fam string, branches []*node, lang *gotreesitter.Language, src []byte) []call {
+// union returns the classes of a union's branches, and reports whether
+// every branch's is known: Store | (null | undefined) is a Store.
+func union(fam string, branches []*node, lang *gotreesitter.Language, src []byte) ([]call, bool) {
 	var out []call
 	for _, b := range branches {
-		if b == nil || noValues[b.Text(src)] {
+		if b == nil || noValues[fam][b.Text(src)] {
 			continue
 		}
-		cs := classesOf(fam, b, lang, src)
-		if len(cs) == 0 {
-			return nil
+		cs, ok := classesKnown(fam, b, lang, src)
+		if !ok {
+			return nil, false
 		}
 		out = append(out, cs...)
 	}
-	return out
+	return out, true
 }
 
 // structFields returns a Go struct type's field declarations.
@@ -730,8 +769,8 @@ func firstRef(refs []call) []call {
 // fieldClass returns a TypeScript field's class: from its type annotation,
 // or from its value when that is inject(T) or new T().
 func fieldClass(m *node, lang *gotreesitter.Language, src []byte) []call {
-	if ty := classesOf(famJS, m.ChildByFieldName("type", lang), lang, src); ty != nil {
-		return ty
+	if ty := m.ChildByFieldName("type", lang); ty != nil {
+		return classesOf(famJS, ty, lang, src) // s: Store | any = inject(Store) isn't known to be a Store
 	}
 	return tsValueClass(m.ChildByFieldName("value", lang), lang, src)
 }
@@ -774,8 +813,8 @@ func pyClassOf(refs []call) []call {
 // it can be told: its annotation, or the callee of a call it is assigned
 // from (Store() or make_store()), a refCall to resolve.
 func pyValueClass(a *node, lang *gotreesitter.Language, src []byte) []call {
-	if ann := classesOf(famPython, a.ChildByFieldName("type", lang), lang, src); ann != nil {
-		return ann
+	if ann := a.ChildByFieldName("type", lang); ann != nil {
+		return classesOf(famPython, ann, lang, src) // x: Any = Store() isn't known to be a Store
 	}
 	if r := a.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "call" {
 		if c, ok := readCall(r.ChildByFieldName("function", lang), lang, src); ok && (c.qualifier == "" || isIdent(c.qualifier)) {
