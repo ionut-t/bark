@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -54,7 +55,9 @@ func addDiff(repo fakeRepo, p string, first, last int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,0 +%d,%d @@\n", p, p, p, p, first-1, first, last-first+1)
 	for _, l := range lines[first-1 : last] {
-		b.WriteString("+" + l + "\n")
+		b.WriteString("+")
+		b.WriteString(l)
+		b.WriteString("\n")
 	}
 	return b.String()
 }
@@ -804,6 +807,166 @@ func TestRelated_ReceiverTypesKeepCallers(t *testing.T) {
 
 		assert.Equal(t, []string{"tui/outer.go:7-9 resize calls setSize"}, labels(got))
 	})
+}
+
+func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
+	// Typing a receiver must not drop a call it can't rule out: through an
+	// import alias, a union, a function whose result it can't see, or a
+	// variable an inner block shadowed. Where it can rule a declaration
+	// out, it does: Go embedding passes methods outward only, a closed
+	// receiver's method isn't a same-named one elsewhere, and a parameter
+	// shadowing an import isn't the import.
+	goMod := "module example.com/m\n"
+	pick := func(sig, body string) string {
+		return "import { PlannerStore } from './planner.store';\nimport { TeamStore } from './team.store';\n\nexport function pick(" + sig + ") {\n" + body + "}\n"
+	}
+	stores := func(extra fakeRepo) fakeRepo {
+		repo := fakeRepo{"app/team.store.ts": teamStoreTS, "app/planner.store.ts": plannerStoreTS}
+		maps.Copy(repo, extra)
+		return repo
+	}
+	tests := []struct {
+		name        string
+		repo        fakeRepo
+		path, line  string
+		has, hasNot []string
+	}{
+		{
+			name: "a class imported under an alias",
+			repo: stores(fakeRepo{"app/pick.ts": "import { TeamStore as Store } from './team.store';\n\nexport function pick(s: Store) {\n  s.selectTeammate('a');\n}\n"}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:3-5 pick calls selectTeammate"},
+		},
+		{
+			name: "a superclass imported under an alias",
+			repo: stores(fakeRepo{
+				"app/special.ts": "import { TeamStore as Base } from './team.store';\n\nexport class Special extends Base {}\n",
+				"app/pick.ts":    "import { Special } from './special';\n\nexport function pick(s: Special) {\n  s.selectTeammate('a');\n}\n",
+			}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:3-5 pick calls selectTeammate"},
+		},
+		{
+			name: "a TypeScript union",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: PlannerStore | TeamStore", "  s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
+		},
+		{
+			name: "a Python union",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/pick.py"] = "from .other import ResultsStore\nfrom .store import LedgerStore\n\n\ndef pick(s: ResultsStore | LedgerStore):\n    s.list_bets()\n"
+				return repo
+			}(),
+			path: "pkg/store.py", line: "return []",
+			has: []string{"pkg/pick.py:5-6 pick calls list_bets"},
+		},
+		{
+			name: "a local from inject() is the injected class",
+			repo: stores(fakeRepo{"app/pick.ts": "import { inject } from '@angular/core';\n" + pick("", "  const s = inject(TeamStore);\n  s.selectTeammate('a');\n")}),
+			path: "app/pick.ts", line: "s.selectTeammate('a')",
+			has: []string{"app/team.store.ts:2-4 definition of selectTeammate"}, hasNot: []string{"app/planner.store.ts:2-4 definition of selectTeammate"},
+		},
+		{
+			name: "the result of a package function may be a repository type",
+			repo: fakeRepo{
+				"go.mod":       goMod,
+				"tui/items.go": "package tui\n\ntype items []int\n\nfunc (i items) refresh() {\n\t_ = i\n}\n",
+				"tui/use.go":   "package tui\n\nimport \"slices\"\n\nfunc use(x items) {\n\ty := slices.Clone(x)\n\ty.refresh()\n}\n",
+			},
+			path: "tui/items.go", line: "_ = i",
+			has: []string{"tui/use.go:5-8 use calls refresh"},
+		},
+		{
+			name: "a Go variable shadowed in an inner block",
+			repo: fakeRepo{"go.mod": goMod, "tui/size.go": sizeGo, "tui/resize.go": "package tui\n\nfunc resize(l *listModel, ready bool) {\n\tif ready {\n\t\tl := &otherModel{}\n\t\tl.setSize(2)\n\t}\n\tl.setSize(1)\n}\n"},
+			path: "tui/size.go", line: "func (l *listModel) setSize",
+			has: []string{"tui/resize.go:3-9 resize calls setSize"},
+		},
+		{
+			name: "a TypeScript variable shadowed in an inner block",
+			repo: stores(fakeRepo{"app/pick.ts": pick("s: TeamStore, ready: boolean", "  if (ready) {\n    const s = new PlannerStore();\n    s.selectTeammate('b');\n  }\n  s.selectTeammate('a');\n")}),
+			path: "app/team.store.ts", line: "return id",
+			has: []string{"app/pick.ts:4-10 pick calls selectTeammate"},
+		},
+		{
+			name: "Go embedding passes methods outward only",
+			repo: fakeRepo{
+				"go.mod": goMod, "tui/size.go": sizeGo,
+				"tui/outer.go":  "package tui\n\ntype outerModel struct {\n\tlistModel\n}\n\nfunc (o *outerModel) setSize(n int) {\n\t_ = n + 1\n}\n",
+				"tui/shrink.go": "package tui\n\nfunc shrink(l *listModel) {\n\tl.setSize(1)\n}\n",
+			},
+			path: "tui/outer.go", line: "_ = n + 1",
+			hasNot: []string{"tui/shrink.go:3-5 shrink calls setSize"},
+		},
+		{
+			name: "a method promoted from a package type isn't a repository one",
+			repo: fakeRepo{
+				"go.mod":      goMod,
+				"app/wrap.go": "package app\n\nimport \"os\"\n\ntype Wrapper struct {\n\t*os.File\n}\n\nfunc shut(w *Wrapper) {\n\tw.Close()\n}\n",
+				"app/rend.go": "package app\n\ntype Renderer struct{}\n\nfunc (r *Renderer) Close() error {\n\treturn nil\n}\n",
+			},
+			path: "app/wrap.go", line: "w.Close()",
+			hasNot: []string{"app/rend.go:5-7 definition of Close"},
+		},
+		{
+			name: "a TypeScript parameter shadowing a namespace import",
+			repo: fakeRepo{
+				"app/api.ts":    "export function load() {\n  return 1;\n}\n",
+				"app/store.ts":  "export class Store {\n  load() {\n    return 2;\n  }\n}\n",
+				"app/render.ts": "import * as api from './api';\nimport { Store } from './store';\n\nexport function render(api: Store) {\n  return api.load();\n}\n",
+			},
+			path: "app/render.ts", line: "return api.load()",
+			has: []string{"app/store.ts:2-4 definition of load"}, hasNot: []string{"app/api.ts:1-3 definition of load"},
+		},
+		{
+			name: "a Go parameter shadowing a package",
+			repo: fakeRepo{
+				"go.mod": goMod, "store/store.go": storeGo,
+				"cache/cache.go": "package cache\n\ntype Cache struct{}\n\nfunc (c *Cache) Load(key string) string {\n\treturn key\n}\n",
+				"app/run.go":     "package app\n\nimport (\n\t\"example.com/m/cache\"\n\t\"example.com/m/store\"\n)\n\nvar _ = store.Store{}\n\nfunc run(store *cache.Cache) string {\n\treturn store.Load(\"k\")\n}\n",
+			},
+			path: "app/run.go", line: "return store.Load",
+			has: []string{"cache/cache.go:5-7 definition of Load"},
+		},
+		{
+			name: "a namespace call in the function's own file",
+			repo: fakeRepo{
+				"app/other.ts": "export function sortData(a: number[]) {\n  return a;\n}\n",
+				"app/util.ts":  "import * as other from './other';\n\nexport function sortData(a: number[]) {\n  return a.sort();\n}\n\nexport function view() {\n  return other.sortData([]);\n}\n\nexport function main() {\n  return sortData([1]);\n}\n",
+			},
+			path: "app/util.ts", line: "return a.sort()",
+			has: []string{"app/util.ts:11-13 main calls sortData"}, hasNot: []string{"app/util.ts:7-9 view calls sortData"},
+		},
+		{
+			name: "a component imported under an alias",
+			repo: fakeRepo{"app/ui.tsx": uiTSX, "app/card.tsx": "import { Badge as StatusBadge } from './ui';\n\nexport function Card() {\n  return <StatusBadge tone=\"c\" />;\n}\n"},
+			path: "app/ui.tsx", line: "<span>",
+			has: []string{"app/card.tsx:3-5 Card calls Badge"},
+		},
+		{
+			name: "a function imported under an alias",
+			repo: fakeRepo{
+				"app/helper.ts": "export function format(x: string) {\n  return x;\n}\n",
+				"app/use.ts":    "import { format as fmt } from './helper';\n\nexport function show() {\n  return fmt('a');\n}\n",
+			},
+			path: "app/helper.ts", line: "return x",
+			has: []string{"app/use.ts:3-5 show calls format"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], tt.line)
+			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{}))
+			for _, want := range tt.has {
+				assert.Contains(t, got, want)
+			}
+			for _, unwanted := range tt.hasNot {
+				assert.NotContains(t, got, unwanted)
+			}
+		})
+	}
 }
 
 func TestRelated_Callers(t *testing.T) {

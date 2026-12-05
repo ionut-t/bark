@@ -418,9 +418,10 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			}
 			if rc.known && !rc.open {
 				rf.c.owners = strings.Join(slices.Sorted(maps.Keys(rc.owners)), ",")
+				rf.c.closed = !rc.partial
 			}
 		}
-		if ds, ok := r.resolveImport(rf.c, rf.from); ok {
+		if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
 			out[i] = ds
 		} else {
 			out[i] = r.definitions(rf.from.unalias(rf.c), rf.from)
@@ -647,20 +648,23 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 			}
 		}
 	}
-	// A Go method call on a receiver of a known type calls one of that
-	// type's methods; if none is found (an embedded type's method), every
-	// candidate stays.
+	// A method call on a receiver of a known type calls one of that type's
+	// methods. If none is found, the method is one of a supertype outside
+	// the repository (an os.File embedded in a struct) when every supertype
+	// was found, and every candidate stays when one wasn't.
 	if c.owners != "" {
 		owners := strings.Split(c.owners, ",")
-		if kept := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool {
+		kept := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool {
 			return !slices.Contains(owners, d.owner)
-		}); len(kept) > 0 {
+		})
+		if len(kept) > 0 || c.closed {
 			cands = kept
 		}
 	}
 	// A Go call qualified by an imported package (time.Since) refers to
-	// that package only: outside the repository, nothing here is it.
-	if imp, ok := from.imports[c.qualifier]; ok && c.qualifier != "" {
+	// that package only: outside the repository, nothing here is it. A
+	// parameter or local named like the package isn't it.
+	if imp, ok := from.imports[c.qualifier]; ok && c.qualifier != "" && !from.shadowsQualifier(c) {
 		cands = slices.DeleteFunc(cands, func(d decl) bool {
 			return !r.importsDir(imp, path.Dir(d.path))
 		})
@@ -733,6 +737,16 @@ func (r *related) callers(d decl) []Piece {
 		f := r.file(p, false)
 		if f == nil {
 			continue
+		}
+		callRe := callRe
+		if aliases := r.importAliases(f, d); len(aliases) > 0 {
+			// import { Badge as StatusBadge }: <StatusBadge />, StatusBadge().
+			alts := []string{pattern}
+			for _, a := range aliases {
+				q := regexp.QuoteMeta(a)
+				alts = append(alts, `\b`+q+`\s*(?:\[[^\]]*\]\s*)?\(`, `<(?:[\w$]+\.)*`+q+`\b`)
+			}
+			callRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
 		seen := map[int]bool{}
 		for i, line := range f.lines {
@@ -808,11 +822,10 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 // otherFunction reports whether the calls of the top-level TypeScript or
 // Python function d's name on line n of f all reach another declaration
 // through f's imports: one f declares, or imports from another module. A
-// call that can't be followed (CommonJS require, a star import) may be d's,
-// and so may any in d's own file. A Python call on self or cls is a
-// method's.
+// call that can't be followed (CommonJS require, a star import) may be d's.
+// A Python call on self or cls is a method's.
 func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
-	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel || f.path == d.path {
+	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
 		return false
 	}
 	seen := false
@@ -1087,6 +1100,9 @@ type decl struct {
 	// and params a function's parameter types by name.
 	sig    []call
 	params map[string][]call
+	// paramClasses are the classes a TypeScript or Python parameter may
+	// be, by name: each branch of a union, the outer class of a generic.
+	paramClasses map[string][]call
 	// members are a type's fields and methods (see members).
 	members map[string][]member
 	// owner is the type a Go method's receiver or a Rust impl names, and
@@ -1105,12 +1121,14 @@ type decl struct {
 type call struct {
 	qualifier, name string
 	kind            refKind
-	// at is the line of a Go or TypeScript method call, whose receiver
-	// lookupAll types,
-	// and owners the repository types the receiver may be, comma-separated:
-	// only their methods are looked up (see receivers.go).
+	// at is the line of a Go, TypeScript or Python method call, whose
+	// receiver lookupAll types, and owners the repository types the
+	// receiver may be, comma-separated: only their methods are looked up
+	// (see receivers.go). closed reports whether every supertype of the
+	// owners was found, so a method none declares isn't the repository's.
 	at     int
 	owners string
+	closed bool
 }
 
 type parsedFile struct {
@@ -1182,12 +1200,12 @@ func parse(p string, src []byte) *parsedFile {
 				d.path = p
 				d.sig = signature(sp.family, n, t, lang, src)
 				if d.isType {
-					d.members = members(sp.family, n, t, lang, src)
+					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers = supers(sp.family, n, t, lang, src)
 				}
 				if d.callable {
-					d.params = params(sp.family, n, lang, src)
+					d.params, d.paramClasses = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
 					if sp.family == famGo {
 						recv = d.self
@@ -1418,6 +1436,38 @@ var (
 	nameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]+$`)
 	identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
+
+// importAliases returns the names f imports d under, other than its own:
+// import { Badge as StatusBadge }, from .ui import badge as status_badge.
+func (r *related) importAliases(f *parsedFile, d decl) []string {
+	if !d.topLevel || d.owner != "" || f.path == d.path {
+		return nil
+	}
+	var locals []string
+	switch {
+	case f.ts != nil:
+		for local, imp := range f.ts.imports {
+			if local != d.name && imp.name == d.name {
+				locals = append(locals, local)
+			}
+		}
+	case f.py != nil:
+		for local, imp := range f.py.imports {
+			if local != d.name && imp.name == d.name {
+				locals = append(locals, local)
+			}
+		}
+	}
+	var out []string
+	for _, local := range locals {
+		ds, ok := r.resolveImport(call{name: local}, f)
+		if ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+			out = append(out, local)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 // isComponent reports whether a JSX element's name is a component's, not
 // an HTML element's: capitalised, or qualified (<UI.Panel>).

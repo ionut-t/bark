@@ -99,29 +99,29 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 		if t != "type" {
 			return false
 		}
-		// A type hint: every name in it, Optional[list[Team]] included,
-		// and forward references in strings.
-		var walk func(n *node)
-		walk = func(n *node) {
-			switch n.Type(lang) {
-			case "identifier":
-				add(call{name: n.Text(src), kind: refType})
-				return
-			case "attribute":
-				addQualified(n.ChildByFieldName("object", lang), n.ChildByFieldName("attribute", lang), src, add)
-				return
-			case "string_content":
-				add(call{name: n.Text(src), kind: refType})
-				return
-			}
-			for i := 0; i < n.ChildCount(); i++ {
-				walk(n.Child(i))
-			}
-		}
-		walk(n)
+		pyHintRefs(n, lang, src, add)
 		return true
 	}
 	return false
+}
+
+// pyHintRefs adds every name in a Python type hint, Optional[list[Team]]
+// included, and forward references in strings.
+func pyHintRefs(n *node, lang *gotreesitter.Language, src []byte, add func(call)) {
+	switch n.Type(lang) {
+	case "identifier":
+		add(call{name: n.Text(src), kind: refType})
+		return
+	case "attribute":
+		addQualified(n.ChildByFieldName("object", lang), n.ChildByFieldName("attribute", lang), src, add)
+		return
+	case "string_content":
+		add(call{name: n.Text(src), kind: refType})
+		return
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		pyHintRefs(n.Child(i), lang, src, add)
+	}
 }
 
 // addQualified adds the type name, qualified by the last segment of q
@@ -295,8 +295,8 @@ func signature(fam string, n *node, t string, lang *gotreesitter.Language, src [
 // params returns the types of a function's parameters by name, the Go
 // receiver's included. A change's function contributes the types of the
 // parameters the change uses.
-func params(fam string, n *node, lang *gotreesitter.Language, src []byte) map[string][]call {
-	out := map[string][]call{}
+func params(fam string, n *node, lang *gotreesitter.Language, src []byte) (types, classes map[string][]call) {
+	out, classes := map[string][]call{}, map[string][]call{}
 	lists := []*node{n.ChildByFieldName("parameters", lang), n.ChildByFieldName("receiver", lang)}
 	if v := n.ChildByFieldName("value", lang); v != nil { // const f = (p: P) => ...
 		lists = append(lists, v.ChildByFieldName("parameters", lang))
@@ -332,11 +332,45 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) map[st
 			if types := typeRefs(fam, ty, lang, src); len(types) > 0 {
 				for _, name := range names {
 					out[name] = types
+					classes[name] = classesOf(fam, ty, lang, src)
 				}
 			}
 		}
 	}
-	return out
+	return out, classes
+}
+
+// classesOf returns the classes a TypeScript or Python value annotated ty
+// may be: Observable for Observable<T>, Store for Optional[Store], and
+// every branch of a union (A | B, Union[A, B]).
+func classesOf(fam string, ty *node, lang *gotreesitter.Language, src []byte) []call {
+	if ty == nil {
+		return nil
+	}
+	if fam == famPython {
+		if ty.Type(lang) == "type" && ty.NamedChildCount() == 1 {
+			ty = ty.NamedChild(0)
+		}
+		if op := ty.ChildByFieldName("operator", lang); ty.Type(lang) == "binary_operator" && op != nil && op.Text(src) == "|" {
+			return append(classesOf(fam, ty.ChildByFieldName("left", lang), lang, src), classesOf(fam, ty.ChildByFieldName("right", lang), lang, src)...)
+		}
+		var refs []call
+		pyHintRefs(ty, lang, src, func(c call) {
+			if isIdent(c.name) {
+				refs = append(refs, c)
+			}
+		})
+		return pyClassOf(refs)
+	}
+	switch ty.Type(lang) {
+	case "type_annotation", "parenthesized_type", "union_type", "intersection_type":
+		var out []call
+		for _, c := range namedChildren(ty) {
+			out = append(out, classesOf(fam, c, lang, src)...)
+		}
+		return out
+	}
+	return firstRef(typeRefs(fam, ty, lang, src))
 }
 
 // structFields returns a Go struct type's field declarations.
@@ -356,7 +390,7 @@ func structFields(st *node, lang *gotreesitter.Language) []*node {
 
 // members returns a type declaration's fields and methods by name, with
 // the types each field's declaration names.
-func members(fam string, n *node, t string, lang *gotreesitter.Language, src []byte) map[string][]member {
+func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[string][]member {
 	out := map[string][]member{}
 	add := func(name string, at *node, types []call) {
 		if name == "" || at == nil {
@@ -392,7 +426,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 						p := ps.NamedChild(j)
 						if hasChild(p, lang, "accessibility_modifier") {
 							add(text(p.ChildByFieldName("pattern", lang)), p, typeRefs(fam, p, lang, src))
-							setExact(out, text(p.ChildByFieldName("pattern", lang)), firstRef(typeRefs(fam, p.ChildByFieldName("type", lang), lang, src)))
+							setExact(out, text(p.ChildByFieldName("pattern", lang)), classesOf(fam, p.ChildByFieldName("type", lang), lang, src))
 						}
 					}
 				}
@@ -476,7 +510,7 @@ func members(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 // their annotation, or the annotation of the parameter they are set from
 // (self.repo = repo).
 func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add func(string, *node, []call), exact func(string, []call)) {
-	params := map[string][]call{}
+	params, classes := map[string][]call{}, map[string][]call{}
 	if ps := fn.ChildByFieldName("parameters", lang); ps != nil {
 		for i := 0; i < ps.NamedChildCount(); i++ {
 			p := ps.NamedChild(i)
@@ -487,6 +521,7 @@ func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add fun
 				}
 				if name != nil {
 					params[name.Text(src)] = typeRefs(famPython, p.ChildByFieldName("type", lang), lang, src)
+					classes[name.Text(src)] = classesOf(famPython, p.ChildByFieldName("type", lang), lang, src)
 				}
 			}
 		}
@@ -501,15 +536,12 @@ func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add fun
 			continue
 		}
 		types := typeRefs(famPython, a.ChildByFieldName("type", lang), lang, src)
+		cls := pyValueClass(a, lang, src)
 		if r := a.ChildByFieldName("right", lang); len(types) == 0 && r != nil && r.Type(lang) == "identifier" {
-			types = params[r.Text(src)]
+			types, cls = params[r.Text(src)], classes[r.Text(src)]
 		}
 		add(attr.Text(src), a, types)
-		if cls := pyValueClass(a, lang, src); cls != nil {
-			exact(attr.Text(src), cls)
-		} else {
-			exact(attr.Text(src), pyClassOf(types))
-		}
+		exact(attr.Text(src), cls)
 	}
 }
 
@@ -675,7 +707,7 @@ func firstRef(refs []call) []call {
 // fieldClass returns a TypeScript field's class: from its type annotation,
 // or from its value when that is inject(T) or new T().
 func fieldClass(m *node, lang *gotreesitter.Language, src []byte) []call {
-	if ty := firstRef(typeRefs(famJS, m.ChildByFieldName("type", lang), lang, src)); ty != nil {
+	if ty := classesOf(famJS, m.ChildByFieldName("type", lang), lang, src); ty != nil {
 		return ty
 	}
 	return tsValueClass(m.ChildByFieldName("value", lang), lang, src)
@@ -719,7 +751,7 @@ func pyClassOf(refs []call) []call {
 // it can be told: its annotation, or the callee of a call it is assigned
 // from (Store() or make_store()), a refCall to resolve.
 func pyValueClass(a *node, lang *gotreesitter.Language, src []byte) []call {
-	if ann := pyClassOf(typeRefs(famPython, a.ChildByFieldName("type", lang), lang, src)); ann != nil {
+	if ann := classesOf(famPython, a.ChildByFieldName("type", lang), lang, src); ann != nil {
 		return ann
 	}
 	if r := a.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "call" {

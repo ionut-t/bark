@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"strings"
@@ -11,20 +12,49 @@ import (
 
 // Receiver types: a method call x.M() is looked up by name, so it can match
 // any type's method M, the repository's Renderer.Close for an os.File's
-// Close among them. In Go and TypeScript, when the type of x can be told
-// from what the calling function or class declares, only the methods of
-// that type and its supertypes (the class it extends, the types a Go
+// Close among them. In Go, TypeScript and Python, when the type of x can be
+// told from what the calling function or class declares, only the methods
+// of that type and its supertypes (the class it extends, the types a Go
 // struct embeds) are kept, and a type from outside the repository (the
 // standard library, a package) has none here. When it can't be told, or
 // the type is an interface, every method of the name still counts.
 
-// binding is a Go local variable: its name, the line that declares it, and
+// binding is a local variable: its name, the lines it is visible on, and
 // the types it may have. A type of kind refCall stands for the result of
 // calling that function.
 type binding struct {
-	name  string
-	line  int
-	types []call
+	name string
+	// line declares it, and it is visible up to line end: the end of its
+	// block.
+	line, end int
+	types     []call
+}
+
+// scopes are the nodes whose end ends a variable declared in them: Go and
+// TypeScript blocks, and the statements whose headers declare variables.
+var scopes = map[string]bool{
+	"block": true, "if_statement": true, "for_statement": true, "expression_switch_statement": true,
+	"type_switch_statement": true, "select_statement": true, "expression_case": true, "type_case": true,
+	"default_case": true, "communication_case": true,
+	"statement_block": true, "for_in_statement": true, "switch_case": true, "switch_default": true, "catch_clause": true,
+}
+
+// scopeEnd returns the last line a variable the declaration n declares is
+// visible on: the end of the innermost block around it. A TypeScript var,
+// and a Python variable, is the function's.
+func scopeEnd(f *parsedFile, n *node, lang *gotreesitter.Language) int {
+	if f.spec.family == famPython {
+		return math.MaxInt
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch t := p.Type(lang); {
+		case t == "variable_declaration": // var
+			return math.MaxInt
+		case scopes[t]:
+			return int(p.EndPoint().Row) + 1
+		}
+	}
+	return math.MaxInt
 }
 
 // readBindings records the variables a Go short variable declaration
@@ -40,7 +70,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			return
 		}
 		if types := pyValueClass(n, lang, src); len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, types: types})
+			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: math.MaxInt, types: types})
 		}
 		return
 	case "variable_declarator":
@@ -48,14 +78,14 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if f.spec.family != famJS || name == nil || name.Type(lang) != "identifier" {
 			return
 		}
-		types := firstRef(typeRefs(famJS, n.ChildByFieldName("type", lang), lang, src))
+		types := classesOf(famJS, n.ChildByFieldName("type", lang), lang, src)
 		if v := n.ChildByFieldName("value", lang); types == nil && v != nil {
 			if types = tsValueClass(v, lang, src); types == nil {
 				types = valueTypes(v, lang, src)
 			}
 		}
 		if len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, types: types})
+			f.bindings = append(f.bindings, binding{name: name.Text(src), line: int(n.StartPoint().Row) + 1, end: scopeEnd(f, n, lang), types: types})
 		}
 		return
 	case "short_var_declaration":
@@ -87,7 +117,7 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			}
 		}
 		if len(types) > 0 {
-			f.bindings = append(f.bindings, binding{name: name.Text(src), line: row, types: types})
+			f.bindings = append(f.bindings, binding{name: name.Text(src), line: row, end: scopeEnd(f, n, lang), types: types})
 		}
 	}
 }
@@ -144,6 +174,9 @@ type receiver struct {
 	// interface.
 	owners        map[string]bool
 	outside, open bool
+	// partial reports whether a supertype couldn't be found: a method
+	// none of the owners declares may still be the repository's.
+	partial bool
 }
 
 // onlyOutside reports whether the receiver is known to have only types
@@ -207,6 +240,39 @@ func (f *parsedFile) shadows(name string, line int) bool {
 	return fn.params[name] != nil || fn.self == name || local
 }
 
+// goGenericStd are the standard library's packages whose functions may
+// return the type of an argument, a repository one among them.
+var goGenericStd = map[string]bool{
+	"slices": true, "maps": true, "iter": true, "cmp": true, "sync": true, "sync/atomic": true, "unique": true, "weak": true,
+}
+
+// genericResult reports whether the function outside the repository that
+// c calls may return a repository type it was given: a Go builtin
+// (append), a generic standard package's function (slices.Clone), any
+// other module's, and any TypeScript or Python library's.
+func (f *parsedFile) genericResult(c call) bool {
+	if f.spec.family != famGo {
+		return true
+	}
+	if c.qualifier == "" {
+		return true
+	}
+	imp, ok := f.imports[c.qualifier]
+	first, _, _ := strings.Cut(imp, "/")
+	return !ok || strings.Contains(first, ".") || goGenericStd[imp]
+}
+
+// shadowsQualifier reports whether the qualifier of c, a method call (one
+// with c.at set), is a parameter or local of its function: not the
+// package, namespace or module it is named like.
+func (f *parsedFile) shadowsQualifier(c call) bool {
+	if c.at == 0 || c.qualifier == "" {
+		return false
+	}
+	first, _, _ := strings.Cut(c.qualifier, ".")
+	return f.shadows(first, c.at)
+}
+
 // receiverOf types the receiver q of a method call on line of the Go file
 // f.
 func (r *related) receiverOf(f *parsedFile, line int, q string) receiver {
@@ -227,7 +293,9 @@ func (r *related) receiverOf(f *parsedFile, line int, q string) receiver {
 		for _, d := range ds {
 			rc.open = rc.open || d.open
 		}
-		maps.Copy(rc.owners, r.withSupers(t.c.name, ds))
+		owners, partial := r.withSupers(ds)
+		maps.Copy(rc.owners, owners)
+		rc.partial = rc.partial || partial
 	}
 	return rc
 }
@@ -236,26 +304,47 @@ func (r *related) receiverOf(f *parsedFile, line int, q string) receiver {
 // goes.
 const maxSuperDepth = 6
 
-// withSupers returns name, the type declared by ds, with the names of its
-// repository supertypes.
-func (r *related) withSupers(name string, ds []decl) map[string]bool {
-	out := map[string]bool{name: true}
-	for depth := 0; len(ds) > 0 && depth < maxSuperDepth; depth++ {
+// withSupers returns the names of the types ds declare and of their
+// repository supertypes, as declared: TeamStore, not the alias an import
+// gives it. It reports whether a supertype couldn't be found, or the chain
+// is deeper than it follows.
+func (r *related) withSupers(ds []decl) (map[string]bool, bool) {
+	out := map[string]bool{}
+	for _, d := range ds {
+		out[d.name] = true
+	}
+	partial := false
+	for depth := 0; len(ds) > 0; depth++ {
+		if depth == maxSuperDepth {
+			return out, true
+		}
 		var next []decl
 		for _, d := range ds {
 			from := r.files[d.path]
 			for _, s := range d.supers {
 				t := ref{s, from}
-				if out[s.name] || from == nil || r.outside(t) {
+				if from == nil {
+					partial = true
 					continue
 				}
-				out[s.name] = true
-				next = append(next, r.typeDecls(t)...)
+				if r.outside(t) {
+					continue
+				}
+				sds := r.typeDecls(t)
+				if len(sds) == 0 {
+					partial = true
+				}
+				for _, sd := range sds {
+					if !out[sd.name] {
+						out[sd.name] = true
+						next = append(next, sd)
+					}
+				}
 			}
 		}
 		ds = next
 	}
-	return out
+	return out, partial
 }
 
 // receiverTypes returns the types the Go expression q (x, x.f, x.f.g),
@@ -272,11 +361,8 @@ func (r *related) receiverTypes(f *parsedFile, line int, q string) ([]ref, bool)
 	if b, ok := f.local(parts[0], fn.start, line); inFunc && ok {
 		cur = r.bindingTypes(b, f)
 	} else if ts := fn.params[parts[0]]; inFunc && ts != nil {
-		switch f.spec.family {
-		case famJS:
-			ts = firstRef(ts) // Observable in Observable<T>
-		case famPython:
-			ts = pyClassOf(ts)
+		if f.spec.family != famGo {
+			ts = fn.paramClasses[parts[0]] // Observable in Observable<T>, A and B in A | B
 		}
 		for _, c := range ts {
 			cur = append(cur, ref{c, f})
@@ -298,12 +384,12 @@ func (r *related) receiverTypes(f *parsedFile, line int, q string) ([]ref, bool)
 }
 
 // local returns the last binding of name declared between line from and
-// line to of f.
+// line to of f, and still visible on line to.
 func (f *parsedFile) local(name string, from, to int) (binding, bool) {
 	var found binding
 	ok := false
 	for _, b := range f.bindings {
-		if b.name == name && from <= b.line && b.line <= to && (!ok || b.line >= found.line) {
+		if b.name == name && from <= b.line && b.line <= to && to <= b.end && (!ok || b.line >= found.line) {
 			found, ok = b, true
 		}
 	}
@@ -321,10 +407,13 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 			continue
 		}
 		if r.outside(ref{c, f}) {
-			// The result of a function outside the repository: a type
-			// from outside it too, as far as methods go.
-			out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType}, f})
-			continue
+			if !f.genericResult(c) {
+				// A type from outside the repository too, as far as
+				// methods go: os.Pipe(), time.NewTimer(d).
+				out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType}, f})
+				continue
+			}
+			return nil // slices.Clone(items) is an items
 		}
 		var fns, classes []decl
 		for _, d := range r.find(call{qualifier: c.qualifier, name: c.name}, f) {
@@ -487,8 +576,15 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		}
 	}
 	related := map[string]bool{} // no class: no receiver's type is related
-	if !topLevelFunc {
-		related = r.withSupers(d.owner, owners)
+	switch {
+	case topLevelFunc:
+	case f.spec.family == famGo || len(owners) == 0:
+		// Go embedding passes methods outward only: a call on an
+		// embedded type's value never reaches the embedding type's method.
+		related[d.owner] = true
+	default:
+		// A call on a superclass's value may reach a subclass's override.
+		related, _ = r.withSupers(owners)
 	}
 	seen := false
 	for _, c := range f.uses[n] {
