@@ -117,12 +117,6 @@ func TestReceivers_GoScopes(t *testing.T) {
 }
 
 // TypeScript: Panel and Draft both declare close and save.
-// blockFunction is a script's function whose block declares item with
-// the keyword kw (function, function*, async function).
-func blockFunction(kw string) string {
-	return "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    " + kw + " item() {}\n  }\n  item.save();\n}\n"
-}
-
 var tsScopeRepo = fakeRepo{
 	"src/types.ts": "export class Panel {\n  close() {}\n  save() {}\n}\nexport class Draft {\n  close() {}\n  save() {}\n}\n",
 	"src/api.ts":   "export function reload() {}\n",
@@ -170,10 +164,12 @@ func TestReceivers_TSScopes(t *testing.T) {
 			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
 		},
 		{
-			name: "a function declared in a block is the block's",
+			// Strict code keeps it in its block, other code may not (Annex
+			// B.3.3): the function's api is unknown, not the import.
+			name: "a function declared in a block makes its name unknown",
 			path: "src/use.ts",
 			code: "import * as api from './api';\n\nexport function run(ready: boolean) {\n  if (ready) {\n    function api() {}\n  }\n  api.reload();\n}\n",
-			keep: []site{{"src/api.ts", 1, "reload"}}, reject: []site{{"src/store.ts", 2, "reload"}},
+			keep: []site{{"src/api.ts", 1, "reload"}, {"src/store.ts", 2, "reload"}},
 		},
 		{
 			name: "a class named like a parameter",
@@ -202,116 +198,8 @@ func TestReceivers_TSScopes(t *testing.T) {
 		{
 			name: "a function declared in a block of a script",
 			path: "src/legacy.js",
-			code: blockFunction("function"),
+			code: "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    function item() {}\n  }\n  item.save();\n}\n",
 			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "use strict after a statement isn't a directive",
-			path: "src/legacy.js",
-			code: "0;\n\"use strict\";\n" + blockFunction("function"),
-			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "a parenthesized use strict isn't a directive",
-			path: "src/legacy.js",
-			code: "(\"use strict\");\n" + blockFunction("function"),
-			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "use strict after another directive",
-			path: "src/legacy.js",
-			code: "// legacy\n'use asm';\n'use strict' /* for run */;\n" + blockFunction("function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "use strict in the function",
-			path: "src/legacy.js",
-			code: strings.Replace(blockFunction("function"), "{\n", "{\n  \"use strict\";\n", 1),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "an export after the function",
-			path: "src/legacy.js",
-			code: blockFunction("function") + "export { run };\n",
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "an ES module file",
-			path: "src/legacy.mjs",
-			code: blockFunction("function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a directive after a shebang",
-			path: "src/legacy.js",
-			code: "#!/usr/bin/env node\n\"use strict\";\n" + blockFunction("function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "import.meta makes a module",
-			path: "src/legacy.js",
-			code: "void import.meta;\n" + blockFunction("function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a top-level await makes a module",
-			path: "src/legacy.js",
-			code: "await setup();\n" + blockFunction("function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "an await in a function doesn't",
-			path: "src/legacy.js",
-			code: "async function setup() {\n  await 0;\n}\n" + blockFunction("function"),
-			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "new.target doesn't",
-			path: "src/legacy.js",
-			code: "function setup() {\n  return new.target;\n}\n" + blockFunction("function"),
-			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "a let in the function keeps a block function in its block",
-			path: "src/legacy.js",
-			code: "function run(flag, other) {\n  let item = new Panel();\n  if (flag) {\n    function item() {}\n  }\n  item.save();\n}\n",
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a let in a block between keeps it in its block",
-			path: "src/legacy.js",
-			code: "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    let item = other;\n    if (other) {\n      function item() {}\n    }\n  }\n  item.save();\n}\n",
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a for loop's let keeps it in its block",
-			path: "src/legacy.js",
-			code: "function run(list) {\n  var item = new Panel();\n  for (let item of list) {\n    function item() {}\n  }\n  item.save();\n}\n",
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a let in another block doesn't",
-			path: "src/legacy.js",
-			code: "function run(flag, other) {\n  var item = new Panel();\n  if (flag) {\n    let item = other;\n  }\n  if (other) {\n    function item() {}\n  }\n  item.save();\n}\n",
-			keep: []site{panelSave, draftSave},
-		},
-		{
-			name: "a parameter of its name keeps it in its block",
-			path: "src/legacy.ts",
-			code: "function run(flag: boolean, item: Panel) {\n  if (flag) {\n    function item() {}\n  }\n  item.save();\n}\n",
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "a generator in a block of a script stays there",
-			path: "src/legacy.js",
-			code: blockFunction("function*"),
-			keep: []site{panelSave}, reject: []site{draftSave},
-		},
-		{
-			name: "an async function in a block of a script stays there",
-			path: "src/legacy.js",
-			code: blockFunction("async function"),
-			keep: []site{panelSave}, reject: []site{draftSave},
 		},
 		{
 			name: "a var belongs to its own function",
