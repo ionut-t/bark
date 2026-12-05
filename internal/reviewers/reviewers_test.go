@@ -125,6 +125,11 @@ func TestDisplayName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Yoda", embedded.DisplayName())
 
+	// A saved reviewer's file name can hold a line break, which would end
+	// the "bark: reviewer:" line the review action reads it from.
+	multiline := Reviewer{Name: "Release\nAuditor\t ", Prompt: "p"}
+	assert.Equal(t, "Release Auditor", multiline.DisplayName())
+
 	path := filepath.Join(t.TempDir(), "reviewer.md")
 	require.NoError(t, os.WriteFile(path, []byte("Repo persona."), 0o644))
 	fromFile, err := FromFile(path)

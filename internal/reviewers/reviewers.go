@@ -28,11 +28,14 @@ type Reviewer struct {
 // DisplayName is the name a posted review shows for r: its name if it's a
 // built-in or saved reviewer, and "" for one read from a file, whose name
 // is only the file's (the repository's .bark/reviewer.md is "reviewer").
+// The name is on one line, its whitespace runs made single spaces: a saved
+// reviewer's file name can hold a line break, which would cut it short in
+// the line the review action reads it from.
 func (r Reviewer) DisplayName() string {
 	if r.Path != "" {
 		return ""
 	}
-	return r.Name
+	return strings.Join(strings.Fields(r.Name), " ")
 }
 
 func Config(storage string, reset bool) error {

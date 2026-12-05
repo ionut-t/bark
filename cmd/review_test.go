@@ -44,10 +44,21 @@ func TestReviewActionReadsReviewer(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(script), "REVIEWER_PREFIX='"+plain.ReviewerPrefix+"'", path)
 		assert.Contains(t, string(script), `HEADING="$HEADING · $REVIEWER"`, path)
-		assert.NotContains(t, string(script), "reviewer-label-name.sh", path)
 		// The footer Bark gives a review it posts itself (prreview.Footer).
 		assert.Contains(t, string(script), `FOOTER=$'\n\n'"<sub>Reviewed with $MODEL</sub>"`, path)
 	}
+}
+
+// The review action may run a Bark from before it printed the reviewer's
+// name (a pinned bark-version): it then reads the reviewer Bark picked
+// from preferred_reviewers from the line that Bark printed.
+func TestReviewActionReadsPickedReviewer(t *testing.T) {
+	t.Parallel()
+
+	script, err := os.ReadFile("../.github/actions/bark-review/action.yaml")
+	require.NoError(t, err)
+	assert.Contains(t, string(script), "PICKED_PREFIX='"+pickedReviewerPrefix+"'")
+	assert.Contains(t, string(script), "reviewer-label-name.sh")
 }
 
 // The repository's reviewer, which beats the preferred reviewers, is found
