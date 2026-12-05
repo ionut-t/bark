@@ -1298,13 +1298,14 @@ const ReviewerPrefix = "bark: reviewer: "
 const ReviewerFilePrefix = "bark: reviewer file: "
 
 // noteReviewer names r on w: its name if it has one a review shows (see
-// reviewers.Reviewer.DisplayName), or else the file it was read from.
+// reviewers.Reviewer.DisplayName), or else the file it was read from,
+// quoted so a line break in its path can't start a line of its own.
 func noteReviewer(w io.Writer, r *reviewers.Reviewer) {
 	if name := r.DisplayName(); name != "" {
 		_, _ = fmt.Fprintf(w, "%s%s\n", ReviewerPrefix, name)
 		return
 	}
-	_, _ = fmt.Fprintf(w, "%s%s\n", ReviewerFilePrefix, r.Path)
+	_, _ = fmt.Fprintf(w, "%s%q\n", ReviewerFilePrefix, r.Path)
 }
 
 // resolveReviewer loads a reviewer from a file path, by name, or from the

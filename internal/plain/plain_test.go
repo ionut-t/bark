@@ -263,7 +263,14 @@ func TestNoteReviewer(t *testing.T) {
 	// these lines, and looks the reviewer up by name.
 	out.Reset()
 	noteReviewer(&out, &reviewers.Reviewer{Name: "linus", Path: "linus"})
-	assert.Equal(t, ReviewerFilePrefix+"linus\n", out.String())
+	assert.Equal(t, ReviewerFilePrefix+`"linus"`+"\n", out.String())
+
+	// The path is quoted, so it stays on one line: a line break in it
+	// could start a line the action reads as a reviewer's name.
+	out.Reset()
+	noteReviewer(&out, &reviewers.Reviewer{Name: "x", Path: "a\n" + ReviewerPrefix + "Yoda"})
+	assert.Equal(t, 1, strings.Count(out.String(), "\n"), out.String())
+	assert.True(t, strings.HasPrefix(out.String(), ReviewerFilePrefix), out.String())
 }
 
 // Warnings about the diff go to stderr, so the review on stdout stays
