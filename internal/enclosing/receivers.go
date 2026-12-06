@@ -1050,11 +1050,34 @@ func (r *related) typeDecls(t ref) []decl {
 }
 
 // find looks c up as lookupAll does: through from's imports, then by name.
+// A Go test file sees its package's test files first: their helpers and
+// fakes, which definitions leave out.
 func (r *related) find(c call, from *parsedFile) []decl {
 	if ds, ok := r.resolveImport(c, from); ok {
 		return ds
 	}
+
+	if ds := r.goTestScope(c, from); len(ds) > 0 {
+		return ds
+	}
+
 	return r.definitions(c, from)
+}
+
+// goTestScope returns the functions and types of c's name that the Go
+// test files of from's package declare, when from is one of them and c
+// isn't qualified. Nothing else in the package may declare the name.
+func (r *related) goTestScope(c call, from *parsedFile) []decl {
+	if from.spec.family != famGo || c.qualifier != "" || !isTestFile(from.path) {
+		return nil
+	}
+
+	dir := path.Dir(from.path)
+	ds := r.declsNamed(c, from, func(p string) bool { return isTestFile(p) && path.Dir(p) == dir })
+
+	return slices.DeleteFunc(ds, func(d decl) bool {
+		return d.owner != "" || r.files[d.path].pkg != from.pkg // a method; an external test package
+	})
 }
 
 // outside reports whether the type t (or, of kind refCall, the function
@@ -1137,7 +1160,10 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // of f are all on receivers that can't reach d, or are functions of a
 // package or namespace, so the line doesn't call d. A method call on a
 // value of a known class can't call d if d is a top-level TypeScript
-// function, unless the class has a field of its name.
+// function, unless the class has a field of its name. A call on a receiver
+// whose type can't be told isn't taken for d's, unless f's imports lead it
+// to d (a member of an imported object, api.fixtures()): a caller shown
+// must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || (d.owner == "" && !topLevelFunc) {
@@ -1175,7 +1201,13 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			return false
 		}
 		rc := r.receiverOf(f, n, c.col, c.qualifier)
-		if !rc.known || rc.open || slices.ContainsFunc(rc.chains, func(ch chain) bool {
+		if !rc.known {
+			if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, d.same) {
+				return false
+			}
+			continue
+		}
+		if rc.open || slices.ContainsFunc(rc.chains, func(ch chain) bool {
 			return slices.ContainsFunc(ch.levels[0], func(t decl) bool { return supers[t.name] })
 		}) {
 			return false
