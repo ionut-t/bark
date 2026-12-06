@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.44.0](https://github.com/ionut-t/bark/compare/v2.43.0...v2.44.0) (2026-12-06)
+
+
+### Features
+
+* **review:** add reviewer name to heading and model to footer ([#231](https://github.com/ionut-t/bark/issues/231)) ([3ab4b51](https://github.com/ionut-t/bark/commit/3ab4b514d5f1214ebc60dd0c3a9a8dbfb0501b18))
+
+
+### Bug Fixes
+
+* **enclosing:** refine identification of related caller sites ([#235](https://github.com/ionut-t/bark/issues/235)) ([5be9e20](https://github.com/ionut-t/bark/commit/5be9e20478cb22a29b4e9100584ea223391d52b8))
+* **enclosing:** resolve receiver types to refine method call matching ([#229](https://github.com/ionut-t/bark/issues/229)) ([18c853a](https://github.com/ionut-t/bark/commit/18c853a98246be10fd0773b589baa869c07c6fef))
+* **instructions:** prioritise exact matches in name lookup ([#234](https://github.com/ionut-t/bark/issues/234)) ([75a0f15](https://github.com/ionut-t/bark/commit/75a0f15200edcbb824be0ab80f86aea9c105fcf9))
+* **prompt:** move tool-generated notes to system prompt ([#232](https://github.com/ionut-t/bark/issues/232)) ([49c7827](https://github.com/ionut-t/bark/commit/49c7827d16176367a6db44ddf92749c57f90d77e))
+* **review:** check open threads whose fix landed outside the commented lines ([#233](https://github.com/ionut-t/bark/issues/233)) ([41b21a7](https://github.com/ionut-t/bark/commit/41b21a7f5f7763f25245cfdb19e7f47e375d9f3b))
+
 ## [2.43.0](https://github.com/ionut-t/bark/compare/v2.42.0...v2.43.0) (2026-12-02)
 
 
