@@ -1326,7 +1326,7 @@ func resolveReviewer(name, storage string, byName, repoFiles bool) (*reviewers.R
 		}
 		r, err := reviewers.Find(name, reviewerList)
 		if err != nil {
-			return nil, fmt.Errorf("reviewer not found: %w", err)
+			return nil, fmt.Errorf("resolving reviewer: %w", err)
 		}
 		return r, nil
 	}

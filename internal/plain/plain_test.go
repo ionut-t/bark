@@ -300,19 +300,36 @@ func TestNoteReviewScope(t *testing.T) {
 		r        git.ReviewDiff
 		want     string
 	}{
-		{"incremental", false, reviewed,
+		{
+			"incremental", false, reviewed,
 			git.ReviewDiff{Since: reviewed, Diff: "d", Commits: []git.Commit{{}, {}}},
-			"bark: reviewing only the changes since the last review at 0123456 (2 commit(s))\n"},
-		{"no record", false, "", git.ReviewDiff{Diff: "d"},
-			"bark: full review: no earlier Bark review of this pull request recorded the commit it reviewed\n"},
-		{"fallback", false, reviewed, git.ReviewDiff{Diff: "d", FullReason: "0123456 is no longer in the pull request's history (rebase or force-push)"},
-			"bark: full review: 0123456 is no longer in the pull request's history (rebase or force-push)\n"},
-		{"--full", true, reviewed, git.ReviewDiff{Diff: "d"},
-			"bark: full review (--full)\n"},
-		{"nothing new", false, reviewed, git.ReviewDiff{Since: reviewed},
-			"bark: nothing changed since the last review at 0123456, so there's nothing to review (--full reviews the whole pull request)\n"},
-		{"only ignored files", false, reviewed, git.ReviewDiff{Since: reviewed, Commits: []git.Commit{{}, {}}},
-			"bark: the 2 commit(s) since the last review at 0123456 change only files Bark ignores, so there's nothing to review (--full reviews the whole pull request)\n"},
+			"bark: reviewing only the changes since the last review at 0123456 (2 commit(s))\n",
+		},
+		{
+			"no record", false, "",
+			git.ReviewDiff{Diff: "d"},
+			"bark: full review: no earlier Bark review of this pull request recorded the commit it reviewed\n",
+		},
+		{
+			"fallback", false, reviewed,
+			git.ReviewDiff{Diff: "d", FullReason: "0123456 is no longer in the pull request's history (rebase or force-push)"},
+			"bark: full review: 0123456 is no longer in the pull request's history (rebase or force-push)\n",
+		},
+		{
+			"--full", true, reviewed,
+			git.ReviewDiff{Diff: "d"},
+			"bark: full review (--full)\n",
+		},
+		{
+			"nothing new", false, reviewed,
+			git.ReviewDiff{Since: reviewed},
+			"bark: nothing changed since the last review at 0123456, so there's nothing to review (--full reviews the whole pull request)\n",
+		},
+		{
+			"only ignored files", false, reviewed,
+			git.ReviewDiff{Since: reviewed, Commits: []git.Commit{{}, {}}},
+			"bark: the 2 commit(s) since the last review at 0123456 change only files Bark ignores, so there's nothing to review (--full reviews the whole pull request)\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,14 +381,28 @@ func TestHistoryNote(t *testing.T) {
 		checking, incremental bool
 		want                  string
 	}{
-		{"failed, both", prreview.History{}, failed, true, true,
-			"bark: failed to read earlier reviews: HTTP 502; repeats of earlier findings won't be set aside, and the whole pull request is reviewed\n"},
-		{"failed, no check", prreview.History{}, failed, false, true,
-			"bark: failed to read earlier reviews: HTTP 502; the whole pull request is reviewed\n"},
-		{"failed, not incremental", prreview.History{}, failed, true, false,
-			"bark: failed to read earlier reviews: HTTP 502; repeats of earlier findings won't be set aside\n"},
-		{"findings, check", two, nil, true, true,
-			"bark: earlier reviews of this pull request raised 2 finding(s)\n"},
+		{
+			"failed, both",
+			prreview.History{},
+			failed, true, true,
+			"bark: failed to read earlier reviews: HTTP 502; repeats of earlier findings won't be set aside, and the whole pull request is reviewed\n",
+		},
+		{
+			"failed, no check",
+			prreview.History{},
+			failed, false, true,
+			"bark: failed to read earlier reviews: HTTP 502; the whole pull request is reviewed\n",
+		},
+		{
+			"failed, not incremental",
+			prreview.History{},
+			failed, true, false,
+			"bark: failed to read earlier reviews: HTTP 502; repeats of earlier findings won't be set aside\n",
+		},
+		{
+			"findings, check", two, nil, true, true,
+			"bark: earlier reviews of this pull request raised 2 finding(s)\n",
+		},
 		{"findings, no check", two, nil, false, true, ""},
 	}
 	for _, tt := range tests {
@@ -517,17 +548,23 @@ func TestSettingsGate(t *testing.T) {
 		// A rules file only the review read (its diff reverts a change the
 		// pull request no longer makes) points somewhere the pull request
 		// changes.
-		{name: "changes a target only the review's rules point to", changed: []string{"docs/other.md"}, houseRules: true,
-			reviewTargets: []string{"docs/other.md"}, want: because("docs/other.md")},
+		{
+			name: "changes a target only the review's rules point to", changed: []string{"docs/other.md"}, houseRules: true,
+			reviewTargets: []string{"docs/other.md"}, want: because("docs/other.md"),
+		},
 		{name: "house rules off", changed: []string{"AGENTS.md"}},
-		{name: "list fails", listErr: errors.New("no merge base"), houseRules: true,
-			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base"},
+		{
+			name: "list fails", listErr: errors.New("no merge base"), houseRules: true,
+			want: "Bark couldn't list the files the pull request changes, to check it doesn't change Bark's own settings: no merge base",
+		},
 		{name: "other files", changed: []string{"main.go", "pkg/x.go"}, houseRules: true},
 		{name: "no gate", ungated: true, changed: []string{".bark/config.toml"}},
 		// A rules file Bark couldn't read may point anywhere.
-		{name: "house rules not read in time", changed: []string{"x.go"}, houseRules: true,
+		{
+			name: "house rules not read in time", changed: []string{"x.go"}, houseRules: true,
 			read: func(ctx context.Context, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() },
-			want: "Bark couldn't read the house rules in time, to check the pull request doesn't change a file they point to"},
+			want: "Bark couldn't read the house rules in time, to check the pull request doesn't change a file they point to",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -614,12 +651,18 @@ func TestSettingsGated(t *testing.T) {
 		{name: "nothing sets it", pr: "42", base: "min_severity = \"low\"\n"},
 		// Missing commits don't make a review ungated: CI may have checked
 		// out too little history.
-		{name: "without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing, want: true,
-			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has (the pull request's commits aren't in the local repository"},
-		{name: "base unreadable", pr: "42", baseErr: errors.New("git broke"), want: true,
-			warning: "bark: couldn't read fail_on from the .bark/config.toml the pull request's base has (git broke); checking the pull request leaves Bark's settings alone\n"},
-		{name: "base unparsable", pr: "42", base: "fail_on = \"sometimes\"\n", want: true,
-			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has"},
+		{
+			name: "without the commits", pr: "42", baseErr: git.ErrPRCommitsMissing, want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has (the pull request's commits aren't in the local repository",
+		},
+		{
+			name: "base unreadable", pr: "42", baseErr: errors.New("git broke"), want: true,
+			warning: "bark: couldn't read fail_on from the .bark/config.toml the pull request's base has (git broke); checking the pull request leaves Bark's settings alone\n",
+		},
+		{
+			name: "base unparsable", pr: "42", base: "fail_on = \"sometimes\"\n", want: true,
+			warning: "couldn't read fail_on from the .bark/config.toml the pull request's base has",
+		},
 		{name: "another repository", pr: "42", other: true, base: baseHigh},
 	}
 	for _, tt := range tests {
@@ -667,15 +710,21 @@ func TestConcludeReviewSettings(t *testing.T) {
 	}{
 		// The base's fail_on asked for the check, and the pull request's
 		// own config dropped it.
-		{name: "no fail_on of its own", settings: why,
+		{
+			name: "no fail_on of its own", settings: why,
 			wantErr: why,
-			wantOut: "bark: failing: " + why + "\n"},
-		{name: "no findings", failOn: findings.High, settings: why,
+			wantOut: "bark: failing: " + why + "\n",
+		},
+		{
+			name: "no findings", failOn: findings.High, settings: why,
 			wantErr: why + " (fail_on high)",
-			wantOut: "bark: failing: " + why + "\n"},
-		{name: "findings too", failOn: findings.High, events: high, settings: why,
+			wantOut: "bark: failing: " + why + "\n",
+		},
+		{
+			name: "findings too", failOn: findings.High, events: high, settings: why,
 			wantErr: "1 finding(s) at or above high severity (fail_on high); and " + why,
-			wantOut: "bark: failing: 1 finding(s) at or above high severity (fail_on high):\nbark:   [high] a.go:2 Nil map\nbark: failing: " + why + "\n"},
+			wantOut: "bark: failing: 1 finding(s) at or above high severity (fail_on high):\nbark:   [high] a.go:2 Nil map\nbark: failing: " + why + "\n",
+		},
 		{name: "no settings reason", failOn: findings.High, events: nil},
 	}
 	for _, tt := range tests {
@@ -871,7 +920,7 @@ func TestResolveReviewer(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "Mine.md")
 		writeFile(t, path, "Private notes.")
 		_, err := resolveReviewer(path, storage, true, true)
-		assert.ErrorContains(t, err, "reviewer not found")
+		assert.ErrorContains(t, err, "not found")
 	})
 
 	t.Run("picked by name", func(t *testing.T) {
@@ -885,7 +934,14 @@ func TestResolveReviewer(t *testing.T) {
 	t.Run("unknown name", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		_, err := resolveReviewer("nobody-at-all", storage, false, true)
-		assert.ErrorContains(t, err, "reviewer not found")
+		assert.ErrorContains(t, err, "not found")
+	})
+
+	t.Run("ambiguous name is not reported as missing", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		_, err := resolveReviewer("ro", storage, false, true)
+		require.ErrorContains(t, err, "matches several reviewers")
+		assert.NotContains(t, err.Error(), "not found")
 	})
 
 	t.Run("missing storage", func(t *testing.T) {
@@ -1399,14 +1455,22 @@ func TestIgnoredOnlyNote(t *testing.T) {
 		r    git.ReviewDiff
 		want string
 	}{
-		{name: "pull request", opts: ReviewOptions{PR: "179"}, r: git.ReviewDiff{Ignored: files},
-			want: "pull request #179 changes only files Bark ignores (CHANGELOG.md)"},
-		{name: "branch", opts: ReviewOptions{Branch: "main"}, r: git.ReviewDiff{Ignored: files},
-			want: "the commits since main change only files Bark ignores (CHANGELOG.md)"},
-		{name: "staged", opts: ReviewOptions{Staged: true}, r: git.ReviewDiff{Ignored: files},
-			want: "the staged changes touch only files Bark ignores (CHANGELOG.md)"},
-		{name: "many files", opts: ReviewOptions{Hash: "abc123"}, r: git.ReviewDiff{Ignored: []string{"a.lock", "b.lock", "c.lock", "d.lock", "e.lock"}},
-			want: "commit abc123 changes only files Bark ignores (a.lock, b.lock, c.lock and 2 more)"},
+		{
+			name: "pull request", opts: ReviewOptions{PR: "179"}, r: git.ReviewDiff{Ignored: files},
+			want: "pull request #179 changes only files Bark ignores (CHANGELOG.md)",
+		},
+		{
+			name: "branch", opts: ReviewOptions{Branch: "main"}, r: git.ReviewDiff{Ignored: files},
+			want: "the commits since main change only files Bark ignores (CHANGELOG.md)",
+		},
+		{
+			name: "staged", opts: ReviewOptions{Staged: true}, r: git.ReviewDiff{Ignored: files},
+			want: "the staged changes touch only files Bark ignores (CHANGELOG.md)",
+		},
+		{
+			name: "many files", opts: ReviewOptions{Hash: "abc123"}, r: git.ReviewDiff{Ignored: []string{"a.lock", "b.lock", "c.lock", "d.lock", "e.lock"}},
+			want: "commit abc123 changes only files Bark ignores (a.lock, b.lock, c.lock and 2 more)",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1426,10 +1490,14 @@ func TestEmptyDiffError(t *testing.T) {
 		want []string
 	}{
 		{name: "stdin", opts: ReviewOptions{Diff: &stdin}, want: []string{"the diff from stdin is empty"}},
-		{name: "branch without commits", opts: ReviewOptions{Branch: "main"},
-			want: []string{"HEAD has no commits that main doesn't", "uncommitted changes aren't part of a branch diff", "--changes"}},
-		{name: "branch with commits", opts: ReviewOptions{Branch: "main"}, r: git.ReviewDiff{Commits: []git.Commit{{}}},
-			want: []string{"the commits since main change no file Bark reviews", ".barkignore"}},
+		{
+			name: "branch without commits", opts: ReviewOptions{Branch: "main"},
+			want: []string{"HEAD has no commits that main doesn't", "uncommitted changes aren't part of a branch diff", "--changes"},
+		},
+		{
+			name: "branch with commits", opts: ReviewOptions{Branch: "main"}, r: git.ReviewDiff{Commits: []git.Commit{{}}},
+			want: []string{"the commits since main change no file Bark reviews", ".barkignore"},
+		},
 		{name: "commit", opts: ReviewOptions{Hash: "abc123"}, want: []string{"commit abc123 changes no file Bark reviews", ".barkignore"}},
 		{name: "pull request", opts: ReviewOptions{PR: "42"}, want: []string{"pull request #42 changes no file Bark reviews", ".barkignore"}},
 		{name: "staged", opts: ReviewOptions{Staged: true}, want: []string{"no staged changes to review", "--changes"}},

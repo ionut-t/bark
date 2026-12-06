@@ -272,5 +272,5 @@ func TestPreferredReviewers_PathNotRead(t *testing.T) {
 
 	assert.NotContains(t, res.stdout+res.stderr, "PRIVATE-NOTES-CONTENT")
 	assert.Equal(t, 1, res.exitCode, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
-	assert.Contains(t, res.stderr, "reviewer not found")
+	assert.Contains(t, res.stderr, "not found")
 }

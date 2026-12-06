@@ -43,9 +43,11 @@ func Get(storage string) ([]Instruction, error) {
 	return instructionsList, nil
 }
 
+// Find returns the instruction named name, ignoring case. Only a whole name
+// matches: --instructions text that is part of a name stays text.
 func Find(name string, instructionsList []Instruction) (*Instruction, error) {
 	for _, instruction := range instructionsList {
-		if strings.Contains(strings.ToLower(instruction.Name), strings.ToLower(name)) {
+		if strings.EqualFold(instruction.Name, name) {
 			return &instruction, nil
 		}
 	}

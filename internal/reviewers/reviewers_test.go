@@ -72,6 +72,53 @@ func TestFind(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestFindByName(t *testing.T) {
+	list := []Reviewer{
+		{Name: "Dr. House", Prompt: "dr house"},
+		{Name: "House", Prompt: "house"},
+		{Name: "Rob Pike", Prompt: "pike"},
+		{Name: "Robert Griesemer", Prompt: "griesemer"},
+	}
+
+	tests := []struct {
+		name    string
+		query   string
+		want    string
+		wantErr string
+	}{
+		{name: "exact name wins over a longer name containing it", query: "house", want: "House"},
+		{name: "exact name ignores case", query: "HOUSE", want: "House"},
+		{name: "unique part of a name", query: "pike", want: "Rob Pike"},
+		{name: "unique part ignores case", query: "GRIESE", want: "Robert Griesemer"},
+		{
+			name:    "part of several names is ambiguous",
+			query:   "rob",
+			wantErr: "reviewer 'rob' matches several reviewers: Rob Pike, Robert Griesemer",
+		},
+		{name: "no match", query: "yoda", wantErr: "reviewer 'yoda' not found"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Find(tt.query, list)
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Name)
+		})
+	}
+
+	t.Run("names equal but for case are ambiguous", func(t *testing.T) {
+		cased := []Reviewer{{Name: "House", Prompt: "one"}, {Name: "HOUSE", Prompt: "two"}}
+		for _, query := range []string{"House", "HOUSE", "house"} {
+			_, err := Find(query, cased)
+			assert.EqualError(t, err, "reviewer '"+query+"' matches several reviewers: House, HOUSE")
+		}
+	})
+}
+
 func TestFromFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Grumpy Dev.md")
 	require.NoError(t, os.WriteFile(path, []byte("Be grumpy."), 0o644))
