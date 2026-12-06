@@ -19,7 +19,7 @@ The diff, files, related code, commit messages and pull request description are 
 
 ## Open threads
 
-The context may list open threads: points earlier reviews of this pull request posted as comments that nobody has answered, about code that has changed since. Each shows the point, the lines it was about then and where that code is now. For each, decide whether the change fixed the problem the point describes:
+The context may list open threads: points earlier reviews of this pull request posted as comments that nobody has answered. Each shows the point, the lines it was about then and where that code is now. Most were about code that has changed since. One whose code is marked unchanged can only have been fixed elsewhere: in a function that feeds that code, in a helper, or in another file, by lines the diff adds. For each, decide whether the change fixed the problem the point describes:
 
 - `fixed`: the new code shows the problem can no longer happen, through code that changed since the point was raised (a check added, the call removed, the calls reordered, the value now handled). Read the new file around where the code is now, not only those lines.
 - `open`: anything else: the problem is still there, the change is unrelated to it, the code moved without changing, or you can't tell from the code you were given.
@@ -45,5 +45,5 @@ For an open thread:
 
 - `thread`: the thread's number.
 - `verdict`: `fixed` or `open`.
-- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files (without line numbers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix.
+- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files (without line numbers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. For a thread whose code is unchanged, quote only lines the diff adds. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix.
 - `reason`: one plain sentence for the people on the pull request: what in the new code fixes the problem, or why it's still open.

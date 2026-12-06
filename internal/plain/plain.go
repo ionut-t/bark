@@ -401,7 +401,7 @@ func RunReview(opts ReviewOptions) error {
 	var threads []prreview.Thread
 	var toCheck []check.Thread
 	if opts.Comment && !opts.NoResolve && histOK {
-		threads, toCheck = threadsToCheck(os.Stderr, hist, checking, reviewDiff.PRHead(), maps)
+		threads, toCheck = threadsToCheck(os.Stderr, hist, checking, reviewDiff.PRHead(), reviewDiff.Since, maps)
 	}
 	var fixed map[int]string
 	checked := 0
@@ -988,12 +988,17 @@ func fullResponse(ctx context.Context, client llm.LLM, system, promptText string
 // marked unchecked.
 func checkFindings(r check.Review, events []findings.Event, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, map[int]string) {
 	n := check.Count(events)
-	if n == 0 && len(r.Threads) == 0 {
+	if n == 0 && !slices.ContainsFunc(r.Threads, func(t check.Thread) bool { return !t.Elsewhere }) {
+		// Threads whose code didn't change ride along with a check that
+		// runs anyway; alone they aren't worth a model call.
+		if len(r.Threads) > 0 {
+			fmt.Fprintf(os.Stderr, "bark: left %d open thread(s) whose code didn't change unchecked: with no findings and no changed thread, the check doesn't run for them alone\n", len(r.Threads))
+		}
 		return events, 0, nil
 	}
 	what := fmt.Sprintf("%d finding(s)", n)
 	if len(r.Threads) > 0 {
-		what += fmt.Sprintf(" and %d open thread(s) whose code changed", len(r.Threads))
+		what += fmt.Sprintf(" and %d open thread(s)", len(r.Threads))
 	}
 	fmt.Fprintf(os.Stderr, "bark: checking %s against the code...\n", what)
 
