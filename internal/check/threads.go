@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/redact"
 )
 
 // Thread is an open thread of one of Bark's inline comments from an earlier
-// review of the pull request, whose code changed since. The check says
+// review of the pull request, whose code changed since (or, if Elsewhere,
+// didn't). The check says
 // whether the point it raised is fixed; Bark resolves it if so.
 type Thread struct {
 	// Point is what the comment raised: its file, title and body, and the
@@ -23,6 +25,11 @@ type Thread struct {
 	// Before is the file at Point.Commit. A thread is found fixed only
 	// with evidence that wasn't in it (newCode).
 	Before string
+	// Elsewhere is true when the lines the point was about didn't change:
+	// a fix, if there is one, is elsewhere in the diff, which then holds
+	// every change since the point was raised. Its file isn't shown, and
+	// it is found fixed only with evidence from lines the diff adds.
+	Elsewhere bool
 }
 
 // at is where t's code is now, as a finding, so the check is shown the
@@ -39,7 +46,9 @@ func shownFor(fs []findings.Finding, threads []Thread) []findings.Finding {
 	}
 	out := append([]findings.Finding(nil), fs...)
 	for _, t := range threads {
-		out = append(out, t.at())
+		if !t.Elsewhere {
+			out = append(out, t.at())
+		}
 	}
 	return out
 }
@@ -52,7 +61,7 @@ func writeThreads(b *strings.Builder, threads []Thread) {
 	}
 	b.WriteString("\n## Open threads\n\n" +
 		"Earlier reviews of this pull request posted these points as inline comments, which are still open. " +
-		"The code each was about has changed since. Line numbers under \"Then\" are from the commit the point was raised on.\n\n")
+		"The code each was about has changed since, unless it says it's unchanged. Line numbers under \"Then\" are from the commit the point was raised on.\n\n")
 	for i, t := range threads {
 		p := t.Point
 		fmt.Fprintf(b, "%d. `%s` %s: %s\n", i+1, location(p), oneLine(p.Title), oneLine(p.Body))
@@ -67,13 +76,17 @@ func writeThreads(b *strings.Builder, threads []Thread) {
 			}
 			fmt.Fprintf(b, "   %s\n", fence)
 		}
+		unchanged := ""
+		if t.Elsewhere {
+			unchanged = ", unchanged; a fix would be in lines the diff adds elsewhere"
+		}
 		switch {
 		case t.Line <= 0:
 			b.WriteString("   Now: nothing is left of those lines.\n")
 		case t.EndLine > t.Line:
-			fmt.Fprintf(b, "   Now: lines %d-%d of the new %s.\n", t.Line, t.EndLine, p.File)
+			fmt.Fprintf(b, "   Now: lines %d-%d of the new %s%s.\n", t.Line, t.EndLine, p.File, unchanged)
 		default:
-			fmt.Fprintf(b, "   Now: line %d of the new %s.\n", t.Line, p.File)
+			fmt.Fprintf(b, "   Now: line %d of the new %s%s.\n", t.Line, p.File, unchanged)
 		}
 	}
 }
@@ -110,7 +123,9 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 // A thread is fixed only with a reason, and with evidence quoted from the
 // new code the check was shown (the files, around fs and the threads, and
 // the related code) that changed since the point was raised (newCode): the
-// code that fixes it, not code that was already there.
+// code that fixes it, not code that was already there. A thread whose
+// lines didn't change (Thread.Elsewhere) is fixed only with evidence from
+// lines the diff adds.
 //
 // noVerdict is the reason a thread the check gave no verdict on stays open.
 func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string) {
@@ -118,6 +133,7 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		return nil, nil
 	}
 	now := newCorpus("", excerpts(in.Files, shownFor(fs, in.Threads)), in.Related)
+	added := addedLines(in.Diff)
 	fixed, open = map[int]string{}, map[int]string{}
 	for i, t := range in.Threads {
 		v, ok := verdicts[i+1]
@@ -134,6 +150,12 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 			open[i] = "the check called it fixed without a reason"
 		case t.Before == "":
 			open[i] = "the check called it fixed, but Bark couldn't read the code it was about then"
+		case t.Elsewhere:
+			if added.contains(v.Evidence) {
+				fixed[i] = reason
+			} else {
+				open[i] = "the check called it fixed, but its code didn't change and the code it quoted isn't all in lines the diff adds"
+			}
 		case !now.contains(v.Evidence):
 			open[i] = "the check called it fixed, but the code it quoted isn't in the code now"
 		case !newCode(v.Evidence, t.Before, in.Files[t.Point.File]):
@@ -143,6 +165,24 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		}
 	}
 	return orNil(fixed), orNil(open)
+}
+
+// addedLines returns the lines diff adds, as NumberDiffLines numbers them
+// (a number, a space, then "+"), with secrets masked as in the prompt.
+func addedLines(diff string) corpus {
+	var c corpus
+	diff, _ = redact.Mask(diff)
+	for l := range strings.SplitSeq(diff, "\n") {
+		t := strings.TrimLeft(l, " ")
+		i := 0
+		for i < len(t) && t[i] >= '0' && t[i] <= '9' {
+			i++
+		}
+		if i > 0 && strings.HasPrefix(t[i:], " +") {
+			c.add(t[i+2:])
+		}
+	}
+	return c
 }
 
 // orNil returns m, or nil when it's empty.

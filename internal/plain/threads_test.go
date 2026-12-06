@@ -3,6 +3,7 @@ package plain
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -53,8 +54,55 @@ func TestChangedThreads(t *testing.T) {
 
 	assert.Equal(t, []prreview.Thread{threads[0]}, kept)
 	assert.Equal(t, []check.Thread{{Point: threads[0].Point, Line: 12, EndLine: 16, Before: "old a.go"}}, toCheck)
-	assert.Equal(t, "bark: warning: couldn't compare 2 open thread(s) with the code now, so they're left open: "+
+	assert.Equal(t, "bark: left unchecked: \"untouched\": its code didn't change, and this run's diff doesn't hold every change since it was raised\n"+
+		"bark: warning: couldn't compare 2 open thread(s) with the code now, so they're left open: "+
 		"commit isn't in the local repository: c0ffee1\ngone\n", w.String())
+}
+
+// A thread whose code didn't change may have been fixed elsewhere: it is
+// checked against the diff when the diff holds every change since it was
+// raised, newest first, up to maxElsewhereThreads.
+func TestChangedThreadsFixedElsewhere(t *testing.T) {
+	t.Parallel()
+
+	changed := openThread("changed", "a.go", 10)
+	threads := []prreview.Thread{changed}
+	for i := range maxElsewhereThreads + 2 {
+		th := openThread(fmt.Sprintf("untouched %d", i), "b.go", 20)
+		th.Comment = int64(100 + i)
+		threads = append(threads, th)
+	}
+	older := openThread("older than the diff", "b.go", 20)
+	older.Point.Commit = "0ld"
+	threads = append(threads, older)
+
+	code := threadCode{
+		span: func(commit, path string, start, end int) (int, int, bool, error) {
+			if path == "a.go" {
+				return start, end, true, nil
+			}
+			return start + 1, end + 1, false, nil
+		},
+		file:   func(commit, path string) ([]byte, error) { return []byte("old " + path), nil },
+		covers: func(commit string) bool { return commit == postedOn },
+	}
+	var w strings.Builder
+	kept, toCheck := changedThreads(&w, threads, code)
+
+	require.Len(t, kept, 1+maxElsewhereThreads)
+	require.Len(t, toCheck, len(kept))
+	assert.Equal(t, changed, kept[0])
+	assert.False(t, toCheck[0].Elsewhere)
+	for i, th := range kept[1:] {
+		want := int64(100 + maxElsewhereThreads + 1 - i)
+		assert.Equal(t, want, th.Comment, "newest first")
+		assert.Equal(t, check.Thread{Point: th.Point, Line: 21, EndLine: 22, Before: "old b.go", Elsewhere: true}, toCheck[i+1])
+	}
+	assert.Equal(t,
+		"bark: left unchecked: \"untouched 1\": its code didn't change, and only 10 such threads are checked per run\n"+
+			"bark: left unchecked: \"untouched 0\": its code didn't change, and only 10 such threads are checked per run\n"+
+			"bark: left unchecked: \"older than the diff\": its code didn't change, and this run's diff doesn't hold every change since it was raised\n",
+		w.String())
 }
 
 func TestFixedThreads(t *testing.T) {
@@ -145,7 +193,7 @@ func TestThreadsToCheckSkips(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var w bytes.Buffer
-			kept, toCheck := threadsToCheck(&w, tt.hist, tt.checking, tt.head, newLineMaps(tt.head))
+			kept, toCheck := threadsToCheck(&w, tt.hist, tt.checking, tt.head, "", newLineMaps(tt.head))
 			assert.Nil(t, kept)
 			assert.Nil(t, toCheck)
 			assert.Equal(t, tt.out, w.String())
@@ -155,12 +203,14 @@ func TestThreadsToCheckSkips(t *testing.T) {
 
 func TestThreadCodeAtFailsOutsideARepo(t *testing.T) {
 	t.Chdir(t.TempDir())
-	code := threadCodeAt(newLineMaps("HEAD"))
+	code := threadCodeAt(newLineMaps("HEAD"), "")
 
 	_, _, _, err := code.span(postedOn, "a.go", 1, 2)
 	assert.Error(t, err)
 	_, err = code.file(postedOn, "a.go")
 	assert.Error(t, err)
+	assert.False(t, code.covers(postedOn), "a diff of the whole pull request covers no thread")
+	assert.False(t, threadCodeAt(newLineMaps("HEAD"), postedOn).covers(postedOn), "nothing is covered outside a repository")
 }
 
 func TestResolveFixed(t *testing.T) {

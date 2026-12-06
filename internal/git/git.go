@@ -1446,7 +1446,7 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	if !hasCommit(ctx, since) {
 		return fmt.Sprintf("%s, the commit the last review was made at, isn't in the local repository: it was rebased or force-pushed away, or the checkout is shallow", short)
 	}
-	if !isAncestor(ctx, since, head) {
+	if !IsAncestor(ctx, since, head) {
 		return fmt.Sprintf("%s is no longer in the pull request's history (rebase or force-push)", short)
 	}
 	// A retargeted pull request (say, a stacked one whose base was merged)
@@ -1500,9 +1500,9 @@ func mergeBase(ctx context.Context, a, b string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// isAncestor reports whether commit a is an ancestor of commit b, or b
+// IsAncestor reports whether commit a is an ancestor of commit b, or b
 // itself.
-func isAncestor(ctx context.Context, a, b string) bool {
+func IsAncestor(ctx context.Context, a, b string) bool {
 	return exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", a, b).Run() == nil
 }
 

@@ -1,6 +1,7 @@
 package plain
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,16 +24,32 @@ type threadCode struct {
 	span func(commit, path string, start, end int) (int, int, bool, error)
 	// file reads path at commit.
 	file func(commit, path string) ([]byte, error)
+	// covers reports whether the diff under review holds every change
+	// since commit: it starts at commit or after it. Nil means it doesn't.
+	covers func(commit string) bool
 }
 
-// changedThreads returns the open threads whose code changed between the
-// commit each was posted on and the pull request's head, and the same
-// threads as Bark's check takes them. A point whose code didn't change
-// can't have been fixed there, so it isn't checked. Threads that can't be
-// compared are left open, and w says why.
+// maxElsewhereThreads caps the threads whose code didn't change that a run
+// checks: each adds to the check's prompt.
+const maxElsewhereThreads = 10
+
+// changedThreads returns the open threads Bark's check should look at, and
+// the same threads as the check takes them: those whose code changed
+// between the commit each was posted on and the pull request's head, then
+// those whose code didn't change, which a fix elsewhere may still have
+// fixed (check.Thread.Elsewhere). These are only checked when the diff
+// under review holds every change since they were raised, newest first, up
+// to maxElsewhereThreads; w names the ones left unchecked. Threads that
+// can't be compared are left open, and w says why.
 func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]prreview.Thread, []check.Thread) {
 	var kept []prreview.Thread
 	var toCheck []check.Thread
+	type candidate struct {
+		thread prreview.Thread
+		check  check.Thread
+	}
+	var elsewhere []candidate
+	var uncovered []string
 	failed := 0
 	var errs []error
 	fail := func(err error) {
@@ -49,7 +66,8 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 			fail(err)
 			continue
 		}
-		if !changed {
+		if !changed && (code.covers == nil || !code.covers(p.Commit)) {
+			uncovered = append(uncovered, p.Title)
 			continue
 		}
 		before, err := code.file(p.Commit, p.File)
@@ -57,8 +75,27 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 			fail(err)
 			continue
 		}
+		ct := check.Thread{Point: p, Line: start, EndLine: end, Before: string(before), Elsewhere: !changed}
+		if !changed {
+			elsewhere = append(elsewhere, candidate{t, ct})
+			continue
+		}
 		kept = append(kept, t)
-		toCheck = append(toCheck, check.Thread{Point: p, Line: start, EndLine: end, Before: string(before)})
+		toCheck = append(toCheck, ct)
+	}
+	// Comment ids grow, so the newest threads come first.
+	slices.SortStableFunc(elsewhere, func(a, b candidate) int { return cmp.Compare(b.thread.Comment, a.thread.Comment) })
+	for i, c := range elsewhere {
+		if i >= maxElsewhereThreads {
+			_, _ = fmt.Fprintf(w, "bark: left unchecked: %q: its code didn't change, and only %d such threads are checked per run\n",
+				c.thread.Point.Title, maxElsewhereThreads)
+			continue
+		}
+		kept = append(kept, c.thread)
+		toCheck = append(toCheck, c.check)
+	}
+	for _, title := range uncovered {
+		_, _ = fmt.Fprintf(w, "bark: left unchecked: %q: its code didn't change, and this run's diff doesn't hold every change since it was raised\n", title)
 	}
 	if failed > 0 {
 		_, _ = fmt.Fprintf(w, "bark: warning: couldn't compare %d open thread(s) with the code now, so they're left open: %v\n",
@@ -69,8 +106,10 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 
 // threadCodeAt reads the code of open threads with git, comparing it with
 // head, which must be in the local repository like the commits the threads
-// were posted on.
-func threadCodeAt(maps *lineMaps) threadCode {
+// were posted on. since is the commit the diff under review starts at, or
+// "" when it is the whole pull request: lines it adds may then have been
+// there before a thread was raised, so it covers no thread.
+func threadCodeAt(maps *lineMaps, since string) threadCode {
 	return threadCode{
 		span: func(commit, path string, start, end int) (int, int, bool, error) {
 			m, err := maps.get(commit, path)
@@ -87,6 +126,14 @@ func threadCodeAt(maps *lineMaps) threadCode {
 			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 			defer cancel()
 			return git.GetFileContent(ctx, commit, path)
+		},
+		covers: func(commit string) bool {
+			if since == "" {
+				return false
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer cancel()
+			return git.IsAncestor(ctx, commit, since)
 		},
 	}
 }
@@ -125,11 +172,12 @@ func resolveFixed(w io.Writer, fixed []prreview.Fixed, head string) []prreview.T
 	return resolved
 }
 
-// threadsToCheck returns the open threads of hist whose code changed since
-// they were posted, for Bark's check to say which are fixed, or none when
-// it can't: the threads couldn't be read, the check is off, or the pull
-// request's head is unknown. It says why on w when that matters.
-func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head string, maps *lineMaps) ([]prreview.Thread, []check.Thread) {
+// threadsToCheck returns the open threads of hist for Bark's check to say
+// which are fixed (see changedThreads), or none when it can't: the threads
+// couldn't be read, the check is off, or the pull request's head is
+// unknown. It says why on w when that matters. since is the commit the
+// diff under review starts at (git.ReviewDiff.Since).
+func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head, since string, maps *lineMaps) ([]prreview.Thread, []check.Thread) {
 	if hist.ThreadsErr != nil {
 		_, _ = fmt.Fprintf(w, "bark: warning: %v; fixed threads won't be resolved\n", hist.ThreadsErr)
 		return nil, nil
@@ -144,7 +192,7 @@ func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head stri
 	if head == "" {
 		return nil, nil
 	}
-	return changedThreads(w, hist.Threads, threadCodeAt(maps))
+	return changedThreads(w, hist.Threads, threadCodeAt(maps, since))
 }
 
 // lineMaps maps lines from the commits of earlier reviews to head with

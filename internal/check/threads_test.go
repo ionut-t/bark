@@ -103,6 +103,74 @@ func TestApplyThreads(t *testing.T) {
 	}, open)
 }
 
+// elsewhereDiff fixes a point raised on b.go in another file: the lines
+// the point was about didn't change.
+const elsewhereDiff = `diff --git a/c.go b/c.go
+--- a/c.go
++++ b/c.go
+@@ -1,3 +1,6 @@
+     1  package a
+     2
+     3  func load(path string) []byte {
+     4 +	if path == "" {
+     5 +		return nil
+     6 +	}
+       -	// TODO: check path
+`
+
+const fileB = "package a\n\nfunc use() { _ = load(\"\") }\n"
+
+func elsewhereThread() Thread {
+	return Thread{
+		Point: findings.Finding{File: "b.go", Line: 3, EndLine: 3, Title: "Empty path", Body: "load gets an empty path.", Commit: postedOn},
+		Line:  3, EndLine: 3,
+		Before:    fileB,
+		Elsewhere: true,
+	}
+}
+
+// A thread whose lines didn't change is shown as such, and its file isn't
+// sent: a fix, if there is one, is in the diff.
+func TestPromptShowsThreadFixedElsewhere(t *testing.T) {
+	t.Parallel()
+
+	in := Input{Diff: elsewhereDiff, Files: map[string]string{"b.go": fileB}, Threads: []Thread{elsewhereThread()}}
+	got := Prompt(in, nil)
+
+	assert.NotContains(t, got, "### b.go", "the unchanged thread's file isn't sent")
+	assert.Contains(t, got, "1. `b.go:3` Empty path: load gets an empty path.\n"+
+		"   Then, at `c0ffee1`:\n"+
+		"   ```\n"+
+		"   3\tfunc use() { _ = load(\"\") }\n"+
+		"   ```\n"+
+		"   Now: line 3 of the new b.go, unchanged; a fix would be in lines the diff adds elsewhere.\n")
+}
+
+// A thread whose lines didn't change is fixed only by evidence quoted from
+// lines the diff adds: code that is new, wherever it is.
+func TestApplyThreadsFixedElsewhere(t *testing.T) {
+	t.Parallel()
+
+	threads := []Thread{elsewhereThread(), elsewhereThread(), elsewhereThread(), elsewhereThread(), elsewhereThread()}
+	verdicts := parseThreadVerdicts(strings.Join([]string{
+		`{"thread":1,"verdict":"fixed","evidence":"if path == \"\" {\n\t\treturn nil","reason":"load returns early on an empty path."}`,
+		// A context line of the diff was already there.
+		`{"thread":2,"verdict":"fixed","evidence":"func load(path string) []byte {","reason":"Context."}`,
+		// A removed line isn't in the code now.
+		`{"thread":3,"verdict":"fixed","evidence":"// TODO: check path","reason":"Removed."}`,
+		// Code of the thread's own file that didn't change.
+		`{"thread":4,"verdict":"fixed","evidence":"func use() { _ = load(\"\") }","reason":"Unchanged."}`,
+		// One added line with one that isn't in the diff at all.
+		`{"thread":5,"verdict":"fixed","evidence":"if path == \"\" {\nif path != \"\" {","reason":"Made up."}`,
+	}, "\n"))
+
+	in := Input{Diff: elsewhereDiff, Files: map[string]string{"b.go": fileB}, Threads: threads}
+	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	assert.Equal(t, map[int]string{0: "load returns early on an empty path."}, fixed)
+	const notAdded = "the check called it fixed, but its code didn't change and the code it quoted isn't all in lines the diff adds"
+	assert.Equal(t, map[int]string{1: notAdded, 2: notAdded, 3: notAdded, 4: notAdded}, open)
+}
+
 func TestRunWithOnlyThreads(t *testing.T) {
 	t.Parallel()
 

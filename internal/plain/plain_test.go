@@ -773,6 +773,26 @@ func TestCheckFindingsFailedMarksUnchecked(t *testing.T) {
 	}, got)
 }
 
+// noCallLLM fails the test that calls it.
+type noCallLLM struct{ emptyLLM }
+
+func (noCallLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	panic("no model call was expected")
+}
+
+// Threads whose code didn't change ride along with a check that runs for
+// findings or changed threads; alone they don't cost a model call.
+func TestCheckFindingsNoCallForThreadsFixedElsewhereAlone(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{{Intro: "Hi."}, {Verdict: "Fine."}}
+	r := check.Review{Client: noCallLLM{}, Threads: []check.Thread{{Point: findings.Finding{File: "a.go", Line: 1}, Elsewhere: true}}}
+	got, checked, fixed := checkFindings(r, events, nil, time.Minute)
+	assert.Equal(t, events, got)
+	assert.Zero(t, checked)
+	assert.Nil(t, fixed)
+}
+
 func TestSkipPost(t *testing.T) {
 	t.Parallel()
 
