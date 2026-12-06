@@ -383,7 +383,7 @@ export function start(store: ChartStore) {
 
 func TestRelated_Callers(t *testing.T) {
 	storeLoad := lineOf(t, storeGo, "return s.data[key]")
-	storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\ts := &Store{}\n\ts.Load(\"k\")\n}\n"
+	storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"
 
 	t.Run("production callers", func(t *testing.T) {
 		repo := fakeRepo{"app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
@@ -395,7 +395,7 @@ func TestRelated_Callers(t *testing.T) {
 	t.Run("a test when nothing else calls it", func(t *testing.T) {
 		repo := fakeRepo{"store/store.go": storeGo, "store/store_test.go": storeTest}
 		got := findRelated(t, repo, addDiff(repo, "store/store.go", storeLoad, storeLoad), RelatedOptions{})
-		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "store/store_test.go:3-6 TestLoad calls Load"}, labels(got))
+		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "store/store_test.go:3-5 TestLoad calls Load"}, labels(got))
 	})
 
 	t.Run("too many call sites", func(t *testing.T) {

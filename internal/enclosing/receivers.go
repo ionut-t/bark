@@ -656,6 +656,12 @@ func namedChildren(n *node) []*node {
 // chain of field reads on one (m.list.items, this._store, this.items$).
 var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
 
+// goLiteralRe matches a Go composite literal used as a receiver, its type
+// maybe qualified by a package: in parentheses, maybe addressed
+// ((&Store{}), (pkg.T{k: v})), or bare (Store{}). A generic type
+// (T[int]{}) isn't matched: its type stays unknown.
+var goLiteralRe = regexp.MustCompile(`^\(\s*&?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}\s*\)$|^(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}$`)
+
 // receiver is what a method call's receiver may be.
 type receiver struct {
 	// known reports whether the types could be told at all.
@@ -911,6 +917,14 @@ func (ch chain) names() map[string]bool {
 // or TypeScript's this, then the fields read through it. It reports false
 // when it can't tell.
 func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, bool) {
+	if f.spec.family == famGo {
+		if m := goLiteralRe.FindStringSubmatch(q); m != nil {
+			// (&Store{}).Load(): the literal names its type.
+			c := call{qualifier: m[1] + m[3], name: m[2] + m[4], kind: refType}
+			return []ref{{c, f}}, true
+		}
+	}
+
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || !receiverRe.MatchString(q) {
 		return nil, false
 	}
@@ -1068,7 +1082,20 @@ func (r *related) find(c call, from *parsedFile) []decl {
 // test files of from's package declare, when from is one of them and c
 // isn't qualified. Nothing else in the package may declare the name.
 func (r *related) goTestScope(c call, from *parsedFile) []decl {
-	if from.spec.family != famGo || c.qualifier != "" || !isTestFile(from.path) {
+	if c.qualifier != "" {
+		return nil
+	}
+
+	return slices.DeleteFunc(r.goTestDecls(c, from), func(d decl) bool {
+		return d.owner != "" // a method isn't named by its name alone
+	})
+}
+
+// goTestDecls returns the declarations of c's name, of the kind c names,
+// that the Go test files of from's package declare, when from is one of
+// them: its helpers, fakes and their methods, which candidates leave out.
+func (r *related) goTestDecls(c call, from *parsedFile) []decl {
+	if from.spec.family != famGo || !isTestFile(from.path) {
 		return nil
 	}
 
@@ -1076,7 +1103,7 @@ func (r *related) goTestScope(c call, from *parsedFile) []decl {
 	ds := r.declsNamed(c, from, func(p string) bool { return isTestFile(p) && path.Dir(p) == dir })
 
 	return slices.DeleteFunc(ds, func(d decl) bool {
-		return d.owner != "" || r.files[d.path].pkg != from.pkg // a method; an external test package
+		return r.files[d.path].pkg != from.pkg // an external test package
 	})
 }
 
@@ -1213,7 +1240,8 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			return false
 		}
 		if cands == nil {
-			cands = r.candidates(call{name: d.name}, f)
+			// A fake in f's test files may override d.
+			cands = slices.Concat(r.candidates(call{name: d.name}, f), r.goTestDecls(call{name: d.name}, f))
 			if !slices.ContainsFunc(cands, d.same) {
 				cands = append(cands, d)
 			}

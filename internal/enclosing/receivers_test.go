@@ -793,6 +793,21 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "app/store.go", "_ = 1",
 			[]string{"viaStore calls Load", "viaMirror calls Load"}, []string{"viaCache calls Load", "viaAny calls Load"})
 	})
+	t.Run("go, a composite literal names its type", func(t *testing.T) {
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n",
+			"app/store.go": "package app\n\ntype Store struct{}\n\nfunc (st Store) Load() {\n\t_ = 1\n}\n\n" +
+				"type Cache struct{}\n\nfunc (ca Cache) Load() {\n\t_ = 2\n}\n",
+			"app/use.go": "package app\n\nfunc viaPointer() {\n\t(&Store{}).Load()\n}\n\nfunc viaValue() {\n\tStore{}.Load()\n}\n\n" +
+				"func viaFields() {\n\t(Store{ }).Load()\n}\n\nfunc viaCache() {\n\t(&Cache{}).Load()\n}\n\n" +
+				"type Box[T any] struct{}\n\nfunc (bx Box[T]) Load() {}\n\nfunc viaGeneric() {\n\t(&Box[int]{}).Load()\n}\n",
+			"cmd/main.go": "package main\n\nimport \"example.com/m/app\"\n\nfunc viaPackage() {\n\t(&app.Store{}).Load()\n}\n\nfunc viaOtherPackage() {\n\t(&app.Cache{}).Load()\n}\n",
+		}
+		assertCallers(t, repo, "app/store.go", "_ = 1",
+			[]string{"viaPointer calls Load", "viaValue calls Load", "viaFields calls Load", "viaPackage calls Load"},
+			// A generic type isn't read from its literal: unknown, left out.
+			[]string{"viaCache calls Load", "viaOtherPackage calls Load", "viaGeneric calls Load"})
+	})
 	tsRepo := fakeRepo{
 		"src/types.ts": "export class Base {\n  load() {\n    return 1;\n  }\n}\nexport class Sub1 extends Base {\n  load() {\n    return 2;\n  }\n}\n" +
 			"export class Sub2 extends Base {}\n",
@@ -863,6 +878,22 @@ func TestReceivers_TestHelperResults(t *testing.T) {
 				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
 			},
 			reject: []string{"TestFake calls Load"},
+		},
+		{
+			name: "a fake embedding the type and overriding the method",
+			files: fakeRepo{
+				"app/fake_test.go": "package app\n\ntype fakeStore struct {\n\tStore\n}\n\nfunc (fk *fakeStore) Load() {}\n",
+				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
+			},
+			reject: []string{"TestFake calls Load"},
+		},
+		{
+			name: "a fake embedding the type without overriding the method",
+			files: fakeRepo{
+				"app/fake_test.go": "package app\n\ntype fakeStore struct {\n\tStore\n}\n",
+				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
+			},
+			keep: []string{"TestFake calls Load"},
 		},
 		{
 			name: "a helper named like another package's function",
