@@ -780,7 +780,8 @@ func TestReceivers_Callers(t *testing.T) {
 	// A call reaches the changed method when the receiver's type finds it
 	// first (its own type's, or the nearest supertype's), and in
 	// TypeScript and Python when the receiver's type is a superclass of
-	// the method's class: a value of the subclass may be behind it.
+	// the method's class: a value of the subclass may be behind it. A
+	// receiver whose type can't be told (an interface literal) isn't one.
 	t.Run("go", func(t *testing.T) {
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n",
@@ -790,7 +791,22 @@ func TestReceivers_Callers(t *testing.T) {
 				"func viaMirror(mr *Mirror) {\n\tmr.Load()\n}\n\nfunc viaAny(v interface{ Load() }) {\n\tv.Load()\n}\n",
 		}
 		assertCallers(t, repo, "app/store.go", "_ = 1",
-			[]string{"viaStore calls Load", "viaMirror calls Load", "viaAny calls Load"}, []string{"viaCache calls Load"})
+			[]string{"viaStore calls Load", "viaMirror calls Load"}, []string{"viaCache calls Load", "viaAny calls Load"})
+	})
+	t.Run("go, a composite literal names its type", func(t *testing.T) {
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n",
+			"app/store.go": "package app\n\ntype Store struct{}\n\nfunc (st Store) Load() {\n\t_ = 1\n}\n\n" +
+				"type Cache struct{}\n\nfunc (ca Cache) Load() {\n\t_ = 2\n}\n",
+			"app/use.go": "package app\n\nfunc viaPointer() {\n\t(&Store{}).Load()\n}\n\nfunc viaValue() {\n\tStore{}.Load()\n}\n\n" +
+				"func viaFields() {\n\t(Store{ }).Load()\n}\n\nfunc viaCache() {\n\t(&Cache{}).Load()\n}\n\n" +
+				"type Box[T any] struct{}\n\nfunc (bx Box[T]) Load() {}\n\nfunc viaGeneric() {\n\t(&Box[int]{}).Load()\n}\n",
+			"cmd/main.go": "package main\n\nimport \"example.com/m/app\"\n\nfunc viaPackage() {\n\t(&app.Store{}).Load()\n}\n\nfunc viaOtherPackage() {\n\t(&app.Cache{}).Load()\n}\n",
+		}
+		assertCallers(t, repo, "app/store.go", "_ = 1",
+			[]string{"viaPointer calls Load", "viaValue calls Load", "viaFields calls Load", "viaPackage calls Load"},
+			// A generic type isn't read from its literal: unknown, left out.
+			[]string{"viaCache calls Load", "viaOtherPackage calls Load", "viaGeneric calls Load"})
 	})
 	tsRepo := fakeRepo{
 		"src/types.ts": "export class Base {\n  load() {\n    return 1;\n  }\n}\nexport class Sub1 extends Base {\n  load() {\n    return 2;\n  }\n}\n" +
@@ -815,6 +831,117 @@ func TestReceivers_Callers(t *testing.T) {
 		}
 		assertCallers(t, repo, "app/types.py", "return 1",
 			[]string{"via_base calls load", "via_sub2 calls load"}, []string{"via_sub1 calls load"})
+	})
+}
+
+func TestReceivers_TestHelperResults(t *testing.T) {
+	// A Go test sees what its package's test files declare: a helper's
+	// result types a local, and so does a fake. Neither is shown as a
+	// definition, but they tell which method the test calls. A test file of
+	// another package, or the external test package, isn't in scope: the
+	// local stays unknown, so its call isn't a caller. In TypeScript and
+	// Python, the test file's own helpers resolve as any file's do.
+	goBase := fakeRepo{
+		"go.mod": "module example.com/m\n",
+		"app/store.go": "package app\n\ntype Store struct{}\n\nfunc (st *Store) Load() {\n\t_ = 1\n}\n\n" +
+			"type Cache struct{}\n\nfunc (ca *Cache) Load() {\n\t_ = 2\n}\n",
+	}
+	const cacheHelper = "func newCache() *Cache {\n\treturn nil\n}\n\n"
+	const useCache = "func TestCache(t *testing.T) {\n\tca := newCache()\n\tca.Load()\n}\n"
+	tests := []struct {
+		name         string
+		files        fakeRepo
+		keep, reject []string
+	}{
+		{
+			name:   "a helper in the test file",
+			files:  fakeRepo{"app/use_test.go": "package app\n\n" + cacheHelper + useCache},
+			reject: []string{"TestCache calls Load"},
+		},
+		{
+			name:   "a helper in another test file of the package",
+			files:  fakeRepo{"app/helpers_test.go": "package app\n\n" + cacheHelper, "app/use_test.go": "package app\n\n" + useCache},
+			reject: []string{"TestCache calls Load"},
+		},
+		{
+			name: "a helper of the changed method's type",
+			files: fakeRepo{
+				"app/helpers_test.go": "package app\n\nfunc newStore() *Store {\n\treturn nil\n}\n",
+				"app/use_test.go":     "package app\n\nfunc TestStore(t *testing.T) {\n\tst := newStore()\n\tst.Load()\n}\n",
+			},
+			keep: []string{"TestStore calls Load"},
+		},
+		{
+			name: "a fake declared in a test file",
+			files: fakeRepo{
+				"app/fake_test.go": "package app\n\ntype fakeStore struct{}\n\nfunc (fk *fakeStore) Load() {}\n",
+				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
+			},
+			reject: []string{"TestFake calls Load"},
+		},
+		{
+			name: "a fake embedding the type and overriding the method",
+			files: fakeRepo{
+				"app/fake_test.go": "package app\n\ntype fakeStore struct {\n\tStore\n}\n\nfunc (fk *fakeStore) Load() {}\n",
+				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
+			},
+			reject: []string{"TestFake calls Load"},
+		},
+		{
+			name: "a fake embedding the type without overriding the method",
+			files: fakeRepo{
+				"app/fake_test.go": "package app\n\ntype fakeStore struct {\n\tStore\n}\n",
+				"app/use_test.go":  "package app\n\nfunc TestFake(t *testing.T) {\n\tfk := &fakeStore{}\n\tfk.Load()\n}\n",
+			},
+			keep: []string{"TestFake calls Load"},
+		},
+		{
+			name: "a helper named like another package's function",
+			files: fakeRepo{
+				"lib/make.go":     "package lib\n\nfunc newCache() *Store {\n\treturn nil\n}\n",
+				"app/use_test.go": "package app\n\n" + cacheHelper + useCache,
+			},
+			reject: []string{"TestCache calls Load"},
+		},
+		{
+			name: "a helper in another package's test file",
+			files: fakeRepo{
+				"other/helpers_test.go": "package other\n\n" + strings.ReplaceAll(cacheHelper, "*Cache", "*app.Store"),
+				"app/use_test.go":       "package app\n\n" + useCache,
+			},
+			reject: []string{"TestCache calls Load"},
+		},
+		{
+			name: "a helper in the external test package",
+			files: fakeRepo{
+				"app/helpers_test.go": "package app_test\n\n" + strings.ReplaceAll(cacheHelper, "*Cache", "*app.Store"),
+				"app/use_test.go":     "package app\n\n" + useCache,
+			},
+			reject: []string{"TestCache calls Load"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run("go, "+tt.name, func(t *testing.T) {
+			assertCallers(t, with(goBase, tt.files), "app/store.go", "_ = 1", tt.keep, tt.reject)
+		})
+	}
+
+	tsRepo := fakeRepo{
+		"src/types.ts": "export class Panel {\n  load() {\n    return 1;\n  }\n}\nexport class Draft {\n  load() {\n    return 2;\n  }\n}\n",
+		"src/use.spec.ts": "import { Panel, Draft } from './types';\n\nfunction makeDraft(): Draft {\n  return new Draft();\n}\n\n" +
+			"export function viaHelper() {\n  const d = makeDraft();\n  d.load();\n}\n",
+	}
+	t.Run("ts, a helper in the test file", func(t *testing.T) {
+		assertCallers(t, tsRepo, "src/types.ts", "return 1;", nil, []string{"viaHelper calls load"})
+	})
+
+	pyRepo := fakeRepo{
+		"app/types.py": "class Panel:\n    def load(self):\n        return 1\n\n\nclass Draft:\n    def load(self):\n        return 2\n",
+		"app/test_use.py": "from app.types import Panel, Draft\n\n\ndef make_draft() -> Draft:\n    return Draft()\n\n\n" +
+			"def test_load():\n    d = make_draft()\n    d.load()\n",
+	}
+	t.Run("python, a helper in the test file", func(t *testing.T) {
+		assertCallers(t, pyRepo, "app/types.py", "return 1", nil, []string{"test_load calls load"})
 	})
 }
 
@@ -1246,9 +1373,11 @@ func TestRelated_ReceiverTypesKeepCallers(t *testing.T) {
 }
 
 func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
-	// Typing a receiver must not drop a call it can't rule out: through an
-	// import alias, a union, a function whose result it can't see, or a
-	// variable an inner block shadowed. Where it can rule a declaration
+	// Typing a receiver must not drop a call that may be the method's:
+	// through an import alias, a union, or a variable an inner block
+	// shadowed. A receiver whose type it can't tell (a generic function's
+	// result, a Python name bound twice) leaves the call out: a caller
+	// shown must be one. Where it can rule a declaration
 	// out, it does: Go embedding passes methods outward only, a closed
 	// receiver's method isn't a same-named one elsewhere, and a parameter
 	// shadowing an import isn't the import.
@@ -1305,14 +1434,14 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/team.store.ts:2-4 definition of selectTeammate"}, hasNot: []string{"app/planner.store.ts:2-4 definition of selectTeammate"},
 		},
 		{
-			name: "the result of a package function may be a repository type",
+			name: "the result of a generic package function stays unknown, leaving out its callers",
 			repo: fakeRepo{
 				"go.mod":       goMod,
 				"tui/items.go": "package tui\n\ntype items []int\n\nfunc (i items) refresh() {\n\t_ = i\n}\n",
 				"tui/use.go":   "package tui\n\nimport \"slices\"\n\nfunc use(x items) {\n\ty := slices.Clone(x)\n\ty.refresh()\n}\n",
 			},
 			path: "tui/items.go", line: "_ = i",
-			has: []string{"tui/use.go:5-8 use calls refresh"},
+			hasNot: []string{"tui/use.go:5-8 use calls refresh"},
 		},
 		{
 			name: "a Go variable shadowed in an inner block",
@@ -1400,7 +1529,7 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/pick.ts:4-6 pick calls selectTeammate"},
 		},
 		{
-			name: "a generic function's result stays unknown, keeping its callers",
+			name: "a generic function's result stays unknown, leaving out its callers",
 			repo: fakeRepo{
 				"go.mod":      goMod,
 				"app/errs.go": "package app\n\ntype codeErr struct{}\n\nfunc (e *codeErr) Code() int {\n\treturn 1\n}\n\nfunc (e *codeErr) Error() string {\n\treturn \"code\"\n}\n",
@@ -1408,8 +1537,7 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 					"type sizer struct{}\n\nfunc (sz *sizer) Code() int {\n\treturn 2\n}\n\nfunc size(sz *sizer) int {\n\treturn sz.Code()\n}\n",
 			},
 			path: "app/errs.go", line: "return 1",
-			// A control: a typed receiver of another type is rejected.
-			has: []string{"app/use.go:5-10 code calls Code"}, hasNot: []string{"app/use.go:18-20 size calls Code"},
+			hasNot: []string{"app/use.go:5-10 code calls Code", "app/use.go:18-20 size calls Code"},
 		},
 		{
 			name: "a parameter shadowing a package picks its own type's override",
@@ -1438,14 +1566,14 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 			has: []string{"app/f.go:3-8 f calls Measure", "app/f.go:10-15 g calls Measure"}, hasNot: []string{"app/f.go:17-22 h calls Measure"},
 		},
 		{
-			name: "a Python assignment's right side sees the earlier value",
+			name: "a Python name bound twice is unknown, even on the right side",
 			repo: func() fakeRepo {
 				repo := pyStores()
 				repo["pkg/run.py"] = "from .other import ResultsStore\nfrom .store import LedgerStore\n\n\ndef run(s: LedgerStore):\n    s = ResultsStore(s.list_bets())\n"
 				return repo
 			}(),
 			path: "pkg/store.py", line: "return []",
-			has: []string{"pkg/run.py:5-6 run calls list_bets"},
+			hasNot: []string{"pkg/run.py:5-6 run calls list_bets"},
 		},
 		{
 			name: "Go embedding passes methods outward only",

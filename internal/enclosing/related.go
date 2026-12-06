@@ -664,15 +664,23 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 // candidates returns the repository's declarations of c's name, of the
 // kind c names, outside test files.
 func (r *related) candidates(c call, from *parsedFile) []decl {
+	return r.declsNamed(c, from, func(p string) bool { return !isTestFile(p) })
+}
+
+// declsNamed returns the declarations of c's name, of the kind c names, in
+// the files of from's language that keep picks.
+func (r *related) declsNamed(c call, from *parsedFile, keep func(path string) bool) []decl {
 	var cands []decl
 	for _, p := range r.grep(c.name, from.spec.globs) {
-		if isTestFile(p) {
+		if !keep(p) {
 			continue
 		}
+
 		f := r.file(p, false)
 		if f == nil {
 			continue
 		}
+
 		for _, d := range f.decls {
 			if d.name == c.name && (c.kind != refType || d.isType) {
 				cands = append(cands, d)
