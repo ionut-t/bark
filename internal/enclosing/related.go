@@ -756,8 +756,9 @@ func (r *related) callers(d decl) []Piece {
 			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
 		seen := map[int]bool{}
-		for i, line := range f.lines {
+		for i := range f.lines {
 			n := i + 1
+			line := f.code(n)
 			byAlias := !callRe.MatchString(line) && aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases)
 			if (!callRe.MatchString(line) && !byAlias) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
 				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
@@ -1168,6 +1169,10 @@ type parsedFile struct {
 	// signatures are the lines that start a method signature without a
 	// body.
 	signatures map[int]bool
+	// text are the byte columns [start, end) of comments and of string
+	// and JSX text, by line: a name there is not a call. An f-string's or
+	// template's substitutions are code, so they're left out.
+	text map[int][][2]int
 	// pkg is the file's Go package name, and imports its Go import paths
 	// by alias.
 	pkg     string
@@ -1202,7 +1207,13 @@ func parse(p string, src []byte) *parsedFile {
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
 		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
-		parents: map[*node]*node{},
+		parents: map[*node]*node{}, text: map[int][][2]int{},
+	}
+	lineStarts := []int{0}
+	for i, b := range src {
+		if b == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
 	}
 	if sp.family == famJS {
 		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}}
@@ -1295,6 +1306,19 @@ func parse(p string, src []byte) *parsedFile {
 		if sp.signatures[t] {
 			f.signatures[row] = true
 		}
+		switch textNodes[t] {
+		case textAll:
+			f.markText(lineStarts, int(n.StartByte()), int(n.EndByte()))
+		case textString:
+			from := int(n.StartByte())
+			for i := 0; i < n.ChildCount(); i++ {
+				if c := n.Child(i); substitutions[c.Type(lang)] {
+					f.markText(lineStarts, from, int(c.StartByte()))
+					from = int(c.EndByte())
+				}
+			}
+			f.markText(lineStarts, from, int(n.EndByte()))
+		}
 		if field, ok := sp.calls[t]; ok {
 			if c, ok := readCall(n.ChildByFieldName(field, lang), lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
 				c.col = int(n.StartPoint().Column) + 1
@@ -1327,6 +1351,65 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	return f
+}
+
+// textNodes are the node types whose bytes are text, not code: comments,
+// JSX text and regular expressions whole, strings and f-string format
+// specifiers (the :>10 in {v:>10}) but for their substitutions.
+var textNodes = map[string]int{
+	// Text whole.
+	"comment":       textAll,
+	"line_comment":  textAll, // Rust
+	"block_comment": textAll, // Rust
+	"jsx_text":      textAll, // JavaScript
+	"regex":         textAll, // JavaScript
+
+	// Text but for their substitutions.
+	"interpreted_string_literal": textString, // Go
+	"raw_string_literal":         textString, // Go, Rust
+	"rune_literal":               textString, // Go
+	"string":                     textString, // Python, JavaScript
+	"template_string":            textString, // JavaScript
+	"format_specifier":           textString, // Python
+	"string_literal":             textString, // Rust
+	"char_literal":               textString, // Rust
+}
+
+const (
+	textAll = iota + 1
+	textString
+)
+
+// substitutions are the code inside a string: an f-string's {value} and
+// a format specifier's nested {width}, a template's ${value}.
+var substitutions = set("interpolation", "format_expression", "template_substitution")
+
+// markText records bytes [start, end) of the file, whose lines start at
+// lineStarts, as text.
+func (f *parsedFile) markText(lineStarts []int, start, end int) {
+	for row := sort.SearchInts(lineStarts, start+1) - 1; row >= 0 && row < len(lineStarts) && lineStarts[row] < end; row++ {
+		s, e := max(start-lineStarts[row], 0), end-lineStarts[row]
+		if s < e {
+			f.text[row+1] = append(f.text[row+1], [2]int{s, e})
+		}
+	}
+}
+
+// code returns line n of f with its text (see parsedFile.text) blanked
+// out, so that a pattern matched on it finds only code.
+func (f *parsedFile) code(n int) string {
+	line := f.lines[n-1]
+	spans := f.text[n]
+	if len(spans) == 0 {
+		return line
+	}
+	b := []byte(line)
+	for _, sp := range spans {
+		for i := sp[0]; i < min(sp[1], len(b)); i++ {
+			b[i] = ' '
+		}
+	}
+	return string(b)
 }
 
 // unalias returns c with the name an alias stands for.
