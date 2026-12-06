@@ -871,7 +871,7 @@ func TestResolveReviewer(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "Mine.md")
 		writeFile(t, path, "Private notes.")
 		_, err := resolveReviewer(path, storage, true, true)
-		assert.ErrorContains(t, err, "reviewer not found")
+		assert.ErrorContains(t, err, "not found")
 	})
 
 	t.Run("picked by name", func(t *testing.T) {
@@ -885,7 +885,14 @@ func TestResolveReviewer(t *testing.T) {
 	t.Run("unknown name", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 		_, err := resolveReviewer("nobody-at-all", storage, false, true)
-		assert.ErrorContains(t, err, "reviewer not found")
+		assert.ErrorContains(t, err, "not found")
+	})
+
+	t.Run("ambiguous name is not reported as missing", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		_, err := resolveReviewer("ro", storage, false, true)
+		assert.ErrorContains(t, err, "matches several reviewers")
+		assert.NotContains(t, err.Error(), "not found")
 	})
 
 	t.Run("missing storage", func(t *testing.T) {

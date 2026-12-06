@@ -109,6 +109,14 @@ func TestFindByName(t *testing.T) {
 			assert.Equal(t, tt.want, got.Name)
 		})
 	}
+
+	t.Run("names equal but for case are ambiguous", func(t *testing.T) {
+		cased := []Reviewer{{Name: "House", Prompt: "one"}, {Name: "HOUSE", Prompt: "two"}}
+		for _, query := range []string{"House", "HOUSE", "house"} {
+			_, err := Find(query, cased)
+			assert.EqualError(t, err, "reviewer '"+query+"' matches several reviewers: House, HOUSE")
+		}
+	})
 }
 
 func TestFromFile(t *testing.T) {

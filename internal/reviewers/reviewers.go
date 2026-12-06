@@ -63,19 +63,21 @@ func Get(storage string) ([]Reviewer, error) {
 }
 
 // Find returns the reviewer named name, ignoring case. If no name is equal
-// to it, a reviewer whose name contains it is taken when it is the only one;
-// when several contain it, Find fails and lists them.
+// to it, a reviewer whose name contains it is taken when it is the only one.
+// When several names are equal to it, or none is and several contain it,
+// Find fails and lists them.
 func Find(name string, reviewersList []Reviewer) (*Reviewer, error) {
-	for _, reviewer := range reviewersList {
-		if strings.EqualFold(reviewer.Name, name) {
-			return &reviewer, nil
-		}
-	}
-
 	var matches []Reviewer
 	for _, reviewer := range reviewersList {
-		if strings.Contains(strings.ToLower(reviewer.Name), strings.ToLower(name)) {
+		if strings.EqualFold(reviewer.Name, name) {
 			matches = append(matches, reviewer)
+		}
+	}
+	if len(matches) == 0 {
+		for _, reviewer := range reviewersList {
+			if strings.Contains(strings.ToLower(reviewer.Name), strings.ToLower(name)) {
+				matches = append(matches, reviewer)
+			}
 		}
 	}
 	switch len(matches) {
