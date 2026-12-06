@@ -1353,13 +1353,26 @@ func parse(p string, src []byte) *parsedFile {
 	return f
 }
 
-// textNodes are the node types whose bytes are text, not code: comments
-// and JSX text whole, strings but for their substitutions.
+// textNodes are the node types whose bytes are text, not code: comments,
+// JSX text and regular expressions whole, strings and f-string format
+// specifiers (the :>10 in {v:>10}) but for their substitutions.
 var textNodes = map[string]int{
-	"comment": textAll, "line_comment": textAll, "block_comment": textAll, "jsx_text": textAll,
-	"interpreted_string_literal": textString, "raw_string_literal": textString, "rune_literal": textString, // Go, Rust
-	"string": textString, "template_string": textString, // Python, JavaScript
-	"string_literal": textString, "char_literal": textString, // Rust
+	// Text whole.
+	"comment":       textAll,
+	"line_comment":  textAll, // Rust
+	"block_comment": textAll, // Rust
+	"jsx_text":      textAll, // JavaScript
+	"regex":         textAll, // JavaScript
+
+	// Text but for their substitutions.
+	"interpreted_string_literal": textString, // Go
+	"raw_string_literal":         textString, // Go, Rust
+	"rune_literal":               textString, // Go
+	"string":                     textString, // Python, JavaScript
+	"template_string":            textString, // JavaScript
+	"format_specifier":           textString, // Python
+	"string_literal":             textString, // Rust
+	"char_literal":               textString, // Rust
 }
 
 const (
@@ -1367,9 +1380,9 @@ const (
 	textString
 )
 
-// substitutions are the code inside a string: an f-string's {value}, a
-// template's ${value}.
-var substitutions = set("interpolation", "template_substitution")
+// substitutions are the code inside a string: an f-string's {value} and
+// a format specifier's nested {width}, a template's ${value}.
+var substitutions = set("interpolation", "format_expression", "template_substitution")
 
 // markText records bytes [start, end) of the file, whose lines start at
 // lineStarts, as text.

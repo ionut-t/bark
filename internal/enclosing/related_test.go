@@ -685,8 +685,9 @@ func TestRelated_MethodSignaturesAreNotCallers(t *testing.T) {
 	}
 }
 
-// A name followed by ( in a comment, docstring or string is text, not a
-// call; a call in an f-string's or template's substitution is code.
+// A name followed by ( in a comment, docstring, string, regex or format
+// specifier is text, not a call; a call in an f-string's or template's
+// substitution, a nested format field included, is code.
 func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -712,11 +713,12 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 				"app/fmt.py":  "def run(x):\n    return x\n",
 				"app/main.py": "from app.fmt import run\n\n\ndef main():\n    run('x')\n",
 				"app/doc.py": "from app.fmt import run\n\n\ndef doc():\n    \"\"\"Then:\n\n        run(...)\n    \"\"\"\n" +
-					"    # run(x) first\n    return 'call run() first' + f\"run() {1}\"\n",
+					"    # run(x) first\n    return 'call run() first' + f\"run() {1}\" + f\"{1:run()}\"\n",
 				"app/fstr.py": "from app.fmt import run\n\n\ndef show():\n    return f\"value: {run('x')}\"\n",
+				"app/spec.py": "from app.fmt import run\n\n\ndef width():\n    return f\"{1:{run('x')}>10}\"\n",
 			},
 			file: "app/fmt.py", change: "return x",
-			want: []string{"app/fstr.py:4-5 show calls run", "app/main.py:4-5 main calls run"},
+			want: []string{"app/fstr.py:4-5 show calls run", "app/main.py:4-5 main calls run", "app/spec.py:4-5 width calls run"},
 		},
 		{
 			name: "typescript",
@@ -724,7 +726,7 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 				"src/app.ts":  "export function run(x: string) {\n  return x.trim();\n}\n",
 				"src/main.ts": "import { run } from './app';\n\nfunction main() {\n  run('x');\n}\n",
 				"src/doc.ts": "import { run } from './app';\n\nfunction doc() {\n  // run('x') first\n  /* run(x) */\n" +
-					"  return 'run() failed' + \"run()\" + `run() ${1}`;\n}\n",
+					"  return 'run() failed' + \"run()\" + `run() ${1}` + /run()/.source;\n}\n",
 				"src/tpl.ts": "import { run } from './app';\n\nfunction show() {\n  return `value: ${run('x')}`;\n}\n",
 			},
 			file: "src/app.ts", change: "return x.trim()",
