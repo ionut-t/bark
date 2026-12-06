@@ -24,9 +24,10 @@ type threadCode struct {
 	span func(commit, path string, start, end int) (int, int, bool, error)
 	// file reads path at commit.
 	file func(commit, path string) ([]byte, error)
-	// covers reports whether the diff under review holds every change
-	// since commit: it starts at commit or after it. Nil means it doesn't.
-	covers func(commit string) bool
+	// startsAfter reports whether the diff under review starts at commit or
+	// after it, so every line it adds is new since commit. It may still
+	// miss changes made between commit and its start. Nil means it doesn't.
+	startsAfter func(commit string) bool
 }
 
 // maxElsewhereThreads caps the threads whose code didn't change that a run
@@ -38,18 +39,38 @@ const maxElsewhereThreads = 10
 // between the commit each was posted on and the pull request's head, then
 // those whose code didn't change, which a fix elsewhere may still have
 // fixed (check.Thread.Elsewhere). These are only checked when the diff
-// under review holds every change since they were raised, newest first, up
-// to maxElsewhereThreads; w names the ones left unchecked. Threads that
+// under review starts at or after the commit they were raised on, so what
+// it adds is new since then; newest first, up to maxElsewhereThreads, and
+// only their files are read. w names the ones left unchecked. Threads that
 // can't be compared are left open, and w says why.
 func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]prreview.Thread, []check.Thread) {
 	var kept []prreview.Thread
 	var toCheck []check.Thread
 	type candidate struct {
-		thread prreview.Thread
-		check  check.Thread
+		thread     prreview.Thread
+		start, end int
 	}
 	var elsewhere []candidate
 	var uncovered []string
+
+	// read reads each file at each commit once: threads often share one.
+	type fileAt struct{ commit, path string }
+	type content struct {
+		b   []byte
+		err error
+	}
+
+	files := map[fileAt]content{}
+	read := func(commit, path string) ([]byte, error) {
+		k := fileAt{commit, path}
+		if c, ok := files[k]; ok {
+			return c.b, c.err
+		}
+		b, err := code.file(commit, path)
+		files[k] = content{b, err}
+		return b, err
+	}
+
 	failed := 0
 	var errs []error
 	fail := func(err error) {
@@ -59,6 +80,7 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 			errs = append(errs, err)
 		}
 	}
+
 	for _, t := range threads {
 		p := t.Point
 		start, end, changed, err := code.span(p.Commit, p.File, p.Line, max(p.EndLine, p.Line))
@@ -66,41 +88,59 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 			fail(err)
 			continue
 		}
-		if !changed && (code.covers == nil || !code.covers(p.Commit)) {
-			uncovered = append(uncovered, p.Title)
+
+		if !changed {
+			if code.startsAfter == nil || !code.startsAfter(p.Commit) {
+				uncovered = append(uncovered, p.Title)
+			} else {
+				elsewhere = append(elsewhere, candidate{t, start, end})
+			}
 			continue
 		}
-		before, err := code.file(p.Commit, p.File)
+
+		before, err := read(p.Commit, p.File)
 		if err != nil {
 			fail(err)
 			continue
 		}
-		ct := check.Thread{Point: p, Line: start, EndLine: end, Before: string(before), Elsewhere: !changed}
-		if !changed {
-			elsewhere = append(elsewhere, candidate{t, ct})
-			continue
-		}
+
 		kept = append(kept, t)
-		toCheck = append(toCheck, ct)
+		toCheck = append(toCheck, check.Thread{Point: p, Line: start, EndLine: end, Before: string(before)})
 	}
-	// Comment ids grow, so the newest threads come first.
+
+	// Comment ids grow, so the newest threads come first. Files are read
+	// only for the threads picked.
 	slices.SortStableFunc(elsewhere, func(a, b candidate) int { return cmp.Compare(b.thread.Comment, a.thread.Comment) })
-	for i, c := range elsewhere {
-		if i >= maxElsewhereThreads {
+
+	picked := 0
+	for _, c := range elsewhere {
+		p := c.thread.Point
+		if picked == maxElsewhereThreads {
 			_, _ = fmt.Fprintf(w, "bark: left unchecked: %q: its code didn't change, and only %d such threads are checked per run\n",
-				c.thread.Point.Title, maxElsewhereThreads)
+				p.Title, maxElsewhereThreads)
 			continue
 		}
+
+		before, err := read(p.Commit, p.File)
+		if err != nil {
+			fail(err)
+			continue
+		}
+
+		picked++
 		kept = append(kept, c.thread)
-		toCheck = append(toCheck, c.check)
+		toCheck = append(toCheck, check.Thread{Point: p, Line: c.start, EndLine: c.end, Before: string(before), Elsewhere: true})
 	}
+
 	for _, title := range uncovered {
-		_, _ = fmt.Fprintf(w, "bark: left unchecked: %q: its code didn't change, and this run's diff doesn't hold every change since it was raised\n", title)
+		_, _ = fmt.Fprintf(w, "bark: left unchecked: %q: its code didn't change, and this run's diff doesn't start at or after the commit it was raised on\n", title)
 	}
+
 	if failed > 0 {
 		_, _ = fmt.Fprintf(w, "bark: warning: couldn't compare %d open thread(s) with the code now, so they're left open: %v\n",
 			failed, errors.Join(errs...))
 	}
+
 	return kept, toCheck
 }
 
@@ -108,7 +148,7 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 // head, which must be in the local repository like the commits the threads
 // were posted on. since is the commit the diff under review starts at, or
 // "" when it is the whole pull request: lines it adds may then have been
-// there before a thread was raised, so it covers no thread.
+// there before a thread was raised, so it starts after no thread.
 func threadCodeAt(maps *lineMaps, since string) threadCode {
 	return threadCode{
 		span: func(commit, path string, start, end int) (int, int, bool, error) {
@@ -127,7 +167,7 @@ func threadCodeAt(maps *lineMaps, since string) threadCode {
 			defer cancel()
 			return git.GetFileContent(ctx, commit, path)
 		},
-		covers: func(commit string) bool {
+		startsAfter: func(commit string) bool {
 			if since == "" {
 				return false
 			}
