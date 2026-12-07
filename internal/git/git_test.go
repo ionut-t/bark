@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -411,6 +412,23 @@ func TestFormatGoVersionHeader(t *testing.T) {
 			assert.Contains(t, got, tt.want)
 		})
 	}
+}
+
+// A head check cut short by a cancelled context says nothing about the
+// commit, so it isn't kept: a later read with a live context asks again.
+func TestReviewDiff_HeadIsLocalNotCachedWhenCancelled(t *testing.T) {
+	dir := newDivergedRepo(t)
+	cmd := exec.Command("git", "rev-parse", "feature")
+	cmd.Dir = dir
+	sha, err := cmd.Output()
+	require.NoError(t, err)
+	r := ReviewDiff{prHead: strings.TrimSpace(string(sha)), files: &fileSource{}}
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.False(t, r.headIsLocal(cancelled))
+
+	assert.True(t, r.headIsLocal(t.Context()))
 }
 
 // NewSideFile reads the version of a file whose line numbers the diff uses.
