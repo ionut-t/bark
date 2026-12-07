@@ -164,20 +164,30 @@ func TestBlobReader_Cancel(t *testing.T) {
 	})
 
 	t.Run("git doesn't answer", func(t *testing.T) {
-		b := &blobReader{argv: []string{"sleep", "60"}}
+		// The child sees the request, then a grandchild keeps its stdout
+		// open, as git fetch does under cat-file in a partial clone:
+		// killing the child alone leaves the read waiting.
+		marker := filepath.Join(t.TempDir(), "got")
+		b := &blobReader{argv: []string{"sh", "-c", `read line; : > "$0"; sleep 3`, marker}}
 		t.Cleanup(b.close)
 
-		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
 			_, err := b.read(ctx, "HEAD", "base.txt")
 			done <- err
 		}()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(marker)
+			return err == nil
+		}, 5*time.Second, 5*time.Millisecond, "the request never reached the process")
+		cancel()
+
 		select {
 		case err := <-done:
-			assert.ErrorIs(t, err, context.DeadlineExceeded)
-		case <-time.After(5 * time.Second):
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(time.Second):
 			t.Fatal("the read outlived its context")
 		}
 		require.NoError(t, b.lock(t.Context()))

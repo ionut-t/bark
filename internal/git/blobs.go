@@ -37,6 +37,7 @@ type blobReader struct {
 
 	cmd     *exec.Cmd
 	in      io.WriteCloser
+	rawOut  io.ReadCloser
 	out     *bufio.Reader
 	timer   *time.Timer
 	lastUse time.Time
@@ -60,8 +61,10 @@ func (b *blobReader) unlock() { <-b.sem }
 // read returns path at rev (":" for the index), like GetFileContent. A path
 // that isn't a file there (missing, a directory, an unknown revision) is
 // an error wrapping os.ErrNotExist. When ctx ends, waiting or mid-read, it
-// returns ctx's error, and a read cut short kills the process: its reply
-// would otherwise be the next read's.
+// returns ctx's error, and a read cut short kills the process (its reply
+// would otherwise be the next read's) and closes our ends of its pipes: a
+// child of git's, such as the git fetch of a partial clone's missing
+// blob, may hold the other end open after git dies.
 func (b *blobReader) read(ctx context.Context, rev, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -81,6 +84,11 @@ func (b *blobReader) read(ctx context.Context, rev, path string) ([]byte, error)
 		return nil, err
 	}
 	defer b.unlock()
+	// lock picks either way when ctx ended just as the lock came free:
+	// an expired read mustn't go on to kill the healthy process.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.cmd == nil {
 		if err := b.start(ctx); err != nil {
 			return GetFileContent(ctx, rev, path)
@@ -88,8 +96,12 @@ func (b *blobReader) read(ctx context.Context, rev, path string) ([]byte, error)
 	}
 	b.lastUse = time.Now()
 
-	proc := b.cmd.Process
-	kill := context.AfterFunc(ctx, func() { _ = proc.Kill() })
+	proc, in, out := b.cmd.Process, b.in, b.rawOut
+	kill := context.AfterFunc(ctx, func() {
+		_ = proc.Kill()
+		_ = in.Close()
+		_ = out.Close()
+	})
 	content, err := b.readLocked(spec)
 	if !kill() {
 		b.stop() // killed, perhaps after its reply: don't reuse it
@@ -160,7 +172,7 @@ func (b *blobReader) start(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	b.cmd, b.in, b.out = cmd, in, bufio.NewReaderSize(out, 64<<10)
+	b.cmd, b.in, b.rawOut, b.out = cmd, in, out, bufio.NewReaderSize(out, 64<<10)
 	b.starts++
 	b.timer = time.AfterFunc(b.idleTime(), b.idleClose)
 	return nil
@@ -198,7 +210,9 @@ func (b *blobReader) close() {
 }
 
 // stop stops the git process (lock held). It's killed, not only sent EOF:
-// after a broken read it may be blocked writing output nobody reads.
+// after a broken read it may be blocked writing output nobody reads. Our
+// pipe ends are closed first, so a child of git's holding them can't keep
+// Wait waiting.
 func (b *blobReader) stop() {
 	if b.timer != nil {
 		b.timer.Stop()
@@ -208,7 +222,8 @@ func (b *blobReader) stop() {
 		return
 	}
 	_ = b.in.Close()
+	_ = b.rawOut.Close()
 	_ = b.cmd.Process.Kill()
 	_ = b.cmd.Wait()
-	b.cmd, b.in, b.out = nil, nil, nil
+	b.cmd, b.in, b.rawOut, b.out = nil, nil, nil, nil
 }
