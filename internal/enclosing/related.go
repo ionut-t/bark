@@ -743,15 +743,15 @@ func (r *related) callers(d decl) []Piece {
 		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + `\b` // rendered: <Badge />
 	}
 	callRe := regexp.MustCompile(pattern)
-	// A call site, with what reaches needs, checked only past
-	// maxCallSites.
+	// A calling declaration and its lines that name d. Past maxCallSites,
+	// the first that reaches d stands for it; otherwise the first.
 	type site struct {
-		pc      Piece
+		enc     decl
 		f       *parsedFile
-		line    int
+		lines   []int
 		aliases []string
 	}
-	var prod, test []site
+	var prod, test []*site
 	sites := 0
 	for _, p := range paths {
 		f := r.file(p, false)
@@ -769,7 +769,8 @@ func (r *related) callers(d decl) []Piece {
 			}
 			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
-		seen := map[int]bool{}
+
+		seen := map[int]*site{}
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
@@ -778,31 +779,47 @@ func (r *related) callers(d decl) []Piece {
 				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
 				continue
 			}
+
 			enc, ok := f.enclosing(n)
-			if !ok || (enc.name == d.name && enc.start == n) || seen[enc.start] {
+			if !ok || (enc.name == d.name && enc.start == n) {
 				continue
 			}
-			seen[enc.start] = true
+
+			if s := seen[enc.start]; s != nil {
+				s.lines = append(s.lines, n)
+				continue
+			}
+
+			s := &site{enc, f, []int{n}, aliases}
+			seen[enc.start] = s
 			sites++
-			pc := Piece{Path: p, Start: enc.start, End: enc.end, Label: fmt.Sprintf("%s calls %s", enc.name, d.name)}
+
+			if isTestFile(p) {
+				test = append(test, s)
+			} else {
+				prod = append(prod, s)
+			}
+		}
+	}
+	// Closest first; past maxCallSites, only the callers that reach d.
+	ordered := func(sites []*site, over bool) []Piece {
+		var out []Piece
+		for _, s := range sites {
+			n := s.lines[0]
+			if over {
+				i := slices.IndexFunc(s.lines, func(n int) bool { return r.reaches(s.f, n, d, s.aliases) })
+				if i < 0 {
+					continue
+				}
+				n = s.lines[i]
+			}
+			enc := s.enc
+			pc := Piece{Path: s.f.path, Start: enc.start, End: enc.end, Label: fmt.Sprintf("%s calls %s", enc.name, d.name)}
 			if enc.end-enc.start+1 > maxCallerLines {
 				pc.Start, pc.End = max(enc.start, n-callerWindow), min(enc.end, n+callerWindow)
 				pc.Label += fmt.Sprintf("; lines around the call, %s is lines %d-%d", enc.name, enc.start, enc.end)
 			}
-			if isTestFile(p) {
-				test = append(test, site{pc, f, n, aliases})
-			} else {
-				prod = append(prod, site{pc, f, n, aliases})
-			}
-		}
-	}
-	// Closest first; past maxCallSites, only the calls that reach d.
-	ordered := func(sites []site, over bool) []Piece {
-		var out []Piece
-		for _, s := range sites {
-			if !over || r.reaches(s.f, s.line, d, s.aliases) {
-				out = append(out, s.pc)
-			}
+			out = append(out, pc)
 		}
 		slices.SortStableFunc(out, func(a, b Piece) int { return cmp.Compare(closeness(d.path, b.Path), closeness(d.path, a.Path)) })
 		return out
@@ -812,6 +829,9 @@ func (r *related) callers(d decl) []Piece {
 
 	if len(shown) == 0 {
 		if tests := ordered(test, over); len(tests) > 0 {
+			if len(tests) > 1 {
+				tests[0].Label += fmt.Sprintf("; 1 of %d callers", len(tests))
+			}
 			return tests[:1]
 		}
 		return nil

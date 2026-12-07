@@ -482,6 +482,42 @@ func TestRelated_CallersOverTheSiteCap(t *testing.T) {
 			},
 		},
 		{
+			name: "a call that reaches it after one that doesn't, in the same caller",
+			repo: many(fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/accounts.py": "def get(name):\n    return name\n",
+				"pkg/use.py":      "from . import accounts\n\n\ndef a(counts):\n    counts.get('k')\n    accounts.get('a')\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("pkg/d%02d.py", i) }, func(i int) string {
+				return fmt.Sprintf("def d%d(counts):\n    return counts.get('k')\n", i)
+			}),
+			path: "pkg/accounts.py", line: "return name",
+			want: []string{"pkg/use.py:4-6 a calls get"},
+		},
+		{
+			name: "a long caller shows the lines around the call that reaches it",
+			repo: many(fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/accounts.py": "def get(name):\n    return name\n",
+				"pkg/use.py": "from . import accounts\n\n\ndef a(counts):\n    counts.get('k')\n" +
+					strings.Repeat("    x = 1\n", 45) + "    accounts.get('a')\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("pkg/d%02d.py", i) }, func(i int) string {
+				return fmt.Sprintf("def d%d(counts):\n    return counts.get('k')\n", i)
+			}),
+			path: "pkg/accounts.py", line: "return name",
+			want: []string{"pkg/use.py:41-51 a calls get; lines around the call, a is lines 4-51"},
+		},
+		{
+			name: "only tests call it: the closest, labelled",
+			repo: fakeRepo{
+				"lib/format.ts":   "export function format(x: number) {\n  return x;\n}\n",
+				"app/a.test.ts":   "import { format } from '../lib/format';\n\nexport function a() {\n  format(1);\n}\n",
+				"app/b.test.ts":   "import { format } from '../lib/format';\n\nexport function b() {\n  format(2);\n}\n",
+				"lib/one.test.ts": "import { format } from './format';\n\nexport function c() {\n  format(3);\n}\n",
+			},
+			path: "lib/format.ts", line: "return x",
+			want: []string{"lib/one.test.ts:3-5 c calls format; 1 of 3 callers"},
+		},
+		{
 			name: "under the cap, closest first too",
 			repo: many(fakeRepo{
 				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n\nexport function all() {\n  return format(0);\n}\n",
