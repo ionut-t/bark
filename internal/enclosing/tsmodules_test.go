@@ -3,6 +3,7 @@ package enclosing
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +198,220 @@ func TestStripJSONC(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stripJSONC([]byte(src)), &got))
 
 	assert.Equal(t, map[string]any{"a": "http://x/*not a comment*/", "b": []any{1.0, 2.0}, "c": "quote \" // still a string"}, got)
+}
+
+// wsRepo is a pnpm workspace without tsconfig paths: packages/app imports
+// @org/devkit, a workspace package whose entry is a barrel. Other
+// libraries declare a Project of their own, too many for a lookup by name
+// to pick from, so an import Bark can't follow shows nothing.
+func wsRepo(spec string) fakeRepo {
+	repo := fakeRepo{
+		"package.json":                   `{ "name": "root", "private": true }`,
+		"packages/devkit/package.json":   `{ "name": "@org/devkit", "version": "1.2.0", "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" }, "./testing": "./testing.js", "./package.json": "./package.json" } }`,
+		"packages/devkit/index.ts":       "export * from './src/project';\n",
+		"packages/devkit/testing.ts":     "export * from './src/project';\n",
+		"packages/devkit/src/project.ts": projectTS,
+		"packages/app/package.json":      `{ "name": "@org/app", "dependencies": { "@org/devkit": "` + spec + `" } }`,
+		"packages/app/src/main.ts":       wsMain("@org/devkit"),
+	}
+	for i := range 3 {
+		repo[fmt.Sprintf("libs/other%d/src/project.ts", i)] = projectTS
+	}
+	return repo
+}
+
+func wsMain(source string) string {
+	return "import { Project } from '" + source + "';\n\nexport function f(p: Project) {\n  return p.teamMembers;\n}\n"
+}
+
+// A bare import reaches a workspace package only if the nearest
+// package.json that declares it links it there; anything else may be a
+// published version, so it stays unknown.
+func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
+	devkit := []string{"packages/devkit/src/project.ts:1-4 definition of Project"}
+	tests := []struct {
+		name string
+		repo fakeRepo
+		want []string
+	}{
+		{name: "workspace:", repo: wsRepo("workspace:*"), want: devkit},
+		{name: "*", repo: wsRepo("*"), want: devkit},
+		{name: "the package's own version", repo: wsRepo("1.2.0"), want: devkit},
+		{name: "link: to its directory", repo: wsRepo("link:../devkit"), want: devkit},
+		{name: "file: to its directory", repo: wsRepo("file:../devkit"), want: devkit},
+		{name: "a pinned version", repo: wsRepo("^20.0.0")},
+		{name: "link: elsewhere", repo: wsRepo("link:../vendored-devkit")},
+		{
+			name: "declared further up",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/package.json"] = `{ "name": "@org/app" }`
+				r["package.json"] = `{ "name": "root", "devDependencies": { "@org/devkit": "workspace:*" } }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "the nearest declaration pins it",
+			repo: func() fakeRepo {
+				r := wsRepo("20.0.0")
+				r["package.json"] = `{ "name": "root", "devDependencies": { "@org/devkit": "workspace:*" } }`
+				return r
+			}(),
+		},
+		{
+			name: "undeclared",
+			repo: func() fakeRepo {
+				r := wsRepo("")
+				r["packages/app/package.json"] = `{ "name": "@org/app" }`
+				return r
+			}(),
+		},
+		{
+			name: "a subpath in exports",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/src/main.ts"] = wsMain("@org/devkit/testing")
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "a subpath not in exports",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/src/main.ts"] = wsMain("@org/devkit/src/project")
+				return r
+			}(),
+		},
+		{
+			name: "no exports: types mapped back to the source",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "types": "index.d.ts", "main": "index.js" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "no exports: main mapped back to the source",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "main": "./index.js" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "no exports: main in build output",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "main": "./dist/index.js" }`
+				return r
+			}(),
+		},
+		{
+			name: "no entry: its index",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "an entry in build output",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "exports": { ".": "./dist/index.js" } }`
+				return r
+			}(),
+		},
+		{
+			name: "two packages of that name",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit-old/package.json"] = `{ "name": "@org/devkit" }`
+				r["packages/devkit-old/index.ts"] = projectTS
+				return r
+			}(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			main := tt.repo["packages/app/src/main.ts"]
+			line := lineOf(t, main, "return")
+			got := findRelated(t, tt.repo, addDiff(tt.repo, "packages/app/src/main.ts", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// export * fans out: a barrel of barrels visits many files before it finds
+// a name, though no chain is long. Only a cycle stops the lookup.
+func TestRelated_TypeScriptWideBarrels(t *testing.T) {
+	repo := fakeRepo{
+		"src/app.ts":           "import { Project } from './lib';\n\nexport function f(p: Project) {\n  return p.teamMembers;\n}\n",
+		"src/lib/z/project.ts": projectTS,
+	}
+	var index strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&index, "export * from './m%02d';\n", i)
+		// Each module re-exports the index back: a cycle.
+		repo[fmt.Sprintf("src/lib/m%02d.ts", i)] = fmt.Sprintf("export * from './index';\nexport interface M%d {\n  a: number;\n}\n", i)
+	}
+	index.WriteString("export * from './z/project';\n")
+	repo["src/lib/index.ts"] = index.String()
+	for i := range 3 {
+		repo[fmt.Sprintf("libs/other%d/src/project.ts", i)] = projectTS
+	}
+
+	line := lineOf(t, repo["src/app.ts"], "return")
+	got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{"src/lib/z/project.ts:1-4 definition of Project"}, labels(got))
+}
+
+func TestSplitPackage(t *testing.T) {
+	for source, want := range map[string][2]string{
+		"@org/devkit":         {"@org/devkit", "."},
+		"@org/devkit/testing": {"@org/devkit", "./testing"},
+		"@org/devkit/a/b":     {"@org/devkit", "./a/b"},
+		"lodash":              {"lodash", "."},
+		"lodash/fp":           {"lodash", "./fp"},
+		"@org":                {"", ""},
+	} {
+		name, sub := splitPackage(source)
+		assert.Equal(t, want, [2]string{name, sub}, source)
+	}
+}
+
+func TestExportsTarget(t *testing.T) {
+	var exports any
+	require.NoError(t, json.Unmarshal([]byte(`{
+  ".": { "types": "./index.d.ts", "default": "./index.js" },
+  "./a*": "./src/a/*.js",
+  "./ab*-very-long-suffix": "./long/*.js",
+  "./lib/*": [{ "import": "./lib/*.mjs" }, "./lib/*.js"],
+  "./internal/*": null
+}`), &exports))
+
+	for sub, want := range map[string]string{
+		".":                      "./index.d.ts",
+		"./abc":                  "./src/a/bc.js",
+		"./abx-very-long-suffix": "./long/x.js",
+		"./lib/x":                "./lib/x.mjs",
+		"./internal/x":           "",
+		"./unlisted":             "",
+	} {
+		got, ok := exportsTarget(exports, sub)
+		assert.True(t, ok, sub)
+		assert.Equal(t, want, got, sub)
+	}
+
+	got, ok := exportsTarget(map[string]any{"types": "./a.d.ts", "default": "./a.js"}, ".")
+	assert.Equal(t, "./a.d.ts", got, "conditions for the package alone")
+	assert.True(t, ok)
+	_, ok = exportsTarget(nil, ".")
+	assert.False(t, ok)
 }

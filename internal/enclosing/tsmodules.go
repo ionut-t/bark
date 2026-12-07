@@ -10,9 +10,10 @@ import (
 
 // TypeScript module resolution: a name a file imports is looked up in the
 // file it is imported from, through relative paths, tsconfig path aliases
-// (an Nx workspace's @org/models) and barrel files (export * from), instead
-// of by grep. That finds the right declaration of a common name like
-// Project, and one imported under an alias.
+// (an Nx workspace's @org/models), workspace packages (a package.json
+// name, linked by the importer's package.json) and barrel files (export *
+// from), instead of by grep. That finds the right declaration of a common
+// name like Project, and one imported under an alias.
 
 // tsImport is a name a file imports: the module and the name it exports
 // ("default", or "*" for import * as ns).
@@ -106,8 +107,11 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 	}
 }
 
-// maxExportDepth caps how many files a lookup follows through re-exports.
-const maxExportDepth = 12
+// maxExportDepth caps how many module and name pairs a lookup visits
+// through re-exports. It counts every file export * fans out to, not the
+// length of a chain: a library's barrel of barrels visits hundreds
+// (bitwarden's about 2,000). Cycles stop at the seen set.
+const maxExportDepth = 2000
 
 // resolveImport looks c up through from's imports: a name it imports, a
 // name in a namespace it imports, or, if neither, a declaration in from
@@ -259,8 +263,227 @@ func (r *related) resolveModule(from, source string) string {
 			break
 		}
 	}
+
+	if p == "" && !strings.HasPrefix(source, ".") {
+		p = r.workspaceModule(from, source)
+	}
+
 	r.modulePaths[key] = p
 	return p
+}
+
+// packageJSON is what module resolution reads from a package.json.
+type packageJSON struct {
+	Name, Version                string
+	Types, Typings, Main, Module string
+	Exports                      any
+	Dependencies                 map[string]string
+	DevDependencies              map[string]string
+	PeerDependencies             map[string]string
+	OptionalDependencies         map[string]string
+	// invalid is set when the file can't be parsed.
+	invalid bool
+}
+
+// dependency returns the version spec pj gives the package name, if it
+// declares it.
+func (pj *packageJSON) dependency(name string) (string, bool) {
+	for _, deps := range []map[string]string{pj.Dependencies, pj.DevDependencies, pj.PeerDependencies, pj.OptionalDependencies} {
+		if spec, ok := deps[name]; ok {
+			return spec, true
+		}
+	}
+	return "", false
+}
+
+// packageJSON reads dir's package.json, or returns nil without one.
+func (r *related) packageJSON(dir string) *packageJSON {
+	if pj, ok := r.packageJSONs[dir]; ok {
+		return pj
+	}
+	var pj *packageJSON
+	if src, err := r.read(path.Join(dir, "package.json")); err == nil {
+		pj = &packageJSON{}
+		if json.Unmarshal(src, pj) != nil {
+			pj = &packageJSON{invalid: true}
+		}
+	}
+	r.packageJSONs[dir] = pj
+	return pj
+}
+
+// workspacePackages returns the directories of the repository's packages
+// by package.json name; "" for a name more than one declares.
+func (r *related) workspacePackages() map[string]string {
+	if r.workspace != nil {
+		return r.workspace
+	}
+	r.workspace = map[string]string{}
+	paths, _ := r.repo.Grep(r.ctx, "name", "*package.json")
+	for _, p := range paths {
+		if path.Base(p) != "package.json" || strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/") {
+			continue
+		}
+		dir := path.Dir(p)
+		pj := r.packageJSON(dir)
+		if pj == nil || pj.Name == "" {
+			continue
+		}
+		if _, dup := r.workspace[pj.Name]; dup {
+			dir = ""
+		}
+		r.workspace[pj.Name] = dir
+	}
+	return r.workspace
+}
+
+// workspaceModule resolves a bare import of source from the file from to
+// a file of a workspace package, or "". Only if the nearest package.json
+// declaring the package links it: workspace:, link: or file: to its
+// directory, "*", or the package's own version. Anything else may resolve
+// to a published version instead, so it stays unknown, as do a subpath
+// the package's exports leave out and an entry Bark can't map back to a
+// source file (build output).
+func (r *related) workspaceModule(from, source string) string {
+	name, sub := splitPackage(source)
+	dir := r.workspacePackages()[name]
+	if dir == "" {
+		return ""
+	}
+	pkg := r.packageJSON(dir)
+	if !r.linksPackage(path.Dir(from), name, dir, pkg.Version) {
+		return ""
+	}
+	var targets []string
+	if t, ok := exportsTarget(pkg.Exports, sub); ok {
+		targets = []string{t}
+	} else if sub != "." {
+		targets = []string{sub}
+	} else if targets = []string{pkg.Types, pkg.Typings, pkg.Main, pkg.Module}; strings.Join(targets, "") == "" {
+		targets = []string{"index"} // only without an entry: one may be build output
+	}
+	for _, t := range targets {
+		if t == "" {
+			continue
+		}
+		p := path.Join(dir, t)
+		for _, ext := range []string{".d.ts", ".d.mts", ".d.cts"} {
+			p = strings.TrimSuffix(p, ext) // types: the source next to it
+		}
+		if p = r.moduleFile(p); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// linksPackage reports whether the nearest package.json at or above dir
+// that declares the package name links it to the workspace's, at
+// pkgDir with version.
+func (r *related) linksPackage(dir, name, pkgDir, version string) bool {
+	for d := dir; ; d = path.Dir(d) {
+		pj := r.packageJSON(d)
+		switch {
+		case pj == nil:
+		case pj.invalid:
+			return false // can't tell what it declares
+		case pj.Name == name:
+			return false // the package importing itself
+		default:
+			if spec, ok := pj.dependency(name); ok {
+				if target, ok := strings.CutPrefix(spec, "link:"); ok {
+					return path.Join(d, target) == pkgDir
+				}
+				if target, ok := strings.CutPrefix(spec, "file:"); ok {
+					return path.Join(d, target) == pkgDir
+				}
+				return strings.HasPrefix(spec, "workspace:") || spec == "*" || version != "" && spec == version
+			}
+		}
+		if d == "." || d == "/" {
+			return false
+		}
+	}
+}
+
+// splitPackage splits a bare module name into the package and the subpath
+// its exports would list: "@org/devkit/testing" is "@org/devkit" and
+// "./testing", "@org/devkit" is "@org/devkit" and ".".
+func splitPackage(source string) (name, sub string) {
+	parts := strings.SplitN(source, "/", 3)
+	n := 1
+	if strings.HasPrefix(source, "@") {
+		if len(parts) < 2 {
+			return "", ""
+		}
+		n = 2
+	}
+	name = strings.Join(parts[:min(n, len(parts))], "/")
+	if rest := strings.TrimPrefix(source, name); rest != "" {
+		return name, "." + rest
+	}
+	return name, "."
+}
+
+// exportsTarget returns the file a package.json exports maps the subpath
+// sub ("." or "./x") to, and false if there are no exports. A subpath
+// exports leaves out gives "".
+func exportsTarget(exports any, sub string) (string, bool) {
+	if exports == nil {
+		return "", false
+	}
+
+	m, ok := exports.(map[string]any)
+	isPaths := false
+	for k := range m {
+		isPaths = isPaths || strings.HasPrefix(k, ".")
+	}
+
+	if !ok || !isPaths { // conditions or a path for "." alone
+		if sub == "." {
+			return conditionTarget(exports), true
+		}
+		return "", true
+	}
+
+	if v, ok := m[sub]; ok {
+		return conditionTarget(v), true
+	}
+
+	best, star, bestLen := "", "", -1
+	for k := range m {
+		pre, suf, ok := strings.Cut(k, "*")
+		if ok && len(pre) > bestLen && strings.HasPrefix(sub, pre) && strings.HasSuffix(sub, suf) && len(sub) >= len(pre)+len(suf) {
+			best, star, bestLen = k, sub[len(pre):len(sub)-len(suf)], len(pre)
+		}
+	}
+
+	if best == "" {
+		return "", true
+	}
+	return strings.ReplaceAll(conditionTarget(m[best]), "*", star), true
+}
+
+// conditionTarget picks a path from an exports value: a path, a list of
+// them, or conditions, types first.
+func conditionTarget(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []any:
+		for _, x := range t {
+			if s := conditionTarget(x); s != "" {
+				return s
+			}
+		}
+	case map[string]any:
+		for _, k := range []string{"types", "typings", "import", "default", "require", "node"} {
+			if s := conditionTarget(t[k]); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 // moduleFile returns the TypeScript or JavaScript file a module path

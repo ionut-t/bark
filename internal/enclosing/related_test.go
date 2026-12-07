@@ -507,6 +507,55 @@ func TestRelated_CallersOverTheSiteCap(t *testing.T) {
 			want: []string{"pkg/use.py:41-51 a calls get; lines around the call, a is lines 4-51"},
 		},
 		{
+			name: "named in over maxGrepFiles files",
+			repo: many(fakeRepo{
+				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n",
+			}, maxGrepFiles+5, func(i int) string { return fmt.Sprintf("app/a%02d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { format } from '../lib/format';\n\nexport function a%d() {\n  format(%d);\n}\n", i, i)
+			}),
+			path: "lib/format.ts", line: "return x",
+			want: []string{
+				"app/a00.ts:3-5 a0 calls format; 4 of 55 callers",
+				"app/a01.ts:3-5 a1 calls format; 4 of 55 callers",
+				"app/a02.ts:3-5 a2 calls format; 4 of 55 callers",
+				"app/a03.ts:3-5 a3 calls format; 4 of 55 callers",
+			},
+		},
+		{
+			// Past maxGrepFiles most matches are same-named functions of
+			// other packages (Intl.NumberFormat's format, prettier's), so only
+			// callers that reach it count, however few call sites there are.
+			name: "named in over maxGrepFiles files, few call sites",
+			repo: many(many(fakeRepo{
+				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n",
+				"app/right.ts":  "import { format } from '../lib/format';\n\nexport function right() {\n  format(1);\n}\n",
+			}, 3, func(i int) string { return fmt.Sprintf("app/p%d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { format } from 'prettier';\n\nexport function p%d() {\n  format(%d);\n}\n", i, i)
+			}), maxGrepFiles, func(i int) string { return fmt.Sprintf("docs/d%02d.ts", i) }, func(i int) string {
+				return "// See format.\nexport const d = 1;\n"
+			}),
+			path: "lib/format.ts", line: "return x",
+			want: []string{"app/right.ts:3-5 right calls format"},
+		},
+		{
+			name: "named in over maxCallerGrepFiles files",
+			repo: many(fakeRepo{
+				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n",
+			}, maxCallerGrepFiles+1, func(i int) string { return fmt.Sprintf("app/a%03d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { format } from '../lib/format';\n\nexport function a%d() {\n  format(%d);\n}\n", i, i)
+			}),
+			path: "lib/format.ts", line: "return x",
+		},
+		{
+			name: "a method named in over maxGrepFiles files",
+			repo: many(fakeRepo{
+				"lib/format.ts": "export class F {\n  format(x: number) {\n    return x;\n  }\n}\n",
+			}, maxGrepFiles+1, func(i int) string { return fmt.Sprintf("app/a%02d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { F } from '../lib/format';\n\nexport function a%d(f: F) {\n  f.format(%d);\n}\n", i, i)
+			}),
+			path: "lib/format.ts", line: "return x",
+		},
+		{
 			name: "only tests call it: the closest, labelled",
 			repo: fakeRepo{
 				"lib/format.ts":   "export function format(x: number) {\n  return x;\n}\n",
