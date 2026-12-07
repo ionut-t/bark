@@ -1,8 +1,10 @@
 package enclosing
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -65,8 +67,9 @@ const (
 	// maxDefinitions is how many same-named declarations may be shown for
 	// one call; with more, the call is too ambiguous to resolve by name.
 	maxDefinitions = 2
-	// maxCallSites skips a changed function with more call sites than
-	// this; maxCallers is how many of the rest are shown.
+	// Over maxCallSites call sites, a name is too common to trust a match:
+	// only calls that provably reach the changed function are shown.
+	// maxCallers is how many callers are shown, the closest first.
 	maxCallSites = 12
 	maxCallers   = 4
 )
@@ -728,7 +731,10 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 }
 
 // callers returns the declarations that call d, production code first;
-// test code only when nothing else calls it.
+// test code only when nothing else calls it. The closest are shown first
+// (see closeness), up to maxCallers, labelled with how many there are.
+// With more than maxCallSites call sites, only callers whose call reaches d
+// (see reaches) are kept.
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
 	paths := r.grep(d.name, from.spec.globs)
@@ -737,7 +743,15 @@ func (r *related) callers(d decl) []Piece {
 		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + `\b` // rendered: <Badge />
 	}
 	callRe := regexp.MustCompile(pattern)
-	var prod, test []Piece
+	// A calling declaration and its lines that name d. Past maxCallSites,
+	// the first that reaches d stands for it; otherwise the first.
+	type site struct {
+		enc     decl
+		f       *parsedFile
+		lines   []int
+		aliases []string
+	}
+	var prod, test []*site
 	sites := 0
 	for _, p := range paths {
 		f := r.file(p, false)
@@ -755,7 +769,8 @@ func (r *related) callers(d decl) []Piece {
 			}
 			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
-		seen := map[int]bool{}
+
+		seen := map[int]*site{}
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
@@ -764,31 +779,125 @@ func (r *related) callers(d decl) []Piece {
 				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
 				continue
 			}
+
 			enc, ok := f.enclosing(n)
-			if !ok || (enc.name == d.name && enc.start == n) || seen[enc.start] {
+			if !ok || (enc.name == d.name && enc.start == n) {
 				continue
 			}
-			seen[enc.start] = true
+
+			if s := seen[enc.start]; s != nil {
+				s.lines = append(s.lines, n)
+				continue
+			}
+
+			s := &site{enc, f, []int{n}, aliases}
+			seen[enc.start] = s
 			sites++
-			pc := Piece{Path: p, Start: enc.start, End: enc.end, Label: fmt.Sprintf("%s calls %s", enc.name, d.name)}
+
+			if isTestFile(p) {
+				test = append(test, s)
+			} else {
+				prod = append(prod, s)
+			}
+		}
+	}
+	// Closest first; past maxCallSites, only the callers that reach d.
+	ordered := func(sites []*site, over bool) []Piece {
+		var out []Piece
+		for _, s := range sites {
+			n := s.lines[0]
+			if over {
+				i := slices.IndexFunc(s.lines, func(n int) bool { return r.reaches(s.f, n, d, s.aliases) })
+				if i < 0 {
+					continue
+				}
+				n = s.lines[i]
+			}
+			enc := s.enc
+			pc := Piece{Path: s.f.path, Start: enc.start, End: enc.end, Label: fmt.Sprintf("%s calls %s", enc.name, d.name)}
 			if enc.end-enc.start+1 > maxCallerLines {
 				pc.Start, pc.End = max(enc.start, n-callerWindow), min(enc.end, n+callerWindow)
 				pc.Label += fmt.Sprintf("; lines around the call, %s is lines %d-%d", enc.name, enc.start, enc.end)
 			}
-			if isTestFile(p) {
-				test = append(test, pc)
-			} else {
-				prod = append(prod, pc)
-			}
+			out = append(out, pc)
 		}
+		slices.SortStableFunc(out, func(a, b Piece) int { return cmp.Compare(closeness(d.path, b.Path), closeness(d.path, a.Path)) })
+		return out
 	}
-	if sites > maxCallSites {
+	over := sites > maxCallSites
+	shown := ordered(prod, over)
+
+	if len(shown) == 0 {
+		if tests := ordered(test, over); len(tests) > 0 {
+			if len(tests) > 1 {
+				tests[0].Label += fmt.Sprintf("; 1 of %d callers", len(tests))
+			}
+			return tests[:1]
+		}
 		return nil
 	}
-	if len(prod) == 0 && len(test) > 0 {
-		return test[:1]
+
+	if len(shown) > maxCallers {
+		for i := range maxCallers {
+			shown[i].Label += fmt.Sprintf("; %d of %d callers", maxCallers, len(shown))
+		}
+		shown = shown[:maxCallers]
 	}
-	return prod[:min(len(prod), maxCallers)]
+
+	return shown
+}
+
+// reaches reports whether line n of f provably calls d: a Go package
+// function's call (callsPackageFunc has checked its qualifier), or a
+// TypeScript or Python top-level function's call that f's imports resolve
+// to d, or that is bare in d's own file. Methods, and calls Bark can't
+// follow (CommonJS require, a star import), don't.
+func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
+	if d.packageScoped {
+		return true
+	}
+
+	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
+		return false
+	}
+
+	for _, c := range f.uses[n] {
+		if c.name != d.name && !slices.Contains(aliases, c.name) {
+			continue
+		}
+
+		if f.py != nil && (c.qualifier == "self" || c.qualifier == "cls") {
+			continue
+		}
+
+		if f.path == d.path && c.qualifier == "" {
+			return true
+		}
+
+		if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// closeness ranks a caller at p of a function declared at d: the same file,
+// then the same directory, then by how many leading directories the two
+// share.
+func closeness(d, p string) int {
+	switch {
+	case p == d:
+		return math.MaxInt
+	case path.Dir(p) == path.Dir(d):
+		return math.MaxInt - 1
+	}
+	a, b := strings.Split(path.Dir(d), "/"), strings.Split(path.Dir(p), "/")
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
 }
 
 // qualifierRe matches the name before the dot of a qualified call, and

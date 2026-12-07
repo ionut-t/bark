@@ -229,7 +229,8 @@ func TestRelated_CallersByImport(t *testing.T) {
 				"app/cjs.js":       "const { sortData } = require('./util');\n\nfunction e() {\n  sortData(5);\n}\n",
 			},
 			path: "app/util.ts",
-			want: []string{"app/cjs.js:3-5 e calls sortData", "app/named.ts:3-5 a calls sortData", "app/ns.ts:3-5 d calls sortData", "app/util.ts:5-7 all calls sortData"},
+			// The same file first.
+			want: []string{"app/util.ts:5-7 all calls sortData", "app/cjs.js:3-5 e calls sortData", "app/named.ts:3-5 a calls sortData", "app/ns.ts:3-5 d calls sortData"},
 		},
 		{
 			name: "Python",
@@ -414,6 +415,133 @@ func TestRelated_Callers(t *testing.T) {
 		call := lineOf(t, long, "s.Load")
 		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", fmt.Sprintf("app/long.go:%d-%d Long calls Load; lines around the call, Long is lines 3-65", call-callerWindow, call+callerWindow)}, labels(got))
 	})
+}
+
+func TestRelated_CallersOverTheSiteCap(t *testing.T) {
+	// Over maxCallSites, only callers whose call provably reaches the
+	// changed function are shown: through the caller's imports, or bare in
+	// its own file or Go package. The closest come first, and the label
+	// says how many there are.
+	many := func(repo fakeRepo, n int, name func(i int) string, content func(i int) string) fakeRepo {
+		for i := range n {
+			repo[name(i)] = content(i)
+		}
+		return repo
+	}
+	tests := []struct {
+		name string
+		repo fakeRepo
+		path string // the changed file
+		line string // the changed line
+		want []string
+	}{
+		{
+			name: "TypeScript, closest first; a call Bark can't follow is left out",
+			repo: many(fakeRepo{
+				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n",
+				"lib/cjs.js":    "const { format } = require('./format');\n\nfunction e() {\n  format(5);\n}\n",
+				"lib/same.ts":   "import { format } from './format';\n\nexport function s() {\n  format(1);\n}\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("app/a%02d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { format } from '../lib/format';\n\nexport function a%d() {\n  format(%d);\n}\n", i, i)
+			}),
+			path: "lib/format.ts", line: "return x",
+			want: []string{
+				"lib/same.ts:3-5 s calls format; 4 of 14 callers",
+				"app/a00.ts:3-5 a0 calls format; 4 of 14 callers",
+				"app/a01.ts:3-5 a1 calls format; 4 of 14 callers",
+				"app/a02.ts:3-5 a2 calls format; 4 of 14 callers",
+			},
+		},
+		{
+			name: "Python, same-named methods of other values are left out",
+			repo: many(fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/accounts.py": "def get(name):\n    return name\n",
+				"pkg/use.py":      "from . import accounts\n\n\ndef a():\n    accounts.get('a')\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("pkg/d%02d.py", i) }, func(i int) string {
+				return fmt.Sprintf("def d%d(counts):\n    return counts.get('k')\n", i)
+			}),
+			path: "pkg/accounts.py", line: "return name",
+			want: []string{"pkg/use.py:4-5 a calls get"},
+		},
+		{
+			name: "Go package function",
+			repo: many(fakeRepo{
+				"go.mod":          "module example.com/m\n",
+				"store/format.go": "package store\n\nfunc Format(x int) int {\n\treturn x\n}\n",
+				"store/use.go":    "package store\n\nfunc use() int {\n\treturn Format(1)\n}\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("app/f%02d.go", i) }, func(i int) string {
+				return fmt.Sprintf("package app\n\nimport \"example.com/m/store\"\n\nfunc F%d() int {\n\treturn store.Format(%d)\n}\n", i, i)
+			}),
+			path: "store/format.go", line: "return x",
+			want: []string{
+				"store/use.go:3-5 use calls Format; 4 of 14 callers",
+				"app/f00.go:5-7 F0 calls Format; 4 of 14 callers",
+				"app/f01.go:5-7 F1 calls Format; 4 of 14 callers",
+				"app/f02.go:5-7 F2 calls Format; 4 of 14 callers",
+			},
+		},
+		{
+			name: "a call that reaches it after one that doesn't, in the same caller",
+			repo: many(fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/accounts.py": "def get(name):\n    return name\n",
+				"pkg/use.py":      "from . import accounts\n\n\ndef a(counts):\n    counts.get('k')\n    accounts.get('a')\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("pkg/d%02d.py", i) }, func(i int) string {
+				return fmt.Sprintf("def d%d(counts):\n    return counts.get('k')\n", i)
+			}),
+			path: "pkg/accounts.py", line: "return name",
+			want: []string{"pkg/use.py:4-6 a calls get"},
+		},
+		{
+			name: "a long caller shows the lines around the call that reaches it",
+			repo: many(fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/accounts.py": "def get(name):\n    return name\n",
+				"pkg/use.py": "from . import accounts\n\n\ndef a(counts):\n    counts.get('k')\n" +
+					strings.Repeat("    x = 1\n", 45) + "    accounts.get('a')\n",
+			}, maxCallSites+1, func(i int) string { return fmt.Sprintf("pkg/d%02d.py", i) }, func(i int) string {
+				return fmt.Sprintf("def d%d(counts):\n    return counts.get('k')\n", i)
+			}),
+			path: "pkg/accounts.py", line: "return name",
+			want: []string{"pkg/use.py:41-51 a calls get; lines around the call, a is lines 4-51"},
+		},
+		{
+			name: "only tests call it: the closest, labelled",
+			repo: fakeRepo{
+				"lib/format.ts":   "export function format(x: number) {\n  return x;\n}\n",
+				"app/a.test.ts":   "import { format } from '../lib/format';\n\nexport function a() {\n  format(1);\n}\n",
+				"app/b.test.ts":   "import { format } from '../lib/format';\n\nexport function b() {\n  format(2);\n}\n",
+				"lib/one.test.ts": "import { format } from './format';\n\nexport function c() {\n  format(3);\n}\n",
+			},
+			path: "lib/format.ts", line: "return x",
+			want: []string{"lib/one.test.ts:3-5 c calls format; 1 of 3 callers"},
+		},
+		{
+			name: "under the cap, closest first too",
+			repo: many(fakeRepo{
+				"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n\nexport function all() {\n  return format(0);\n}\n",
+			}, 5, func(i int) string { return fmt.Sprintf("app/a%d.ts", i) }, func(i int) string {
+				return fmt.Sprintf("import { format } from '../lib/format';\n\nexport function a%d() {\n  format(%d);\n}\n", i, i)
+			}),
+			path: "lib/format.ts", line: "return x",
+			want: []string{
+				"lib/format.ts:5-7 all calls format; 4 of 6 callers",
+				"app/a0.ts:3-5 a0 calls format; 4 of 6 callers",
+				"app/a1.ts:3-5 a1 calls format; 4 of 6 callers",
+				"app/a2.ts:3-5 a2 calls format; 4 of 6 callers",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], tt.line)
+
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
 }
 
 func TestRelated_LongDefinitionIsCut(t *testing.T) {
