@@ -26,28 +26,50 @@ const blobIdle = 5 * time.Second
 // first read and stops after blobIdle without one, so a long-lived TUI
 // doesn't keep it. The zero value is ready to use.
 type blobReader struct {
-	// idle overrides blobIdle (tests).
+	// idle overrides blobIdle, argv the command (tests).
 	idle time.Duration
+	argv []string
 
-	mu    sync.Mutex
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	out   *bufio.Reader
-	timer *time.Timer
+	// sem is the lock: one read at a time, waited for with a context
+	// (see lock).
+	semOnce sync.Once
+	sem     chan struct{}
+
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	out     *bufio.Reader
+	timer   *time.Timer
+	lastUse time.Time
 	// starts counts the processes started (tests).
 	starts int
 }
 
+// lock takes b's lock, or gives up when ctx ends.
+func (b *blobReader) lock(ctx context.Context) error {
+	b.semOnce.Do(func() { b.sem = make(chan struct{}, 1) })
+	select {
+	case b.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *blobReader) unlock() { <-b.sem }
+
 // read returns path at rev (":" for the index), like GetFileContent. A path
 // that isn't a file there (missing, a directory, an unknown revision) is
-// an error wrapping os.ErrNotExist.
+// an error wrapping os.ErrNotExist. When ctx ends, waiting or mid-read, it
+// returns ctx's error, and a read cut short kills the process: its reply
+// would otherwise be the next read's.
 func (b *blobReader) read(ctx context.Context, rev, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	if strings.ContainsAny(path, "\n\r") || strings.ContainsAny(rev, " \t\n\r") {
-		return GetFileContent(ctx, rev, path) // cat-file takes one name per line
+	if strings.ContainsAny(path, "\x00\n\r") || strings.ContainsAny(rev, "\x00 \t\n\r") {
+		// cat-file takes one name per line, and a NUL would end it early.
+		return GetFileContent(ctx, rev, path)
 	}
 
 	spec := rev + ":" + path
@@ -55,16 +77,24 @@ func (b *blobReader) read(ctx context.Context, rev, path string) ([]byte, error)
 		spec = ":" + path
 	}
 
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if err := b.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer b.unlock()
 	if b.cmd == nil {
 		if err := b.start(ctx); err != nil {
 			return GetFileContent(ctx, rev, path)
 		}
 	}
-	b.touch()
+	b.lastUse = time.Now()
 
+	proc := b.cmd.Process
+	kill := context.AfterFunc(ctx, func() { _ = proc.Kill() })
 	content, err := b.readLocked(spec)
+	if !kill() {
+		b.stop() // killed, perhaps after its reply: don't reuse it
+		return nil, ctx.Err()
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// The pipe broke: drop the process and read this one file the
 		// old way; the next read starts a new process.
@@ -113,7 +143,11 @@ func (b *blobReader) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command("git", "cat-file", "--batch")
+	argv := b.argv
+	if argv == nil {
+		argv = []string{"git", "cat-file", "--batch"}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = root
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -128,30 +162,42 @@ func (b *blobReader) start(ctx context.Context) error {
 	}
 	b.cmd, b.in, b.out = cmd, in, bufio.NewReaderSize(out, 64<<10)
 	b.starts++
+	b.timer = time.AfterFunc(b.idleTime(), b.idleClose)
 	return nil
 }
 
-// touch restarts the idle countdown (b.mu held).
-func (b *blobReader) touch() {
-	idle := b.idle
-	if idle == 0 {
-		idle = blobIdle
+func (b *blobReader) idleTime() time.Duration {
+	if b.idle > 0 {
+		return b.idle
 	}
-	if b.timer == nil {
-		b.timer = time.AfterFunc(idle, b.close)
-		return
-	}
-	b.timer.Reset(idle)
+	return blobIdle
 }
 
-// close stops the git process, if running.
-func (b *blobReader) close() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// idleClose is the idle timer's callback: it stops the process if no read
+// came for the idle time, else waits again for what remains. A read only
+// records when it came, so a callback already waiting for the lock when a
+// read arrives sees it.
+func (b *blobReader) idleClose() {
+	_ = b.lock(context.Background())
+	defer b.unlock()
+	if b.cmd == nil {
+		return
+	}
+	if left := b.idleTime() - time.Since(b.lastUse); left > 0 {
+		b.timer.Reset(left)
+		return
+	}
 	b.stop()
 }
 
-// stop stops the git process (b.mu held). It's killed, not only sent EOF:
+// close stops the process, if running.
+func (b *blobReader) close() {
+	_ = b.lock(context.Background())
+	defer b.unlock()
+	b.stop()
+}
+
+// stop stops the git process (lock held). It's killed, not only sent EOF:
 // after a broken read it may be blocked writing output nobody reads.
 func (b *blobReader) stop() {
 	if b.timer != nil {

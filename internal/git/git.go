@@ -913,9 +913,9 @@ func (e *BranchDiffError) Unwrap() error { return e.Err }
 
 // ReviewDiff holds the result of GetReviewDiff.
 type ReviewDiff struct {
-	Diff          string
-	Stat          string
-	Commits       []Commit
+	Diff    string
+	Stat    string
+	Commits []Commit
 	// ContextHeader is the branch, or the pull request's title and
 	// description: the author's text, which the review reads as part of
 	// the change.
@@ -978,9 +978,10 @@ type ReviewDiff struct {
 type fileSource struct {
 	blobs blobReader
 	// headLocal caches whether the pull request's head commit is in the
-	// local repository: searchSource asks on every read and search.
-	headOnce  sync.Once
-	headLocal bool
+	// local repository (headKnown): searchSource asks on every read and
+	// search.
+	headMu               sync.Mutex
+	headKnown, headLocal bool
 }
 
 // readFile reads path at ref like GetFileContent: revisions and the index
@@ -1001,13 +1002,26 @@ func (r ReviewDiff) readFile(ctx context.Context, ref, path string) ([]byte, err
 }
 
 // headIsLocal reports whether the pull request's head commit is in the
-// local repository, asking git once per review.
+// local repository, asking git once per review. An answer cut short by
+// ctx isn't kept: the next caller asks again.
 func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 	if r.files == nil {
 		return hasCommit(ctx, r.prHead)
 	}
-	r.files.headOnce.Do(func() { r.files.headLocal = hasCommit(ctx, r.prHead) })
-	return r.files.headLocal
+
+	f := r.files
+	f.headMu.Lock()
+	defer f.headMu.Unlock()
+	if f.headKnown {
+		return f.headLocal
+	}
+
+	local := hasCommit(ctx, r.prHead)
+	if ctx.Err() == nil {
+		f.headKnown, f.headLocal = true, local
+	}
+
+	return local
 }
 
 // IgnoredOnly says that r's diff is empty because every file the change

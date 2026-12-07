@@ -104,8 +104,8 @@ func TestBlobReader(t *testing.T) {
 		_, err := b.read(t.Context(), "HEAD", "base.txt")
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
-			b.mu.Lock()
-			defer b.mu.Unlock()
+			require.NoError(t, b.lock(t.Context()))
+			defer b.unlock()
 			return b.cmd == nil
 		}, time.Second, 5*time.Millisecond)
 
@@ -121,4 +121,83 @@ func TestBlobReader(t *testing.T) {
 		_, err := b.read(ctx, "HEAD", "base.txt")
 		assert.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// A NUL ends git's object name: "base.txt\x00junk" would read base.txt.
+// exec rejects such an argument, so the old path errs.
+func TestBlobReader_NULInPath(t *testing.T) {
+	newDivergedRepo(t)
+	b := &blobReader{}
+	t.Cleanup(b.close)
+
+	_, err := b.read(t.Context(), "HEAD", "base.txt\x00junk")
+	assert.Error(t, err)
+	_, err = b.read(t.Context(), "HEAD\x00junk", "base.txt")
+	assert.Error(t, err)
+}
+
+// A read waiting for the process, or stuck in it, ends with its context;
+// one stuck in it takes the process with it, so the next read doesn't get
+// its reply.
+func TestBlobReader_Cancel(t *testing.T) {
+	newDivergedRepo(t)
+
+	t.Run("waiting for another read", func(t *testing.T) {
+		b := &blobReader{}
+		t.Cleanup(b.close)
+		require.NoError(t, b.lock(t.Context()))
+		defer b.unlock()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.read(ctx, "HEAD", "base.txt")
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the read outlived its context")
+		}
+	})
+
+	t.Run("git doesn't answer", func(t *testing.T) {
+		b := &blobReader{argv: []string{"sleep", "60"}}
+		t.Cleanup(b.close)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.read(ctx, "HEAD", "base.txt")
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the read outlived its context")
+		}
+		require.NoError(t, b.lock(t.Context()))
+		defer b.unlock()
+		assert.Nil(t, b.cmd, "the stuck process is gone")
+	})
+}
+
+// The idle timer's callback may already be waiting for the lock when a
+// read renews the deadline; it then leaves the process running.
+func TestBlobReader_LateIdleCallback(t *testing.T) {
+	newDivergedRepo(t)
+	b := &blobReader{idle: time.Hour}
+	t.Cleanup(b.close)
+	_, err := b.read(t.Context(), "HEAD", "base.txt")
+	require.NoError(t, err)
+
+	b.idleClose() // as if it fired just before the read
+
+	require.NoError(t, b.lock(t.Context()))
+	defer b.unlock()
+	assert.NotNil(t, b.cmd)
 }
