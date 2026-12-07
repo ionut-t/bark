@@ -210,9 +210,10 @@ func (b *blobReader) close() {
 }
 
 // stop stops the git process (lock held). It's killed, not only sent EOF:
-// after a broken read it may be blocked writing output nobody reads. Our
-// pipe ends are closed first, so a child of git's holding them can't keep
-// Wait waiting.
+// after a broken read it may be blocked writing output nobody reads.
+// Our pipe ends are closed explicitly before reaping it. Wait doesn't wait
+// for a child of git's that holds the other ends (these are plain pipes);
+// a read does, which is why read's cancellation closes them too.
 func (b *blobReader) stop() {
 	if b.timer != nil {
 		b.timer.Stop()

@@ -164,11 +164,12 @@ func TestBlobReader_Cancel(t *testing.T) {
 	})
 
 	t.Run("git doesn't answer", func(t *testing.T) {
-		// The child sees the request, then a grandchild keeps its stdout
-		// open, as git fetch does under cat-file in a partial clone:
-		// killing the child alone leaves the read waiting.
+		// The child sees the request, and a grandchild, started before
+		// the marker says so, keeps its stdout open, as git fetch does
+		// under cat-file in a partial clone: killing the child alone
+		// leaves the read waiting.
 		marker := filepath.Join(t.TempDir(), "got")
-		b := &blobReader{argv: []string{"sh", "-c", `read line; : > "$0"; sleep 3`, marker}}
+		b := &blobReader{argv: []string{"sh", "-c", `read -r line || exit 1; sleep 3 & child=$!; : > "$0"; wait "$child"`, marker}}
 		t.Cleanup(b.close)
 
 		ctx, cancel := context.WithCancel(t.Context())
