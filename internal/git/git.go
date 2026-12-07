@@ -969,6 +969,45 @@ type ReviewDiff struct {
 	// prDiff is the whole pull request's diff when Diff holds only what
 	// changed since an earlier review.
 	prDiff string
+	// files reads the repository's files; shared by r's copies. nil for a
+	// ReviewDiff not made by GetReviewDiff, which reads with GetFileContent.
+	files *fileSource
+}
+
+// fileSource is what a ReviewDiff and its copies share to read files.
+type fileSource struct {
+	blobs blobReader
+	// headLocal caches whether the pull request's head commit is in the
+	// local repository: searchSource asks on every read and search.
+	headOnce  sync.Once
+	headLocal bool
+}
+
+// readFile reads path at ref like GetFileContent: revisions and the index
+// through r's git process, the working tree without a repository check
+// per file.
+func (r ReviewDiff) readFile(ctx context.Context, ref, path string) ([]byte, error) {
+	switch {
+	case r.files == nil:
+		return GetFileContent(ctx, ref, path)
+	case ref == "":
+		root, err := RepoRoot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return os.ReadFile(filepath.Join(root, path))
+	}
+	return r.files.blobs.read(ctx, ref, path)
+}
+
+// headIsLocal reports whether the pull request's head commit is in the
+// local repository, asking git once per review.
+func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
+	if r.files == nil {
+		return hasCommit(ctx, r.prHead)
+	}
+	r.files.headOnce.Do(func() { r.files.headLocal = hasCommit(ctx, r.prHead) })
+	return r.files.headLocal
 }
 
 // IgnoredOnly says that r's diff is empty because every file the change
@@ -1101,14 +1140,14 @@ const sourceWorkingTree = "worktree"
 func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error) {
 	switch {
 	case r.prHead != "":
-		if out, err := GetFileContent(ctx, r.prHead, path); err == nil {
+		if out, err := r.readFile(ctx, r.prHead, path); err == nil {
 			return out, nil
 		}
 		return ghFileContent(ctx, r.prRepo, r.prHead, path)
 	case r.source == sourceWorkingTree:
-		return GetFileContent(ctx, "", path)
+		return r.readFile(ctx, "", path)
 	case r.source != "":
-		return GetFileContent(ctx, r.source, path)
+		return r.readFile(ctx, r.source, path)
 	}
 	return nil, errors.New("no source for the new side of the diff")
 }
@@ -1120,7 +1159,7 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 	switch {
 	case r.prHead != "":
-		if hasCommit(ctx, r.prHead) {
+		if r.headIsLocal(ctx) {
 			return r.prHead, nil
 		}
 		if r.elsewhere {
@@ -1275,7 +1314,7 @@ func (r ReviewDiff) RepoFile(ctx context.Context, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return GetFileContent(ctx, src, path)
+	return r.readFile(ctx, src, path)
 }
 
 // ghFileContent reads path at commit sha from repository repo on GitHub,
@@ -1290,7 +1329,7 @@ func ghFileContent(ctx context.Context, repo github.Repo, sha, path string) ([]b
 
 // GetReviewDiff fetches the diff, stat, commits and context header for a review.
 func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, error) {
-	var r ReviewDiff
+	r := ReviewDiff{files: &fileSource{}}
 
 	switch {
 	case params.pr != "":
