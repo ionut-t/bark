@@ -1057,6 +1057,29 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 			file: "pkg/outer.py", change: "5 + 5",
 			want: nil,
 		},
+		{
+			// A write through nonlocal is outer's: whether run calls the
+			// def or None can't be told.
+			name: "python write through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 7 + 7\n\n    def swap():\n        nonlocal helper\n        helper = None\n\n" +
+					"    def run():\n        return helper()\n\n    swap()\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "7 + 7",
+			want: nil,
+		},
+		{
+			// del unbinds outer's helper: the call after it isn't the def's.
+			name: "python del through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 6 + 6\n\n    def run():\n        nonlocal helper\n        del helper\n" +
+					"        return helper()\n\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "6 + 6",
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

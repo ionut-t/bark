@@ -473,6 +473,8 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		} else {
 			untyped(identifiers(left, lang, src)...)
 		}
+	case "delete_statement": // del x unbinds x: a write
+		untyped(identifiers(n, lang, src)...)
 	case "augmented_assignment", "for_statement":
 		untyped(identifiers(n.ChildByFieldName("left", lang), lang, src)...)
 	case "for_in_clause": // [x for x in xs]: the comprehension's own

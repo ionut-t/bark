@@ -921,11 +921,11 @@ type directive struct {
 }
 
 // appendTo appends v to m[k], making m if needed.
-func appendTo[V any](m map[string][]V, k string, v V) map[string][]V {
+func appendTo[V any](m map[string][]V, k string, v ...V) map[string][]V {
 	if m == nil {
 		m = map[string][]V{}
 	}
-	m[k] = append(m[k], v)
+	m[k] = append(m[k], v...)
 	return m
 }
 
@@ -972,43 +972,49 @@ func (f *parsedFile) callsLocal(n int, d decl) bool {
 	return false
 }
 
-// resolvedBindings returns the bindings of name in f's functions, those a
-// Python nonlocal statement's function makes moved to the function it
-// refers to: the innermost around it that binds name itself. The
-// statement binds nothing.
+// resolvedBindings returns the bindings of name callsLocal reads: f's,
+// with Python nonlocal statements resolved (see resolveNonlocals).
 func (f *parsedFile) resolvedBindings(name string) []binding {
-	dirs := f.nonlocals[name]
-	if len(dirs) == 0 {
-		return f.bindings[name]
+	if bs, ok := f.resolved[name]; ok {
+		return bs
 	}
+	return f.bindings[name]
+}
 
-	nonlocal := func(s scope) bool { return slices.ContainsFunc(dirs, func(d directive) bool { return d.scope == s }) }
-	var own []binding
-	for _, b := range f.bindings[name] {
-		if !slices.Contains(dirs, directive{b.scope, b.at}) {
-			own = append(own, b)
+// resolveNonlocals records, for each name a Python nonlocal statement
+// names, its bindings with the writes in that statement's function (an
+// assignment, a def, a del) moved to the function it refers to: the
+// innermost around it that binds the name itself. The statement binds
+// nothing.
+func (f *parsedFile) resolveNonlocals() {
+	for name, dirs := range f.nonlocals {
+		stmts, nonlocal := map[directive]bool{}, map[scope]bool{}
+		for _, d := range dirs {
+			stmts[d], nonlocal[d.scope] = true, true
 		}
-	}
-
-	out := slices.Clone(own)
-	for i, b := range out {
-		if !nonlocal(b.scope) {
-			continue
-		}
-
-		var target *scope
-		for _, o := range own {
-			if !nonlocal(o.scope) && b.scope.inside(o.scope) && (target == nil || o.scope.inside(*target)) {
-				target = &o.scope
+		var own []binding
+		for _, b := range f.bindings[name] {
+			if !stmts[directive{b.scope, b.at}] {
+				own = append(own, b)
 			}
 		}
-
-		if target != nil {
-			out[i].scope = *target
+		out := slices.Clone(own)
+		for i, b := range out {
+			if !nonlocal[b.scope] {
+				continue
+			}
+			var target *scope
+			for _, o := range own {
+				if !nonlocal[o.scope] && b.scope.inside(o.scope) && (target == nil || o.scope.inside(*target)) {
+					target = &o.scope
+				}
+			}
+			if target != nil {
+				out[i].scope = *target
+			}
 		}
+		f.resolved = appendTo(f.resolved, name, out...)
 	}
-
-	return out
 }
 
 // wideGrep returns the files naming d when there are more than
@@ -1485,8 +1491,10 @@ type parsedFile struct {
 	// globals are the scopes whose Python global statement binds a name
 	// in the module, and nonlocals the Python nonlocal statements, which
 	// bind it in an enclosing function, by name.
-	globals    map[string][]scope
-	nonlocals  map[string][]directive
+	globals   map[string][]scope
+	nonlocals map[string][]directive
+	// resolved are the bindings of the names nonlocals name, resolved.
+	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
 }
@@ -1648,6 +1656,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	visit(tree.RootNode(), "")
+	f.resolveNonlocals()
 	for i, d := range f.decls {
 		f.decls[i].local = d.local && f.boundLocally(d)
 	}
