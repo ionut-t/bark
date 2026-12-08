@@ -939,6 +939,169 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 	}
 }
 
+func TestRelated_LocalFunctionCallers(t *testing.T) {
+	// A function declared inside another one is a local name: only its
+	// enclosing function calls it by that name. A same-named call
+	// elsewhere, a namespace's function (fmt.odds()) or another
+	// function's local, is another function's.
+	tests := []struct {
+		name   string
+		repo   fakeRepo
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "typescript",
+			repo: fakeRepo{
+				"src/format.ts": "export function odds(v: number) {\n  return v.toFixed(2);\n}\n",
+				"src/cache.tsx": "export function Cache(props: { c: number[] }) {\n  const odds = () => props.c.filter(x => x > 0);\n" +
+					"  const fresh = () => odds().length;\n  return <p>{fresh()}</p>;\n}\n\n" +
+					"export function Other(props: { c: number[] }) {\n  const odds = () => props.c.length;\n  return <p>{odds()}</p>;\n}\n",
+				"src/page.tsx": "import * as fmt from './format';\n\nexport function Page(props: { o: number }) {\n  return <p>{fmt.odds(props.o)}</p>;\n}\n",
+				"src/bare.ts":  "import { odds } from './format';\n\nexport function label(o: number) {\n  return odds(o);\n}\n",
+			},
+			file: "src/cache.tsx", change: "props.c.filter",
+			want: []string{"src/cache.tsx:3-3 fresh calls odds"},
+		},
+		{
+			name: "jsx",
+			repo: fakeRepo{
+				"src/list.tsx": "export function List(props: { xs: string[] }) {\n  const Row = (p: { x: string }) => <li>{p.x.trim()}</li>;\n" +
+					"  const Rows = () => <ul>{props.xs.map(x => <Row x={x} />)}</ul>;\n  return <Rows />;\n}\n",
+				"src/ui.tsx":   "export function Row(p: { x: string }) {\n  return <p>{p.x}</p>;\n}\n",
+				"src/page.tsx": "import { Row } from './ui';\n\nexport function Page() {\n  return <Row x=\"a\" />;\n}\n",
+			},
+			file: "src/list.tsx", change: "p.x.trim()",
+			want: []string{"src/list.tsx:3-3 Rows calls Row"},
+		},
+		{
+			name: "python",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/stats.py":    "def total(rows):\n    return len(rows)\n",
+				"pkg/report.py": "def build(rows):\n    def total():\n        return sum(rows)\n\n    def double():\n        return total() * 2\n\n    return double()\n\n\n" +
+					"def other(rows):\n    def total():\n        return 0\n\n    return total()\n",
+				"pkg/main.py": "from pkg import stats\n\n\ndef run():\n    return stats.total([1])\n",
+			},
+			file: "pkg/report.py", change: "return sum(rows)",
+			want: []string{"pkg/report.py:5-6 double calls total"},
+		},
+		{
+			// A parameter of the name, in a function inside the scope,
+			// is another value.
+			name: "shadowed by a parameter",
+			repo: fakeRepo{
+				"src/outer.ts": "export function outer() {\n  function helper() {\n    return 1 + 1;\n  }\n" +
+					"  function run(helper: () => number) {\n    return helper();\n  }\n" +
+					"  function use() {\n    return helper();\n  }\n  return run(use);\n}\n",
+			},
+			file: "src/outer.ts", change: "return 1 + 1",
+			want: []string{"src/outer.ts:8-10 use calls helper"},
+		},
+		{
+			// let and const are the block's: after it, the name is the
+			// module's function again.
+			name: "block scope",
+			repo: fakeRepo{
+				"src/outer.ts": "function helper() {\n  return 0;\n}\n\nexport function outer() {\n  {\n" +
+					"    const helper = () => 2 + 2;\n    const a = () => helper();\n    a();\n  }\n" +
+					"  const b = () => helper();\n  return b();\n}\n",
+			},
+			file: "src/outer.ts", change: "2 + 2",
+			want: []string{"src/outer.ts:8-8 a calls helper"},
+		},
+		{
+			// A namespace's exported function is its member, not local.
+			name: "namespace export",
+			repo: fakeRepo{
+				"src/fmt.ts":  "export namespace Fmt {\n  export function odds(v: number) {\n    return v.toFixed(2);\n  }\n}\n",
+				"src/page.ts": "import { Fmt } from './fmt';\n\nexport function label(v: number) {\n  return Fmt.odds(v);\n}\n",
+			},
+			file: "src/fmt.ts", change: "v.toFixed(2)",
+			want: []string{"src/page.ts:3-5 label calls odds"},
+		},
+		{
+			// global makes a nested def the module's function.
+			name: "python global",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/setup.py": "def init():\n    global helper\n\n    def helper():\n        return 3 + 3\n\n\n" +
+					"def run():\n    return helper()\n",
+			},
+			file: "pkg/setup.py", change: "3 + 3",
+			want: []string{"pkg/setup.py:8-9 run calls helper"},
+		},
+		{
+			// nonlocal binds nothing: the call reaches outer's helper.
+			name: "python call through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 4 + 4\n\n    def run():\n        nonlocal helper\n        return helper()\n\n" +
+					"    return run()\n",
+			},
+			file: "pkg/outer.py", change: "4 + 4",
+			want: []string{"pkg/outer.py:5-7 run calls helper"},
+		},
+		{
+			// A def under nonlocal rebinds outer's helper, which outer also
+			// binds to None: which one run calls can't be told. other
+			// calls the module's helper.
+			name: "python def rebinding a nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def helper():\n    return 0\n\n\ndef outer():\n    helper = None\n\n    def setup():\n        nonlocal helper\n\n" +
+					"        def helper():\n            return 5 + 5\n\n    def run():\n        return helper()\n\n    setup()\n    return run()\n\n\n" +
+					"def other():\n    return helper()\n",
+			},
+			file: "pkg/outer.py", change: "5 + 5",
+			want: nil,
+		},
+		{
+			// A write through nonlocal is outer's: whether run calls the
+			// def or None can't be told.
+			name: "python write through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 7 + 7\n\n    def swap():\n        nonlocal helper\n        helper = None\n\n" +
+					"    def run():\n        return helper()\n\n    swap()\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "7 + 7",
+			want: nil,
+		},
+		{
+			// del unbinds outer's helper: the call after it isn't the def's.
+			name: "python del through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 6 + 6\n\n    def run():\n        nonlocal helper\n        del helper\n" +
+					"        return helper()\n\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "6 + 6",
+			want: nil,
+		},
+		{
+			// An earlier sibling's own helper doesn't enclose run: the del
+			// is still outer's.
+			name: "python del through nonlocal after a sibling",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 8 + 8\n\n    def other():\n        helper = 1\n        return helper\n\n" +
+					"    def run():\n        nonlocal helper\n        del helper\n        return helper()\n\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "8 + 8",
+			want: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.file], tt.change)
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_GoFunctionCallers(t *testing.T) {
 	const rootGo = "package cmd\n\nfunc ExitCode(err error) int {\n\treturn 1\n}\n"
 	change := lineOf(t, rootGo, "return 1")

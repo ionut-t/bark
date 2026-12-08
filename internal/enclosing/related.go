@@ -759,7 +759,10 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 // reaches) are kept.
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
-	paths := r.grep(d.name, from.spec.globs)
+	paths := []string{d.path} // a local function's callers are in its scope
+	if !d.local {
+		paths = r.grep(d.name, from.spec.globs)
+	}
 	wide := false
 
 	if len(paths) == 0 {
@@ -803,10 +806,26 @@ func (r *related) callers(d decl) []Piece {
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
-			byAlias := !callRe.MatchString(line) && aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases)
-			if (!callRe.MatchString(line) && !byAlias) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
-				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
-				continue
+			named := callRe.MatchString(line) ||
+				(aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
+			if !named || f.signatures[n] {
+				continue // no call of d's name, or a declaration's signature
+			}
+
+			if p == d.path && d.start <= n && n <= d.end {
+				continue // d's own body
+			}
+
+			if d.local && !f.callsLocal(n, d) {
+				continue // another value of a local function's name
+			}
+
+			if d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from) {
+				continue // a same-named function of another package
+			}
+
+			if r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
+				continue // a same-named method or imported function
 			}
 
 			enc, ok := f.enclosing(n)
@@ -877,6 +896,128 @@ func (r *related) callers(d decl) []Piece {
 	}
 
 	return shown
+}
+
+// inExport reports whether the declaration n is exported: a TypeScript
+// namespace's function, which others may call as a member.
+func inExport(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Type(lang) {
+		case "export_statement":
+			return true
+		case "lexical_declaration", "variable_declaration":
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// directive is a Python nonlocal statement: the function it is in, and
+// where it starts.
+type directive struct {
+	scope scope
+	at    pos
+}
+
+// appendTo appends v to m[k], making m if needed.
+func appendTo[V any](m map[string][]V, k string, v ...V) map[string][]V {
+	if m == nil {
+		m = map[string][]V{}
+	}
+	m[k] = append(m[k], v...)
+	return m
+}
+
+// boundLocally reports whether f binds the function d in a function or
+// block (see readBindings), and not, through a Python global statement,
+// in the module.
+func (f *parsedFile) boundLocally(d decl) bool {
+	for _, b := range f.bindings[d.name] {
+		if b.at == d.at && !slices.Contains(f.globals[d.name], b.scope) {
+			return true
+		}
+	}
+	return false
+}
+
+// callsLocal reports whether line n of f calls the local function d: a
+// bare call of its name whose innermost binding is d's own. A parameter or
+// variable of the name in a scope between, or a block's binding outside
+// that block, is another value; so is the name where a scope binds it more
+// than once (a Python helper = None before def helper), which can't be told.
+func (f *parsedFile) callsLocal(n int, d decl) bool {
+	if f.path != d.path {
+		return false
+	}
+	for _, c := range f.uses[n] {
+		if c.name != d.name || c.qualifier != "" {
+			continue
+		}
+		var inner []binding
+		at := pos{n, c.col}
+		for _, b := range f.resolvedBindings(d.name) {
+			switch {
+			case !b.scope.contains(at):
+			case len(inner) == 0 || b.scope.inside(inner[0].scope):
+				inner = []binding{b}
+			case b.scope == inner[0].scope:
+				inner = append(inner, b)
+			}
+		}
+		if len(inner) > 0 && !slices.ContainsFunc(inner, func(b binding) bool { return b.at != d.at }) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedBindings returns the bindings of name callsLocal reads: f's,
+// with Python nonlocal statements resolved (see resolveNonlocals).
+func (f *parsedFile) resolvedBindings(name string) []binding {
+	if bs, ok := f.resolved[name]; ok {
+		return bs
+	}
+	return f.bindings[name]
+}
+
+// resolveNonlocals records, for each name a Python nonlocal statement
+// names, its bindings with the writes in that statement's function (an
+// assignment, a def, a del) moved to the function it refers to: the
+// innermost around it that binds the name itself. The statement binds
+// nothing.
+func (f *parsedFile) resolveNonlocals() {
+	for name, dirs := range f.nonlocals {
+		stmts, nonlocal := map[directive]bool{}, map[scope]bool{}
+		for _, d := range dirs {
+			stmts[d], nonlocal[d.scope] = true, true
+		}
+		var own []binding
+		for _, b := range f.bindings[name] {
+			if !stmts[directive{b.scope, b.at}] {
+				own = append(own, b)
+			}
+		}
+		out := slices.Clone(own)
+		for i, b := range out {
+			if !nonlocal[b.scope] {
+				continue
+			}
+			var target *scope
+			for _, o := range own {
+				// inside compares nested scopes only: an earlier sibling
+				// starts first too.
+				encloses := o.scope != b.scope && o.scope.contains(b.scope.start) && o.scope.contains(b.scope.end)
+				if !nonlocal[o.scope] && encloses && (target == nil || o.scope.inside(*target)) {
+					target = &o.scope
+				}
+			}
+			if target != nil {
+				out[i].scope = *target
+			}
+		}
+		f.resolved = appendTo(f.resolved, name, out...)
+	}
 }
 
 // wideGrep returns the files naming d when there are more than
@@ -1278,6 +1419,11 @@ type decl struct {
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
+	// at is where the declaration's node starts, and local whether it is a
+	// TypeScript or Python function bound in a function or block: a local
+	// name, which only calls its binding reaches (see callsLocal).
+	at    pos
+	local bool
 	// open is an interface or TypeScript type alias: a call on it matches
 	// methods by name (receivers.go). supers are the types whose methods a
 	// type's values have too: the types a Go struct embeds, the class a
@@ -1344,7 +1490,14 @@ type parsedFile struct {
 	// bindings are the parameters and locals of f's functions, by name;
 	// assigns, where TypeScript variables are assigned to; thisScopes,
 	// what TypeScript's this is where (see receivers.go).
-	bindings   map[string][]binding
+	bindings map[string][]binding
+	// globals are the scopes whose Python global statement binds a name
+	// in the module, and nonlocals the Python nonlocal statements, which
+	// bind it in an enclosing function, by name.
+	globals   map[string][]scope
+	nonlocals map[string][]directive
+	// resolved are the bindings of the names nonlocals name, resolved.
+	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
 }
@@ -1390,6 +1543,7 @@ func parse(p string, src []byte) *parsedFile {
 		if k, ok := sp.decls[t]; ok {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
+				d.at = startPos(n)
 				d.sig = signature(sp.family, n, t, lang, src)
 				if d.callable {
 					d.results = results(sp.family, n, t, lang, src)
@@ -1404,6 +1558,7 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
+					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
 					}
@@ -1504,6 +1659,10 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	visit(tree.RootNode(), "")
+	f.resolveNonlocals()
+	for i, d := range f.decls {
+		f.decls[i].local = d.local && f.boundLocally(d)
+	}
 	if f.ts != nil {
 		for local, imp := range f.ts.imports {
 			if imp.name != "*" && imp.name != "default" && imp.name != local {

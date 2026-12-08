@@ -473,6 +473,8 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		} else {
 			untyped(identifiers(left, lang, src)...)
 		}
+	case "delete_statement": // del x unbinds x: a write
+		untyped(identifiers(n, lang, src)...)
 	case "augmented_assignment", "for_statement":
 		untyped(identifiers(n.ChildByFieldName("left", lang), lang, src)...)
 	case "for_in_clause": // [x for x in xs]: the comprehension's own
@@ -492,12 +494,24 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			untyped(name.Text(src))
 		}
 	case "global_statement", "nonlocal_statement":
-		untyped(identifiers(n, lang, src)...)
+		names := identifiers(n, lang, src)
+		untyped(names...)
+
+		if sc, ok := f.enclosingScope(n, false, lang); ok {
+			for _, name := range names {
+				if t == "global_statement" {
+					f.globals = appendTo(f.globals, name, scopeOf(sc))
+				} else {
+					f.nonlocals = appendTo(f.nonlocals, name, directive{scopeOf(sc), startPos(n)})
+				}
+			}
+		}
 	case "import_statement", "import_from_statement":
 		for i := 0; i < n.ChildCount(); i++ {
 			if n.FieldNameForChild(i, lang) != "name" {
 				continue
 			}
+
 			switch c := n.Child(i); c.Type(lang) {
 			case "aliased_import":
 				if alias := c.ChildByFieldName("alias", lang); alias != nil {
