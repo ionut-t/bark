@@ -1236,8 +1236,10 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		if c.name != d.name {
 			continue
 		}
+
 		seen = true
-		method := r.methodCall(f, c, n)
+		method := r.methodCall(f, c, c.line)
+
 		switch {
 		case !topLevelFunc && !method:
 			// A plain call, or a function of a package or namespace
@@ -1246,7 +1248,8 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		case !method:
 			return false
 		}
-		rc := r.receiverOf(f, n, c.col, c.qualifier)
+
+		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
 		if !rc.known {
 			if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, d.same) {
 				return false
