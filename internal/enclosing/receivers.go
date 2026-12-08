@@ -1278,15 +1278,18 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 
 // otherRustReceiver reports whether line n of f names the Rust method d
 // only in calls that can't be shown to reach it. Rust values aren't typed
-// and paths aren't resolved: only self. and Self:: in d's own file tell.
-// In d's impl block they reach d; in another impl of its owner's name,
-// only when the file is one module (no inline mod) and neither impl names
-// a path (impl other::Popup). A trait impl's method is unknown: an
-// inherent method of its name, in any file, comes first. Anything else is
-// unknown: another file,
-// another receiver, a type's path (Popup::, which a local type Popup may
-// shadow), a line naming d with no parsed call (a macro's arguments,
-// which tree-sitter leaves unparsed).
+// and paths aren't resolved: only self. and Self:: in d's own file tell,
+// in d's impl block, or in another impl of its owner's name when the file
+// is one module (no inline mod) and neither impl names a path (impl
+// other::Popup). Self::m() is a path, where an inherent method comes
+// before a trait's. self.m() takes the first method whose self type fits,
+// an inherent one first at each step: it reaches inherent d when the
+// caller takes self as d does (both &self), at the first step. A trait
+// impl's method is unknown: an inherent one of its name, in any file,
+// may come first. Anything else is unknown too: another file, another
+// receiver, a type's path (Popup::, which a local type Popup may shadow),
+// a line naming d with no parsed call (a macro's arguments, which
+// tree-sitter leaves unparsed).
 func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
 	if f.path != d.path || d.traitImpl {
 		return true
@@ -1302,12 +1305,49 @@ func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
 	}
 
 	for _, c := range f.uses[n] {
-		if c.name == d.name && ((c.qualifier == "self" && !c.path) || (c.qualifier == "Self" && c.path)) {
+		if c.name != d.name {
+			continue
+		}
+
+		if (c.qualifier == "Self" && c.path) || (c.qualifier == "self" && !c.path && fn.selfMode != "" && fn.selfMode == d.selfMode) {
 			return false
 		}
 	}
 
 	return true
+}
+
+// rustSelfMode returns how the Rust function n takes self: "&", "&mut"
+// or "self" (by value), and "" without self or with a type (self:
+// Box<Self>), which can't be compared.
+func rustSelfMode(n *node, lang *gotreesitter.Language, src []byte) string {
+	ps := n.ChildByFieldName("parameters", lang)
+	if ps == nil {
+		return ""
+	}
+
+	for i := 0; i < int(ps.NamedChildCount()); i++ {
+		p := ps.NamedChild(i)
+		if p.Type(lang) != "self_parameter" {
+			continue
+		}
+
+		t := p.Text(src)
+		if strings.Contains(t, ":") {
+			return ""
+		}
+
+		switch {
+		case !strings.HasPrefix(t, "&"):
+			return "self" // self, mut self
+		case slices.Contains(strings.Fields(strings.TrimPrefix(t, "&")), "mut"): // &mut self, &'a mut self
+			return "&mut"
+		default:
+			return "&"
+		}
+	}
+
+	return ""
 }
 
 // rustImpl returns where the impl block of the Rust function n starts,

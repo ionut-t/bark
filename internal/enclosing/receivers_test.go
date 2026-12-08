@@ -891,6 +891,22 @@ func TestReceivers_Callers(t *testing.T) {
 	t.Run("rust, an inherent method called from a trait impl", func(t *testing.T) {
 		assertCallers(t, fakeRepo(trait), "src/popup.rs", "let _ = 1", []string{"draw calls render"}, nil)
 	})
+	// self.m() finds the first method whose self type fits, an inherent
+	// one first at each step: an inherent method is shown reached only
+	// when the caller takes self the same way. Self::m() is a path, where
+	// inherent methods come first.
+	t.Run("rust, how self is taken", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&mut self) {\n        let _ = 1;\n    }\n\n" +
+				"    fn show(&mut self) {\n        self.render();\n    }\n\n    fn peek(&self) {\n        self.render();\n    }\n\n" +
+				"    fn take(self) {\n        self.render();\n    }\n\n    fn boxed(self: Box<Self>) {\n        self.render();\n    }\n}\n\n" +
+				"impl Draw for Popup {\n    fn render(&self) {}\n\n    fn draw(&self) {\n        self.render();\n    }\n\n" +
+				"    fn redraw(&mut self) {\n        self.render();\n    }\n\n    fn named(&self) {\n        Self::render(self);\n    }\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"show calls render", "redraw calls render", "named calls render"},
+			[]string{"peek calls render", "take calls render", "boxed calls render", "draw calls render"})
+	})
 	t.Run("rust, an inline module", func(t *testing.T) {
 		repo := rust("\nmod other {\n    pub struct Popup;\n\n    impl Popup {\n        pub fn render(&self) {}\n\n" +
 			"        fn draw(&self) {\n            self.render();\n        }\n    }\n}\n")

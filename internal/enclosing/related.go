@@ -1440,8 +1440,10 @@ type decl struct {
 	// impl is where a Rust method's impl block starts, qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
 	// type of owner's name, and traitImpl whether it implements a trait.
+	// selfMode is how it takes self (see rustSelfMode).
 	impl                      pos
 	qualifiedOwner, traitImpl bool
+	selfMode                  string
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1575,6 +1577,7 @@ func parse(p string, src []byte) *parsedFile {
 
 					if sp.family == famRust && d.owner != "" {
 						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
+						d.selfMode = rustSelfMode(n, lang, src)
 					}
 
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
