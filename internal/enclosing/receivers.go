@@ -1278,52 +1278,47 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 
 // otherRustReceiver reports whether line n of f names the Rust method d
 // only in calls that can't be shown to reach it. Rust values aren't typed
-// and paths aren't resolved, so only d's own file tells: there self,
-// Self:: and Owner:: in an impl of d's owner's name reach d when the file
-// is one module (no inline mod) and neither impl names a path. Anything
-// else is unknown: another file, another receiver, a qualified or generic
-// path (<Popup as Draw>::, Popup::<T>::), a line naming d with no parsed
-// call (a macro's arguments, which tree-sitter leaves unparsed).
+// and paths aren't resolved: only self. and Self:: in d's own file tell.
+// In d's impl block they reach d; in another impl of its owner's name,
+// only when the file is one module (no inline mod) and neither impl names
+// a path (impl other::Popup). Anything else is unknown: another file,
+// another receiver, a type's path (Popup::, which a local type Popup may
+// shadow), a line naming d with no parsed call (a macro's arguments,
+// which tree-sitter leaves unparsed).
 func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
-	if f.path != d.path || f.modules || d.qualifiedOwner {
+	if f.path != d.path {
+		return true
+	}
+
+	fn, ok := f.enclosingCallable(n)
+	if !ok || fn.owner != d.owner {
+		return true
+	}
+
+	if fn.impl != d.impl && (f.modules || fn.qualifiedOwner || d.qualifiedOwner) {
 		return true
 	}
 
 	for _, c := range f.uses[n] {
-		if c.name != d.name {
-			continue
-		}
-
-		path := f.rustPath(n, c)
-		if (c.qualifier == "self" && !path) || (path && (c.qualifier == "Self" || c.qualifier == d.owner)) {
-			if fn, ok := f.enclosingCallable(n); ok && fn.owner == d.owner && !fn.qualifiedOwner {
-				return false
-			}
+		if c.name == d.name && ((c.qualifier == "self" && !c.path) || (c.qualifier == "Self" && c.path)) {
+			return false
 		}
 	}
 
 	return true
 }
 
-// rustPath reports whether the Rust call c on line n of f is a path's
-// (Popup::render) rather than a method call on a value (popup.render).
-func (f *parsedFile) rustPath(n int, c call) bool {
-	line := f.lines[n-1]
-	i := c.col - 1 + len(c.qualifier)
-	return c.col > 0 && c.qualifier != "" && i <= len(line) && strings.HasPrefix(strings.TrimLeft(line[i:], " \t"), "::")
-}
-
-// rustImplQualified reports whether the Rust function n is in an impl
-// whose type is a path (impl other::Popup).
-func rustImplQualified(n *node, lang *gotreesitter.Language, src []byte) bool {
+// rustImpl returns where the impl block of the Rust function n starts,
+// and whether its type is a path (impl other::Popup).
+func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (pos, bool) {
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		if p.Type(lang) == "impl_item" {
 			refs := typeRefs(famRust, p.ChildByFieldName("type", lang), lang, src)
-			return len(refs) > 0 && refs[0].qualifier != ""
+			return startPos(p), len(refs) > 0 && refs[0].qualifier != ""
 		}
 	}
 
-	return false
+	return pos{}, false
 }
 
 // ownMethods returns cands with the methods called name that rc's types

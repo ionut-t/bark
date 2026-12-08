@@ -843,10 +843,10 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "app/store.py", "return 1",
 			[]string{"test_store calls provider"}, []string{"test_days calls provider"})
 	})
-	// Rust values aren't typed and paths aren't resolved: only self,
-	// Self:: and Popup:: in an impl of Popup in the changed method's own
-	// file reach it, when that file is one module and the impls name no
-	// path. Anything else is unknown, left out.
+	// Rust values aren't typed and paths aren't resolved: only self. and
+	// Self:: in the changed method's own file reach it: in its impl block,
+	// or in another impl of Popup when the file is one module and the
+	// impls name no path. Anything else is unknown, left out.
 	rust := func(popup string) fakeRepo {
 		return fakeRepo{
 			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n" + popup,
@@ -864,9 +864,20 @@ func TestReceivers_Callers(t *testing.T) {
 			"    fn module(&self) {\n        crate::popup::Popup::render(self);\n    }\n\n    fn bare(&self) {\n        render();\n    }\n\n" +
 			"    fn field(&self) {\n        self.inner.render();\n    }\n\n    fn wrapped(&self) {\n        let _ = vec![Self::render(self)];\n    }\n}\n")
 		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
-			[]string{"draw calls render", "again calls render", "named calls render"},
-			append([]string{"qualified calls render", "bracketed calls render", "generic calls render", "module calls render",
+			[]string{"draw calls render", "again calls render"},
+			// A local type Popup may shadow the owner's name.
+			append([]string{"named calls render", "qualified calls render", "bracketed calls render", "generic calls render", "module calls render",
 				"bare calls render", "field calls render", "wrapped calls render"}, others...))
+	})
+	t.Run("rust, the method's own impl block", func(t *testing.T) {
+		popup := "pub struct Popup;\n\nimpl self::Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
+			"    fn draw(&self) {\n        self.render();\n    }\n\n    fn spaced(&self) {\n        Self /* the type */ :: render(self);\n    }\n\n" +
+			"    fn module(&self) {\n        self /* the module */ :: render();\n    }\n\n" +
+			"    fn shadowed(&self, other: &crate::other::Popup) {\n        type Popup = crate::other::Popup;\n        Popup::render(other);\n    }\n}\n\n" +
+			"fn render() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n"
+		repo := fakeRepo{"src/popup.rs": popup}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"draw calls render", "spaced calls render"}, []string{"module calls render", "shadowed calls render"})
 	})
 	t.Run("rust, an inline module", func(t *testing.T) {
 		repo := rust("\nmod other {\n    pub struct Popup;\n\n    impl Popup {\n        pub fn render(&self) {}\n\n" +

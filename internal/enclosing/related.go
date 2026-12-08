@@ -1437,8 +1437,10 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
-	// qualifiedOwner is a Rust method of an impl whose type is a path
-	// (impl other::Popup): another module's type of owner's name.
+	// impl is where a Rust method's impl block starts, and qualifiedOwner
+	// whether its type is a path (impl other::Popup): another module's
+	// type of owner's name.
+	impl           pos
 	qualifiedOwner bool
 }
 
@@ -1455,6 +1457,9 @@ type call struct {
 	// col is the column a use starts at, 0 when unknown: which of two
 	// variables of one name on its line it means.
 	col int
+	// path reports a Rust path's call (Self::render, self::render), not
+	// a method call on a value (self.render).
+	path bool
 }
 
 type parsedFile struct {
@@ -1567,7 +1572,11 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
-					d.qualifiedOwner = sp.family == famRust && d.owner != "" && rustImplQualified(n, lang, src)
+
+					if sp.family == famRust && d.owner != "" {
+						d.impl, d.qualifiedOwner = rustImpl(n, lang, src)
+					}
+
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
@@ -1866,7 +1875,8 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 		if name == nil {
 			continue
 		}
-		c := call{name: name.Text(src)}
+
+		c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
 		for _, qf := range qualifierFields {
 			if q := n.ChildByFieldName(qf, lang); q != nil {
 				c.qualifier = q.Text(src)
