@@ -843,52 +843,39 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "app/store.py", "return 1",
 			[]string{"test_store calls provider"}, []string{"test_days calls provider"})
 	})
-	// Rust receivers aren't typed: self and Self reach the impl's own
-	// type, a path names its type; any other value, or a call in a macro's
-	// arguments, is unknown, left out.
-	t.Run("rust", func(t *testing.T) {
-		repo := fakeRepo{
-			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
-				"    fn draw(&self) {\n        self.render();\n    }\n\n    fn again(&self) {\n        Self::render(self);\n    }\n}\n",
-			"src/pane.rs": "pub struct Pane;\n\nimpl Pane {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
+	// Rust values aren't typed and paths aren't resolved: only self,
+	// Self:: and Popup:: in an impl of Popup in the changed method's own
+	// file reach it, when that file is one module and the impls name no
+	// path. Anything else is unknown, left out.
+	rust := func(popup string) fakeRepo {
+		return fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n" + popup,
 			"src/use.rs": "use crate::popup::Popup;\n\nfn via_path(p: &Popup) {\n    Popup::render(p);\n}\n\n" +
-				"fn via_qualified(p: &Popup) {\n    crate::popup::Popup::render(p);\n}\n\nfn via_value(p: &Popup) {\n    p.render();\n}\n\n" +
-				"fn via_pane(p: &Pane) {\n    Pane::render(p);\n}\n\nfn via_function() {\n    render();\n}\n\nfn via_module() {\n    widgets::render();\n}\n",
-			"src/macros.rs": "fn via_macro(p: &Pane) {\n    let _ = vec![Pane::render(p)];\n}\n",
+				"fn via_value(p: &Popup) {\n    p.render();\n}\n\nimpl Popup {\n    fn via_self(&self) {\n        self.render();\n    }\n}\n",
+			"src/pane.rs": "pub struct Pane;\n\nimpl Pane {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
 		}
+	}
+	others := []string{"via_path calls render", "via_value calls render", "via_self calls render", "paint calls render"}
+	t.Run("rust, the method's own file", func(t *testing.T) {
+		repo := rust("\nimpl Draw for Popup {\n    fn draw(&self) {\n        self.render();\n    }\n\n" +
+			"    fn again(&self) {\n        Self::render(self);\n    }\n\n    fn named(&self) {\n        Popup::render(self);\n    }\n\n" +
+			"    fn qualified(&self) {\n        <Popup as Draw>::render(self);\n    }\n\n" +
+			"    fn bracketed(&self) {\n        <Popup>::render(self);\n    }\n\n    fn generic(&self) {\n        Popup::<u8>::render(self);\n    }\n\n" +
+			"    fn module(&self) {\n        crate::popup::Popup::render(self);\n    }\n\n    fn bare(&self) {\n        render();\n    }\n\n" +
+			"    fn field(&self) {\n        self.inner.render();\n    }\n\n    fn wrapped(&self) {\n        let _ = vec![Self::render(self)];\n    }\n}\n")
 		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
-			[]string{"draw calls render", "again calls render", "via_path calls render", "via_qualified calls render"},
-			[]string{"paint calls render", "via_value calls render", "via_pane calls render", "via_function calls render", "via_module calls render",
-				// A macro's arguments aren't parsed: unknown.
-				"via_macro calls render"})
+			[]string{"draw calls render", "again calls render", "named calls render"},
+			append([]string{"qualified calls render", "bracketed calls render", "generic calls render", "module calls render",
+				"bare calls render", "field calls render", "wrapped calls render"}, others...))
 	})
-	t.Run("rust, type arguments in a path", func(t *testing.T) {
-		repo := fakeRepo{
-			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n",
-			"src/use.rs":   "fn via_generic(p: &Popup) {\n    Popup::<crate::theme::Theme>::render(p);\n}\n",
-		}
-		assertCallers(t, repo, "src/popup.rs", "let _ = 1", []string{"via_generic calls render"}, nil)
+	t.Run("rust, an inline module", func(t *testing.T) {
+		repo := rust("\nmod other {\n    pub struct Popup;\n\n    impl Popup {\n        pub fn render(&self) {}\n\n" +
+			"        fn draw(&self) {\n            self.render();\n        }\n    }\n}\n")
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, append([]string{"draw calls render"}, others...))
 	})
-	// Two types share the name: a path or self can't tell them apart
-	// outside the changed method's file, and a qualified path picks a
-	// trait's method, which may not be the changed one: unknown.
-	t.Run("rust, a type name declared twice", func(t *testing.T) {
-		repo := fakeRepo{
-			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
-				"    fn draw(&self) {\n        self.render();\n    }\n}\n",
-			"src/other.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
-			"src/use.rs": "fn via_path(p: &crate::other::Popup) {\n    crate::other::Popup::render(p);\n}\n\n" +
-				"fn via_bare(p: &Popup) {\n    Popup::render(p);\n}\n",
-		}
-		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
-			[]string{"draw calls render"}, []string{"paint calls render", "via_path calls render", "via_bare calls render"})
-	})
-	t.Run("rust, a trait's method through a qualified path", func(t *testing.T) {
-		repo := fakeRepo{
-			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n",
-			"src/use.rs":   "fn via_trait(p: &Popup) {\n    <Popup as Draw>::render(p);\n}\n",
-		}
-		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, []string{"via_trait calls render"})
+	t.Run("rust, an impl of another module's type", func(t *testing.T) {
+		repo := rust("\nimpl crate::other::Popup {\n    fn draw(&self) {\n        self.render();\n    }\n}\n")
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, append([]string{"draw calls render"}, others...))
 	})
 	t.Run("ts, a test class's own method", func(t *testing.T) {
 		repo := fakeRepo{

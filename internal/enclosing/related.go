@@ -1437,6 +1437,9 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
+	// qualifiedOwner is a Rust method of an impl whose type is a path
+	// (impl other::Popup): another module's type of owner's name.
+	qualifiedOwner bool
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1503,6 +1506,9 @@ type parsedFile struct {
 	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
+	// modules reports a Rust file with an inline module (mod a { ... }):
+	// one type name may then mean two types.
+	modules bool
 }
 
 func parse(p string, src []byte) *parsedFile {
@@ -1561,6 +1567,7 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
+					d.qualifiedOwner = sp.family == famRust && d.owner != "" && rustImplQualified(n, lang, src)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
@@ -1568,6 +1575,9 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				f.decls = append(f.decls, d)
 			}
+		}
+		if sp.family == famRust && t == "mod_item" && n.ChildByFieldName("body", lang) != nil {
+			f.modules = true
 		}
 		if obj, name := access(sp.family, n, t, lang); obj != nil && name != nil {
 			f.props[row] = append(f.props[row], name.Text(src))

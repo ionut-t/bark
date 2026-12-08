@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/odvcencio/gotreesitter"
 )
@@ -1208,7 +1207,7 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 	if f.spec.family == famRust {
-		return d.owner != "" && r.otherRustReceiver(f, n, d)
+		return d.owner != "" && f.otherRustReceiver(n, d)
 	}
 
 	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
@@ -1278,17 +1277,16 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 }
 
 // otherRustReceiver reports whether line n of f names the Rust method d
-// only in calls that can't be shown to reach it. Rust values aren't typed:
-// self and Self reach the type of the impl the call is in, and a path its
-// type (Popup::render). With two types of d's owner's name, only self in
-// d's own file tells them apart. A bare call or a module's function isn't
-// a method; a trait's method through a qualified path (<Popup as Draw>),
-// any other receiver, and a line that names d with no parsed call (in a
-// macro's arguments: vec![Style::default()], which tree-sitter leaves
-// unparsed) are unknown.
-func (r *related) otherRustReceiver(f *parsedFile, n int, d decl) bool {
-	unique := func() bool {
-		return len(r.declsNamed(call{name: d.owner, kind: refType}, r.files[d.path], func(string) bool { return true })) == 1
+// only in calls that can't be shown to reach it. Rust values aren't typed
+// and paths aren't resolved, so only d's own file tells: there self,
+// Self:: and Owner:: in an impl of d's owner's name reach d when the file
+// is one module (no inline mod) and neither impl names a path. Anything
+// else is unknown: another file, another receiver, a qualified or generic
+// path (<Popup as Draw>::, Popup::<T>::), a line naming d with no parsed
+// call (a macro's arguments, which tree-sitter leaves unparsed).
+func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
+	if f.path != d.path || f.modules || d.qualifiedOwner {
+		return true
 	}
 
 	for _, c := range f.uses[n] {
@@ -1296,13 +1294,9 @@ func (r *related) otherRustReceiver(f *parsedFile, n int, d decl) bool {
 			continue
 		}
 
-		switch {
-		case c.qualifier == "self" && !f.rustPath(n, c), c.qualifier == "Self":
-			if fn, ok := f.enclosingCallable(n); ok && fn.owner == d.owner && (f.path == d.path || unique()) {
-				return false
-			}
-		case f.rustPath(n, c):
-			if rustPathType(c.qualifier) == d.owner && unique() {
+		path := f.rustPath(n, c)
+		if (c.qualifier == "self" && !path) || (path && (c.qualifier == "Self" || c.qualifier == d.owner)) {
+			if fn, ok := f.enclosingCallable(n); ok && fn.owner == d.owner && !fn.qualifiedOwner {
 				return false
 			}
 		}
@@ -1319,41 +1313,17 @@ func (f *parsedFile) rustPath(n int, c call) bool {
 	return c.col > 0 && c.qualifier != "" && i <= len(line) && strings.HasPrefix(strings.TrimLeft(line[i:], " \t"), "::")
 }
 
-// rustPathType returns the type a Rust path qualifier names: its last
-// segment outside type arguments (Popup::<crate::Theme>). A lower-case
-// segment is a module, and a qualified path (<Popup as Draw>) a trait's
-// method: "".
-func rustPathType(q string) string {
-	if strings.HasPrefix(q, "<") {
-		return ""
-	}
-
-	var segs []string
-	depth, start := 0, 0
-	for i := 0; i < len(q); i++ {
-		switch {
-		case q[i] == '<':
-			depth++
-		case q[i] == '>':
-			depth--
-		case depth == 0 && strings.HasPrefix(q[i:], "::"):
-			segs = append(segs, q[start:i])
-			start = i + 2
-			i++
+// rustImplQualified reports whether the Rust function n is in an impl
+// whose type is a path (impl other::Popup).
+func rustImplQualified(n *node, lang *gotreesitter.Language, src []byte) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type(lang) == "impl_item" {
+			refs := typeRefs(famRust, p.ChildByFieldName("type", lang), lang, src)
+			return len(refs) > 0 && refs[0].qualifier != ""
 		}
 	}
 
-	segs = append(segs, q[start:])
-	for _, s := range slices.Backward(segs) {
-		if !strings.HasPrefix(s, "<") {
-			if s == "" || !unicode.IsUpper(rune(s[0])) {
-				return ""
-			}
-			return s
-		}
-	}
-
-	return ""
+	return false
 }
 
 // ownMethods returns cands with the methods called name that rc's types
