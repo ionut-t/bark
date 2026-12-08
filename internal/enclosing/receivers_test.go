@@ -832,6 +832,45 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "app/types.py", "return 1",
 			[]string{"via_base calls load", "via_sub2 calls load"}, []string{"via_sub1 calls load"})
 	})
+	// A class in a test file that declares the method itself: its own
+	// calls reach its method, not the changed one.
+	t.Run("python, a test class's own method", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/store.py":      "class Store:\n    def provider(self):\n        return 1\n",
+			"tests/test_a.py":   "from app.store import Store\n\n\ndef test_store():\n    st = Store()\n    st.provider()\n",
+			"app/test_other.py": "class TestOther:\n    def provider(self, days):\n        return days\n\n    def test_days(self):\n        assert self.provider([]) == []\n",
+		}
+		assertCallers(t, repo, "app/store.py", "return 1",
+			[]string{"test_store calls provider"}, []string{"test_days calls provider"})
+	})
+	// Rust receivers aren't typed: self and Self reach the impl's own
+	// type, a path names its type; any other value, or a call in a macro's
+	// arguments, is unknown, left out.
+	t.Run("rust", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
+				"    fn draw(&self) {\n        self.render();\n    }\n\n    fn again(&self) {\n        Self::render(self);\n    }\n}\n",
+			"src/pane.rs": "pub struct Pane;\n\nimpl Pane {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
+			"src/use.rs": "use crate::popup::Popup;\n\nfn via_path(p: &Popup) {\n    Popup::render(p);\n}\n\n" +
+				"fn via_qualified(p: &Popup) {\n    crate::popup::Popup::render(p);\n}\n\nfn via_value(p: &Popup) {\n    p.render();\n}\n\n" +
+				"fn via_pane(p: &Pane) {\n    Pane::render(p);\n}\n\nfn via_function() {\n    render();\n}\n\nfn via_module() {\n    widgets::render();\n}\n",
+			"src/macros.rs": "fn via_macro(p: &Pane) {\n    let _ = vec![Pane::render(p)];\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"draw calls render", "again calls render", "via_path calls render", "via_qualified calls render"},
+			[]string{"paint calls render", "via_value calls render", "via_pane calls render", "via_function calls render", "via_module calls render",
+				// A macro's arguments aren't parsed: unknown.
+				"via_macro calls render"})
+	})
+	t.Run("ts, a test class's own method", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/store.ts":      "export class Store {\n  provider() {\n    return 1;\n  }\n}\n",
+			"src/store.spec.ts": "import { Store } from './store';\n\nexport function viaStore(st: Store) {\n  st.provider();\n}\n",
+			"src/other.spec.ts": "class Harness {\n  provider() {\n    return 2;\n  }\n  run() {\n    return this.provider();\n  }\n}\n",
+		}
+		assertCallers(t, repo, "src/store.ts", "return 1",
+			[]string{"viaStore calls provider"}, []string{"run calls provider"})
+	})
 }
 
 func TestReceivers_TestHelperResults(t *testing.T) {

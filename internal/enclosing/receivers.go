@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/odvcencio/gotreesitter"
 )
@@ -1206,10 +1207,15 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // to d (a member of an imported object, api.fixtures()): a caller shown
 // must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
+	if f.spec.family == famRust {
+		return d.owner != "" && f.otherRustReceiver(n, d)
+	}
+
 	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || (d.owner == "" && !topLevelFunc) {
 		return false
 	}
+
 	// In TypeScript and Python, a call on a superclass's value may reach a
 	// subclass's override: the receiver's type is one of d's class's
 	// supertypes, or the class itself.
@@ -1260,11 +1266,95 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 				cands = append(cands, d)
 			}
 		}
+
+		// The receiver's own types' methods of d's name, wherever they
+		// are declared: a class in a test file isn't a candidate.
+		cands = rc.ownMethods(r, cands, d.name)
 		if slices.ContainsFunc(rc.reachable(cands, d.name), d.same) {
 			return false // the receiver's type finds d first
 		}
 	}
 	return seen
+}
+
+// otherRustReceiver reports whether line n of f names the Rust method d
+// only in calls that can't be shown to reach it. Rust values aren't typed:
+// self and Self reach the type of the impl the call is in, and a path its
+// type (Popup::render, <Popup as Draw>::render); a bare call or a module's
+// function isn't a method, and any other receiver is unknown, as is a
+// line that names d with no parsed call: in a macro's arguments
+// (vec![Style::default()]), which tree-sitter leaves unparsed.
+func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
+	for _, c := range f.uses[n] {
+		if c.name != d.name {
+			continue
+		}
+		owner := ""
+		switch {
+		case c.qualifier == "self" && !f.rustPath(n, c), c.qualifier == "Self":
+			if fn, ok := f.enclosingCallable(n); ok {
+				owner = fn.owner
+			}
+		case f.rustPath(n, c):
+			owner = rustPathType(c.qualifier)
+		}
+		if owner == d.owner {
+			return false
+		}
+	}
+	return true
+}
+
+// rustPath reports whether the Rust call c on line n of f is a path's
+// (Popup::render) rather than a method call on a value (popup.render).
+func (f *parsedFile) rustPath(n int, c call) bool {
+	line := f.lines[n-1]
+	i := c.col - 1 + len(c.qualifier)
+	return c.col > 0 && c.qualifier != "" && i <= len(line) && strings.HasPrefix(strings.TrimLeft(line[i:], " \t"), "::")
+}
+
+// rustPathType returns the type a Rust path qualifier names: its last
+// segment, without type arguments (Popup::<T>), or the type of a
+// qualified path (<Popup as Draw>). A lower-case segment is a module: "".
+func rustPathType(q string) string {
+	if rest, ok := strings.CutPrefix(q, "<"); ok {
+		t, _, _ := strings.Cut(rest, " as ")
+		return strings.TrimSuffix(strings.TrimSpace(t), ">")
+	}
+
+	segs := strings.Split(q, "::")
+	for _, s := range slices.Backward(segs) {
+		if !strings.HasPrefix(s, "<") {
+			if s == "" || !unicode.IsUpper(rune(s[0])) {
+				return ""
+			}
+			return s
+		}
+	}
+
+	return ""
+}
+
+// ownMethods returns cands with the methods called name that rc's types
+// and their supertypes declare in their own files, whichever are missing.
+func (rc *receiver) ownMethods(r *related, cands []decl, name string) []decl {
+	for _, ch := range rc.chains {
+		for _, level := range ch.levels {
+			for _, t := range level {
+				f := r.files[t.path]
+				if f == nil {
+					continue
+				}
+				for _, m := range f.decls {
+					if !m.isType && m.name == name && m.owner == t.name && !slices.ContainsFunc(cands, m.same) {
+						cands = append(cands, m)
+					}
+				}
+			}
+		}
+	}
+
+	return cands
 }
 
 // same reports whether o is the declaration d.
