@@ -1208,7 +1208,7 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 	if f.spec.family == famRust {
-		return d.owner != "" && f.otherRustReceiver(n, d)
+		return d.owner != "" && r.otherRustReceiver(f, n, d)
 	}
 
 	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
@@ -1280,28 +1280,34 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 // otherRustReceiver reports whether line n of f names the Rust method d
 // only in calls that can't be shown to reach it. Rust values aren't typed:
 // self and Self reach the type of the impl the call is in, and a path its
-// type (Popup::render, <Popup as Draw>::render); a bare call or a module's
-// function isn't a method, and any other receiver is unknown, as is a
-// line that names d with no parsed call: in a macro's arguments
-// (vec![Style::default()]), which tree-sitter leaves unparsed.
-func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
+// type (Popup::render). With two types of d's owner's name, only self in
+// d's own file tells them apart. A bare call or a module's function isn't
+// a method; a trait's method through a qualified path (<Popup as Draw>),
+// any other receiver, and a line that names d with no parsed call (in a
+// macro's arguments: vec![Style::default()], which tree-sitter leaves
+// unparsed) are unknown.
+func (r *related) otherRustReceiver(f *parsedFile, n int, d decl) bool {
+	unique := func() bool {
+		return len(r.declsNamed(call{name: d.owner, kind: refType}, r.files[d.path], func(string) bool { return true })) == 1
+	}
+
 	for _, c := range f.uses[n] {
 		if c.name != d.name {
 			continue
 		}
-		owner := ""
+
 		switch {
 		case c.qualifier == "self" && !f.rustPath(n, c), c.qualifier == "Self":
-			if fn, ok := f.enclosingCallable(n); ok {
-				owner = fn.owner
+			if fn, ok := f.enclosingCallable(n); ok && fn.owner == d.owner && (f.path == d.path || unique()) {
+				return false
 			}
 		case f.rustPath(n, c):
-			owner = rustPathType(c.qualifier)
-		}
-		if owner == d.owner {
-			return false
+			if rustPathType(c.qualifier) == d.owner && unique() {
+				return false
+			}
 		}
 	}
+
 	return true
 }
 
@@ -1314,15 +1320,30 @@ func (f *parsedFile) rustPath(n int, c call) bool {
 }
 
 // rustPathType returns the type a Rust path qualifier names: its last
-// segment, without type arguments (Popup::<T>), or the type of a
-// qualified path (<Popup as Draw>). A lower-case segment is a module: "".
+// segment outside type arguments (Popup::<crate::Theme>). A lower-case
+// segment is a module, and a qualified path (<Popup as Draw>) a trait's
+// method: "".
 func rustPathType(q string) string {
-	if rest, ok := strings.CutPrefix(q, "<"); ok {
-		t, _, _ := strings.Cut(rest, " as ")
-		return strings.TrimSuffix(strings.TrimSpace(t), ">")
+	if strings.HasPrefix(q, "<") {
+		return ""
 	}
 
-	segs := strings.Split(q, "::")
+	var segs []string
+	depth, start := 0, 0
+	for i := 0; i < len(q); i++ {
+		switch {
+		case q[i] == '<':
+			depth++
+		case q[i] == '>':
+			depth--
+		case depth == 0 && strings.HasPrefix(q[i:], "::"):
+			segs = append(segs, q[start:i])
+			start = i + 2
+			i++
+		}
+	}
+
+	segs = append(segs, q[start:])
 	for _, s := range slices.Backward(segs) {
 		if !strings.HasPrefix(s, "<") {
 			if s == "" || !unicode.IsUpper(rune(s[0])) {

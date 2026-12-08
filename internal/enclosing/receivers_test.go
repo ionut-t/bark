@@ -862,6 +862,34 @@ func TestReceivers_Callers(t *testing.T) {
 				// A macro's arguments aren't parsed: unknown.
 				"via_macro calls render"})
 	})
+	t.Run("rust, type arguments in a path", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n",
+			"src/use.rs":   "fn via_generic(p: &Popup) {\n    Popup::<crate::theme::Theme>::render(p);\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", []string{"via_generic calls render"}, nil)
+	})
+	// Two types share the name: a path or self can't tell them apart
+	// outside the changed method's file, and a qualified path picks a
+	// trait's method, which may not be the changed one: unknown.
+	t.Run("rust, a type name declared twice", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
+				"    fn draw(&self) {\n        self.render();\n    }\n}\n",
+			"src/other.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
+			"src/use.rs": "fn via_path(p: &crate::other::Popup) {\n    crate::other::Popup::render(p);\n}\n\n" +
+				"fn via_bare(p: &Popup) {\n    Popup::render(p);\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"draw calls render"}, []string{"paint calls render", "via_path calls render", "via_bare calls render"})
+	})
+	t.Run("rust, a trait's method through a qualified path", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n",
+			"src/use.rs":   "fn via_trait(p: &Popup) {\n    <Popup as Draw>::render(p);\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, []string{"via_trait calls render"})
+	})
 	t.Run("ts, a test class's own method", func(t *testing.T) {
 		repo := fakeRepo{
 			"src/store.ts":      "export class Store {\n  provider() {\n    return 1;\n  }\n}\n",
