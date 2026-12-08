@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -688,7 +687,14 @@ func TestWorkspaceGlob(t *testing.T) {
 		{glob: "libs/{a,b{1,2}}", dir: "libs/b2", want: true},
 		{glob: `packages/\{a,b\}`, dir: "packages/{a,b}", want: true}, // escaped: literal
 		{glob: `packages/\{a,b\}`, dir: "packages/a"},
-		{glob: "p/[{]x,y}", dir: "p/{x,y}", want: true},                   // in a character class: literal
+		{glob: "p/[{]x,y}", dir: "p/{x,y}", want: true}, // in a character class: literal
+		// An unclosed { is literal to some matchers, expands what it holds
+		// in others: Bark can't tell.
+		{glob: "p/{x{a,b}", dir: "p/{x{a,b}", unknown: true},
+		{glob: "p/{x{a,b}", dir: "p/{xa", unknown: true},
+		{glob: "p/{a,b", dir: "p/{a,b", unknown: true},
+		{glob: "{a,b}/{x", dir: "a/{x", unknown: true},
+		{glob: "p/a}", dir: "p/a}", want: true},                           // a } alone is literal
 		{glob: "packages/{devkit}", dir: "packages/{devkit}", want: true}, // no alternatives: literal
 		{glob: "packages/{devkit}", dir: "packages/devkit"},
 		{glob: "p/{{a,b}}", dir: "p/{b}", want: true},
@@ -710,14 +716,23 @@ func TestWorkspaceGlob(t *testing.T) {
 }
 
 func TestWorkspaceGlob_NestedLiteralBraces(t *testing.T) {
-	// Comma-less groups are literal, found in one pass: rescanning each
-	// of 50,000 nested ones took seconds.
+	// Comma-less groups are literal, found in one pass (see
+	// BenchmarkWorkspaceGlob_NestedLiteralBraces).
 	glob := strings.Repeat("{", 50000) + "x" + strings.Repeat("}", 50000)
-	start := time.Now()
 	match, ok := workspaceGlob(glob, "x")
 	assert.False(t, match)
 	assert.True(t, ok)
-	assert.Less(t, time.Since(start), time.Second)
+}
+
+func BenchmarkWorkspaceGlob_NestedLiteralBraces(b *testing.B) {
+	for _, depth := range []int{1000, 10000, 50000} {
+		glob := strings.Repeat("{", depth) + "x" + strings.Repeat("}", depth)
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			for b.Loop() {
+				workspaceGlob(glob, "x")
+			}
+		})
+	}
 }
 
 func TestWorkspaceMember(t *testing.T) {

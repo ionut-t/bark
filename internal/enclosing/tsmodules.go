@@ -591,7 +591,12 @@ func (m *globMatch) braces(glob string) bool {
 		return false
 	}
 
-	start, end, alts := braceGroup(glob)
+	start, end, alts, ok := braceGroup(glob)
+	if !ok {
+		m.failed = true
+		return false
+	}
+
 	if start < 0 {
 		match, ok := plainGlob(glob, m.dir)
 		m.failed = !ok
@@ -610,9 +615,10 @@ func (m *globMatch) braces(glob string) bool {
 // braceGroup finds glob's first {a,b} group, the leftmost one no other
 // group holds: where it starts and ends (past the }), and its
 // alternatives, or start -1. Escaped braces and commas, those in a
-// character class, unbalanced groups and groups without a comma are
-// literal. It reads glob once.
-func braceGroup(glob string) (start, end int, alts []string) {
+// character class, groups without a comma and a } alone are literal. ok
+// is false for an unclosed {: matchers disagree on what it means. It
+// reads glob once.
+func braceGroup(glob string) (start, end int, alts []string, ok bool) {
 	type group struct {
 		start  int
 		commas []int
@@ -649,8 +655,11 @@ scan:
 		}
 	}
 
-	if found.start < 0 {
-		return -1, 0, nil
+	switch {
+	case len(open) > 0:
+		return -1, 0, nil, false
+	case found.start < 0:
+		return -1, 0, nil, true
 	}
 
 	last := found.start + 1
@@ -658,7 +667,7 @@ scan:
 		alts, last = append(alts, glob[last:c]), c+1
 	}
 
-	return found.start, end, append(alts, glob[last:end-1])
+	return found.start, end, append(alts, glob[last:end-1]), true
 }
 
 // plainGlob matches a glob without {a,b} groups against a directory; ok
