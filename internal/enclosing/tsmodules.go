@@ -1,8 +1,10 @@
 package enclosing
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
@@ -276,19 +278,22 @@ func (r *related) resolveModule(from, source string) string {
 type packageJSON struct {
 	Name, Version                string
 	Types, Typings, Main, Module string
-	Exports                      any
+	Exports                      json.RawMessage
+	Workspaces                   json.RawMessage
 	Dependencies                 map[string]string
 	DevDependencies              map[string]string
 	PeerDependencies             map[string]string
 	OptionalDependencies         map[string]string
+	// exports is Exports decoded with objects in order (see decodeOrdered).
+	exports any
 	// invalid is set when the file can't be parsed.
 	invalid bool
 }
 
 // dependency returns the version spec pj gives the package name, if it
-// declares it.
+// declares it. optionalDependencies override dependencies, as in npm.
 func (pj *packageJSON) dependency(name string) (string, bool) {
-	for _, deps := range []map[string]string{pj.Dependencies, pj.DevDependencies, pj.PeerDependencies, pj.OptionalDependencies} {
+	for _, deps := range []map[string]string{pj.OptionalDependencies, pj.Dependencies, pj.DevDependencies, pj.PeerDependencies} {
 		if spec, ok := deps[name]; ok {
 			return spec, true
 		}
@@ -304,106 +309,352 @@ func (r *related) packageJSON(dir string) *packageJSON {
 	var pj *packageJSON
 	if src, err := r.read(path.Join(dir, "package.json")); err == nil {
 		pj = &packageJSON{}
-		if json.Unmarshal(src, pj) != nil {
+		var err error
+		if err = json.Unmarshal(src, pj); err == nil {
+			pj.exports, err = decodeOrdered(pj.Exports)
+		}
+
+		if err != nil {
 			pj = &packageJSON{invalid: true}
 		}
 	}
+
 	r.packageJSONs[dir] = pj
 	return pj
 }
 
 // workspacePackages returns the directories of the repository's packages
-// by package.json name; "" for a name more than one declares.
-func (r *related) workspacePackages() map[string]string {
+// by package.json name, workspace members or not.
+func (r *related) workspacePackages() map[string][]string {
 	if r.workspace != nil {
 		return r.workspace
 	}
-	r.workspace = map[string]string{}
+
+	r.workspace = map[string][]string{}
 	paths, _ := r.repo.Grep(r.ctx, "name", "*package.json")
 	for _, p := range paths {
 		if path.Base(p) != "package.json" || strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/") {
 			continue
 		}
+
 		dir := path.Dir(p)
-		pj := r.packageJSON(dir)
-		if pj == nil || pj.Name == "" {
-			continue
+		if pj := r.packageJSON(dir); pj != nil && pj.Name != "" {
+			r.workspace[pj.Name] = append(r.workspace[pj.Name], dir)
 		}
-		if _, dup := r.workspace[pj.Name]; dup {
-			dir = ""
-		}
-		r.workspace[pj.Name] = dir
 	}
+
 	return r.workspace
 }
 
 // workspaceModule resolves a bare import of source from the file from to
-// a file of a workspace package, or "". Only if the nearest package.json
-// declaring the package links it: workspace:, link: or file: to its
-// directory, "*", or the package's own version. Anything else may resolve
-// to a published version instead, so it stays unknown, as do a subpath
-// the package's exports leave out and an entry Bark can't map back to a
-// source file (build output).
+// a file of a workspace package, or "": see linkedPackage and
+// packageEntry.
 func (r *related) workspaceModule(from, source string) string {
 	name, sub := splitPackage(source)
-	dir := r.workspacePackages()[name]
-	if dir == "" {
+	if name == "" {
 		return ""
 	}
-	pkg := r.packageJSON(dir)
-	if !r.linksPackage(path.Dir(from), name, dir, pkg.Version) {
+
+	d, spec, ok := r.nearestDependency(path.Dir(from), name)
+	if !ok {
 		return ""
 	}
-	var targets []string
-	if t, ok := exportsTarget(pkg.Exports, sub); ok {
-		targets = []string{t}
-	} else if sub != "." {
-		targets = []string{sub}
-	} else if targets = []string{pkg.Types, pkg.Typings, pkg.Main, pkg.Module}; strings.Join(targets, "") == "" {
-		targets = []string{"index"} // only without an entry: one may be build output
+
+	if dir := r.linkedPackage(d, name, spec); dir != "" {
+		return r.packageEntry(dir, sub)
 	}
-	for _, t := range targets {
-		if t == "" {
-			continue
-		}
-		p := path.Join(dir, t)
-		for _, ext := range []string{".d.ts", ".d.mts", ".d.cts"} {
-			p = strings.TrimSuffix(p, ext) // types: the source next to it
-		}
-		if p = r.moduleFile(p); p != "" {
-			return p
-		}
-	}
+
 	return ""
 }
 
-// linksPackage reports whether the nearest package.json at or above dir
-// that declares the package name links it to the workspace's, at
-// pkgDir with version.
-func (r *related) linksPackage(dir, name, pkgDir, version string) bool {
+// nearestDependency finds the nearest package.json at or above dir that
+// declares the package name: its directory and the version spec.
+func (r *related) nearestDependency(dir, name string) (string, string, bool) {
 	for d := dir; ; d = path.Dir(d) {
 		pj := r.packageJSON(d)
 		switch {
 		case pj == nil:
 		case pj.invalid:
-			return false // can't tell what it declares
+			return "", "", false // can't tell what it declares
 		case pj.Name == name:
-			return false // the package importing itself
+			return "", "", false // the package importing itself
 		default:
 			if spec, ok := pj.dependency(name); ok {
-				if target, ok := strings.CutPrefix(spec, "link:"); ok {
-					return path.Join(d, target) == pkgDir
-				}
-				if target, ok := strings.CutPrefix(spec, "file:"); ok {
-					return path.Join(d, target) == pkgDir
-				}
-				return strings.HasPrefix(spec, "workspace:") || spec == "*" || version != "" && spec == version
+				return d, spec, true
 			}
 		}
+
 		if d == "." || d == "/" {
+			return "", "", false
+		}
+	}
+}
+
+// linkedPackage returns the directory of the package that the package.json
+// in dir links, declaring name with spec, or "". link: and file: name the
+// directory. Otherwise both must be members of the same workspace (see
+// workspaceRoot), with exactly one member of that name, and the spec
+// workspace: (an alias, workspace:@org/kit@*, names another package), "*"
+// or the package's own version. Anything else may install a published
+// version instead, so it stays unknown.
+func (r *related) linkedPackage(dir, name, spec string) string {
+	for _, proto := range []string{"link:", "file:"} {
+		if target, ok := strings.CutPrefix(spec, proto); ok {
+			p := path.Join(dir, target)
+			if p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(target) {
+				return ""
+			}
+			if pj := r.packageJSON(p); pj == nil || pj.invalid {
+				return ""
+			}
+			return p
+		}
+	}
+
+	version := spec
+	ws, isWorkspace := strings.CutPrefix(spec, "workspace:")
+	if isWorkspace {
+		if i := strings.LastIndex(ws, "@"); i > 0 {
+			name = ws[:i] // an alias
+		} else if strings.HasPrefix(ws, ".") || strings.HasPrefix(ws, "/") {
+			return "" // a path
+		}
+	}
+
+	root, globs, ok := r.workspaceRoot(dir)
+	if !ok || !workspaceMember(root, globs, dir) {
+		return ""
+	}
+
+	found := ""
+	for _, p := range r.workspacePackages()[name] {
+		if workspaceMember(root, globs, p) {
+			if found != "" {
+				return "" // two members of that name
+			}
+			found = p
+		}
+	}
+
+	if found == "" || isWorkspace || spec == "*" {
+		return found
+	}
+
+	if v := r.packageJSON(found).Version; v != "" && v == version {
+		return found
+	}
+
+	return ""
+}
+
+// workspaceRoot finds the nearest directory at or above dir that sets up
+// a workspace, and its package globs: pnpm-workspace.yaml's packages, or
+// package.json's workspaces (npm, yarn). It reports false if there is none
+// or Bark can't read it.
+func (r *related) workspaceRoot(dir string) (string, []string, bool) {
+	for d := dir; ; d = path.Dir(d) {
+		if src, err := r.read(path.Join(d, "pnpm-workspace.yaml")); err == nil {
+			globs, ok := pnpmWorkspacePackages(src)
+			return d, globs, ok
+		}
+
+		if pj := r.packageJSON(d); pj != nil && (pj.invalid || len(pj.Workspaces) > 0) {
+			if pj.invalid {
+				return "", nil, false
+			}
+
+			var globs []string
+			if json.Unmarshal(pj.Workspaces, &globs) != nil {
+				var obj struct{ Packages []string }
+				if json.Unmarshal(pj.Workspaces, &obj) != nil {
+					return "", nil, false
+				}
+				globs = obj.Packages
+			}
+
+			return d, globs, true
+		}
+
+		if d == "." || d == "/" {
+			return "", nil, false
+		}
+	}
+}
+
+// pnpmWorkspacePackages reads the packages list of a pnpm-workspace.yaml:
+// a block list of plain or quoted globs. It reports false for anything
+// else.
+func pnpmWorkspacePackages(src []byte) ([]string, bool) {
+	var globs []string
+	found, in := false, false
+
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimRight(line, " \t\r\n")
+		if i := strings.Index(line, " #"); i >= 0 {
+			line = strings.TrimRight(line[:i], " \t")
+		}
+
+		trimmed := strings.TrimSpace(line)
+
+		switch {
+		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+		case line[0] != ' ' && line[0] != '\t':
+			in = line == "packages:"
+			if strings.HasPrefix(line, "packages:") && !in {
+				return nil, false // a flow list
+			}
+
+			found = found || in
+		case !in:
+		case strings.HasPrefix(trimmed, "- "):
+			g := strings.TrimSpace(trimmed[2:])
+			if len(g) >= 2 && (g[0] == '\'' || g[0] == '"') && g[len(g)-1] == g[0] {
+				g = g[1 : len(g)-1]
+			}
+
+			globs = append(globs, g)
+		default:
+			return nil, false
+		}
+	}
+
+	return globs, found
+}
+
+// workspaceMember reports whether the package in dir is a member of the
+// workspace at root with globs: root itself, or a directory a glob
+// matches and no "!" glob excludes.
+func workspaceMember(root string, globs []string, dir string) bool {
+	if dir == root {
+		return true
+	}
+
+	rel := dir
+	if root != "." {
+		var ok bool
+		if rel, ok = strings.CutPrefix(dir, root+"/"); !ok {
 			return false
 		}
 	}
+
+	member := false
+	for _, g := range globs {
+		if neg, ok := strings.CutPrefix(g, "!"); ok {
+			if workspaceGlob(neg, rel) {
+				return false
+			}
+		} else {
+			member = member || workspaceGlob(g, rel)
+		}
+	}
+
+	return member
+}
+
+// workspaceGlob matches a workspace glob against a directory: * within a
+// path segment, ** across any number of them.
+func workspaceGlob(glob, dir string) bool {
+	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
+	var match func(g, d []string) bool
+	match = func(g, d []string) bool {
+		switch {
+		case len(g) == 0:
+			return len(d) == 0
+		case g[0] == "**":
+			return match(g[1:], d) || len(d) > 0 && match(g, d[1:])
+		case len(d) == 0:
+			return false
+		}
+		ok, _ := path.Match(g[0], d[0])
+		return ok && match(g[1:], d[1:])
+	}
+
+	return match(strings.Split(glob, "/"), strings.Split(dir, "/"))
+}
+
+// packageEntry returns the file of the package in dir that the subpath
+// sub ("." or "./x") of a bare import names, or "": by its exports, with
+// TypeScript's conditions, else by types or main. An entry Bark can't map
+// to a file (build output) stays unknown, as do a subpath exports leaves
+// out and an entry that depends on whether the importer is an ES or a
+// CommonJS module.
+func (r *related) packageEntry(dir, sub string) string {
+	pkg := r.packageJSON(dir)
+	if target, star, ok := exportsEntry(pkg.exports, sub); ok {
+		esm := r.firstFile(dir, conditionTargets(target, star, importConditions))
+		cjs := r.firstFile(dir, conditionTargets(target, star, requireConditions))
+
+		switch {
+		case esm == "":
+			return cjs
+		case cjs == "" || cjs == esm:
+			return esm
+		}
+		return ""
+	}
+
+	if sub != "." {
+		return r.firstFile(dir, []string{sub})
+	}
+
+	var entries []string
+	for _, e := range []string{pkg.Types, pkg.Typings, pkg.Main, pkg.Module} {
+		if e != "" && !strings.HasPrefix(e, "./") {
+			e = "./" + e
+		}
+		if e != "" {
+			entries = append(entries, e)
+		}
+	}
+
+	if len(entries) == 0 {
+		entries = []string{"./index"} // only without an entry: one may be build output
+	}
+
+	return r.firstFile(dir, entries)
+}
+
+// firstFile returns the first file that one of targets, paths in the
+// package in dir, names, a declaration file mapped back to its source.
+func (r *related) firstFile(dir string, targets []string) string {
+	for _, t := range targets {
+		p := packageTarget(dir, t)
+		if p == "" {
+			continue
+		}
+
+		for _, ext := range [][2]string{{".d.ts", ".ts"}, {".d.mts", ".mts"}, {".d.cts", ".cts"}} {
+			if stem, ok := strings.CutSuffix(p, ext[0]); ok {
+				if f := r.moduleFile(stem + ext[1]); f != "" {
+					return f
+				}
+			}
+		}
+
+		if f := r.moduleFile(p); f != "" {
+			return f
+		}
+	}
+
+	return ""
+}
+
+// packageTarget joins a package's target path to its directory, or
+// returns "" for a target TypeScript rejects: one that doesn't start with
+// ./, or has an empty, ., .. or node_modules segment.
+func packageTarget(dir, target string) string {
+	rest, ok := strings.CutPrefix(target, "./")
+	if !ok {
+		return ""
+	}
+
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, "node_modules") {
+			return ""
+		}
+	}
+
+	return path.Join(dir, rest)
 }
 
 // splitPackage splits a bare module name into the package and the subpath
@@ -412,78 +663,167 @@ func (r *related) linksPackage(dir, name, pkgDir, version string) bool {
 func splitPackage(source string) (name, sub string) {
 	parts := strings.SplitN(source, "/", 3)
 	n := 1
+
 	if strings.HasPrefix(source, "@") {
 		if len(parts) < 2 {
 			return "", ""
 		}
 		n = 2
 	}
+
 	name = strings.Join(parts[:min(n, len(parts))], "/")
 	if rest := strings.TrimPrefix(source, name); rest != "" {
 		return name, "." + rest
 	}
+
 	return name, "."
 }
 
-// exportsTarget returns the file a package.json exports maps the subpath
-// sub ("." or "./x") to, and false if there are no exports. A subpath
-// exports leaves out gives "".
-func exportsTarget(exports any, sub string) (string, bool) {
+// The conditions TypeScript resolves exports with, for an importer that
+// is an ES module and for a CommonJS one.
+var (
+	importConditions  = []string{"types", "import", "node", "default"}
+	requireConditions = []string{"types", "require", "node", "default"}
+)
+
+// exportsEntry returns what a package.json's exports (decoded by
+// decodeOrdered) maps the subpath sub ("." or "./x") to, with the text a
+// pattern's * stands for, and false if there are no exports. A subpath
+// exports leaves out, or maps to null, gives nil. Of the patterns, the
+// longest before the * wins, then the longest, as in TypeScript.
+func exportsEntry(exports any, sub string) (any, string, bool) {
 	if exports == nil {
-		return "", false
+		return nil, "", false
 	}
 
-	m, ok := exports.(map[string]any)
+	obj, ok := exports.(jsonObject)
 	isPaths := false
-	for k := range m {
-		isPaths = isPaths || strings.HasPrefix(k, ".")
+	for _, m := range obj {
+		isPaths = isPaths || strings.HasPrefix(m.key, ".")
 	}
 
 	if !ok || !isPaths { // conditions or a path for "." alone
 		if sub == "." {
-			return conditionTarget(exports), true
+			return exports, "", true
 		}
-		return "", true
+
+		return nil, "", true
 	}
 
-	if v, ok := m[sub]; ok {
-		return conditionTarget(v), true
-	}
+	var best *jsonMember
+	star := ""
+	for i, m := range obj {
+		if m.key == sub && !strings.Contains(m.key, "*") {
+			return m.value, "", true
+		}
 
-	best, star, bestLen := "", "", -1
-	for k := range m {
-		pre, suf, ok := strings.Cut(k, "*")
-		if ok && len(pre) > bestLen && strings.HasPrefix(sub, pre) && strings.HasSuffix(sub, suf) && len(sub) >= len(pre)+len(suf) {
-			best, star, bestLen = k, sub[len(pre):len(sub)-len(suf)], len(pre)
+		pre, suf, ok := strings.Cut(m.key, "*")
+		if !ok || strings.Contains(suf, "*") || !strings.HasPrefix(sub, pre) || !strings.HasSuffix(sub, suf) || len(sub) < len(pre)+len(suf) {
+			continue
+		}
+
+		if best == nil || len(pre) > strings.Index(best.key, "*") || len(pre) == strings.Index(best.key, "*") && len(m.key) > len(best.key) {
+			best, star = &obj[i], sub[len(pre):len(sub)-len(suf)]
 		}
 	}
 
-	if best == "" {
-		return "", true
+	if best == nil {
+		return nil, "", true
 	}
-	return strings.ReplaceAll(conditionTarget(m[best]), "*", star), true
+
+	return best.value, star, true
 }
 
-// conditionTarget picks a path from an exports value: a path, a list of
-// them, or conditions, types first.
-func conditionTarget(v any) string {
+// conditionTargets returns the paths an exports value can resolve to, in
+// the order TypeScript tries them: a path, each of a list, the matching
+// conditions in the manifest's order. * becomes star.
+func conditionTargets(v any, star string, conds []string) []string {
 	switch t := v.(type) {
 	case string:
-		return t
+		return []string{strings.ReplaceAll(t, "*", star)}
 	case []any:
+		var out []string
 		for _, x := range t {
-			if s := conditionTarget(x); s != "" {
-				return s
+			out = append(out, conditionTargets(x, star, conds)...)
+		}
+
+		return out
+	case jsonObject:
+		var out []string
+		for _, m := range t {
+			if slices.Contains(conds, m.key) {
+				out = append(out, conditionTargets(m.value, star, conds)...)
 			}
 		}
-	case map[string]any:
-		for _, k := range []string{"types", "typings", "import", "default", "require", "node"} {
-			if s := conditionTarget(t[k]); s != "" {
-				return s
-			}
-		}
+
+		return out
 	}
-	return ""
+
+	return nil
+}
+
+// jsonObject is a JSON object with its members in order.
+type jsonObject []jsonMember
+
+type jsonMember struct {
+	key   string
+	value any
+}
+
+// decodeOrdered decodes JSON like json.Unmarshal into an any, but objects
+// as jsonObject, in order: exports conditions apply in the order written.
+// Empty input is nil.
+func decodeOrdered(src []byte) (any, error) {
+	if len(bytes.TrimSpace(src)) == 0 {
+		return nil, nil
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(src))
+	var value func() (any, error)
+	value = func() (any, error) {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+
+		switch tok {
+		case json.Delim('{'):
+			var obj jsonObject
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return nil, err
+				}
+
+				v, err := value()
+				if err != nil {
+					return nil, err
+				}
+
+				obj = append(obj, jsonMember{k.(string), v})
+			}
+
+			_, err := dec.Token()
+			return obj, err
+		case json.Delim('['):
+			arr := []any{}
+			for dec.More() {
+				v, err := value()
+				if err != nil {
+					return nil, err
+				}
+
+				arr = append(arr, v)
+			}
+
+			_, err := dec.Token()
+			return arr, err
+		}
+
+		return tok, nil
+	}
+
+	return value()
 }
 
 // moduleFile returns the TypeScript or JavaScript file a module path
@@ -492,23 +832,31 @@ func (r *related) moduleFile(base string) string {
 	if base == ".." || strings.HasPrefix(base, "../") {
 		return ""
 	}
+
 	var cands []string
 	switch ext := path.Ext(base); ext {
 	case ".ts", ".tsx", ".mts", ".cts":
 		cands = append(cands, base)
-	case ".js", ".jsx", ".mjs", ".cjs":
+	case ".js", ".jsx":
 		// ESM imports name the compiled file: './project.js'.
 		stem := strings.TrimSuffix(base, ext)
 		cands = append(cands, stem+".ts", stem+".tsx", base)
+	case ".mjs":
+		cands = append(cands, strings.TrimSuffix(base, ext)+".mts", base)
+	case ".cjs":
+		cands = append(cands, strings.TrimSuffix(base, ext)+".cts", base)
 	}
+
 	for _, ext := range []string{".ts", ".tsx", ".d.ts", "/index.ts", "/index.tsx", ".js", "/index.js"} {
 		cands = append(cands, base+ext)
 	}
+
 	for _, c := range cands {
 		if r.file(c, false) != nil {
 			return c
 		}
 	}
+
 	return ""
 }
 

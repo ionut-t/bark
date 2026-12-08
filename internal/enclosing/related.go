@@ -478,7 +478,7 @@ type related struct {
 	// workspace maps the repository's package names to their directories
 	// (see workspacePackages).
 	packageJSONs map[string]*packageJSON
-	workspace    map[string]string
+	workspace    map[string][]string
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
