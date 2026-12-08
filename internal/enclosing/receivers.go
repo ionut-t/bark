@@ -1281,12 +1281,14 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 // and paths aren't resolved: only self. and Self:: in d's own file tell.
 // In d's impl block they reach d; in another impl of its owner's name,
 // only when the file is one module (no inline mod) and neither impl names
-// a path (impl other::Popup). Anything else is unknown: another file,
+// a path (impl other::Popup). A trait impl's method is unknown: an
+// inherent method of its name, in any file, comes first. Anything else is
+// unknown: another file,
 // another receiver, a type's path (Popup::, which a local type Popup may
 // shadow), a line naming d with no parsed call (a macro's arguments,
 // which tree-sitter leaves unparsed).
 func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
-	if f.path != d.path {
+	if f.path != d.path || d.traitImpl {
 		return true
 	}
 
@@ -1309,16 +1311,17 @@ func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
 }
 
 // rustImpl returns where the impl block of the Rust function n starts,
-// and whether its type is a path (impl other::Popup).
-func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (pos, bool) {
+// whether its type is a path (impl other::Popup), and whether it
+// implements a trait.
+func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, qualified, trait bool) {
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		if p.Type(lang) == "impl_item" {
 			refs := typeRefs(famRust, p.ChildByFieldName("type", lang), lang, src)
-			return startPos(p), len(refs) > 0 && refs[0].qualifier != ""
+			return startPos(p), len(refs) > 0 && refs[0].qualifier != "", p.ChildByFieldName("trait", lang) != nil
 		}
 	}
 
-	return pos{}, false
+	return pos{}, false, false
 }
 
 // ownMethods returns cands with the methods called name that rc's types

@@ -1437,11 +1437,11 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
-	// impl is where a Rust method's impl block starts, and qualifiedOwner
+	// impl is where a Rust method's impl block starts, qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
-	// type of owner's name.
-	impl           pos
-	qualifiedOwner bool
+	// type of owner's name, and traitImpl whether it implements a trait.
+	impl                      pos
+	qualifiedOwner, traitImpl bool
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1574,7 +1574,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
 
 					if sp.family == famRust && d.owner != "" {
-						d.impl, d.qualifiedOwner = rustImpl(n, lang, src)
+						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
 					}
 
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)

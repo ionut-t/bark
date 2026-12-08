@@ -879,6 +879,18 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
 			[]string{"draw calls render", "spaced calls render"}, []string{"module calls render", "shadowed calls render"})
 	})
+	// An inherent method comes before a trait's of the same name, and may
+	// be declared in any file: a trait impl's method is unknown.
+	trait := map[string]string{
+		"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n\n" +
+			"impl Draw for Popup {\n    fn render(&self) {\n        let _ = 2;\n    }\n\n    fn draw(&self) {\n        self.render();\n    }\n}\n",
+	}
+	t.Run("rust, a trait impl's method", func(t *testing.T) {
+		assertCallers(t, fakeRepo(trait), "src/popup.rs", "let _ = 2", nil, []string{"draw calls render"})
+	})
+	t.Run("rust, an inherent method called from a trait impl", func(t *testing.T) {
+		assertCallers(t, fakeRepo(trait), "src/popup.rs", "let _ = 1", []string{"draw calls render"}, nil)
+	})
 	t.Run("rust, an inline module", func(t *testing.T) {
 		repo := rust("\nmod other {\n    pub struct Popup;\n\n    impl Popup {\n        pub fn render(&self) {}\n\n" +
 			"        fn draw(&self) {\n            self.render();\n        }\n    }\n}\n")
