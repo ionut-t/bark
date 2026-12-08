@@ -90,8 +90,10 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	r := &related{
 		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, modules: map[string]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
-		ignored: func(string) bool { return false },
+		packageJSONs: map[string]*packageJSON{},
+		ignored:      func(string) bool { return false },
 	}
+
 	if ic, ok := repo.(ignoreChecker); ok {
 		r.ignored = ic.IgnoredFiles(ctx)
 	}
@@ -472,6 +474,11 @@ type related struct {
 	imported    map[string][]decl
 	modulePaths map[string]string
 	tsconfigs   map[string]tsPaths
+	// packageJSONs caches package.json files by directory (nil: none);
+	// workspace maps the repository's package names to their directories
+	// (see workspacePackages).
+	packageJSONs map[string]*packageJSON
+	workspace    map[string][]string
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
@@ -482,6 +489,10 @@ type related struct {
 // .barkignore leaves out are counted apart: more of them than this are
 // dropped, and the others still searched.
 const maxGrepFiles = 50
+
+// maxCallerGrepFiles is how many files callers reads for a function named
+// in more than maxGrepFiles (see wideGrep); more keeps no callers.
+const maxCallerGrepFiles = 400
 
 // capGrep applies maxGrepFiles to the files a search found.
 func (r *related) capGrep(paths []string) []string {
@@ -557,16 +568,26 @@ func (r *related) grepAll(words []string, globs []string) {
 // prefetch reads and parses, in parallel, every file the cached searches
 // found that isn't read yet.
 func (r *related) prefetch() {
+	var all []string
+	for _, paths := range r.greps {
+		all = append(all, paths...)
+	}
+
+	r.parseAll(all)
+}
+
+// parseAll reads and parses, in parallel, the files of paths that aren't
+// read yet.
+func (r *related) parseAll(paths []string) {
 	var todo []string
 	seen := map[string]bool{}
-	for _, paths := range r.greps {
-		for _, p := range paths {
-			if _, ok := r.files[p]; !ok && !seen[p] {
-				seen[p] = true
-				todo = append(todo, p)
-			}
+	for _, p := range paths {
+		if _, ok := r.files[p]; !ok && !seen[p] {
+			seen[p] = true
+			todo = append(todo, p)
 		}
 	}
+
 	parsed := make([]*parsedFile, len(todo))
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
@@ -733,11 +754,19 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 // callers returns the declarations that call d, production code first;
 // test code only when nothing else calls it. The closest are shown first
 // (see closeness), up to maxCallers, labelled with how many there are.
-// With more than maxCallSites call sites, only callers whose call reaches d
-// (see reaches) are kept.
+// With more than maxCallSites call sites, or d's name in more than
+// maxGrepFiles files (see wideGrep), only callers whose call reaches d (see
+// reaches) are kept.
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
 	paths := r.grep(d.name, from.spec.globs)
+	wide := false
+
+	if len(paths) == 0 {
+		paths = r.wideGrep(d, from)
+		wide = len(paths) > 0
+	}
+
 	pattern := `\b` + regexp.QuoteMeta(d.name) + `\s*(\[[^\]]*\]\s*)?\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
 		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + `\b` // rendered: <Badge />
@@ -824,7 +853,10 @@ func (r *related) callers(d decl) []Piece {
 		slices.SortStableFunc(out, func(a, b Piece) int { return cmp.Compare(closeness(d.path, b.Path), closeness(d.path, a.Path)) })
 		return out
 	}
-	over := sites > maxCallSites
+
+	// Past maxGrepFiles, most matches are same-named functions of other
+	// packages (Intl.NumberFormat's format, prettier's), however few.
+	over := sites > maxCallSites || wide
 	shown := ordered(prod, over)
 
 	if len(shown) == 0 {
@@ -845,6 +877,26 @@ func (r *related) callers(d decl) []Piece {
 	}
 
 	return shown
+}
+
+// wideGrep returns the files naming d when there are more than
+// maxGrepFiles, which grep leaves out, up to maxCallerGrepFiles, and reads
+// them. Only for a function whose callers reaches can check: callers then
+// keeps only those, so the many same-named functions elsewhere stay out.
+func (r *related) wideGrep(d decl, from *parsedFile) []string {
+	if !d.packageScoped && (!d.callable || d.owner != "" || !d.topLevel || (from.ts == nil && from.py == nil)) {
+		return nil
+	}
+	paths, err := r.repo.Grep(r.ctx, d.name, from.spec.globs...)
+	if err != nil {
+		return nil
+	}
+	paths = slices.DeleteFunc(paths, r.ignored)
+	if len(paths) <= maxGrepFiles || len(paths) > maxCallerGrepFiles {
+		return nil // nothing grep left out, or too many to read
+	}
+	r.parseAll(paths)
+	return paths
 }
 
 // reaches reports whether line n of f provably calls d: a Go package

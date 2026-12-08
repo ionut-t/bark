@@ -1,8 +1,10 @@
 package enclosing
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +199,567 @@ func TestStripJSONC(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stripJSONC([]byte(src)), &got))
 
 	assert.Equal(t, map[string]any{"a": "http://x/*not a comment*/", "b": []any{1.0, 2.0}, "c": "quote \" // still a string"}, got)
+}
+
+// wsRepo is a pnpm workspace without tsconfig paths: packages/app imports
+// @org/devkit, a workspace package whose entry is a barrel. Other
+// libraries declare a Project of their own, too many for a lookup by name
+// to pick from, so an import Bark can't follow shows nothing.
+func wsRepo(spec string) fakeRepo {
+	repo := fakeRepo{
+		"package.json":                   `{ "name": "root", "private": true }`,
+		"pnpm-workspace.yaml":            "packages:\n  - 'packages/*' # all of them\n",
+		"packages/devkit/package.json":   `{ "name": "@org/devkit", "version": "1.2.0", "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" }, "./testing": "./testing.js", "./package.json": "./package.json" } }`,
+		"packages/devkit/index.ts":       "export * from './src/project';\n",
+		"packages/devkit/testing.ts":     "export * from './src/project';\n",
+		"packages/devkit/src/project.ts": projectTS,
+		"packages/app/package.json":      `{ "name": "@org/app", "dependencies": { "@org/devkit": "` + spec + `" } }`,
+		"packages/app/src/main.ts":       wsMain("@org/devkit"),
+	}
+	for i := range 3 {
+		repo[fmt.Sprintf("libs/other%d/src/project.ts", i)] = projectTS
+	}
+	return repo
+}
+
+// wsWith returns wsRepo(spec) with files set, as path and content pairs;
+// an empty content removes the file.
+func wsWith(spec string, files ...string) fakeRepo {
+	repo := wsRepo(spec)
+	for i := 0; i+1 < len(files); i += 2 {
+		if files[i+1] == "" {
+			delete(repo, files[i])
+		} else {
+			repo[files[i]] = files[i+1]
+		}
+	}
+	return repo
+}
+
+func wsMain(source string) string {
+	return "import { Project } from '" + source + "';\n\nexport function f(p: Project) {\n  return p.teamMembers;\n}\n"
+}
+
+// A bare import reaches a workspace package only if the nearest
+// package.json that declares it links it there; anything else may be a
+// published version, so it stays unknown.
+func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
+	devkit := []string{"packages/devkit/src/project.ts:1-4 definition of Project"}
+	tests := []struct {
+		name string
+		repo fakeRepo
+		file string // the importer, if not packages/app/src/main.ts
+		want []string
+	}{
+		{name: "workspace:", repo: wsRepo("workspace:*"), want: devkit},
+		{name: "*", repo: wsRepo("*"), want: devkit},
+		{name: "the package's own version", repo: wsRepo("1.2.0"), want: devkit},
+		{name: "link: to its directory", repo: wsRepo("link:../devkit"), want: devkit},
+		{name: "file: to its directory", repo: wsRepo("file:../devkit"), want: devkit},
+		{name: "a pinned version", repo: wsRepo("^20.0.0")},
+		{name: "link: elsewhere", repo: wsRepo("link:../vendored-devkit")},
+		{
+			name: "declared further up",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/package.json"] = `{ "name": "@org/app" }`
+				r["package.json"] = `{ "name": "root", "devDependencies": { "@org/devkit": "workspace:*" } }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "the nearest declaration pins it",
+			repo: func() fakeRepo {
+				r := wsRepo("20.0.0")
+				r["package.json"] = `{ "name": "root", "devDependencies": { "@org/devkit": "workspace:*" } }`
+				return r
+			}(),
+		},
+		{
+			name: "undeclared",
+			repo: func() fakeRepo {
+				r := wsRepo("")
+				r["packages/app/package.json"] = `{ "name": "@org/app" }`
+				return r
+			}(),
+		},
+		{
+			name: "a subpath in exports",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/src/main.ts"] = wsMain("@org/devkit/testing")
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "a subpath not in exports",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/app/src/main.ts"] = wsMain("@org/devkit/src/project")
+				return r
+			}(),
+		},
+		{
+			name: "no exports: types mapped back to the source",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "types": "index.d.ts", "main": "index.js" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "no exports: main mapped back to the source",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "main": "./index.js" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "no exports: main in build output",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "main": "./dist/index.js" }`
+				return r
+			}(),
+		},
+		{
+			name: "no entry: its index",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit" }`
+				return r
+			}(),
+			want: devkit,
+		},
+		{
+			name: "an entry in build output",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit/package.json"] = `{ "name": "@org/devkit", "exports": { ".": "./dist/index.js" } }`
+				return r
+			}(),
+		},
+		{
+			name: "two packages of that name",
+			repo: func() fakeRepo {
+				r := wsRepo("workspace:*")
+				r["packages/devkit-old/package.json"] = `{ "name": "@org/devkit" }`
+				r["packages/devkit-old/index.ts"] = projectTS
+				return r
+			}(),
+		},
+		{
+			name: "two packages of that name, one linked by path",
+			repo: wsWith("link:../devkit", "packages/devkit-old/package.json", `{ "name": "@org/devkit" }`, "packages/devkit-old/index.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "npm workspaces",
+			repo: wsWith("*", "pnpm-workspace.yaml", "", "package.json", `{ "name": "root", "workspaces": { "packages": ["packages/**"] } }`),
+			want: devkit,
+		},
+		{
+			name: "no workspace",
+			repo: wsWith("workspace:*", "pnpm-workspace.yaml", ""),
+		},
+		{
+			name: "no workspace, linked by path",
+			repo: wsWith("link:../devkit", "pnpm-workspace.yaml", ""),
+			want: devkit,
+		},
+		{
+			// examples/ and fixtures/ have package.json files of their own.
+			name: "a package outside the workspace",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages:\n  - packages/app\n"),
+		},
+		{
+			name: "a package the workspace excludes",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n  - '!packages/devkit'\n"),
+		},
+		{
+			name: "an importer outside the workspace",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages:\n  - packages/devkit\n"),
+		},
+		{
+			name: "a workspace config Bark can't read",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages: [packages/*\n"),
+		},
+		{
+			name: "a flow list of packages",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages: ['packages/*']\n"),
+			want: devkit,
+		},
+		{
+			name: "a list at the key's indentation",
+			repo: wsWith("*", "pnpm-workspace.yaml", "catalog:\n  chalk: ^4.1.0\npackages:\n- packages/*\n"),
+			want: devkit,
+		},
+		{
+			// pnpm: without packages, the workspace is the root package alone.
+			name: "a workspace config without packages",
+			repo: wsWith("*", "pnpm-workspace.yaml", "catalog:\n  chalk: ^4.1.0\n"),
+		},
+		{
+			name: "brace alternatives",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages:\n  - '{apps,packages}/*'\n"),
+			want: devkit,
+		},
+		{
+			name: "workspace: and a path",
+			repo: wsRepo("workspace:../devkit"),
+			want: devkit,
+		},
+		{
+			name: "workspace: and a path outside the workspace",
+			repo: wsWith("workspace:../devkit", "pnpm-workspace.yaml", "packages:\n  - packages/app\n"),
+		},
+		{
+			name: "an ES module importing a require-only package",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "require": "./index.ts" } } }`,
+				"packages/app/src/main.mts", wsMain("@org/devkit")),
+			file: "packages/app/src/main.mts",
+		},
+		{
+			name: "no exports: main names a directory",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib/index.ts", "export * from '../src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "no exports: main is the package's directory",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "./" }`,
+				"packages/devkit.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "no exports: main names a directory next to a file",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib.ts", projectTS,
+				"packages/devkit/lib/index.ts", "export * from '../src/project';\n"),
+			want: devkit,
+		},
+		{
+			// tsc 6.0.3 takes packages/devkit.ts, outside the package.
+			name: "no exports: main is the package's directory, without a slash",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "." }`,
+				"packages/devkit.ts", projectTS),
+		},
+		{
+			name: "no exports: main is the package's directory, without a slash or a file next to it",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "." }`),
+			want: devkit,
+		},
+		{
+			// tsc 6.0.3 drops the dot and takes lib.ts, as Node takes lib.js.
+			name: "no exports: main names a directory with a dot segment",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/." }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib.ts", "export * from './src/project';\n",
+				"packages/devkit/lib/index.ts", ""),
+			want: devkit,
+		},
+		{
+			name: "no exports: main outside the package",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "../other/index.ts" }`,
+				"packages/devkit/index.ts", "",
+				"packages/other/index.ts", projectTS),
+		},
+		{
+			name: "types next to a .tsx source",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "types": "index.d.ts" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.tsx", "export * from './src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "a .mjs entry with only its declaration",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": "./index.mjs" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.d.mts", "export * from './src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "a pnpm alias",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app", "dependencies": { "kit": "workspace:@org/devkit@*" } }`,
+				"packages/app/src/main.ts", wsMain("kit"),
+				"packages/kit/package.json", `{ "name": "kit" }`,
+				"packages/kit/index.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "optionalDependencies override dependencies",
+			repo: wsWith("*", "packages/app/package.json", `{ "name": "@org/app", "dependencies": { "@org/devkit": "*" }, "optionalDependencies": { "@org/devkit": "20.0.0" } }`),
+		},
+		{
+			name: "a types entry not built: the next condition",
+			repo: wsWith("workspace:*", "packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "types": "./dist/index.d.ts", "default": "./index.ts" } } }`),
+			want: devkit,
+		},
+		{
+			name: "conditions in the manifest's order",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "default": "./index.ts", "import": "./esm.ts" } } }`,
+				"packages/devkit/esm.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "import and require differ",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "import": "./index.ts", "require": "./cjs.ts" } } }`,
+				"packages/devkit/cjs.ts", projectTS),
+		},
+		{
+			name: "an entry outside the package",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": "../other/index.ts" } }`,
+				"packages/other/index.ts", projectTS),
+		},
+		{
+			name: "a .d.mts entry",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "types": "./index.d.mts" } } }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.mts", "export * from './src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "a .mjs entry",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": "./index.mjs" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.mts", "export * from './src/project';\n"),
+			want: devkit,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := cmp.Or(tt.file, "packages/app/src/main.ts")
+			line := lineOf(t, tt.repo[file], "return")
+			got := findRelated(t, tt.repo, addDiff(tt.repo, file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// An ES module (.mts) and a CommonJS one (.cts) in the same directory
+// import the same package, whose exports differ by module kind.
+func TestRelated_TypeScriptWorkspaceModuleKinds(t *testing.T) {
+	repo := wsWith("workspace:*",
+		"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "import": "./esm.ts", "require": "./index.ts" } } }`,
+		"packages/devkit/esm.ts", projectTS,
+		"packages/app/src/main.ts", "",
+		"packages/app/src/a.mts", wsMain("@org/devkit"),
+		"packages/app/src/b.cts", wsMain("@org/devkit"))
+	line := lineOf(t, repo["packages/app/src/a.mts"], "return")
+
+	got := findRelated(t, repo, addDiff(repo, "packages/app/src/a.mts", line, line)+addDiff(repo, "packages/app/src/b.cts", line, line), RelatedOptions{})
+
+	assert.ElementsMatch(t, []string{"packages/devkit/esm.ts:1-4 definition of Project", "packages/devkit/src/project.ts:1-4 definition of Project"}, labels(got))
+}
+
+// export * fans out: a barrel of barrels visits many files before it finds
+// a name, though no chain is long. Only a cycle stops the lookup.
+func TestRelated_TypeScriptWideBarrels(t *testing.T) {
+	repo := fakeRepo{
+		"src/app.ts":           "import { Project } from './lib';\n\nexport function f(p: Project) {\n  return p.teamMembers;\n}\n",
+		"src/lib/z/project.ts": projectTS,
+	}
+	var index strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&index, "export * from './m%02d';\n", i)
+		// Each module re-exports the index back: a cycle.
+		repo[fmt.Sprintf("src/lib/m%02d.ts", i)] = fmt.Sprintf("export * from './index';\nexport interface M%d {\n  a: number;\n}\n", i)
+	}
+	index.WriteString("export * from './z/project';\n")
+	repo["src/lib/index.ts"] = index.String()
+	for i := range 3 {
+		repo[fmt.Sprintf("libs/other%d/src/project.ts", i)] = projectTS
+	}
+
+	line := lineOf(t, repo["src/app.ts"], "return")
+	got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{"src/lib/z/project.ts:1-4 definition of Project"}, labels(got))
+}
+
+func TestSplitPackage(t *testing.T) {
+	for source, want := range map[string][2]string{
+		"@org/devkit":         {"@org/devkit", "."},
+		"@org/devkit/testing": {"@org/devkit", "./testing"},
+		"@org/devkit/a/b":     {"@org/devkit", "./a/b"},
+		"lodash":              {"lodash", "."},
+		"lodash/fp":           {"lodash", "./fp"},
+		"@org":                {"", ""},
+	} {
+		name, sub := splitPackage(source)
+		assert.Equal(t, want, [2]string{name, sub}, source)
+	}
+}
+
+func TestExportsEntry(t *testing.T) {
+	exports, err := decodeOrdered([]byte(`{
+  ".": { "types": "./index.d.ts", "default": "./index.js" },
+  "./a*": "./src/a/*.js",
+  "./ab*-very-long-suffix": "./long/*.js",
+  "./feature/*": "./src/*.ts",
+  "./feature/*.js": "./compat/*.ts",
+  "./lib/*": [{ "import": "./lib/*.mjs" }, "./lib/*.js"],
+  "./internal/*": null
+}`))
+	require.NoError(t, err)
+
+	for sub, want := range map[string][]string{
+		".":                      {"./index.d.ts", "./index.js"},
+		"./abc":                  {"./src/a/bc.js"},
+		"./abx-very-long-suffix": {"./long/x.js"},
+		"./feature/x.js":         {"./compat/x.ts"}, // a tie: the longer key
+		"./lib/x":                {"./lib/x.mjs", "./lib/x.js"},
+		"./internal/x":           nil,
+		"./unlisted":             nil,
+	} {
+		for range 20 { // map order must not matter
+			target, star, ok := exportsEntry(exports, sub)
+			require.True(t, ok, sub)
+			assert.Equal(t, want, conditionTargets(target, star, importConditions), sub)
+		}
+	}
+
+	conds, err := decodeOrdered([]byte(`{ "require": "./a.cjs", "default": "./a.js", "types": "./a.d.ts" }`))
+	require.NoError(t, err)
+	target, star, ok := exportsEntry(conds, ".")
+	require.True(t, ok)
+	assert.Equal(t, []string{"./a.js", "./a.d.ts"}, conditionTargets(target, star, importConditions), "in the manifest's order")
+	assert.Equal(t, []string{"./a.cjs", "./a.js", "./a.d.ts"}, conditionTargets(target, star, requireConditions))
+
+	_, _, ok = exportsEntry(nil, ".")
+	assert.False(t, ok)
+}
+
+func TestPackageTarget(t *testing.T) {
+	for target, want := range map[string]string{
+		"./index.ts":            "pkg/index.ts",
+		"./src/../index.ts":     "",
+		"../other/index.ts":     "",
+		"index.ts":              "",
+		"./node_modules/x/a.ts": "",
+		"./a//b.ts":             "",
+		"./src/./a.ts":          "",
+	} {
+		assert.Equal(t, want, packageTarget("pkg", target), target)
+	}
+}
+
+func TestWorkspaceGlob(t *testing.T) {
+	for _, tt := range []struct {
+		glob, dir string
+		want      bool
+		unknown   bool // the glob can't be matched against dir
+	}{
+		{glob: "packages/*", dir: "packages/a", want: true},
+		{glob: "packages/*", dir: "packages/a/b"},
+		{glob: "packages/**", dir: "packages/a/b", want: true},
+		{glob: "libs/**/*", dir: "libs/a", want: true},
+		{glob: "libs/**/*", dir: "libs/a/b/c", want: true},
+		{glob: "libs/**/*", dir: "libs"},
+		{glob: "./apps/*", dir: "apps/web", want: true},
+		{glob: "apps/*/", dir: "apps/web", want: true},
+		{glob: "e2e", dir: "e2e", want: true},
+		{glob: "{apps,packages}/*", dir: "packages/a", want: true},
+		{glob: "{apps,packages}/*", dir: "libs/a"},
+		{glob: "libs/{a,b{1,2}}", dir: "libs/b2", want: true},
+		{glob: `packages/\{a,b\}`, dir: "packages/{a,b}", want: true}, // escaped: literal
+		{glob: `packages/\{a,b\}`, dir: "packages/a"},
+		{glob: "p/[{]x,y}", dir: "p/{x,y}", want: true}, // in a character class: literal
+		// An unclosed { is literal to some matchers, expands what it holds
+		// in others: Bark can't tell.
+		{glob: "p/{x{a,b}", dir: "p/{x{a,b}", unknown: true},
+		{glob: "p/{x{a,b}", dir: "p/{xa", unknown: true},
+		{glob: "p/{a,b", dir: "p/{a,b", unknown: true},
+		{glob: "{a,b}/{x", dir: "a/{x", unknown: true},
+		{glob: "p/a}", dir: "p/a}", want: true},                           // a } alone is literal
+		{glob: "packages/{devkit}", dir: "packages/{devkit}", want: true}, // no alternatives: literal
+		{glob: "packages/{devkit}", dir: "packages/devkit"},
+		{glob: "p/{{a,b}}", dir: "p/{b}", want: true},
+		{glob: `packages\/devkit`, dir: "packages/devkit", want: true}, // an escaped separator
+		{glob: "packages/[", dir: "packages/a", unknown: true},
+		{glob: "packages/missing/[", dir: "packages/a", unknown: true}, // malformed past a mismatch
+		{glob: `packages\/devkit\/`, dir: "packages/devkit", want: true},
+		{glob: `.\/packages/*`, dir: "packages/devkit", want: true},
+		// Past maxGlobSteps the glob can't be matched: the last of 4,096
+		// alternatives is never tried, nor the first of 2,000 groups.
+		{glob: strings.Repeat("{a,b}", 12), dir: strings.Repeat("a", 12), want: true},
+		{glob: strings.Repeat("{a,b}", 12), dir: strings.Repeat("b", 12), unknown: true},
+		{glob: strings.Repeat("{a,b}", 2000), dir: strings.Repeat("a", 2000), unknown: true},
+	} {
+		got, ok := workspaceGlob(tt.glob, tt.dir)
+		assert.Equal(t, tt.want, got, tt.glob+" "+tt.dir)
+		assert.Equal(t, !tt.unknown, ok, tt.glob+" "+tt.dir)
+	}
+}
+
+func TestWorkspaceGlob_NestedLiteralBraces(t *testing.T) {
+	// Comma-less groups are literal, found in one pass (see
+	// BenchmarkWorkspaceGlob_NestedLiteralBraces).
+	glob := strings.Repeat("{", 50000) + "x" + strings.Repeat("}", 50000)
+	match, ok := workspaceGlob(glob, "x")
+	assert.False(t, match)
+	assert.True(t, ok)
+}
+
+func BenchmarkWorkspaceGlob_NestedLiteralBraces(b *testing.B) {
+	for _, depth := range []int{1000, 10000, 50000} {
+		glob := strings.Repeat("{", depth) + "x" + strings.Repeat("}", depth)
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			for b.Loop() {
+				workspaceGlob(glob, "x")
+			}
+		})
+	}
+}
+
+func TestWorkspaceMember(t *testing.T) {
+	globs := func(neg string) []string { return []string{"packages/*", "!" + neg} }
+	assert.True(t, workspaceMember(".", globs("packages/b"), "packages/a"))
+	assert.False(t, workspaceMember(".", globs("packages/a"), "packages/a"))
+	assert.False(t, workspaceMember(".", globs("packages/["), "packages/a"), "an exclusion that can't be matched")
+	assert.False(t, workspaceMember(".", globs("packages/missing/["), "packages/a"), "malformed past a mismatch")
+	assert.False(t, workspaceMember(".", globs("packages/"+strings.Repeat("{x,y}", 12)), "packages/a"),
+		"an exclusion past maxGlobSteps")
+}
+
+func TestPnpmWorkspacePackages(t *testing.T) {
+	globs, ok := pnpmWorkspacePackages([]byte("# comment\npackages:\n  - 'packages/*'\n  - \"e2e/*\" # e2e\n  - tools\n\ncatalog:\n  chalk: '^4.1.0'\n"))
+	assert.True(t, ok)
+	assert.Equal(t, []string{"packages/*", "e2e/*", "tools"}, globs)
+
+	globs, ok = pnpmWorkspacePackages([]byte("packages: [a, b]\n"))
+	assert.True(t, ok, "a flow list")
+	assert.Equal(t, []string{"a", "b"}, globs)
+
+	globs, ok = pnpmWorkspacePackages([]byte("catalog:\n  a: '1'\n"))
+	assert.True(t, ok, "no packages: the root alone")
+	assert.Empty(t, globs)
+
+	_, ok = pnpmWorkspacePackages([]byte("packages: [a\n"))
+	assert.False(t, ok, "not YAML")
+	_, ok = pnpmWorkspacePackages([]byte("packages:\n  a: b\n"))
+	assert.False(t, ok, "not a list")
 }
