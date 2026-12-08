@@ -1005,7 +1005,10 @@ func (f *parsedFile) resolveNonlocals() {
 			}
 			var target *scope
 			for _, o := range own {
-				if !nonlocal[o.scope] && b.scope.inside(o.scope) && (target == nil || o.scope.inside(*target)) {
+				// inside compares nested scopes only: an earlier sibling
+				// starts first too.
+				encloses := o.scope != b.scope && o.scope.contains(b.scope.start) && o.scope.contains(b.scope.end)
+				if !nonlocal[o.scope] && encloses && (target == nil || o.scope.inside(*target)) {
 					target = &o.scope
 				}
 			}

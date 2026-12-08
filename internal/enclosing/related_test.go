@@ -1080,6 +1080,18 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 			file: "pkg/outer.py", change: "6 + 6",
 			want: nil,
 		},
+		{
+			// An earlier sibling's own helper doesn't enclose run: the del
+			// is still outer's.
+			name: "python del through nonlocal after a sibling",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 8 + 8\n\n    def other():\n        helper = 1\n        return helper\n\n" +
+					"    def run():\n        nonlocal helper\n        del helper\n        return helper()\n\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "8 + 8",
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
