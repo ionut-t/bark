@@ -939,6 +939,64 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 	}
 }
 
+func TestRelated_LocalFunctionCallers(t *testing.T) {
+	// A function declared inside another one is a local name: only its
+	// enclosing function calls it by that name. A same-named call
+	// elsewhere, a namespace's function (fmt.odds()) or another
+	// function's local, is another function's.
+	tests := []struct {
+		name   string
+		repo   fakeRepo
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "typescript",
+			repo: fakeRepo{
+				"src/format.ts": "export function odds(v: number) {\n  return v.toFixed(2);\n}\n",
+				"src/cache.tsx": "export function Cache(props: { c: number[] }) {\n  const odds = () => props.c.filter(x => x > 0);\n" +
+					"  const fresh = () => odds().length;\n  return <p>{fresh()}</p>;\n}\n\n" +
+					"export function Other(props: { c: number[] }) {\n  const odds = () => props.c.length;\n  return <p>{odds()}</p>;\n}\n",
+				"src/page.tsx": "import * as fmt from './format';\n\nexport function Page(props: { o: number }) {\n  return <p>{fmt.odds(props.o)}</p>;\n}\n",
+				"src/bare.ts":  "import { odds } from './format';\n\nexport function label(o: number) {\n  return odds(o);\n}\n",
+			},
+			file: "src/cache.tsx", change: "props.c.filter",
+			want: []string{"src/cache.tsx:3-3 fresh calls odds"},
+		},
+		{
+			name: "jsx",
+			repo: fakeRepo{
+				"src/list.tsx": "export function List(props: { xs: string[] }) {\n  const Row = (p: { x: string }) => <li>{p.x.trim()}</li>;\n" +
+					"  const Rows = () => <ul>{props.xs.map(x => <Row x={x} />)}</ul>;\n  return <Rows />;\n}\n",
+				"src/ui.tsx":   "export function Row(p: { x: string }) {\n  return <p>{p.x}</p>;\n}\n",
+				"src/page.tsx": "import { Row } from './ui';\n\nexport function Page() {\n  return <Row x=\"a\" />;\n}\n",
+			},
+			file: "src/list.tsx", change: "p.x.trim()",
+			want: []string{"src/list.tsx:3-3 Rows calls Row"},
+		},
+		{
+			name: "python",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/stats.py":    "def total(rows):\n    return len(rows)\n",
+				"pkg/report.py": "def build(rows):\n    def total():\n        return sum(rows)\n\n    def double():\n        return total() * 2\n\n    return double()\n\n\n" +
+					"def other(rows):\n    def total():\n        return 0\n\n    return total()\n",
+				"pkg/main.py": "from pkg import stats\n\n\ndef run():\n    return stats.total([1])\n",
+			},
+			file: "pkg/report.py", change: "return sum(rows)",
+			want: []string{"pkg/report.py:5-6 double calls total"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.file], tt.change)
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_GoFunctionCallers(t *testing.T) {
 	const rootGo = "package cmd\n\nfunc ExitCode(err error) int {\n\treturn 1\n}\n"
 	change := lineOf(t, rootGo, "return 1")

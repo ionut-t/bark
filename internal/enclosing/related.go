@@ -759,7 +759,10 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 // reaches) are kept.
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
-	paths := r.grep(d.name, from.spec.globs)
+	paths := []string{d.path} // a local function's callers are in its scope
+	if d.scope == [2]int{} {
+		paths = r.grep(d.name, from.spec.globs)
+	}
 	wide := false
 
 	if len(paths) == 0 {
@@ -803,10 +806,26 @@ func (r *related) callers(d decl) []Piece {
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
-			byAlias := !callRe.MatchString(line) && aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases)
-			if (!callRe.MatchString(line) && !byAlias) || f.signatures[n] || (p == d.path && d.start <= n && n <= d.end) ||
-				(d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from)) || r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
-				continue
+			named := callRe.MatchString(line) ||
+				(aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
+			if !named || f.signatures[n] {
+				continue // no call of d's name, or a declaration's signature
+			}
+
+			if p == d.path && d.start <= n && n <= d.end {
+				continue // d's own body
+			}
+
+			if !inScope(f, n, d) {
+				continue // outside a local function's scope
+			}
+
+			if d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from) {
+				continue // a same-named function of another package
+			}
+
+			if r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
+				continue // a same-named method or imported function
 			}
 
 			enc, ok := f.enclosing(n)
@@ -877,6 +896,41 @@ func (r *related) callers(d decl) []Piece {
 	}
 
 	return shown
+}
+
+// localScope returns the lines of the function the TypeScript or Python
+// function declaration n is declared in, or zero if a class, an object or
+// the module comes first: a method, or a name others may import.
+func localScope(fam string, n *gotreesitter.Node, lang *gotreesitter.Language) [2]int {
+	if fam != famJS && fam != famPython {
+		return [2]int{}
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Type(lang) {
+		case "function_declaration", "function_expression", "function", "arrow_function", "method_definition",
+			"generator_function_declaration", "generator_function", "function_definition", "lambda":
+			return [2]int{int(p.StartPoint().Row) + 1, int(p.EndPoint().Row) + 1}
+		case "class_declaration", "abstract_class_declaration", "class", "class_body", "object",
+			"class_definition", "program", "module":
+			return [2]int{}
+		}
+	}
+
+	return [2]int{}
+}
+
+// inScope reports whether line n of f may call d: any line, unless d is a
+// local function, which only a bare call in its scope reaches.
+func inScope(f *parsedFile, n int, d decl) bool {
+	if d.scope == [2]int{} {
+		return true
+	}
+
+	if f.path != d.path || n < d.scope[0] || n > d.scope[1] {
+		return false
+	}
+
+	return slices.ContainsFunc(f.uses[n], func(c call) bool { return c.name == d.name && c.qualifier == "" })
 }
 
 // wideGrep returns the files naming d when there are more than
@@ -1278,6 +1332,9 @@ type decl struct {
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
+	// scope is the lines of the function a TypeScript or Python function
+	// is declared in, or zero: a local name, which only calls there reach.
+	scope [2]int
 	// open is an interface or TypeScript type alias: a call on it matches
 	// methods by name (receivers.go). supers are the types whose methods a
 	// type's values have too: the types a Go struct embeds, the class a
@@ -1404,6 +1461,7 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
+					d.scope = localScope(sp.family, n, lang)
 					if sp.family == famGo {
 						recv = d.self
 					}
