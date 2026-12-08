@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -693,6 +694,9 @@ func TestWorkspaceGlob(t *testing.T) {
 		{glob: "p/{{a,b}}", dir: "p/{b}", want: true},
 		{glob: `packages\/devkit`, dir: "packages/devkit", want: true}, // an escaped separator
 		{glob: "packages/[", dir: "packages/a", unknown: true},
+		{glob: "packages/missing/[", dir: "packages/a", unknown: true}, // malformed past a mismatch
+		{glob: `packages\/devkit\/`, dir: "packages/devkit", want: true},
+		{glob: `.\/packages/*`, dir: "packages/devkit", want: true},
 		// Past maxGlobSteps the glob can't be matched: the last of 4,096
 		// alternatives is never tried, nor the first of 2,000 groups.
 		{glob: strings.Repeat("{a,b}", 12), dir: strings.Repeat("a", 12), want: true},
@@ -705,11 +709,23 @@ func TestWorkspaceGlob(t *testing.T) {
 	}
 }
 
+func TestWorkspaceGlob_NestedLiteralBraces(t *testing.T) {
+	// Comma-less groups are literal, found in one pass: rescanning each
+	// of 50,000 nested ones took seconds.
+	glob := strings.Repeat("{", 50000) + "x" + strings.Repeat("}", 50000)
+	start := time.Now()
+	match, ok := workspaceGlob(glob, "x")
+	assert.False(t, match)
+	assert.True(t, ok)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
 func TestWorkspaceMember(t *testing.T) {
 	globs := func(neg string) []string { return []string{"packages/*", "!" + neg} }
 	assert.True(t, workspaceMember(".", globs("packages/b"), "packages/a"))
 	assert.False(t, workspaceMember(".", globs("packages/a"), "packages/a"))
 	assert.False(t, workspaceMember(".", globs("packages/["), "packages/a"), "an exclusion that can't be matched")
+	assert.False(t, workspaceMember(".", globs("packages/missing/["), "packages/a"), "malformed past a mismatch")
 	assert.False(t, workspaceMember(".", globs("packages/"+strings.Repeat("{x,y}", 12)), "packages/a"),
 		"an exclusion past maxGlobSteps")
 }

@@ -546,6 +546,10 @@ func workspaceMember(root string, globs []string, dir string) bool {
 	member := false
 	for _, g := range globs {
 		neg, exclude := strings.CutPrefix(g, "!")
+		if member && !exclude {
+			continue // only an exclusion can change it now
+		}
+
 		match, ok := workspaceGlob(neg, rel)
 		switch {
 		case exclude && (match || !ok):
@@ -603,12 +607,22 @@ func (m *globMatch) braces(glob string) bool {
 	return false
 }
 
-// braceGroup finds glob's first {a,b} group: where it starts and ends
-// (past the }), and its alternatives, or start -1. Escaped braces and
-// commas, those in a character class, unbalanced groups and groups
-// without a comma are literal.
+// braceGroup finds glob's first {a,b} group, the leftmost one no other
+// group holds: where it starts and ends (past the }), and its
+// alternatives, or start -1. Escaped braces and commas, those in a
+// character class, unbalanced groups and groups without a comma are
+// literal. It reads glob once.
 func braceGroup(glob string) (start, end int, alts []string) {
-	start, depth, last, class, literal := -1, 0, 0, false, -1
+	type group struct {
+		start  int
+		commas []int
+	}
+
+	var open []group
+	found := group{start: -1}
+	class := false
+
+scan:
 	for i := 0; i < len(glob); i++ {
 		switch c := glob[i]; {
 		case c == '\\':
@@ -617,34 +631,54 @@ func braceGroup(glob string) (start, end int, alts []string) {
 			class = c != ']'
 		case c == '[':
 			class = true
-		case c == '{' && i != literal:
-			if depth == 0 {
-				start, last, alts = i, i+1, nil
-			}
-			depth++
-		case c == ',' && depth == 1:
-			alts, last = append(alts, glob[last:i]), i+1
-		case c == '}' && depth > 0:
-			if depth--; depth > 0 {
-				break
-			}
-
-			if alts != nil {
-				return start, i + 1, append(alts, glob[last:i])
+		case c == '{':
+			open = append(open, group{start: i})
+		case c == ',' && len(open) > 0:
+			top := &open[len(open)-1]
+			top.commas = append(top.commas, i)
+		case c == '}' && len(open) > 0:
+			g := open[len(open)-1]
+			open = open[:len(open)-1]
+			if len(g.commas) > 0 && (found.start < 0 || g.start < found.start) {
+				found, end = g, i+1
 			}
 
-			literal, i = start, start-1 // no comma: look inside it again
+			if len(open) == 0 && found.start >= 0 {
+				break scan // no later group can hold it
+			}
 		}
 	}
 
-	return -1, 0, nil
+	if found.start < 0 {
+		return -1, 0, nil
+	}
+
+	last := found.start + 1
+	for _, c := range found.commas {
+		alts, last = append(alts, glob[last:c]), c+1
+	}
+
+	return found.start, end, append(alts, glob[last:end-1])
 }
 
 // plainGlob matches a glob without {a,b} groups against a directory; ok
 // is false for a malformed glob.
 func plainGlob(glob, dir string) (match, ok bool) {
-	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
-	ok = true
+	segs := globSegments(glob)
+	if len(segs) > 1 && segs[0] == "." {
+		segs = segs[1:]
+	}
+
+	if len(segs) > 1 && segs[len(segs)-1] == "" {
+		segs = segs[:len(segs)-1]
+	}
+
+	for _, g := range segs {
+		if _, err := path.Match(g, ""); err != nil {
+			return false, false // even where matching wouldn't reach
+		}
+	}
+
 	var matchSegs func(g, d []string) bool
 	matchSegs = func(g, d []string) bool {
 		switch {
@@ -656,13 +690,11 @@ func plainGlob(glob, dir string) (match, ok bool) {
 			return false
 		}
 
-		match, err := path.Match(g[0], d[0])
-		ok = ok && err == nil
+		match, _ := path.Match(g[0], d[0])
 		return match && matchSegs(g[1:], d[1:])
 	}
 
-	match = matchSegs(globSegments(glob), strings.Split(dir, "/"))
-	return match && ok, ok
+	return matchSegs(segs, strings.Split(dir, "/")), true
 }
 
 // globSegments splits a glob at its separators, escaped ones included.
