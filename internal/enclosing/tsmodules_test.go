@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -247,6 +248,7 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 	tests := []struct {
 		name string
 		repo fakeRepo
+		file string // the importer, if not packages/app/src/main.ts
 		want []string
 	}{
 		{name: "workspace:", repo: wsRepo("workspace:*"), want: devkit},
@@ -385,7 +387,74 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 		},
 		{
 			name: "a workspace config Bark can't read",
-			repo: wsWith("*", "pnpm-workspace.yaml", "packages: [packages/*]\n"),
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages: [packages/*\n"),
+		},
+		{
+			name: "a flow list of packages",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages: ['packages/*']\n"),
+			want: devkit,
+		},
+		{
+			name: "a list at the key's indentation",
+			repo: wsWith("*", "pnpm-workspace.yaml", "catalog:\n  chalk: ^4.1.0\npackages:\n- packages/*\n"),
+			want: devkit,
+		},
+		{
+			// pnpm: without packages, the workspace is the root package alone.
+			name: "a workspace config without packages",
+			repo: wsWith("*", "pnpm-workspace.yaml", "catalog:\n  chalk: ^4.1.0\n"),
+		},
+		{
+			name: "brace alternatives",
+			repo: wsWith("*", "pnpm-workspace.yaml", "packages:\n  - '{apps,packages}/*'\n"),
+			want: devkit,
+		},
+		{
+			name: "workspace: and a path",
+			repo: wsRepo("workspace:../devkit"),
+			want: devkit,
+		},
+		{
+			name: "workspace: and a path outside the workspace",
+			repo: wsWith("workspace:../devkit", "pnpm-workspace.yaml", "packages:\n  - packages/app\n"),
+		},
+		{
+			name: "an ES module importing a require-only package",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "require": "./index.ts" } } }`,
+				"packages/app/src/main.mts", wsMain("@org/devkit")),
+			file: "packages/app/src/main.mts",
+		},
+		{
+			name: "no exports: main names a directory",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib/index.ts", "export * from '../src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "no exports: main outside the package",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "../other/index.ts" }`,
+				"packages/devkit/index.ts", "",
+				"packages/other/index.ts", projectTS),
+		},
+		{
+			name: "types next to a .tsx source",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "types": "index.d.ts" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.tsx", "export * from './src/project';\n"),
+			want: devkit,
+		},
+		{
+			name: "a .mjs entry with only its declaration",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": "./index.mjs" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/index.d.mts", "export * from './src/project';\n"),
+			want: devkit,
 		},
 		{
 			name: "a pnpm alias",
@@ -443,12 +512,28 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			main := tt.repo["packages/app/src/main.ts"]
-			line := lineOf(t, main, "return")
-			got := findRelated(t, tt.repo, addDiff(tt.repo, "packages/app/src/main.ts", line, line), RelatedOptions{})
+			file := cmp.Or(tt.file, "packages/app/src/main.ts")
+			line := lineOf(t, tt.repo[file], "return")
+			got := findRelated(t, tt.repo, addDiff(tt.repo, file, line, line), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
+}
+
+// An ES module (.mts) and a CommonJS one (.cts) in the same directory
+// import the same package, whose exports differ by module kind.
+func TestRelated_TypeScriptWorkspaceModuleKinds(t *testing.T) {
+	repo := wsWith("workspace:*",
+		"packages/devkit/package.json", `{ "name": "@org/devkit", "exports": { ".": { "import": "./esm.ts", "require": "./index.ts" } } }`,
+		"packages/devkit/esm.ts", projectTS,
+		"packages/app/src/main.ts", "",
+		"packages/app/src/a.mts", wsMain("@org/devkit"),
+		"packages/app/src/b.cts", wsMain("@org/devkit"))
+	line := lineOf(t, repo["packages/app/src/a.mts"], "return")
+
+	got := findRelated(t, repo, addDiff(repo, "packages/app/src/a.mts", line, line)+addDiff(repo, "packages/app/src/b.cts", line, line), RelatedOptions{})
+
+	assert.ElementsMatch(t, []string{"packages/devkit/esm.ts:1-4 definition of Project", "packages/devkit/src/project.ts:1-4 definition of Project"}, labels(got))
 }
 
 // export * fans out: a barrel of barrels visits many files before it finds
@@ -557,6 +642,9 @@ func TestWorkspaceGlob(t *testing.T) {
 		{"./apps/*", "apps/web", true},
 		{"apps/*/", "apps/web", true},
 		{"e2e", "e2e", true},
+		{"{apps,packages}/*", "packages/a", true},
+		{"{apps,packages}/*", "libs/a", false},
+		{"libs/{a,b{1,2}}", "libs/b2", true},
 	} {
 		assert.Equal(t, tt.want, workspaceGlob(tt.glob, tt.dir), tt.glob+" "+tt.dir)
 	}
@@ -567,8 +655,16 @@ func TestPnpmWorkspacePackages(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, []string{"packages/*", "e2e/*", "tools"}, globs)
 
-	_, ok = pnpmWorkspacePackages([]byte("packages: [a, b]\n"))
-	assert.False(t, ok, "a flow list")
-	_, ok = pnpmWorkspacePackages([]byte("catalog:\n  a: '1'\n"))
-	assert.False(t, ok, "no packages")
+	globs, ok = pnpmWorkspacePackages([]byte("packages: [a, b]\n"))
+	assert.True(t, ok, "a flow list")
+	assert.Equal(t, []string{"a", "b"}, globs)
+
+	globs, ok = pnpmWorkspacePackages([]byte("catalog:\n  a: '1'\n"))
+	assert.True(t, ok, "no packages: the root alone")
+	assert.Empty(t, globs)
+
+	_, ok = pnpmWorkspacePackages([]byte("packages: [a\n"))
+	assert.False(t, ok, "not YAML")
+	_, ok = pnpmWorkspacePackages([]byte("packages:\n  a: b\n"))
+	assert.False(t, ok, "not a list")
 }

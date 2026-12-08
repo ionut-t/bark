@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
+	"go.yaml.in/yaml/v3"
 )
 
 // TypeScript module resolution: a name a file imports is looked up in the
@@ -249,7 +250,7 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 // resolveModule returns the repository file an import of source from the
 // file from refers to, or "".
 func (r *related) resolveModule(from, source string) string {
-	key := path.Dir(from) + "\x00" + source
+	key := path.Dir(from) + "\x00" + source + "\x00" + moduleKind(from) // exports can differ by kind
 	if p, ok := r.modulePaths[key]; ok {
 		return p
 	}
@@ -361,7 +362,21 @@ func (r *related) workspaceModule(from, source string) string {
 	}
 
 	if dir := r.linkedPackage(d, name, spec); dir != "" {
-		return r.packageEntry(dir, sub)
+		return r.packageEntry(dir, sub, moduleKind(from))
+	}
+
+	return ""
+}
+
+// moduleKind is "import" for a file that is an ES module whatever the
+// package's settings (.mts, .mjs), "require" for a CommonJS one (.cts,
+// .cjs), and "" when that depends on package.json and tsconfig.
+func moduleKind(p string) string {
+	switch path.Ext(p) {
+	case ".mts", ".mjs":
+		return "import"
+	case ".cts", ".cjs":
+		return "require"
 	}
 
 	return ""
@@ -393,36 +408,37 @@ func (r *related) nearestDependency(dir, name string) (string, string, bool) {
 // linkedPackage returns the directory of the package that the package.json
 // in dir links, declaring name with spec, or "". link: and file: name the
 // directory. Otherwise both must be members of the same workspace (see
-// workspaceRoot), with exactly one member of that name, and the spec
+// workspaceRoot), and the spec workspace: with a path to the package, or
 // workspace: (an alias, workspace:@org/kit@*, names another package), "*"
-// or the package's own version. Anything else may install a published
-// version instead, so it stays unknown.
+// or the package's own version, with exactly one member of that name.
+// Anything else may install a published version instead, so it stays
+// unknown.
 func (r *related) linkedPackage(dir, name, spec string) string {
 	for _, proto := range []string{"link:", "file:"} {
 		if target, ok := strings.CutPrefix(spec, proto); ok {
-			p := path.Join(dir, target)
-			if p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(target) {
-				return ""
-			}
-			if pj := r.packageJSON(p); pj == nil || pj.invalid {
-				return ""
-			}
-			return p
+			return r.packageDir(dir, target)
 		}
 	}
 
 	version := spec
 	ws, isWorkspace := strings.CutPrefix(spec, "workspace:")
-	if isWorkspace {
+	byPath := isWorkspace && (strings.HasPrefix(ws, ".") || strings.HasPrefix(ws, "/"))
+	if isWorkspace && !byPath {
 		if i := strings.LastIndex(ws, "@"); i > 0 {
 			name = ws[:i] // an alias
-		} else if strings.HasPrefix(ws, ".") || strings.HasPrefix(ws, "/") {
-			return "" // a path
 		}
 	}
 
 	root, globs, ok := r.workspaceRoot(dir)
 	if !ok || !workspaceMember(root, globs, dir) {
+		return ""
+	}
+
+	if byPath {
+		if p := r.packageDir(dir, ws); p != "" && workspaceMember(root, globs, p) {
+			return p
+		}
+
 		return ""
 	}
 
@@ -445,6 +461,21 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 	}
 
 	return ""
+}
+
+// packageDir returns the directory target, relative to dir, if it is in
+// the repository and has a package.json, or "".
+func (r *related) packageDir(dir, target string) string {
+	p := path.Join(dir, target)
+	if p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(target) {
+		return ""
+	}
+
+	if pj := r.packageJSON(p); pj == nil || pj.invalid {
+		return ""
+	}
+
+	return p
 }
 
 // workspaceRoot finds the nearest directory at or above dir that sets up
@@ -481,44 +512,19 @@ func (r *related) workspaceRoot(dir string) (string, []string, bool) {
 	}
 }
 
-// pnpmWorkspacePackages reads the packages list of a pnpm-workspace.yaml:
-// a block list of plain or quoted globs. It reports false for anything
-// else.
+// pnpmWorkspacePackages reads the packages globs of a pnpm-workspace.yaml.
+// Without packages the workspace is the root package alone. It reports
+// false if the file isn't YAML or packages isn't a list of globs.
 func pnpmWorkspacePackages(src []byte) ([]string, bool) {
-	var globs []string
-	found, in := false, false
-
-	for line := range strings.Lines(string(src)) {
-		line = strings.TrimRight(line, " \t\r\n")
-		if i := strings.Index(line, " #"); i >= 0 {
-			line = strings.TrimRight(line[:i], " \t")
-		}
-
-		trimmed := strings.TrimSpace(line)
-
-		switch {
-		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
-		case line[0] != ' ' && line[0] != '\t':
-			in = line == "packages:"
-			if strings.HasPrefix(line, "packages:") && !in {
-				return nil, false // a flow list
-			}
-
-			found = found || in
-		case !in:
-		case strings.HasPrefix(trimmed, "- "):
-			g := strings.TrimSpace(trimmed[2:])
-			if len(g) >= 2 && (g[0] == '\'' || g[0] == '"') && g[len(g)-1] == g[0] {
-				g = g[1 : len(g)-1]
-			}
-
-			globs = append(globs, g)
-		default:
-			return nil, false
-		}
+	var cfg struct {
+		Packages []string `yaml:"packages"`
 	}
 
-	return globs, found
+	if yaml.Unmarshal(src, &cfg) != nil {
+		return nil, false
+	}
+
+	return cfg.Packages, true
 }
 
 // workspaceMember reports whether the package in dir is a member of the
@@ -552,8 +558,12 @@ func workspaceMember(root string, globs []string, dir string) bool {
 }
 
 // workspaceGlob matches a workspace glob against a directory: * within a
-// path segment, ** across any number of them.
+// path segment, ** across any number of them, {a,b} either.
 func workspaceGlob(glob, dir string) bool {
+	if alts := expandBraces(glob); len(alts) > 1 {
+		return slices.ContainsFunc(alts, func(g string) bool { return workspaceGlob(g, dir) })
+	}
+
 	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
 	var match func(g, d []string) bool
 	match = func(g, d []string) bool {
@@ -572,24 +582,66 @@ func workspaceGlob(glob, dir string) bool {
 	return match(strings.Split(glob, "/"), strings.Split(dir, "/"))
 }
 
+// expandBraces expands a glob's {a,b} groups, nested or not: "{a,b{1,2}}"
+// is "a", "b1" and "b2". A glob without one, or with unbalanced braces, is
+// itself.
+func expandBraces(glob string) []string {
+	start := strings.IndexByte(glob, '{')
+	if start < 0 {
+		return []string{glob}
+	}
+
+	depth, last := 0, start+1
+	var alts []string
+	for i := start; i < len(glob); i++ {
+		switch glob[i] {
+		case '{':
+			depth++
+		case ',':
+			if depth == 1 {
+				alts, last = append(alts, glob[last:i]), i+1
+			}
+		case '}':
+			if depth--; depth == 0 {
+				alts = append(alts, glob[last:i])
+				var out []string
+				for _, a := range alts {
+					out = append(out, expandBraces(glob[:start]+a+glob[i+1:])...)
+				}
+
+				return out
+			}
+		}
+	}
+
+	return []string{glob}
+}
+
 // packageEntry returns the file of the package in dir that the subpath
 // sub ("." or "./x") of a bare import names, or "": by its exports, with
-// TypeScript's conditions, else by types or main. An entry Bark can't map
-// to a file (build output) stays unknown, as do a subpath exports leaves
-// out and an entry that depends on whether the importer is an ES or a
-// CommonJS module.
-func (r *related) packageEntry(dir, sub string) string {
+// TypeScript's conditions for an importer of kind (see moduleKind), else
+// by types or main. An entry Bark can't map to a file (build output) stays
+// unknown, as do a subpath exports leaves out and, for an importer of
+// unknown kind, an entry that differs by kind.
+func (r *related) packageEntry(dir, sub, kind string) string {
 	pkg := r.packageJSON(dir)
 	if target, star, ok := exportsEntry(pkg.exports, sub); ok {
+		switch kind {
+		case "import":
+			return r.firstFile(dir, conditionTargets(target, star, importConditions))
+		case "require":
+			return r.firstFile(dir, conditionTargets(target, star, requireConditions))
+		}
+
 		esm := r.firstFile(dir, conditionTargets(target, star, importConditions))
 		cjs := r.firstFile(dir, conditionTargets(target, star, requireConditions))
-
 		switch {
 		case esm == "":
 			return cjs
 		case cjs == "" || cjs == esm:
 			return esm
 		}
+
 		return ""
 	}
 
@@ -597,46 +649,60 @@ func (r *related) packageEntry(dir, sub string) string {
 		return r.firstFile(dir, []string{sub})
 	}
 
+	// types and main aren't held to exports' rules: "lib/" is a directory.
 	var entries []string
 	for _, e := range []string{pkg.Types, pkg.Typings, pkg.Main, pkg.Module} {
-		if e != "" && !strings.HasPrefix(e, "./") {
-			e = "./" + e
-		}
 		if e != "" {
 			entries = append(entries, e)
 		}
 	}
 
 	if len(entries) == 0 {
-		entries = []string{"./index"} // only without an entry: one may be build output
+		entries = []string{"index"} // only without an entry: one may be build output
 	}
 
-	return r.firstFile(dir, entries)
-}
-
-// firstFile returns the first file that one of targets, paths in the
-// package in dir, names, a declaration file mapped back to its source.
-func (r *related) firstFile(dir string, targets []string) string {
-	for _, t := range targets {
-		p := packageTarget(dir, t)
-		if p == "" {
-			continue
+	for _, e := range entries {
+		p := path.Join(dir, e)
+		if path.IsAbs(e) || dir != "." && p != dir && !strings.HasPrefix(p, dir+"/") || p == ".." || strings.HasPrefix(p, "../") {
+			continue // outside the package
 		}
 
-		for _, ext := range [][2]string{{".d.ts", ".ts"}, {".d.mts", ".mts"}, {".d.cts", ".cts"}} {
-			if stem, ok := strings.CutSuffix(p, ext[0]); ok {
-				if f := r.moduleFile(stem + ext[1]); f != "" {
-					return f
-				}
-			}
-		}
-
-		if f := r.moduleFile(p); f != "" {
+		if f := r.sourceFile(p); f != "" {
 			return f
 		}
 	}
 
 	return ""
+}
+
+// firstFile returns the first file that one of targets, exports paths in
+// the package in dir, names (see sourceFile).
+func (r *related) firstFile(dir string, targets []string) string {
+	for _, t := range targets {
+		if p := packageTarget(dir, t); p != "" {
+			if f := r.sourceFile(p); f != "" {
+				return f
+			}
+		}
+	}
+
+	return ""
+}
+
+// sourceFile returns the file a package entry p names, a declaration file
+// mapped back to its source next to it, or "".
+func (r *related) sourceFile(p string) string {
+	for _, ext := range [][]string{{".d.ts", ".ts", ".tsx"}, {".d.mts", ".mts"}, {".d.cts", ".cts"}} {
+		if stem, ok := strings.CutSuffix(p, ext[0]); ok {
+			for _, src := range ext[1:] {
+				if f := r.moduleFile(stem + src); f != "" {
+					return f
+				}
+			}
+		}
+	}
+
+	return r.moduleFile(p)
 }
 
 // packageTarget joins a package's target path to its directory, or
@@ -842,9 +908,11 @@ func (r *related) moduleFile(base string) string {
 		stem := strings.TrimSuffix(base, ext)
 		cands = append(cands, stem+".ts", stem+".tsx", base)
 	case ".mjs":
-		cands = append(cands, strings.TrimSuffix(base, ext)+".mts", base)
+		stem := strings.TrimSuffix(base, ext)
+		cands = append(cands, stem+".mts", stem+".d.mts", base)
 	case ".cjs":
-		cands = append(cands, strings.TrimSuffix(base, ext)+".cts", base)
+		stem := strings.TrimSuffix(base, ext)
+		cands = append(cands, stem+".cts", stem+".d.cts", base)
 	}
 
 	for _, ext := range []string{".ts", ".tsx", ".d.ts", "/index.ts", "/index.tsx", ".js", "/index.js"} {
