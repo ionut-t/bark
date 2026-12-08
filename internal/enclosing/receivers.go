@@ -1206,10 +1206,15 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // to d (a member of an imported object, api.fixtures()): a caller shown
 // must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
+	if f.spec.family == famRust {
+		return d.owner != "" && f.otherRustReceiver(n, d)
+	}
+
 	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || (d.owner == "" && !topLevelFunc) {
 		return false
 	}
+
 	// In TypeScript and Python, a call on a superclass's value may reach a
 	// subclass's override: the receiver's type is one of d's class's
 	// supertypes, or the class itself.
@@ -1260,11 +1265,131 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 				cands = append(cands, d)
 			}
 		}
+
+		// The receiver's own types' methods of d's name, wherever they
+		// are declared: a class in a test file isn't a candidate.
+		cands = rc.ownMethods(r, cands, d.name)
 		if slices.ContainsFunc(rc.reachable(cands, d.name), d.same) {
 			return false // the receiver's type finds d first
 		}
 	}
 	return seen
+}
+
+// otherRustReceiver reports whether line n of f names the Rust method d
+// only in calls that can't be shown to reach it. Rust values aren't typed
+// and paths aren't resolved: only self. and Self:: in d's own file tell,
+// in d's impl block, or in another impl of its owner's name when the file
+// is one module (no inline mod) and neither impl names a path (impl
+// other::Popup). Self::m() is a path, where an inherent method comes
+// before a trait's. self.m() takes the first method whose self type fits,
+// an inherent one first at each step: it reaches inherent d when the
+// caller takes self as d does (both &self), at the first step. A trait
+// impl's method is unknown: an inherent one of its name, in any file,
+// may come first. Anything else is unknown too: another file, another
+// receiver, a type's path (Popup::, which a local type Popup may shadow),
+// a line naming d with no parsed call (a macro's arguments, which
+// tree-sitter leaves unparsed).
+func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
+	if f.path != d.path || d.traitImpl {
+		return true
+	}
+
+	fn, ok := f.enclosingCallable(n)
+	if !ok || fn.owner != d.owner {
+		return true
+	}
+
+	if fn.impl != d.impl && (f.modules || fn.qualifiedOwner || d.qualifiedOwner) {
+		return true
+	}
+
+	for _, c := range f.uses[n] {
+		if c.name != d.name {
+			continue
+		}
+
+		if (c.qualifier == "Self" && c.path) || (c.qualifier == "self" && !c.path && fn.selfMode != "" && fn.selfMode == d.selfMode) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// rustSelfMode returns how the Rust function n takes self: "&", "&mut"
+// or "self" (by value), read from the parameter's tokens (comments aside),
+// and "" without self or with a type (self: Box<Self>), which can't be
+// compared.
+func rustSelfMode(n *node, lang *gotreesitter.Language) string {
+	ps := n.ChildByFieldName("parameters", lang)
+	if ps == nil {
+		return ""
+	}
+
+	for i := 0; i < int(ps.NamedChildCount()); i++ {
+		p := ps.NamedChild(i)
+		if p.Type(lang) != "self_parameter" {
+			continue
+		}
+
+		ref, mut := false, false
+		for j := 0; j < int(p.ChildCount()); j++ {
+			switch p.Child(j).Type(lang) {
+			case "&":
+				ref = true
+			case "mutable_specifier":
+				mut = true
+			}
+		}
+
+		switch {
+		case !ref:
+			return "self" // self, mut self
+		case mut:
+			return "&mut"
+		default:
+			return "&"
+		}
+	}
+
+	return ""
+}
+
+// rustImpl returns where the impl block of the Rust function n starts,
+// whether its type is a path (impl other::Popup), and whether it
+// implements a trait.
+func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, qualified, trait bool) {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type(lang) == "impl_item" {
+			refs := typeRefs(famRust, p.ChildByFieldName("type", lang), lang, src)
+			return startPos(p), len(refs) > 0 && refs[0].qualifier != "", p.ChildByFieldName("trait", lang) != nil
+		}
+	}
+
+	return pos{}, false, false
+}
+
+// ownMethods returns cands with the methods called name that rc's types
+// and their supertypes declare in their own files, whichever are missing.
+func (rc *receiver) ownMethods(r *related, cands []decl, name string) []decl {
+	for _, ch := range rc.chains {
+		for _, level := range ch.levels {
+			for _, t := range level {
+				f := r.files[t.path]
+				if f == nil {
+					continue
+				}
+				for _, m := range f.decls {
+					if !m.isType && m.name == name && m.owner == t.name && !slices.ContainsFunc(cands, m.same) {
+						cands = append(cands, m)
+					}
+				}
+			}
+		}
+	}
+
+	return cands
 }
 
 // same reports whether o is the declaration d.

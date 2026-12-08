@@ -832,6 +832,107 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "app/types.py", "return 1",
 			[]string{"via_base calls load", "via_sub2 calls load"}, []string{"via_sub1 calls load"})
 	})
+	// A class in a test file that declares the method itself: its own
+	// calls reach its method, not the changed one.
+	t.Run("python, a test class's own method", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/store.py":      "class Store:\n    def provider(self):\n        return 1\n",
+			"tests/test_a.py":   "from app.store import Store\n\n\ndef test_store():\n    st = Store()\n    st.provider()\n",
+			"app/test_other.py": "class TestOther:\n    def provider(self, days):\n        return days\n\n    def test_days(self):\n        assert self.provider([]) == []\n",
+		}
+		assertCallers(t, repo, "app/store.py", "return 1",
+			[]string{"test_store calls provider"}, []string{"test_days calls provider"})
+	})
+	// Rust values aren't typed and paths aren't resolved: only self. and
+	// Self:: in the changed method's own file reach it: in its impl block,
+	// or in another impl of Popup when the file is one module and the
+	// impls name no path. Anything else is unknown, left out.
+	rust := func(popup string) fakeRepo {
+		return fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n" + popup,
+			"src/use.rs": "use crate::popup::Popup;\n\nfn via_path(p: &Popup) {\n    Popup::render(p);\n}\n\n" +
+				"fn via_value(p: &Popup) {\n    p.render();\n}\n\nimpl Popup {\n    fn via_self(&self) {\n        self.render();\n    }\n}\n",
+			"src/pane.rs": "pub struct Pane;\n\nimpl Pane {\n    pub fn render(&self) {}\n\n    fn paint(&self) {\n        self.render();\n    }\n}\n",
+		}
+	}
+	others := []string{"via_path calls render", "via_value calls render", "via_self calls render", "paint calls render"}
+	t.Run("rust, the method's own file", func(t *testing.T) {
+		repo := rust("\nimpl Draw for Popup {\n    fn draw(&self) {\n        self.render();\n    }\n\n" +
+			"    fn again(&self) {\n        Self::render(self);\n    }\n\n    fn named(&self) {\n        Popup::render(self);\n    }\n\n" +
+			"    fn qualified(&self) {\n        <Popup as Draw>::render(self);\n    }\n\n" +
+			"    fn bracketed(&self) {\n        <Popup>::render(self);\n    }\n\n    fn generic(&self) {\n        Popup::<u8>::render(self);\n    }\n\n" +
+			"    fn module(&self) {\n        crate::popup::Popup::render(self);\n    }\n\n    fn bare(&self) {\n        render();\n    }\n\n" +
+			"    fn field(&self) {\n        self.inner.render();\n    }\n\n    fn wrapped(&self) {\n        let _ = vec![Self::render(self)];\n    }\n}\n")
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"draw calls render", "again calls render"},
+			// A local type Popup may shadow the owner's name.
+			append([]string{"named calls render", "qualified calls render", "bracketed calls render", "generic calls render", "module calls render",
+				"bare calls render", "field calls render", "wrapped calls render"}, others...))
+	})
+	t.Run("rust, the method's own impl block", func(t *testing.T) {
+		popup := "pub struct Popup;\n\nimpl self::Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n\n" +
+			"    fn draw(&self) {\n        self.render();\n    }\n\n    fn spaced(&self) {\n        Self /* the type */ :: render(self);\n    }\n\n" +
+			"    fn module(&self) {\n        self /* the module */ :: render();\n    }\n\n" +
+			"    fn shadowed(&self, other: &crate::other::Popup) {\n        type Popup = crate::other::Popup;\n        Popup::render(other);\n    }\n}\n\n" +
+			"fn render() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n"
+		repo := fakeRepo{"src/popup.rs": popup}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"draw calls render", "spaced calls render"}, []string{"module calls render", "shadowed calls render"})
+	})
+	// An inherent method comes before a trait's of the same name, and may
+	// be declared in any file: a trait impl's method is unknown.
+	trait := map[string]string{
+		"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&self) {\n        let _ = 1;\n    }\n}\n\n" +
+			"impl Draw for Popup {\n    fn render(&self) {\n        let _ = 2;\n    }\n\n    fn draw(&self) {\n        self.render();\n    }\n}\n",
+	}
+	t.Run("rust, a trait impl's method", func(t *testing.T) {
+		assertCallers(t, fakeRepo(trait), "src/popup.rs", "let _ = 2", nil, []string{"draw calls render"})
+	})
+	t.Run("rust, an inherent method called from a trait impl", func(t *testing.T) {
+		assertCallers(t, fakeRepo(trait), "src/popup.rs", "let _ = 1", []string{"draw calls render"}, nil)
+	})
+	// self.m() finds the first method whose self type fits, an inherent
+	// one first at each step: an inherent method is shown reached only
+	// when the caller takes self the same way. Self::m() is a path, where
+	// inherent methods come first.
+	t.Run("rust, how self is taken", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&mut self) {\n        let _ = 1;\n    }\n\n" +
+				"    fn show(&mut self) {\n        self.render();\n    }\n\n    fn peek(&self) {\n        self.render();\n    }\n\n" +
+				"    fn take(self) {\n        self.render();\n    }\n\n    fn boxed(self: Box<Self>) {\n        self.render();\n    }\n}\n\n" +
+				"impl Draw for Popup {\n    fn render(&self) {}\n\n    fn draw(&self) {\n        self.render();\n    }\n\n" +
+				"    fn redraw(&mut self) {\n        self.render();\n    }\n\n    fn named(&self, other: &mut Self) {\n        Self::render(other);\n    }\n}\n\n" +
+				"trait Draw {\n    fn render(&self);\n    fn draw(&self);\n    fn redraw(&mut self);\n    fn named(&self, other: &mut Self);\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1",
+			[]string{"show calls render", "redraw calls render", "named calls render"},
+			[]string{"peek calls render", "take calls render", "boxed calls render", "draw calls render"})
+	})
+	t.Run("rust, comments in how self is taken", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/popup.rs": "pub struct Popup;\n\nimpl Popup {\n    pub fn render(&mut/* exclusive */ self) {\n        let _ = 1;\n    }\n\n" +
+				"    fn show(&mut /* note: mutable */ self) {\n        self.render();\n    }\n\n    fn peek(&self) {\n        self.render();\n    }\n}\n",
+		}
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", []string{"show calls render"}, []string{"peek calls render"})
+	})
+	t.Run("rust, an inline module", func(t *testing.T) {
+		repo := rust("\nmod other {\n    pub struct Popup;\n\n    impl Popup {\n        pub fn render(&self) {}\n\n" +
+			"        fn draw(&self) {\n            self.render();\n        }\n    }\n}\n")
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, append([]string{"draw calls render"}, others...))
+	})
+	t.Run("rust, an impl of another module's type", func(t *testing.T) {
+		repo := rust("\nimpl crate::other::Popup {\n    fn draw(&self) {\n        self.render();\n    }\n}\n")
+		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, append([]string{"draw calls render"}, others...))
+	})
+	t.Run("ts, a test class's own method", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/store.ts":      "export class Store {\n  provider() {\n    return 1;\n  }\n}\n",
+			"src/store.spec.ts": "import { Store } from './store';\n\nexport function viaStore(st: Store) {\n  st.provider();\n}\n",
+			"src/other.spec.ts": "class Harness {\n  provider() {\n    return 2;\n  }\n  run() {\n    return this.provider();\n  }\n}\n",
+		}
+		assertCallers(t, repo, "src/store.ts", "return 1",
+			[]string{"viaStore calls provider"}, []string{"run calls provider"})
+	})
 }
 
 func TestReceivers_TestHelperResults(t *testing.T) {

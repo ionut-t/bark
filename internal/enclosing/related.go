@@ -285,10 +285,8 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		return changed[i].start < changed[j].start
 	})
 	for _, d := range changed {
-		for _, pc := range r.callers(d) {
-			if !skip(pc.Path, pc.Start, pc.End) {
-				add(&callers, pc)
-			}
+		for _, pc := range r.callers(d, skip) {
+			add(&callers, pc)
 		}
 	}
 
@@ -752,12 +750,14 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 }
 
 // callers returns the declarations that call d, production code first;
-// test code only when nothing else calls it. The closest are shown first
-// (see closeness), up to maxCallers, labelled with how many there are.
+// test code only when nothing else calls it. Callers skip reports (the diff
+// shows them, or they are already pieces) are left out first, so they take
+// no other caller's place. The closest are shown first (see closeness), up
+// to maxCallers, labelled with how many there are.
 // With more than maxCallSites call sites, or d's name in more than
 // maxGrepFiles files (see wideGrep), only callers whose call reaches d (see
 // reaches) are kept.
-func (r *related) callers(d decl) []Piece {
+func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Piece {
 	from := r.files[d.path]
 	paths := []string{d.path} // a local function's callers are in its scope
 	if !d.local {
@@ -866,6 +866,9 @@ func (r *related) callers(d decl) []Piece {
 			if enc.end-enc.start+1 > maxCallerLines {
 				pc.Start, pc.End = max(enc.start, n-callerWindow), min(enc.end, n+callerWindow)
 				pc.Label += fmt.Sprintf("; lines around the call, %s is lines %d-%d", enc.name, enc.start, enc.end)
+			}
+			if skip(pc.Path, pc.Start, pc.End) {
+				continue
 			}
 			out = append(out, pc)
 		}
@@ -1434,6 +1437,13 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
+	// impl is where a Rust method's impl block starts, qualifiedOwner
+	// whether its type is a path (impl other::Popup): another module's
+	// type of owner's name, and traitImpl whether it implements a trait.
+	// selfMode is how it takes self (see rustSelfMode).
+	impl                      pos
+	qualifiedOwner, traitImpl bool
+	selfMode                  string
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -1449,6 +1459,9 @@ type call struct {
 	// col is the column a use starts at, 0 when unknown: which of two
 	// variables of one name on its line it means.
 	col int
+	// path reports a Rust path's call (Self::render, self::render), not
+	// a method call on a value (self.render).
+	path bool
 }
 
 type parsedFile struct {
@@ -1500,6 +1513,9 @@ type parsedFile struct {
 	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
+	// modules reports a Rust file with an inline module (mod a { ... }):
+	// one type name may then mean two types.
+	modules bool
 }
 
 func parse(p string, src []byte) *parsedFile {
@@ -1558,6 +1574,12 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
+
+					if sp.family == famRust && d.owner != "" {
+						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
+						d.selfMode = rustSelfMode(n, lang)
+					}
+
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
@@ -1565,6 +1587,9 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				f.decls = append(f.decls, d)
 			}
+		}
+		if sp.family == famRust && t == "mod_item" && n.ChildByFieldName("body", lang) != nil {
+			f.modules = true
 		}
 		if obj, name := access(sp.family, n, t, lang); obj != nil && name != nil {
 			f.props[row] = append(f.props[row], name.Text(src))
@@ -1853,7 +1878,8 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 		if name == nil {
 			continue
 		}
-		c := call{name: name.Text(src)}
+
+		c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
 		for _, qf := range qualifierFields {
 			if q := n.ChildByFieldName(qf, lang); q != nil {
 				c.qualifier = q.Text(src)
