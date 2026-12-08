@@ -434,6 +434,22 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 			want: devkit,
 		},
 		{
+			name: "no exports: main is the package's directory",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "./" }`,
+				"packages/devkit.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "no exports: main names a directory next to a file",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/" }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib.ts", projectTS,
+				"packages/devkit/lib/index.ts", "export * from '../src/project';\n"),
+			want: devkit,
+		},
+		{
 			name: "no exports: main outside the package",
 			repo: wsWith("workspace:*",
 				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "../other/index.ts" }`,
@@ -645,6 +661,13 @@ func TestWorkspaceGlob(t *testing.T) {
 		{"{apps,packages}/*", "packages/a", true},
 		{"{apps,packages}/*", "libs/a", false},
 		{"libs/{a,b{1,2}}", "libs/b2", true},
+		{`packages/\{a,b\}`, "packages/{a,b}", true}, // escaped: literal
+		{`packages/\{a,b\}`, "packages/a", false},
+		{"p/[{]x,y}", "p/{x,y}", true}, // in a character class: literal
+		// Past maxBraceAlternatives the glob matches nothing: the last
+		// of 4,096 alternatives is never tried.
+		{strings.Repeat("{a,b}", 12), strings.Repeat("a", 12), true},
+		{strings.Repeat("{a,b}", 12), strings.Repeat("b", 12), false},
 	} {
 		assert.Equal(t, tt.want, workspaceGlob(tt.glob, tt.dir), tt.glob+" "+tt.dir)
 	}

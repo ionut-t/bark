@@ -557,13 +557,72 @@ func workspaceMember(root string, globs []string, dir string) bool {
 	return member
 }
 
+// maxBraceAlternatives bounds the alternatives a workspace glob's {a,b}
+// groups are tried as; past it the glob matches nothing.
+const maxBraceAlternatives = 1024
+
 // workspaceGlob matches a workspace glob against a directory: * within a
-// path segment, ** across any number of them, {a,b} either.
+// path segment, ** across any number of them, {a,b} either. A \ escapes
+// the next character, as in path.Match.
 func workspaceGlob(glob, dir string) bool {
-	if alts := expandBraces(glob); len(alts) > 1 {
-		return slices.ContainsFunc(alts, func(g string) bool { return workspaceGlob(g, dir) })
+	budget := maxBraceAlternatives
+	return braceGlob(glob, dir, &budget)
+}
+
+// braceGlob tries glob's {a,b} alternatives one at a time, until one
+// matches or budget runs out.
+func braceGlob(glob, dir string, budget *int) bool {
+	start, end, alts := braceGroup(glob)
+	if start < 0 {
+		*budget--
+		return *budget >= 0 && plainGlob(glob, dir)
 	}
 
+	for _, a := range alts {
+		if *budget < 0 {
+			return false
+		}
+
+		if braceGlob(glob[:start]+a+glob[end:], dir, budget) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// braceGroup finds glob's first {a,b} group: where it starts and ends
+// (past the }), and its alternatives, or start -1. Escaped braces and
+// commas, those in a character class and unbalanced groups are literal.
+func braceGroup(glob string) (start, end int, alts []string) {
+	start, depth, last, class := -1, 0, 0, false
+	for i := 0; i < len(glob); i++ {
+		switch c := glob[i]; {
+		case c == '\\':
+			i++
+		case class:
+			class = c != ']'
+		case c == '[':
+			class = true
+		case c == '{':
+			if depth == 0 {
+				start, last, alts = i, i+1, nil
+			}
+			depth++
+		case c == ',' && depth == 1:
+			alts, last = append(alts, glob[last:i]), i+1
+		case c == '}' && depth > 0:
+			if depth--; depth == 0 {
+				return start, i + 1, append(alts, glob[last:i])
+			}
+		}
+	}
+
+	return -1, 0, nil
+}
+
+// plainGlob matches a glob without {a,b} groups against a directory.
+func plainGlob(glob, dir string) bool {
 	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
 	var match func(g, d []string) bool
 	match = func(g, d []string) bool {
@@ -580,41 +639,6 @@ func workspaceGlob(glob, dir string) bool {
 	}
 
 	return match(strings.Split(glob, "/"), strings.Split(dir, "/"))
-}
-
-// expandBraces expands a glob's {a,b} groups, nested or not: "{a,b{1,2}}"
-// is "a", "b1" and "b2". A glob without one, or with unbalanced braces, is
-// itself.
-func expandBraces(glob string) []string {
-	start := strings.IndexByte(glob, '{')
-	if start < 0 {
-		return []string{glob}
-	}
-
-	depth, last := 0, start+1
-	var alts []string
-	for i := start; i < len(glob); i++ {
-		switch glob[i] {
-		case '{':
-			depth++
-		case ',':
-			if depth == 1 {
-				alts, last = append(alts, glob[last:i]), i+1
-			}
-		case '}':
-			if depth--; depth == 0 {
-				alts = append(alts, glob[last:i])
-				var out []string
-				for _, a := range alts {
-					out = append(out, expandBraces(glob[:start]+a+glob[i+1:])...)
-				}
-
-				return out
-			}
-		}
-	}
-
-	return []string{glob}
 }
 
 // packageEntry returns the file of the package in dir that the subpath
@@ -662,12 +686,16 @@ func (r *related) packageEntry(dir, sub, kind string) string {
 	}
 
 	for _, e := range entries {
-		p := path.Join(dir, e)
-		if path.IsAbs(e) || dir != "." && p != dir && !strings.HasPrefix(p, dir+"/") || p == ".." || strings.HasPrefix(p, "../") {
-			continue // outside the package
+		if path.IsAbs(e) {
+			continue
 		}
 
-		if f := r.sourceFile(p); f != "" {
+		p := path.Join(dir, e)
+		if strings.HasSuffix(e, "/") || path.Clean(e) == "." {
+			p = path.Join(p, "index") // a directory, not a file of that name
+		}
+
+		if f := r.sourceFile(p); inPackage(dir, f) {
 			return f
 		}
 	}
@@ -675,12 +703,21 @@ func (r *related) packageEntry(dir, sub, kind string) string {
 	return ""
 }
 
+// inPackage reports whether the file f is in the package in dir.
+func inPackage(dir, f string) bool {
+	if f == "" || f == ".." || strings.HasPrefix(f, "../") {
+		return false
+	}
+
+	return dir == "." || strings.HasPrefix(f, dir+"/")
+}
+
 // firstFile returns the first file that one of targets, exports paths in
 // the package in dir, names (see sourceFile).
 func (r *related) firstFile(dir string, targets []string) string {
 	for _, t := range targets {
 		if p := packageTarget(dir, t); p != "" {
-			if f := r.sourceFile(p); f != "" {
+			if f := r.sourceFile(p); inPackage(dir, f) {
 				return f
 			}
 		}
