@@ -1422,6 +1422,70 @@ func TestRelated_PyModuleFunctionsAreNotMethodCallers(t *testing.T) {
 	assert.NotContains(t, labels(got), "pkg/cli.py:4-5 show calls list_bets")
 }
 
+func TestRelated_MethodCallersOnAChainsContinuationLine(t *testing.T) {
+	// A method called on a chain's continuation line (this._store
+	// \n .selectTeammate()) is typed by its receiver like one on a line of
+	// its own: a call on another type's value isn't a caller.
+	tests := []struct {
+		name, path, changed string
+		repo                func() fakeRepo
+		want                []string
+	}{
+		{
+			name: "TypeScript",
+			repo: func() fakeRepo {
+				repo := tsStores()
+				repo["app/team.component.ts"] = strings.NewReplacer(
+					"this._store.selectTeammate('a');", "this._store\n      .selectTeammate('a');",
+					"this._planner.selectTeammate('b');", "this._planner\n      .selectTeammate('b');",
+					"s.selectTeammate('c');", "s\n      .selectTeammate('c');",
+				).Replace(teamComponentTS)
+				return repo
+			},
+			path:    "app/team.store.ts",
+			changed: "return id",
+			want:    []string{"app/team.component.ts:11-15 select calls selectTeammate"},
+		},
+		{
+			name: "Go",
+			repo: func() fakeRepo {
+				callers := "package tui\n\ntype model struct {\n\tlist  listModel\n\tother otherModel\n}\n\n" +
+					"func (m *model) resize() {\n\tm.list.\n\t\tsetSize(1)\n}\n\n" +
+					"func (m *model) resizeOther() {\n\tm.other.\n\t\tsetSize(1)\n}\n"
+				return fakeRepo{"go.mod": "module example.com/m\n", "tui/size.go": sizeGo, "tui/model.go": callers}
+			},
+			path:    "tui/size.go",
+			changed: "_ = n",
+			want:    []string{"tui/model.go:8-11 resize calls setSize"},
+		},
+		{
+			name: "Python",
+			repo: func() fakeRepo {
+				repo := pyStores()
+				repo["pkg/service.py"] = strings.NewReplacer(
+					"self.ledger.list_bets()", "(self.ledger\n            .list_bets())",
+					"self.results.list_bets()", "(self.results\n            .list_bets())",
+					"        store.list_bets()\n\n    def d", "        (store\n            .list_bets())\n\n    def d",
+				).Replace(repo["pkg/service.py"])
+				return repo
+			},
+			path:    "pkg/store.py",
+			changed: "return []",
+			want:    []string{"pkg/service.py:14-16 a calls list_bets", "pkg/service.py:27-29 d calls list_bets"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := tt.repo()
+			changed := lineOf(t, repo[tt.path], tt.changed)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, changed, changed), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_ReceiverTypesKeepCallers(t *testing.T) {
 	// A method of a type that may be reached through another type's name
 	// keeps those callers: a TypeScript class extending the receiver's

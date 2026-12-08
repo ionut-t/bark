@@ -195,9 +195,10 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			}
 			types = append(types, r.importedClasses(f, l)...)
 			for _, c := range f.uses[l] {
-				if r.methodCall(f, c, l) {
-					c.at = l // lookupAll types its receiver
+				if r.methodCall(f, c, c.line) {
+					c.at = c.line // lookupAll types its receiver
 				}
+
 				calls = append(calls, ref{c, f})
 				if t, ok := typeQualifier(c); ok {
 					types = append(types, ref{t, f})
@@ -957,8 +958,9 @@ func (f *parsedFile) callsLocal(n int, d decl) bool {
 		if c.name != d.name || c.qualifier != "" {
 			continue
 		}
+
 		var inner []binding
-		at := pos{n, c.col}
+		at := pos{c.line, c.col}
 		for _, b := range f.resolvedBindings(d.name) {
 			switch {
 			case !b.scope.contains(at):
@@ -968,6 +970,7 @@ func (f *parsedFile) callsLocal(n int, d decl) bool {
 				inner = append(inner, b)
 			}
 		}
+
 		if len(inner) > 0 && !slices.ContainsFunc(inner, func(b binding) bool { return b.at != d.at }) {
 			return true
 		}
@@ -1456,9 +1459,11 @@ type call struct {
 	// are looked up (see receivers.go).
 	at   int
 	recv *receiver
-	// col is the column a use starts at, 0 when unknown: which of two
-	// variables of one name on its line it means.
-	col int
+	// line and col are where a use starts (its receiver, in a chain), 0
+	// when unknown: which of two variables of one name it means. f.uses
+	// keys it to its name's line, which a chain's continuation may put
+	// lower (this._store\n  .select()).
+	line, col int
 	// path reports a Rust path's call (Self::render, self::render), not
 	// a method call on a value (self.render).
 	path bool
@@ -1472,8 +1477,9 @@ type parsedFile struct {
 	// parents are the nodes whose parent link is wrong: the JavaScript
 	// grammar puts an if's block under a statement node that has no parent.
 	parents map[*node]*node
-	// uses are the calls and composite literals in the file, and types the
-	// type references, by line.
+	// uses are the calls and composite literals in the file, by the line
+	// of their name (see call.line), and types the type references, by
+	// line.
 	uses, types map[int][]call
 	// props are the names of the members the file reads (x.name), selfs
 	// those it reads through this, self or a Go receiver, and idents the
@@ -1661,11 +1667,19 @@ func parse(p string, src []byte) *parsedFile {
 			f.markText(lineStarts, from, int(n.EndByte()))
 		}
 		if field, ok := sp.calls[t]; ok {
-			if c, ok := readCall(n.ChildByFieldName(field, lang), lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
-				c.col = int(n.StartPoint().Column) + 1
-				f.uses[row] = append(f.uses[row], c)
+			fn := n.ChildByFieldName(field, lang)
+			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
+				c.line, c.col = row, int(n.StartPoint().Column)+1
+				at := row
+
+				if name := nameOf(fn, lang); name != nil {
+					at = int(name.StartPoint().Row) + 1
+				}
+
+				f.uses[at] = append(f.uses[at], c)
 			}
 		}
+
 		if typeRef(sp.family, n, lang, src, func(c call) {
 			// One letter is enough: it may be an alias (import { Project
 			// as P }); lookupAll drops it if it isn't.
@@ -1870,25 +1884,40 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 	if n == nil {
 		return call{}, false
 	}
-	if n.NamedChildCount() == 0 {
+	name := nameOf(n, lang)
+	if name == nil {
+		return call{}, false
+	}
+
+	if name == n {
 		return call{name: n.Text(src)}, isName(n.Text(src))
 	}
-	for _, nf := range nameFields {
-		name := n.ChildByFieldName(nf, lang)
-		if name == nil {
-			continue
-		}
 
-		c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
-		for _, qf := range qualifierFields {
-			if q := n.ChildByFieldName(qf, lang); q != nil {
-				c.qualifier = q.Text(src)
-				break
-			}
+	c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
+	for _, qf := range qualifierFields {
+		if q := n.ChildByFieldName(qf, lang); q != nil {
+			c.qualifier = q.Text(src)
+			break
 		}
-		return c, isName(c.name)
 	}
-	return call{}, false
+
+	return c, isName(c.name)
+}
+
+// nameOf returns the node of the name a call or type use n refers to: n
+// itself when it is a bare name, nil when it has none readCall reads.
+func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	if n == nil || n.NamedChildCount() == 0 {
+		return n
+	}
+
+	for _, nf := range nameFields {
+		if name := n.ChildByFieldName(nf, lang); name != nil {
+			return name
+		}
+	}
+
+	return nil
 }
 
 var (
@@ -1933,7 +1962,7 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 // parameter of the same name.
 func (f *parsedFile) usesAlias(n int, aliases []string) bool {
 	for _, c := range f.uses[n] {
-		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, n, c.col) {
+		if c.qualifier == "" && slices.Contains(aliases, c.name) && !f.shadows(c.name, c.line, c.col) {
 			return true
 		}
 	}
