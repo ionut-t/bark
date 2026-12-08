@@ -760,7 +760,7 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 func (r *related) callers(d decl) []Piece {
 	from := r.files[d.path]
 	paths := []string{d.path} // a local function's callers are in its scope
-	if d.scope == [2]int{} {
+	if !d.local {
 		paths = r.grep(d.name, from.spec.globs)
 	}
 	wide := false
@@ -816,8 +816,8 @@ func (r *related) callers(d decl) []Piece {
 				continue // d's own body
 			}
 
-			if !inScope(f, n, d) {
-				continue // outside a local function's scope
+			if d.local && !f.callsLocal(n, d) {
+				continue // another value of a local function's name
 			}
 
 			if d.packageScoped && !r.callsPackageFunc(f, line, callRe, d, from) {
@@ -898,39 +898,62 @@ func (r *related) callers(d decl) []Piece {
 	return shown
 }
 
-// localScope returns the lines of the function the TypeScript or Python
-// function declaration n is declared in, or zero if a class, an object or
-// the module comes first: a method, or a name others may import.
-func localScope(fam string, n *gotreesitter.Node, lang *gotreesitter.Language) [2]int {
-	if fam != famJS && fam != famPython {
-		return [2]int{}
-	}
+// inExport reports whether the declaration n is exported: a TypeScript
+// namespace's function, which others may call as a member.
+func inExport(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		switch p.Type(lang) {
-		case "function_declaration", "function_expression", "function", "arrow_function", "method_definition",
-			"generator_function_declaration", "generator_function", "function_definition", "lambda":
-			return [2]int{int(p.StartPoint().Row) + 1, int(p.EndPoint().Row) + 1}
-		case "class_declaration", "abstract_class_declaration", "class", "class_body", "object",
-			"class_definition", "program", "module":
-			return [2]int{}
+		case "export_statement":
+			return true
+		case "lexical_declaration", "variable_declaration":
+		default:
+			return false
 		}
 	}
-
-	return [2]int{}
+	return false
 }
 
-// inScope reports whether line n of f may call d: any line, unless d is a
-// local function, which only a bare call in its scope reaches.
-func inScope(f *parsedFile, n int, d decl) bool {
-	if d.scope == [2]int{} {
-		return true
+// boundLocally reports whether f binds the function d in a function or
+// block (see readBindings), and not, through a Python global or nonlocal
+// statement, outside it.
+func (f *parsedFile) boundLocally(d decl) bool {
+	for _, b := range f.bindings[d.name] {
+		if b.at == d.at && !slices.Contains(f.outerNames[d.name], b.scope) {
+			return true
+		}
 	}
+	return false
+}
 
-	if f.path != d.path || n < d.scope[0] || n > d.scope[1] {
+// callsLocal reports whether line n of f calls the local function d: a
+// bare call of its name whose innermost binding is d's own. A parameter or
+// variable of the name in a scope between, or a block's binding outside
+// that block, is another value; so is the name where a scope binds it more
+// than once (a Python helper = None before def helper), which can't be told.
+func (f *parsedFile) callsLocal(n int, d decl) bool {
+	if f.path != d.path {
 		return false
 	}
-
-	return slices.ContainsFunc(f.uses[n], func(c call) bool { return c.name == d.name && c.qualifier == "" })
+	for _, c := range f.uses[n] {
+		if c.name != d.name || c.qualifier != "" {
+			continue
+		}
+		var inner []binding
+		at := pos{n, c.col}
+		for _, b := range f.bindings[d.name] {
+			switch {
+			case !b.scope.contains(at):
+			case len(inner) == 0 || b.scope.inside(inner[0].scope):
+				inner = []binding{b}
+			case b.scope == inner[0].scope:
+				inner = append(inner, b)
+			}
+		}
+		if len(inner) > 0 && !slices.ContainsFunc(inner, func(b binding) bool { return b.at != d.at }) {
+			return true
+		}
+	}
+	return false
 }
 
 // wideGrep returns the files naming d when there are more than
@@ -1332,9 +1355,11 @@ type decl struct {
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
-	// scope is the lines of the function a TypeScript or Python function
-	// is declared in, or zero: a local name, which only calls there reach.
-	scope [2]int
+	// at is where the declaration's node starts, and local whether it is a
+	// TypeScript or Python function bound in a function or block: a local
+	// name, which only calls its binding reaches (see callsLocal).
+	at    pos
+	local bool
 	// open is an interface or TypeScript type alias: a call on it matches
 	// methods by name (receivers.go). supers are the types whose methods a
 	// type's values have too: the types a Go struct embeds, the class a
@@ -1401,7 +1426,10 @@ type parsedFile struct {
 	// bindings are the parameters and locals of f's functions, by name;
 	// assigns, where TypeScript variables are assigned to; thisScopes,
 	// what TypeScript's this is where (see receivers.go).
-	bindings   map[string][]binding
+	bindings map[string][]binding
+	// outerNames are the scopes whose Python global or nonlocal statement
+	// binds a name outside them, by name.
+	outerNames map[string][]scope
 	assigns    map[string][]pos
 	thisScopes []thisScope
 }
@@ -1447,6 +1475,7 @@ func parse(p string, src []byte) *parsedFile {
 		if k, ok := sp.decls[t]; ok {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
+				d.at = startPos(n)
 				d.sig = signature(sp.family, n, t, lang, src)
 				if d.callable {
 					d.results = results(sp.family, n, t, lang, src)
@@ -1461,7 +1490,7 @@ func parse(p string, src []byte) *parsedFile {
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
-					d.scope = localScope(sp.family, n, lang)
+					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
 					}
@@ -1562,6 +1591,9 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	visit(tree.RootNode(), "")
+	for i, d := range f.decls {
+		f.decls[i].local = d.local && f.boundLocally(d)
+	}
 	if f.ts != nil {
 		for local, imp := range f.ts.imports {
 			if imp.name != "*" && imp.name != "default" && imp.name != local {

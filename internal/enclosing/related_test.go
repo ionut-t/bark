@@ -987,6 +987,51 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 			file: "pkg/report.py", change: "return sum(rows)",
 			want: []string{"pkg/report.py:5-6 double calls total"},
 		},
+		{
+			// A parameter of the name, in a function inside the scope,
+			// is another value.
+			name: "shadowed by a parameter",
+			repo: fakeRepo{
+				"src/outer.ts": "export function outer() {\n  function helper() {\n    return 1 + 1;\n  }\n" +
+					"  function run(helper: () => number) {\n    return helper();\n  }\n" +
+					"  function use() {\n    return helper();\n  }\n  return run(use);\n}\n",
+			},
+			file: "src/outer.ts", change: "return 1 + 1",
+			want: []string{"src/outer.ts:8-10 use calls helper"},
+		},
+		{
+			// let and const are the block's: after it, the name is the
+			// module's function again.
+			name: "block scope",
+			repo: fakeRepo{
+				"src/outer.ts": "function helper() {\n  return 0;\n}\n\nexport function outer() {\n  {\n" +
+					"    const helper = () => 2 + 2;\n    const a = () => helper();\n    a();\n  }\n" +
+					"  const b = () => helper();\n  return b();\n}\n",
+			},
+			file: "src/outer.ts", change: "2 + 2",
+			want: []string{"src/outer.ts:8-8 a calls helper"},
+		},
+		{
+			// A namespace's exported function is its member, not local.
+			name: "namespace export",
+			repo: fakeRepo{
+				"src/fmt.ts":  "export namespace Fmt {\n  export function odds(v: number) {\n    return v.toFixed(2);\n  }\n}\n",
+				"src/page.ts": "import { Fmt } from './fmt';\n\nexport function label(v: number) {\n  return Fmt.odds(v);\n}\n",
+			},
+			file: "src/fmt.ts", change: "v.toFixed(2)",
+			want: []string{"src/page.ts:3-5 label calls odds"},
+		},
+		{
+			// global makes a nested def the module's function.
+			name: "python global",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/setup.py": "def init():\n    global helper\n\n    def helper():\n        return 3 + 3\n\n\n" +
+					"def run():\n    return helper()\n",
+			},
+			file: "pkg/setup.py", change: "3 + 3",
+			want: []string{"pkg/setup.py:8-9 run calls helper"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

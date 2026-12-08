@@ -492,12 +492,24 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			untyped(name.Text(src))
 		}
 	case "global_statement", "nonlocal_statement":
-		untyped(identifiers(n, lang, src)...)
+		names := identifiers(n, lang, src)
+		untyped(names...)
+
+		if sc, ok := f.enclosingScope(n, false, lang); ok {
+			if f.outerNames == nil {
+				f.outerNames = map[string][]scope{}
+			}
+
+			for _, name := range names {
+				f.outerNames[name] = append(f.outerNames[name], scopeOf(sc))
+			}
+		}
 	case "import_statement", "import_from_statement":
 		for i := 0; i < n.ChildCount(); i++ {
 			if n.FieldNameForChild(i, lang) != "name" {
 				continue
 			}
+
 			switch c := n.Child(i); c.Type(lang) {
 			case "aliased_import":
 				if alias := c.ChildByFieldName("alias", lang); alias != nil {
