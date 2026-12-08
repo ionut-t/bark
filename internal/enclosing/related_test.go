@@ -939,6 +939,58 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 	}
 }
 
+func TestRelated_CallersShownElsewhere(t *testing.T) {
+	// A caller the diff shows, or that is already a piece, is left out
+	// before the choice between production and test callers and before
+	// the cut to maxCallers, so it doesn't take another caller's place.
+	t.Run("a production caller the diff shows leaves the test", func(t *testing.T) {
+		storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
+		storeLoad := lineOf(t, storeGo, "return s.data[key]")
+		appRun := lineOf(t, appGo, "n := len(v)")
+		diff := addDiff(repo, "store/store.go", storeLoad, storeLoad) + addDiff(repo, "app/app.go", appRun, appRun)
+		got := findRelated(t, repo, diff, RelatedOptions{})
+		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "store/store_test.go:3-5 TestLoad calls Load"}, labels(got))
+	})
+
+	t.Run("a caller the diff shows takes no slot", func(t *testing.T) {
+		repo := fakeRepo{
+			"lib/format.ts": "export function format(x: number) {\n  return x;\n}\n",
+			"lib/same.ts":   "import { format } from './format';\n\nexport function s() {\n  const y = 2;\n  format(y);\n}\n",
+		}
+		for i := range maxCallers {
+			repo[fmt.Sprintf("app/a%d.ts", i)] = fmt.Sprintf("import { format } from '../lib/format';\n\nexport function a%d() {\n  format(%d);\n}\n", i, i)
+		}
+		diff := addDiff(repo, "lib/format.ts", 2, 2) + addDiff(repo, "lib/same.ts", 4, 4)
+		got := findRelated(t, repo, diff, RelatedOptions{})
+		assert.Equal(t, []string{
+			"app/a0.ts:3-5 a0 calls format",
+			"app/a1.ts:3-5 a1 calls format",
+			"app/a2.ts:3-5 a2 calls format",
+			"app/a3.ts:3-5 a3 calls format",
+		}, labels(got))
+	})
+
+	t.Run("a caller already shown takes no slot", func(t *testing.T) {
+		// a0 to a3 call both changed functions: they are shown once, as
+		// callers of first, and second's slots go to a4.
+		repo := fakeRepo{"lib/lib.ts": "export function first() {\n  return 1;\n}\n\nexport function second() {\n  return 2;\n}\n"}
+		for i := range maxCallers {
+			repo[fmt.Sprintf("app/a%d.ts", i)] = fmt.Sprintf("import { first, second } from '../lib/lib';\n\nexport function a%d() {\n  return first() + second();\n}\n", i)
+		}
+		repo["app/a4.ts"] = "import { second } from '../lib/lib';\n\nexport function a4() {\n  return second();\n}\n"
+		diff := addDiff(repo, "lib/lib.ts", 2, 2) + addDiff(repo, "lib/lib.ts", 6, 6)
+		got := findRelated(t, repo, diff, RelatedOptions{})
+		assert.Equal(t, []string{
+			"app/a0.ts:3-5 a0 calls first",
+			"app/a1.ts:3-5 a1 calls first",
+			"app/a2.ts:3-5 a2 calls first",
+			"app/a3.ts:3-5 a3 calls first",
+			"app/a4.ts:3-5 a4 calls second",
+		}, labels(got))
+	})
+}
+
 func TestRelated_LocalFunctionCallers(t *testing.T) {
 	// A function declared inside another one is a local name: only its
 	// enclosing function calls it by that name. A same-named call
