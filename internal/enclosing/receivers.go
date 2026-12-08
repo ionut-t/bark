@@ -1318,9 +1318,10 @@ func (f *parsedFile) otherRustReceiver(n int, d decl) bool {
 }
 
 // rustSelfMode returns how the Rust function n takes self: "&", "&mut"
-// or "self" (by value), and "" without self or with a type (self:
-// Box<Self>), which can't be compared.
-func rustSelfMode(n *node, lang *gotreesitter.Language, src []byte) string {
+// or "self" (by value), read from the parameter's tokens (comments aside),
+// and "" without self or with a type (self: Box<Self>), which can't be
+// compared.
+func rustSelfMode(n *node, lang *gotreesitter.Language) string {
 	ps := n.ChildByFieldName("parameters", lang)
 	if ps == nil {
 		return ""
@@ -1332,15 +1333,20 @@ func rustSelfMode(n *node, lang *gotreesitter.Language, src []byte) string {
 			continue
 		}
 
-		t := p.Text(src)
-		if strings.Contains(t, ":") {
-			return ""
+		ref, mut := false, false
+		for j := 0; j < int(p.ChildCount()); j++ {
+			switch p.Child(j).Type(lang) {
+			case "&":
+				ref = true
+			case "mutable_specifier":
+				mut = true
+			}
 		}
 
 		switch {
-		case !strings.HasPrefix(t, "&"):
+		case !ref:
 			return "self" // self, mut self
-		case slices.Contains(strings.Fields(strings.TrimPrefix(t, "&")), "mut"): // &mut self, &'a mut self
+		case mut:
 			return "&mut"
 		default:
 			return "&"

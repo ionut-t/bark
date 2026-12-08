@@ -1577,7 +1577,7 @@ func parse(p string, src []byte) *parsedFile {
 
 					if sp.family == famRust && d.owner != "" {
 						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
-						d.selfMode = rustSelfMode(n, lang, src)
+						d.selfMode = rustSelfMode(n, lang)
 					}
 
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
