@@ -450,6 +450,29 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 			want: devkit,
 		},
 		{
+			// tsc 6.0.3 takes packages/devkit.ts, outside the package.
+			name: "no exports: main is the package's directory, without a slash",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "." }`,
+				"packages/devkit.ts", projectTS),
+		},
+		{
+			name: "no exports: main is the package's directory, without a slash or a file next to it",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "." }`),
+			want: devkit,
+		},
+		{
+			// tsc 6.0.3 drops the dot and takes lib.ts, as Node takes lib.js.
+			name: "no exports: main names a directory with a dot segment",
+			repo: wsWith("workspace:*",
+				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "lib/." }`,
+				"packages/devkit/index.ts", "",
+				"packages/devkit/lib.ts", "export * from './src/project';\n",
+				"packages/devkit/lib/index.ts", ""),
+			want: devkit,
+		},
+		{
 			name: "no exports: main outside the package",
 			repo: wsWith("workspace:*",
 				"packages/devkit/package.json", `{ "name": "@org/devkit", "main": "../other/index.ts" }`,
@@ -648,29 +671,47 @@ func TestWorkspaceGlob(t *testing.T) {
 	for _, tt := range []struct {
 		glob, dir string
 		want      bool
+		unknown   bool // the glob can't be matched against dir
 	}{
-		{"packages/*", "packages/a", true},
-		{"packages/*", "packages/a/b", false},
-		{"packages/**", "packages/a/b", true},
-		{"libs/**/*", "libs/a", true},
-		{"libs/**/*", "libs/a/b/c", true},
-		{"libs/**/*", "libs", false},
-		{"./apps/*", "apps/web", true},
-		{"apps/*/", "apps/web", true},
-		{"e2e", "e2e", true},
-		{"{apps,packages}/*", "packages/a", true},
-		{"{apps,packages}/*", "libs/a", false},
-		{"libs/{a,b{1,2}}", "libs/b2", true},
-		{`packages/\{a,b\}`, "packages/{a,b}", true}, // escaped: literal
-		{`packages/\{a,b\}`, "packages/a", false},
-		{"p/[{]x,y}", "p/{x,y}", true}, // in a character class: literal
-		// Past maxBraceAlternatives the glob matches nothing: the last
-		// of 4,096 alternatives is never tried.
-		{strings.Repeat("{a,b}", 12), strings.Repeat("a", 12), true},
-		{strings.Repeat("{a,b}", 12), strings.Repeat("b", 12), false},
+		{glob: "packages/*", dir: "packages/a", want: true},
+		{glob: "packages/*", dir: "packages/a/b"},
+		{glob: "packages/**", dir: "packages/a/b", want: true},
+		{glob: "libs/**/*", dir: "libs/a", want: true},
+		{glob: "libs/**/*", dir: "libs/a/b/c", want: true},
+		{glob: "libs/**/*", dir: "libs"},
+		{glob: "./apps/*", dir: "apps/web", want: true},
+		{glob: "apps/*/", dir: "apps/web", want: true},
+		{glob: "e2e", dir: "e2e", want: true},
+		{glob: "{apps,packages}/*", dir: "packages/a", want: true},
+		{glob: "{apps,packages}/*", dir: "libs/a"},
+		{glob: "libs/{a,b{1,2}}", dir: "libs/b2", want: true},
+		{glob: `packages/\{a,b\}`, dir: "packages/{a,b}", want: true}, // escaped: literal
+		{glob: `packages/\{a,b\}`, dir: "packages/a"},
+		{glob: "p/[{]x,y}", dir: "p/{x,y}", want: true},                   // in a character class: literal
+		{glob: "packages/{devkit}", dir: "packages/{devkit}", want: true}, // no alternatives: literal
+		{glob: "packages/{devkit}", dir: "packages/devkit"},
+		{glob: "p/{{a,b}}", dir: "p/{b}", want: true},
+		{glob: `packages\/devkit`, dir: "packages/devkit", want: true}, // an escaped separator
+		{glob: "packages/[", dir: "packages/a", unknown: true},
+		// Past maxGlobSteps the glob can't be matched: the last of 4,096
+		// alternatives is never tried, nor the first of 2,000 groups.
+		{glob: strings.Repeat("{a,b}", 12), dir: strings.Repeat("a", 12), want: true},
+		{glob: strings.Repeat("{a,b}", 12), dir: strings.Repeat("b", 12), unknown: true},
+		{glob: strings.Repeat("{a,b}", 2000), dir: strings.Repeat("a", 2000), unknown: true},
 	} {
-		assert.Equal(t, tt.want, workspaceGlob(tt.glob, tt.dir), tt.glob+" "+tt.dir)
+		got, ok := workspaceGlob(tt.glob, tt.dir)
+		assert.Equal(t, tt.want, got, tt.glob+" "+tt.dir)
+		assert.Equal(t, !tt.unknown, ok, tt.glob+" "+tt.dir)
 	}
+}
+
+func TestWorkspaceMember(t *testing.T) {
+	globs := func(neg string) []string { return []string{"packages/*", "!" + neg} }
+	assert.True(t, workspaceMember(".", globs("packages/b"), "packages/a"))
+	assert.False(t, workspaceMember(".", globs("packages/a"), "packages/a"))
+	assert.False(t, workspaceMember(".", globs("packages/["), "packages/a"), "an exclusion that can't be matched")
+	assert.False(t, workspaceMember(".", globs("packages/"+strings.Repeat("{x,y}", 12)), "packages/a"),
+		"an exclusion past maxGlobSteps")
 }
 
 func TestPnpmWorkspacePackages(t *testing.T) {

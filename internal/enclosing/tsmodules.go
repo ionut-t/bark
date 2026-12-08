@@ -545,46 +545,58 @@ func workspaceMember(root string, globs []string, dir string) bool {
 
 	member := false
 	for _, g := range globs {
-		if neg, ok := strings.CutPrefix(g, "!"); ok {
-			if workspaceGlob(neg, rel) {
-				return false
-			}
-		} else {
-			member = member || workspaceGlob(g, rel)
+		neg, exclude := strings.CutPrefix(g, "!")
+		match, ok := workspaceGlob(neg, rel)
+		switch {
+		case exclude && (match || !ok):
+			return false // excluded, or can't tell
+		case !exclude:
+			member = member || match
 		}
 	}
 
 	return member
 }
 
-// maxBraceAlternatives bounds the alternatives a workspace glob's {a,b}
-// groups are tried as; past it the glob matches nothing.
-const maxBraceAlternatives = 1024
+// maxGlobSteps bounds the steps a workspace glob's {a,b} groups are
+// expanded in; past it the glob can't be matched.
+const maxGlobSteps = 1024
 
 // workspaceGlob matches a workspace glob against a directory: * within a
 // path segment, ** across any number of them, {a,b} either. A \ escapes
-// the next character, as in path.Match.
-func workspaceGlob(glob, dir string) bool {
-	budget := maxBraceAlternatives
-	return braceGlob(glob, dir, &budget)
+// the next character, as in path.Match. ok is false when the glob can't
+// be matched: it's malformed, or too large.
+func workspaceGlob(glob, dir string) (match, ok bool) {
+	m := globMatch{dir: dir, steps: maxGlobSteps}
+	match = m.braces(glob)
+	return match, !m.failed
 }
 
-// braceGlob tries glob's {a,b} alternatives one at a time, until one
-// matches or budget runs out.
-func braceGlob(glob, dir string, budget *int) bool {
+// globMatch matches one workspace glob against dir.
+type globMatch struct {
+	dir    string
+	steps  int
+	failed bool
+}
+
+// braces tries glob's {a,b} alternatives one at a time, until one
+// matches, or the glob fails to match or runs out of steps.
+func (m *globMatch) braces(glob string) bool {
+	if m.steps--; m.steps < 0 {
+		m.failed = true
+		return false
+	}
+
 	start, end, alts := braceGroup(glob)
 	if start < 0 {
-		*budget--
-		return *budget >= 0 && plainGlob(glob, dir)
+		match, ok := plainGlob(glob, m.dir)
+		m.failed = !ok
+		return match
 	}
 
 	for _, a := range alts {
-		if *budget < 0 {
-			return false
-		}
-
-		if braceGlob(glob[:start]+a+glob[end:], dir, budget) {
-			return true
+		if m.braces(glob[:start]+a+glob[end:]) || m.failed {
+			return !m.failed
 		}
 	}
 
@@ -593,9 +605,10 @@ func braceGlob(glob, dir string, budget *int) bool {
 
 // braceGroup finds glob's first {a,b} group: where it starts and ends
 // (past the }), and its alternatives, or start -1. Escaped braces and
-// commas, those in a character class and unbalanced groups are literal.
+// commas, those in a character class, unbalanced groups and groups
+// without a comma are literal.
 func braceGroup(glob string) (start, end int, alts []string) {
-	start, depth, last, class := -1, 0, 0, false
+	start, depth, last, class, literal := -1, 0, 0, false, -1
 	for i := 0; i < len(glob); i++ {
 		switch c := glob[i]; {
 		case c == '\\':
@@ -604,7 +617,7 @@ func braceGroup(glob string) (start, end int, alts []string) {
 			class = c != ']'
 		case c == '[':
 			class = true
-		case c == '{':
+		case c == '{' && i != literal:
 			if depth == 0 {
 				start, last, alts = i, i+1, nil
 			}
@@ -612,33 +625,70 @@ func braceGroup(glob string) (start, end int, alts []string) {
 		case c == ',' && depth == 1:
 			alts, last = append(alts, glob[last:i]), i+1
 		case c == '}' && depth > 0:
-			if depth--; depth == 0 {
+			if depth--; depth > 0 {
+				break
+			}
+
+			if alts != nil {
 				return start, i + 1, append(alts, glob[last:i])
 			}
+
+			literal, i = start, start-1 // no comma: look inside it again
 		}
 	}
 
 	return -1, 0, nil
 }
 
-// plainGlob matches a glob without {a,b} groups against a directory.
-func plainGlob(glob, dir string) bool {
+// plainGlob matches a glob without {a,b} groups against a directory; ok
+// is false for a malformed glob.
+func plainGlob(glob, dir string) (match, ok bool) {
 	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
-	var match func(g, d []string) bool
-	match = func(g, d []string) bool {
+	ok = true
+	var matchSegs func(g, d []string) bool
+	matchSegs = func(g, d []string) bool {
 		switch {
 		case len(g) == 0:
 			return len(d) == 0
 		case g[0] == "**":
-			return match(g[1:], d) || len(d) > 0 && match(g, d[1:])
+			return matchSegs(g[1:], d) || len(d) > 0 && matchSegs(g, d[1:])
 		case len(d) == 0:
 			return false
 		}
-		ok, _ := path.Match(g[0], d[0])
-		return ok && match(g[1:], d[1:])
+
+		match, err := path.Match(g[0], d[0])
+		ok = ok && err == nil
+		return match && matchSegs(g[1:], d[1:])
 	}
 
-	return match(strings.Split(glob, "/"), strings.Split(dir, "/"))
+	match = matchSegs(globSegments(glob), strings.Split(dir, "/"))
+	return match && ok, ok
+}
+
+// globSegments splits a glob at its separators, escaped ones included.
+func globSegments(glob string) []string {
+	var segs []string
+	var seg strings.Builder
+	for i := 0; i < len(glob); i++ {
+		c := glob[i]
+		if c == '\\' && i+1 < len(glob) && glob[i+1] == '/' {
+			c, i = '/', i+1
+		}
+
+		if c == '/' {
+			segs = append(segs, seg.String())
+			seg.Reset()
+			continue
+		}
+
+		seg.WriteByte(c)
+		if c == '\\' && i+1 < len(glob) {
+			i++
+			seg.WriteByte(glob[i])
+		}
+	}
+
+	return append(segs, seg.String())
 }
 
 // packageEntry returns the file of the package in dir that the subpath
@@ -690,14 +740,22 @@ func (r *related) packageEntry(dir, sub, kind string) string {
 			continue
 		}
 
+		// As tsc: "lib/" is a directory, "lib/." and "." files first.
 		p := path.Join(dir, e)
-		if strings.HasSuffix(e, "/") || path.Clean(e) == "." {
-			p = path.Join(p, "index") // a directory, not a file of that name
+		if strings.HasSuffix(e, "/") || p == "." {
+			p = path.Join(p, "index")
 		}
 
-		if f := r.sourceFile(p); inPackage(dir, f) {
+		f := r.sourceFile(p)
+		if f == "" {
+			continue
+		}
+
+		if inPackage(dir, f) {
 			return f
 		}
+
+		return "" // tsc takes a file outside the package
 	}
 
 	return ""
