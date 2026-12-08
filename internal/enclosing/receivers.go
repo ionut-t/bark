@@ -496,12 +496,12 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		untyped(names...)
 
 		if sc, ok := f.enclosingScope(n, false, lang); ok {
-			if f.outerNames == nil {
-				f.outerNames = map[string][]scope{}
-			}
-
 			for _, name := range names {
-				f.outerNames[name] = append(f.outerNames[name], scopeOf(sc))
+				if t == "global_statement" {
+					f.globals = appendTo(f.globals, name, scopeOf(sc))
+				} else {
+					f.nonlocals = appendTo(f.nonlocals, name, directive{scopeOf(sc), startPos(n)})
+				}
 			}
 		}
 	case "import_statement", "import_from_statement":

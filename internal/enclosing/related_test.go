@@ -1032,6 +1032,31 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 			file: "pkg/setup.py", change: "3 + 3",
 			want: []string{"pkg/setup.py:8-9 run calls helper"},
 		},
+		{
+			// nonlocal binds nothing: the call reaches outer's helper.
+			name: "python call through nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 4 + 4\n\n    def run():\n        nonlocal helper\n        return helper()\n\n" +
+					"    return run()\n",
+			},
+			file: "pkg/outer.py", change: "4 + 4",
+			want: []string{"pkg/outer.py:5-7 run calls helper"},
+		},
+		{
+			// A def under nonlocal rebinds outer's helper, which outer also
+			// binds to None: which one run calls can't be told. other
+			// calls the module's helper.
+			name: "python def rebinding a nonlocal",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def helper():\n    return 0\n\n\ndef outer():\n    helper = None\n\n    def setup():\n        nonlocal helper\n\n" +
+					"        def helper():\n            return 5 + 5\n\n    def run():\n        return helper()\n\n    setup()\n    return run()\n\n\n" +
+					"def other():\n    return helper()\n",
+			},
+			file: "pkg/outer.py", change: "5 + 5",
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
