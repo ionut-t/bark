@@ -1265,9 +1265,10 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // otherReceiver reports whether the calls of the method d's name on line n
 // of f are all on receivers that can't reach d, or are functions of a
 // package or namespace, so the line doesn't call d. A method call on a
-// value of a known class can't call d if d is a top-level TypeScript
-// function, unless the class has a member of its name that may hold d
-// (mayHold). A call on a receiver
+// value of a known class can't call d if d is a top-level TypeScript or
+// Python function, unless the class has a member of its name that may
+// hold d (mayHold); a Python module's function (routes.leagues) isn't a
+// method call. A call on a receiver
 // whose type can't be told isn't taken for d's, unless f's imports lead it
 // to d (a member of an imported object, api.fixtures()): a caller shown
 // must be one, so the unknown leaves it out.
@@ -1276,7 +1277,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		return d.owner != "" && f.otherRustReceiver(n, d)
 	}
 
-	topLevelFunc := f.spec.family == famJS && d.owner == "" && d.topLevel
+	topLevelFunc := (f.spec.family == famJS || f.spec.family == famPython) && d.owner == "" && d.topLevel
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || (d.owner == "" && !topLevelFunc) {
 		return false
 	}
