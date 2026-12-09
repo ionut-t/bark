@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
@@ -1343,7 +1344,7 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 // a deleted line's brackets without its file's parse tree.
 type lexSyntax struct {
 	hashComments bool // Python: # starts a comment, not // or /* */
-	noQuoteChars bool // Rust: ' starts a lifetime ('a) more often than a char
+	rustChars    bool // Rust: ' starts a char ('(', '\\'') or a lifetime ('a)
 }
 
 func syntaxOf(file string) lexSyntax {
@@ -1351,7 +1352,7 @@ func syntaxOf(file string) lexSyntax {
 	case ".py", ".pyi":
 		return lexSyntax{hashComments: true}
 	case ".rs":
-		return lexSyntax{noQuoteChars: true}
+		return lexSyntax{rustChars: true}
 	}
 	return lexSyntax{}
 }
@@ -1384,7 +1385,9 @@ func (x lexSyntax) code(s string, visit func(i int, c byte)) {
 			case quote:
 				quote = 0
 			}
-		case c == '"' || c == '`' || c == '\'' && !x.noQuoteChars:
+		case c == '\'' && x.rustChars:
+			i += rustChar(s[i:]) // a lifetime is code, and no bracket
+		case c == '"' || c == '`' || c == '\'':
 			quote = c
 		case x.hashComments && c == '#':
 			comment = 1
@@ -1398,6 +1401,24 @@ func (x lexSyntax) code(s string, visit func(i int, c byte)) {
 			visit(i, c)
 		}
 	}
+}
+
+// rustChar returns how many bytes after the ' that starts s a Rust char
+// literal takes ('(' 2, '\\” 3, '\\u{28}' 7), or 0 for a lifetime ('a).
+func rustChar(s string) int {
+	if strings.HasPrefix(s, "'\\") {
+		if end := strings.IndexByte(s[3:], '\''); end >= 0 {
+			return end + 3
+		}
+		return 0
+	}
+
+	_, n := utf8.DecodeRuneInString(s[1:])
+	if n > 0 && 1+n < len(s) && s[1+n] == '\'' {
+		return n + 1
+	}
+
+	return 0
 }
 
 // bracketDepth returns how many more brackets s opens than it closes, in
@@ -1434,14 +1455,23 @@ func annotationOnly(s string, x lexSyntax) bool {
 			return true // @name alone
 		}
 		s = s[1+name:]
-		rest := false
-		x.code(s, func(_ int, c byte) { rest = rest || !unicode.IsSpace(rune(c)) })
-		if !rest {
+		first := -1 // the first code after the name
+
+		x.code(s, func(i int, c byte) {
+			if first < 0 && !unicode.IsSpace(rune(c)) {
+				first = i
+			}
+		})
+
+		if first < 0 {
 			return true // @name and a comment
 		}
-		if s = strings.TrimSpace(s); s[0] != '(' {
+
+		if s[first] != '(' {
 			return false
 		}
+
+		s = s[first:]
 	default:
 		return false
 	}
