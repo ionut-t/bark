@@ -220,9 +220,10 @@ func TestRelated_ImportedPackageCalls(t *testing.T) {
 }
 
 func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
-	// A builtin's name (get, filter) qualified by a module the file imports
-	// is that module's function, found through the import. Unqualified, or
-	// on a value, it is still the builtin and isn't looked up.
+	// A builtin's name (get, filter) that the file imports, or qualifies by
+	// a module it imports, is that module's function, found through the
+	// import. Otherwise (not imported, a library's, on a value) it is still
+	// the builtin and isn't looked up.
 	tests := []struct {
 		name string
 		repo fakeRepo
@@ -249,6 +250,26 @@ func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
 			},
 			path: "pkg/odds.py", line: "c.get(key)",
 			want: []string{"pkg/cache.py:1-2 definition of get"},
+		},
+		{
+			name: "Python, the function imported itself",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "from .cache import get\n\n\ndef scores(key):\n    return get(key)\n",
+			},
+			path: "pkg/odds.py", line: "get(key)",
+			want: []string{"pkg/cache.py:1-2 definition of get"},
+		},
+		{
+			name: "Python, a parameter named like the imported function",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "from .cache import get\n\n\ndef scores(get, key):\n    return get(key)\n",
+			},
+			path: "pkg/odds.py", line: "get(key)",
+			want: nil,
 		},
 		{
 			name: "Python, a parameter named like the module",
@@ -288,6 +309,24 @@ func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
 			},
 			path: "src/use.ts", line: "list.filter(xs)",
 			want: []string{"src/list.ts:1-3 definition of filter"},
+		},
+		{
+			name: "TypeScript, the function imported itself",
+			repo: fakeRepo{
+				"src/list.ts": "export function filter(xs: number[]) {\n  return xs;\n}\n",
+				"src/use.ts":  "import { filter } from './list';\n\nexport function use(xs: number[]) {\n  return filter(xs);\n}\n",
+			},
+			path: "src/use.ts", line: "filter(xs)",
+			want: []string{"src/list.ts:1-3 definition of filter"},
+		},
+		{
+			name: "TypeScript, a library's function",
+			repo: fakeRepo{
+				"src/list.ts": "export function filter(xs: number[]) {\n  return xs;\n}\n",
+				"src/use.ts":  "import { filter } from 'rxjs';\n\nexport function use(xs: number[]) {\n  return filter(xs);\n}\n",
+			},
+			path: "src/use.ts", line: "filter(xs)",
+			want: nil,
 		},
 		{
 			name: "TypeScript, an array's filter",

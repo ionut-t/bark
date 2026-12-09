@@ -458,10 +458,12 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 }
 
 // importedBuiltin reports whether rf, named like a builtin (get, filter),
-// is qualified by a module its file imports that declares it: cache.get()
-// after from . import cache is that module's get, not dict.get.
+// is a function of the repository its file's imports lead to: cache.get()
+// after from . import cache, or get() after from .cache import get, is
+// that module's get, not dict.get. A library's (import { filter } from
+// 'rxjs') leads nowhere, so it stays the builtin.
 func (r *related) importedBuiltin(rf ref) bool {
-	if rf.c.qualifier == "" || rf.from.shadowsQualifier(rf.c) {
+	if rf.from.shadowsQualifier(rf.c) {
 		return false
 	}
 	_, ok := r.resolveImport(rf.c, rf.from)
