@@ -261,3 +261,42 @@ func TestRelated_PythonShadowedImports(t *testing.T) {
 		})
 	}
 }
+
+func TestRelated_PythonFunctionScopedDottedCalls(t *testing.T) {
+	// A call through a function's import and on into a submodule
+	// (sub.server.run() after from pkg import sub) is that submodule's,
+	// not that of what the file imports as sub.server.
+	repo := fakeRepo{
+		"pkg/__init__.py":     "",
+		"pkg/sub/__init__.py": "",
+		"pkg/sub/server.py":   "def run():\n    return 1\n",
+		"sub/__init__.py":     "",
+		"sub/server.py":       "def run():\n    return 2\n",
+		"app/__init__.py":     "",
+		"app/cli.py":          "import sub.server\n\n\ndef other():\n    from pkg import sub\n\n    sub.server.run()\n\n\ndef top():\n    sub.server.run()\n",
+	}
+	tests := []struct {
+		name, path, changed string
+		want                []string
+	}{
+		{
+			name:    "the submodule of the function's import",
+			path:    "pkg/sub/server.py",
+			changed: "return 1",
+			want:    []string{"app/cli.py:4-7 other calls run"},
+		},
+		{
+			name:    "the module the file imports",
+			path:    "sub/server.py",
+			changed: "return 2",
+			want:    []string{"app/cli.py:10-11 top calls run"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, repo[tt.path], tt.changed)
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}

@@ -174,22 +174,36 @@ func (f *parsedFile) pyImportAt(name string, p pos) (pyImport, bool) {
 // up by (its qualifier's first name, if it has one): local is the import
 // that alone binds it there, and shadowed reports any other binding (a
 // parameter, a local, the name bound twice), which no import tells.
-// Neither, or a package a qualifier goes on into (a.b.f()): the file's
-// imports decide, as they do outside functions.
+// A qualifier going on past the import (a.b.f()) names a module below
+// it. Neither: the file's imports decide, as they do outside functions.
 func (f *parsedFile) pyLocal(c call) (local *pyImport, shadowed bool) {
-	name, dotted := c.name, false
+	name, rest, dotted := c.name, "", false
 	if c.qualifier != "" {
-		name, _, dotted = strings.Cut(c.qualifier, ".")
+		name, rest, dotted = strings.Cut(c.qualifier, ".")
 	}
 	b, n := f.nearest(name, pos{c.line, c.col})
 	switch {
-	case n == 0, n == 1 && b.pyDotted, n == 1 && dotted && b.pyImported != nil:
-		// a.b.f() after import a: the file's import a.b tells.
+	case n == 0, n == 1 && b.pyDotted:
 		return nil, false
+	case n == 1 && b.pyImported != nil && dotted:
+		// a.b.f() after from pkg import a: module pkg.a.b.
+		return &pyImport{module: pyModuleName(*b.pyImported) + "." + rest}, false
 	case n == 1 && b.pyImported != nil:
 		return b.pyImported, false
 	}
 	return nil, true
+}
+
+// pyModuleName returns the module imp names, were it a module: m for
+// import m, m.a for from m import a, ..a for from .. import a.
+func pyModuleName(imp pyImport) string {
+	switch {
+	case imp.name == "":
+		return imp.module
+	case strings.HasSuffix(imp.module, "."):
+		return imp.module + imp.name
+	}
+	return imp.module + "." + imp.name
 }
 
 // importedClasses returns the classes line of f names as values, such as
@@ -216,14 +230,7 @@ func (r *related) importedClasses(f *parsedFile, line int) []ref {
 // pyImportedModule returns the file of the module imp binds: import a.b as
 // m, or from a import b where b is a submodule.
 func (r *related) pyImportedModule(from string, imp pyImport) string {
-	if imp.name == "" {
-		return r.resolvePyModule(from, imp.module)
-	}
-	sub := imp.module + "." + imp.name
-	if strings.HasSuffix(imp.module, ".") {
-		sub = imp.module + imp.name // from .. import models
-	}
-	return r.resolvePyModule(from, sub)
+	return r.resolvePyModule(from, pyModuleName(imp)) // from .. import models: ..models
 }
 
 // findPyExport finds the declaration named name in module p: declared

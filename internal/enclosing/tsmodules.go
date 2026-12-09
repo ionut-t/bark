@@ -3,7 +3,6 @@ package enclosing
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -134,7 +133,7 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 			return nil, false // a parameter or local: no import tells
 		}
 		if local != nil {
-			key += fmt.Sprintf("\x00%p", local)
+			key += "\x00" + local.module + "\x00" + local.name
 		}
 	}
 	if res, ok := r.imported[key]; ok {
