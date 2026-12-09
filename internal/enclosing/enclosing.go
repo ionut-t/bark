@@ -99,7 +99,7 @@ func detectLanguage(filePath string) *grammars.LangEntry {
 // line numbers of the diff's added lines) is left out: the diff already shows
 // it whole. A nil added leaves nothing out.
 func Declarations(filePath string, source []byte, modifiedLines []int, added map[int]bool) ([]string, error) {
-	blocks, err := declarations(filePath, source, modifiedLines, added)
+	blocks, err := declarations(filePath, source, modifiedLines, added, nil)
 	snippets := make([]string, 0, len(blocks))
 	for _, b := range blocks {
 		snippets = append(snippets, b.text)
@@ -125,7 +125,10 @@ func (b block) lines() int {
 
 // declarations returns the enclosing declarations of modifiedLines, as
 // Declarations does, with their names and changed-line counts.
-func declarations(filePath string, source []byte, modifiedLines []int, added map[int]bool) ([]block, error) {
+// above are the lines only deletions just above them map to (see
+// deletedAboveLines): one on a declaration's first line takes the
+// declaration around that one.
+func declarations(filePath string, source []byte, modifiedLines []int, added, above map[int]bool) ([]block, error) {
 	if len(modifiedLines) == 0 {
 		return nil, nil
 	}
@@ -172,7 +175,7 @@ func declarations(filePath string, source []byte, modifiedLines []int, added map
 		curr := node
 		var structuralNode *gotreesitter.Node
 		for curr != nil {
-			if isStructuralNode(entry.Name, curr.Type(lang)) {
+			if isStructuralNode(entry.Name, curr.Type(lang)) && (!above[line] || curr.StartPoint().Row < row) {
 				structuralNode = curr
 				break
 			}
@@ -452,6 +455,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 		return Context{}, nil
 	}
 	added := addedLines(diffText)
+	above := deletedAboveLines(diffText)
 
 	// Iterate in sorted order so the generated prompt section is deterministic.
 	files := make([]string, 0, len(modifiedMap))
@@ -467,7 +471,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 			// Gracefully skip files we can't read (e.g. deleted files)
 			continue
 		}
-		perFile[i], _ = declarations(file, content, modifiedMap[file], added[file])
+		perFile[i], _ = declarations(file, content, modifiedMap[file], added[file], above[file])
 	}
 	kept := keepDensest(perFile, maxEnclosingLines)
 

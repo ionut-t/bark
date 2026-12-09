@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"path"
 	"regexp"
@@ -99,7 +100,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 
 	targets := addedLines(diff)
+	above := deletedAboveLines(diff)
 	modified := ModifiedLinesFromDiff(diff)
+
 	for p, ls := range modified {
 		for _, l := range ls {
 			if targets[p] == nil {
@@ -159,22 +162,42 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		callLines := targets[p]
 		if opt.Focus != nil {
 			callLines = map[int]bool{}
+		} else if len(above[p]) > 0 {
+			// A declaration's first line after lines deleted above it is
+			// unchanged: it names nothing the change uses.
+			callLines = maps.Clone(callLines)
+			for _, d := range f.decls {
+				if above[p][d.start] {
+					delete(callLines, d.start)
+				}
+			}
 		}
+
 		for _, l := range lines {
 			d, ok := f.enclosing(l)
+			if opt.Focus == nil && above[p][l] {
+				// The lines deleted just above l are inside d only if l is
+				// past d's first line: a deleted function or doc comment
+				// above d is not d's.
+				d, ok = f.innermost(l, func(d decl) bool { return d.start < l })
+			}
+
 			if !ok {
 				continue
 			}
+
 			if opt.Focus != nil {
 				for n := d.start; n <= d.end; n++ {
 					callLines[n] = true
 				}
 			}
+
 			if d.callable && !seenChanged[p+":"+d.name] {
 				seenChanged[p+":"+d.name] = true
 				changed = append(changed, d)
 			}
 		}
+
 		// The types of the parameters the lines use.
 		var paramTypes []ref
 		seenParam := map[string]bool{}
@@ -1251,6 +1274,61 @@ func changedFiles(diff string) map[string]bool {
 			}
 		}
 	}
+	return out
+}
+
+// deletedAboveLines returns, per file, the new-side lines that only
+// deletions map to (the line after each block of deleted lines, as in
+// ModifiedLinesFromDiff), with no added line there. A block whose last
+// nonblank line is a decorator or attribute (@cache, #[inline]) is left out:
+// it belonged to the declaration on the line after it, and changes how that
+// declaration is called.
+func deletedAboveLines(diff string) map[string]map[int]bool {
+	out := map[string]map[int]bool{}
+	var file string
+	line := -1
+	last := "" // the last nonblank line of the current deleted block
+
+	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			file, line, last = "", -1, ""
+		case line == -1 && strings.HasPrefix(l, "+++ "):
+			file = newFilePath(l)
+		case strings.HasPrefix(l, "@@ "):
+			line, last = -1, ""
+			if parts := strings.Split(l, " "); len(parts) >= 3 {
+				start, _, _ := strings.Cut(strings.TrimPrefix(parts[2], "+"), ",")
+
+				var n int
+				if _, err := fmt.Sscan(start, &n); err == nil {
+					line = n - 1
+				}
+			}
+		case file == "" || line < 0:
+		case strings.HasPrefix(l, "-"):
+			if t := strings.TrimSpace(l[1:]); t != "" {
+				last = t
+			}
+
+			if out[file] == nil {
+				out[file] = map[int]bool{}
+			}
+
+			out[file][line+1] = !strings.HasPrefix(last, "@") && !strings.HasPrefix(last, "#[")
+		case strings.HasPrefix(l, "+"):
+			line++
+			last = ""
+
+			if out[file] != nil {
+				delete(out[file], line) // a deletion replaced by this line
+			}
+		case strings.HasPrefix(l, " "):
+			line++
+			last = ""
+		}
+	}
+
 	return out
 }
 

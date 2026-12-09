@@ -61,6 +61,18 @@ func addDiff(repo fakeRepo, p string, first, last int) string {
 	return b.String()
 }
 
+// deleteDiff returns a diff that removes the lines removed from p just above
+// its new-side line at, with that line as context.
+func deleteDiff(repo fakeRepo, p string, at int, removed ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,1 @@\n", p, p, p, p, at, len(removed)+1, at)
+	for _, l := range removed {
+		b.WriteString("-" + l + "\n")
+	}
+	b.WriteString(" " + strings.Split(repo[p], "\n")[at-1] + "\n")
+	return b.String()
+}
+
 // lineOf returns the 1-based line of the first line containing s.
 func lineOf(t *testing.T, content, s string) int {
 	t.Helper()
@@ -988,6 +1000,82 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 			"app/a3.ts:3-5 a3 calls first",
 			"app/a4.ts:3-5 a4 calls second",
 		}, labels(got))
+	})
+}
+
+func TestRelated_DeletionAboveADeclaration(t *testing.T) {
+	// A deletion has no new-side line: the diff maps it to the line after
+	// it. That line being a declaration's first line doesn't make the
+	// deletion part of the declaration.
+	const store = "package store\n\ntype Store struct {\n\tdata map[string]string\n}\n\nfunc (s *Store) Load(key string) string {\n\t_ = 1\n\treturn s.data[key]\n}\n"
+	load := lineOf(t, store, "func (s *Store) Load")
+	callers := func(t *testing.T, repo fakeRepo, diff string) []string {
+		t.Helper()
+		var out []string
+		for _, l := range labels(findRelated(t, repo, diff, RelatedOptions{})) {
+			if strings.Contains(l, " calls ") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+
+	t.Run("a declaration deleted above it", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load, "func (s *Store) Old() {", "}", "")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
+	t.Run("its doc comment deleted", func(t *testing.T) {
+		// Documentation changes neither what it does nor how it is called.
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load, "// Load is nil-safe.")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
+	t.Run("a line deleted inside it", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load+1, "\tif s == nil {", "\t\treturn \"\"", "\t}")
+		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
+	})
+
+	t.Run("a line deleted before its closing brace", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", lineOf(t, store, "\treturn s.data")+1, "\t_ = 2")
+		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
+	})
+
+	t.Run("its decorator deleted", func(t *testing.T) {
+		// A decorator changes how it is called.
+		repo := fakeRepo{
+			"pkg/__init__.py": "",
+			"pkg/util.py":     "def describe(x):\n    return x\n",
+			"pkg/use.py":      "from .util import describe\n\n\ndef a():\n    describe(1)\n",
+		}
+		diff := deleteDiff(repo, "pkg/util.py", 1, "@staticmethod")
+		assert.Equal(t, []string{"pkg/use.py:4-5 a calls describe"}, callers(t, repo, diff))
+	})
+
+	t.Run("the types on its first line", func(t *testing.T) {
+		// The line after the deletion is unchanged: what it names is no
+		// definition the change needs.
+		repo := fakeRepo{
+			"store/config.go": "package store\n\ntype Config struct {\n\tName string\n}\n",
+			"store/load.go":   "package store\n\nfunc Load(c Config) string {\n\treturn c.Name\n}\n",
+		}
+		diff := deleteDiff(repo, "store/load.go", 3, "func Old() {", "}", "")
+		assert.Empty(t, labels(findRelated(t, repo, diff, RelatedOptions{})))
+	})
+
+	t.Run("a method deleted above it in a class", func(t *testing.T) {
+		// UltraHR's AbsencesFacade: the class around both is no caller's
+		// callee.
+		repo := fakeRepo{
+			"lib/facade.ts": "export class Facade {\n  load() {\n    return 1;\n  }\n}\n",
+			"app/a.ts":      "import { Facade } from '../lib/facade';\n\nexport function a(f: Facade) {\n  return f.load();\n}\n",
+		}
+		diff := deleteDiff(repo, "lib/facade.ts", 2, "  loadOld() {", "    return 0;", "  }", "")
+		assert.Empty(t, callers(t, repo, diff))
 	})
 }
 

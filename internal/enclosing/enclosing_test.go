@@ -433,6 +433,54 @@ func TestDeclarationsForDiff_OnlyWhollyAddedDeclarations(t *testing.T) {
 	assert.Empty(t, got.Text, "no section header without a declaration to show")
 }
 
+// A deletion maps to the line after it (ModifiedLinesFromDiff). When that
+// is a declaration's first line, the deletion was above the declaration, not
+// in it: what was deleted is the enclosing declaration's, if any.
+func TestDeclarationsForDiff_DeletionAboveADeclaration(t *testing.T) {
+	declsFor := func(t *testing.T, src, diff string) string {
+		t.Helper()
+		read := func(context.Context, string) ([]byte, error) { return []byte(src), nil }
+		got, err := DeclarationsForDiff(t.Context(), diff, read)
+		require.NoError(t, err)
+		return got.Text
+	}
+
+	t.Run("a function deleted above it", func(t *testing.T) {
+		src := "package app\n\nfunc kept() int {\n\treturn 1\n}\n"
+		diff := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n" +
+			"@@ -3,5 +3,1 @@\n-func old() int {\n-\treturn 0\n-}\n-\n func kept() int {\n"
+		assert.Empty(t, declsFor(t, src, diff))
+	})
+
+	t.Run("its doc comment deleted", func(t *testing.T) {
+		src := "package app\n\nfunc kept() int {\n\treturn 1\n}\n"
+		diff := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n" +
+			"@@ -3,2 +3,1 @@\n-// kept is one.\n func kept() int {\n"
+		assert.Empty(t, declsFor(t, src, diff))
+	})
+
+	t.Run("a method deleted above it shows the class", func(t *testing.T) {
+		src := "export class Facade {\n  load() {\n    return 1;\n  }\n}\n"
+		diff := "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n" +
+			"@@ -2,5 +2,1 @@\n-  loadOld() {\n-    return 0;\n-  }\n-\n   load() {\n"
+		assert.Contains(t, declsFor(t, src, diff), "class Facade {\n  load() {")
+	})
+
+	t.Run("a line deleted inside it", func(t *testing.T) {
+		src := "package app\n\nfunc kept() int {\n\treturn 1\n}\n"
+		diff := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n" +
+			"@@ -4,2 +4,1 @@\n-\t_ = 0\n \treturn 1\n"
+		assert.Contains(t, declsFor(t, src, diff), "func kept() int {")
+	})
+
+	t.Run("its decorator deleted", func(t *testing.T) {
+		src := "def kept():\n    return 1\n"
+		diff := "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" +
+			"@@ -1,2 +1,1 @@\n-@staticmethod\n def kept():\n"
+		assert.Contains(t, declsFor(t, src, diff), "def kept():")
+	})
+}
+
 // The dry run and BARK_DEBUG report what the line cap leaves out (C4), so
 // it can be measured: each dropped declaration's file, name, size and how
 // many of the diff's changed lines it holds.
