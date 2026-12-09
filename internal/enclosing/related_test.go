@@ -67,9 +67,9 @@ func deleteDiff(repo fakeRepo, p string, at int, removed ...string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,1 @@\n", p, p, p, p, at, len(removed)+1, at)
 	for _, l := range removed {
-		b.WriteString("-" + l + "\n")
+		fmt.Fprintf(&b, "-%s\n", l)
 	}
-	b.WriteString(" " + strings.Split(repo[p], "\n")[at-1] + "\n")
+	fmt.Fprintf(&b, " %s\n", strings.Split(repo[p], "\n")[at-1])
 	return b.String()
 }
 
@@ -1067,15 +1067,58 @@ func TestRelated_DeletionAboveADeclaration(t *testing.T) {
 		assert.Empty(t, labels(findRelated(t, repo, diff, RelatedOptions{})))
 	})
 
+	t.Run("a decorated field deleted above it", func(t *testing.T) {
+		repo := fakeRepo{
+			"lib/facade.ts": "export class Facade {\n  load() {\n    return 1;\n  }\n}\n",
+			"app/a.ts":      "import { Facade } from '../lib/facade';\n\nexport function a(f: Facade) {\n  return f.load();\n}\n",
+		}
+		diff := deleteDiff(repo, "lib/facade.ts", 2, "  @Input() name: string;")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
 	t.Run("a method deleted above it in a class", func(t *testing.T) {
-		// UltraHR's AbsencesFacade: the class around both is no caller's
-		// callee.
 		repo := fakeRepo{
 			"lib/facade.ts": "export class Facade {\n  load() {\n    return 1;\n  }\n}\n",
 			"app/a.ts":      "import { Facade } from '../lib/facade';\n\nexport function a(f: Facade) {\n  return f.load();\n}\n",
 		}
 		diff := deleteDiff(repo, "lib/facade.ts", 2, "  loadOld() {", "    return 0;", "  }", "")
 		assert.Empty(t, callers(t, repo, diff))
+	})
+}
+
+func TestDeletedAboveLines(t *testing.T) {
+	// d is the line after the deleted block: true if the block is no part
+	// of what is on d, false if it ends with d's decorators or attributes.
+	tests := []struct {
+		name    string
+		removed []string
+		want    bool
+	}{
+		{"a function", []string{"func old() {", "}", ""}, true},
+		{"a doc comment", []string{"// kept is one."}, true},
+		{"a decorator", []string{"@staticmethod"}, false},
+		{"a Rust attribute", []string{"#[inline]"}, false},
+		{"a decorator then a blank line", []string{"@cache", ""}, false},
+		{"a multi-line decorator", []string{"@pytest.mark.parametrize(", "    \"x\",", "    [1, 2],", ")"}, false},
+		{"a multi-line Angular decorator", []string{"@Component({", "  selector: 'app-x',", "})"}, false},
+		{"a multi-line Rust attribute", []string{"#[derive(", "    Debug,", ")]"}, false},
+		{"a decorated function", []string{"@cache", "def old():", "    return 1", ""}, true},
+		{"a decorated field", []string{"  @Input() name: string;"}, true},
+		{"a decorator then its field", []string{"  @Input()", "  name: string;"}, true},
+		{"a decorated method", []string{"  @HostListener('click')", "  onClick() {", "    return 1;", "  }"}, true},
+		{"the end of a function before it", []string{"    return 1;", "  }", "@Component({", "})"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"a.ts": "x\nkept\n"}
+			got := deletedAboveLines(deleteDiff(repo, "a.ts", 2, tt.removed...))
+			assert.Equal(t, map[string]map[int]bool{"a.ts": {2: tt.want}}, got)
+		})
+	}
+
+	t.Run("a deletion replaced by an added line", func(t *testing.T) {
+		diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -2,2 +2,2 @@\n-old\n+new\n kept\n"
+		assert.Empty(t, deletedAboveLines(diff)["a.go"])
 	})
 }
 

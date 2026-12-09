@@ -1280,26 +1280,30 @@ func changedFiles(diff string) map[string]bool {
 // deletedAboveLines returns, per file, the new-side lines that only
 // deletions map to (the line after each block of deleted lines, as in
 // ModifiedLinesFromDiff), with no added line there. A block whose last
-// nonblank line is a decorator or attribute (@cache, #[inline]) is left out:
-// it belonged to the declaration on the line after it, and changes how that
-// declaration is called.
+// statement is only a decorator or attribute (@cache, @Component({...}),
+// #[inline]) maps to false: it belonged to the declaration on the line after
+// it, and changes how that declaration is called.
 func deletedAboveLines(diff string) map[string]map[int]bool {
 	out := map[string]map[int]bool{}
 	var file string
 	line := -1
-	last := "" // the last nonblank line of the current deleted block
-
+	// stmt is the current deleted block's last statement: its lines from
+	// one that starts outside brackets, joined; depth its open brackets.
+	var stmt strings.Builder
+	depth := 0
+	reset := func() { stmt.Reset(); depth = 0 }
 	for l := range strings.SplitSeq(diff, "\n") {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
-			file, line, last = "", -1, ""
+			file, line = "", -1
+			reset()
 		case line == -1 && strings.HasPrefix(l, "+++ "):
 			file = newFilePath(l)
 		case strings.HasPrefix(l, "@@ "):
-			line, last = -1, ""
+			line = -1
+			reset()
 			if parts := strings.Split(l, " "); len(parts) >= 3 {
 				start, _, _ := strings.Cut(strings.TrimPrefix(parts[2], "+"), ",")
-
 				var n int
 				if _, err := fmt.Sscan(start, &n); err == nil {
 					line = n - 1
@@ -1308,28 +1312,83 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 		case file == "" || line < 0:
 		case strings.HasPrefix(l, "-"):
 			if t := strings.TrimSpace(l[1:]); t != "" {
-				last = t
+				if depth == 0 {
+					stmt.Reset()
+				}
+				stmt.WriteString(t)
+				stmt.WriteByte('\n')
+				depth = max(0, depth+bracketDepth(t))
 			}
-
 			if out[file] == nil {
 				out[file] = map[int]bool{}
 			}
-
-			out[file][line+1] = !strings.HasPrefix(last, "@") && !strings.HasPrefix(last, "#[")
+			out[file][line+1] = !annotationOnly(stmt.String())
 		case strings.HasPrefix(l, "+"):
 			line++
-			last = ""
-
+			reset()
 			if out[file] != nil {
 				delete(out[file], line) // a deletion replaced by this line
 			}
 		case strings.HasPrefix(l, " "):
 			line++
-			last = ""
+			reset()
 		}
 	}
-
 	return out
+}
+
+// bracketDepth returns how many more brackets s opens than it closes.
+func bracketDepth(s string) int {
+	n := 0
+	for _, c := range s {
+		switch c {
+		case '(', '[', '{':
+			n++
+		case ')', ']', '}':
+			n--
+		}
+	}
+	return n
+}
+
+// annotationOnly reports whether s is a decorator (@name, @a.b(...)) or a
+// Rust attribute (#[...]) and nothing else, such as the field or function
+// it decorates.
+func annotationOnly(s string) bool {
+	s = strings.TrimSpace(s)
+	switch {
+	case strings.HasPrefix(s, "#["):
+		s = s[1:]
+	case strings.HasPrefix(s, "@"):
+		name := strings.IndexFunc(s[1:], func(c rune) bool {
+			return c != '.' && c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c)
+		})
+		if name == 0 {
+			return false
+		}
+		if name < 0 {
+			return true // @name alone
+		}
+		s = strings.TrimSpace(s[1+name:])
+		if s == "" {
+			return true
+		}
+		if s[0] != '(' {
+			return false
+		}
+	default:
+		return false
+	}
+	// s starts with the bracket that opens the arguments: they must close
+	// at the end of s.
+	depth := 0
+	for i, c := range s {
+		depth += bracketDepth(string(c))
+		if depth == 0 {
+			return strings.TrimSpace(s[i+1:]) == ""
+		}
+	}
+	return false
 }
 
 // addedLines returns the new-side numbers of the added lines per file,
