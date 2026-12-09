@@ -35,6 +35,48 @@ type tsModule struct {
 	localExports map[string]string
 	// defaultName is the declaration export default names.
 	defaultName string
+	// values are the identifiers passed as values, by line: arguments,
+	// array elements and property values, such as f in map(f).
+	values map[int][]call
+}
+
+// isTSValue reports whether n, an identifier, is passed as a value: an
+// argument, an array element or a property's value.
+func isTSValue(n *node, lang *gotreesitter.Language) bool {
+	p := n.Parent()
+	if p == nil {
+		return false
+	}
+	switch p.Type(lang) {
+	case "arguments", "array":
+		return true
+	case "pair":
+		v := p.ChildByFieldName("value", lang)
+		return v != nil && v.StartByte() == n.StartByte()
+	}
+	return false
+}
+
+// importedFunctions returns the functions line of f passes as values, such
+// as f in map(f) or canActivate: [guard]: names f imports from a module in
+// the repository that declares a function of that name. Only imports are
+// followed, so no name is searched for: a name used as a value is too
+// often something else (a local, a constant) to look up by name.
+func (r *related) importedFunctions(f *parsedFile, line int) []ref {
+	if f.ts == nil {
+		return nil
+	}
+	var out []ref
+	for _, c := range f.ts.values[line] {
+		if imp, ok := f.ts.imports[c.name]; !ok || imp.name == "*" || f.shadows(c.name, c.line, c.col) {
+			continue
+		}
+		ds, _ := r.resolveImport(c, f)
+		if slices.ContainsFunc(ds, func(d decl) bool { return d.callable && !d.isType }) {
+			out = append(out, ref{c, f})
+		}
+	}
+	return out
 }
 
 // readTSModule records n, a top-level import or export statement, in m.
