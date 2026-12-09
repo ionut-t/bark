@@ -992,6 +992,29 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "src/services/sdk.service.ts", "return;",
 			[]string{"viaSdk calls createWithServer"}, []string{"viaCipher calls createWithServer"})
 	})
+	// The types a class implements are its supertypes too, through any
+	// number of implements: a value of one may be the class. A type name
+	// with two declarations, one concrete and one only a signature, may be
+	// either. An implements inside an extends expression is that class's.
+	t.Run("ts, implemented types", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/base.ts":    "export class Base {\n  load() {\n    return 0;\n  }\n}\n",
+			"src/outer.ts":   "export abstract class Outer {\n  abstract load(): number;\n}\n",
+			"src/mid.ts":     "import { Outer } from './outer';\n\nexport abstract class Mid implements Outer {\n  abstract load(): number;\n}\n",
+			"lib/a/store.ts": "export abstract class Store {\n  abstract load(): number;\n}\n",
+			"lib/b/store.ts": "export class Store {\n  load() {\n    return 2;\n  }\n}\n",
+			"src/other.ts":   "export abstract class Other {\n  abstract load(): number;\n}\n",
+			"src/impl.ts": "import { Base } from './base';\nimport { Mid } from './mid';\nimport { Store } from '../lib/a/store';\nimport { Other } from './other';\n\n" +
+				"export class Impl extends (class implements Other {\n  load() {\n    return 3;\n  }\n}) implements Base, Mid, Store {\n" +
+				"  load() {\n    return 1;\n  }\n}\n",
+			"src/use.ts": "import { Base } from './base';\nimport { Outer } from './outer';\nimport { Other } from './other';\n\n" +
+				"export function viaBase(b: Base) {\n  return b.load();\n}\n\nexport function viaOuter(o: Outer) {\n  return o.load();\n}\n\n" +
+				"export function viaOther(o: Other) {\n  return o.load();\n}\n",
+			"src/global.ts": "export function viaAmbiguous(s: Store) {\n  return s.load();\n}\n",
+		}
+		assertCallers(t, repo, "src/impl.ts", "return 1;",
+			[]string{"viaBase calls load", "viaOuter calls load", "viaAmbiguous calls load"}, []string{"viaOther calls load"})
+	})
 	// In Python too, a method call doesn't reach a top-level function, on
 	// a value of a known class (self, a typed parameter) or of an unknown
 	// one (settings from a call). A module's function (routes.leagues,

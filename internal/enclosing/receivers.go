@@ -796,18 +796,24 @@ func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool
 				}
 			}
 
+			// A type declaring the name only as signatures reaches its
+			// subtypes' methods, beside another type of the level that
+			// declares a candidate (a type name with two declarations).
 			sigs := slices.DeleteFunc(slices.Clone(level), func(o decl) bool { return !onlySignatures(o.members[name]) })
+			if holds == nil && depth != ch.openAt && len(sigs) > 0 {
+				for i, d := range cands {
+					if !d.isType && slices.ContainsFunc(sigs, func(o decl) bool { return sub(d, o) }) {
+						chosen[i] = true
+					}
+				}
+			}
+
 			switch {
 			case hit:
 				found = true
 			case holds == nil && depth != ch.openAt && len(sigs) > 0 && !slices.ContainsFunc(level, func(o decl) bool {
 				return len(o.members[name]) > 0 && !onlySignatures(o.members[name])
 			}):
-				for i, d := range cands {
-					if !d.isType && slices.ContainsFunc(sigs, func(o decl) bool { return sub(d, o) }) {
-						chosen[i] = true
-					}
-				}
 				found = true
 			case depth == ch.openAt || slices.ContainsFunc(level, func(o decl) bool {
 				return len(o.members[name]) > 0 && (holds == nil || holds(o))
@@ -1292,8 +1298,9 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 
 	// In TypeScript and Python, a call on a superclass's value may reach a
 	// subclass's override: the receiver's type is one of d's class's
-	// supertypes, or the class itself. Declarations, not names: a class of
-	// the name in another module (odds.Quota, football.Quota) is another.
+	// supertypes (implemented ones too), or the class itself. Declarations,
+	// not names: a class of the name in another module (odds.Quota,
+	// football.Quota) is another.
 	var supers []decl
 	if df := r.files[d.path]; df != nil && f.spec.family != famGo && !topLevelFunc {
 		var owners []decl
@@ -1302,10 +1309,12 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 				owners = append(owners, o)
 			}
 		}
+
 		if len(owners) > 0 {
-			supers = r.withSupers(owners).decls()
+			supers = r.supertypes(owners)
 		}
 	}
+
 	var cands []decl
 	seen := false
 	for _, c := range f.uses[n] {
@@ -1539,22 +1548,49 @@ func (r *related) subtypeOf(m, o decl) bool {
 	if len(owners) == 0 {
 		return false
 	}
-	ups := r.withSupers(owners).decls()
-	var impl []decl
-	for _, t := range ups {
+	return slices.ContainsFunc(r.supertypes(owners), o.same)
+}
+
+// supertypes returns the types ts, the types they extend, and the types
+// any of these implement (TypeScript) with theirs, through any number of
+// implements.
+func (r *related) supertypes(ts []decl) []decl {
+	out := r.withSupers(ts).decls()
+	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
+	seen := map[string]bool{}
+
+	for _, t := range out {
+		seen[key(t)] = true
+	}
+
+	for i := 0; i < len(out) && i < maxSupertypes; i++ {
+		t := out[i]
+		tf := r.files[t.path]
+		if tf == nil || len(t.implements) == 0 {
+			continue
+		}
+
+		var impl []decl
+
 		for _, c := range t.implements {
-			if tf := r.files[t.path]; tf != nil && !r.outside(ref{c, tf}) {
+			if !r.outside(ref{c, tf}) {
 				impl = append(impl, r.typeDecls(ref{c, tf})...)
+			}
+		}
+
+		for _, u := range r.withSupers(impl).decls() {
+			if !seen[key(u)] {
+				seen[key(u)] = true
+				out = append(out, u)
 			}
 		}
 	}
 
-	if len(impl) > 0 {
-		ups = append(ups, r.withSupers(impl).decls()...)
-	}
-
-	return slices.ContainsFunc(ups, o.same)
+	return out
 }
+
+// maxSupertypes bounds the types supertypes reads implements of.
+const maxSupertypes = 64
 
 // declares reports whether the type t declares the method m: m's owner is
 // t's name, and m is in t's body, or for Go in t's package (directory). A
@@ -1689,7 +1725,11 @@ func tsImplements(fam string, n *node, lang *gotreesitter.Language, src []byte) 
 		if h.Type(lang) != "class_heritage" {
 			continue
 		}
-		for _, ic := range descendants(h, lang, "implements_clause") {
+		// Direct children: an extends expression's class has its own.
+		for _, ic := range namedChildren(h) {
+			if ic.Type(lang) != "implements_clause" {
+				continue
+			}
 			for _, ty := range namedChildren(ic) {
 				out = append(out, classesOf(fam, ty, lang, src)...)
 			}
