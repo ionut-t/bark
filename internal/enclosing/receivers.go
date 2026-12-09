@@ -776,9 +776,12 @@ func (rc receiver) onlyOutside() bool {
 // unknown or open, or a type's nearest declaration of the name is a member
 // that isn't a candidate (a field, which may hold any function, or an
 // interface's method), one holds accepts when holds isn't nil; one it
-// rejects is the name's declaration, which no candidate is. None, when
-// the method is a type's from outside the repository.
-func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool) []decl {
+// rejects is the name's declaration, which no candidate is. A type whose
+// nearest declarations of the name are only signatures (an abstract
+// class's, when holds is nil) reaches the candidates of its subtypes, as
+// far as sub tells. None, when the method is a type's from outside the
+// repository.
+func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool, sub func(m, o decl) bool) []decl {
 	if rc == nil || !rc.known || rc.open {
 		return cands
 	}
@@ -788,12 +791,23 @@ func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool
 		for depth, level := range ch.levels {
 			hit := false
 			for i, d := range cands {
-				if !d.isType && slices.ContainsFunc(level, func(o decl) bool { return o.name == d.owner }) {
+				if !d.isType && slices.ContainsFunc(level, func(o decl) bool { return o.declares(d) }) {
 					chosen[i], hit = true, true
 				}
 			}
+
+			sigs := slices.DeleteFunc(slices.Clone(level), func(o decl) bool { return !onlySignatures(o.members[name]) })
 			switch {
 			case hit:
+				found = true
+			case holds == nil && depth != ch.openAt && len(sigs) > 0 && !slices.ContainsFunc(level, func(o decl) bool {
+				return len(o.members[name]) > 0 && !onlySignatures(o.members[name])
+			}):
+				for i, d := range cands {
+					if !d.isType && slices.ContainsFunc(sigs, func(o decl) bool { return sub(d, o) }) {
+						chosen[i] = true
+					}
+				}
 				found = true
 			case depth == ch.openAt || slices.ContainsFunc(level, func(o decl) bool {
 				return len(o.members[name]) > 0 && (holds == nil || holds(o))
@@ -980,15 +994,9 @@ func (r *related) withSupers(ds []decl) chain {
 	return ch
 }
 
-// names returns the names of the types of a chain.
-func (ch chain) names() map[string]bool {
-	out := map[string]bool{}
-	for _, level := range ch.levels {
-		for _, d := range level {
-			out[d.name] = true
-		}
-	}
-	return out
+// decls returns the type declarations of a chain, every level's.
+func (ch chain) decls() []decl {
+	return slices.Concat(ch.levels...)
 }
 
 // receiverTypes returns the types the expression q (x, x.f, x.f.g), used
@@ -1284,17 +1292,18 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 
 	// In TypeScript and Python, a call on a superclass's value may reach a
 	// subclass's override: the receiver's type is one of d's class's
-	// supertypes, or the class itself.
-	supers := map[string]bool{}
+	// supertypes, or the class itself. Declarations, not names: a class of
+	// the name in another module (odds.Quota, football.Quota) is another.
+	var supers []decl
 	if df := r.files[d.path]; df != nil && f.spec.family != famGo && !topLevelFunc {
 		var owners []decl
 		for _, o := range df.decls {
-			if o.isType && o.name == d.owner {
+			if o.isType && o.declares(d) {
 				owners = append(owners, o)
 			}
 		}
 		if len(owners) > 0 {
-			supers = r.withSupers(owners).names()
+			supers = r.withSupers(owners).decls()
 		}
 	}
 	var cands []decl
@@ -1324,7 +1333,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			continue
 		}
 		if rc.open || slices.ContainsFunc(rc.chains, func(ch chain) bool {
-			return slices.ContainsFunc(ch.levels[0], func(t decl) bool { return supers[t.name] })
+			return slices.ContainsFunc(ch.levels[0], func(t decl) bool { return slices.ContainsFunc(supers, t.same) })
 		}) {
 			return false
 		}
@@ -1344,7 +1353,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			holds = func(o decl) bool { return r.mayHold(o, f, d) }
 		}
 
-		if slices.ContainsFunc(rc.reachable(cands, d.name, holds), d.same) {
+		if slices.ContainsFunc(rc.reachable(cands, d.name, holds, r.subtypeOf), d.same) {
 			return false // the receiver's type finds d first
 		}
 	}
@@ -1495,7 +1504,7 @@ func (rc *receiver) ownMethods(r *related, cands []decl, name string) []decl {
 					continue
 				}
 				for _, m := range f.decls {
-					if !m.isType && m.name == name && m.owner == t.name && !slices.ContainsFunc(cands, m.same) {
+					if !m.isType && m.name == name && t.declares(m) && !slices.ContainsFunc(cands, m.same) {
 						cands = append(cands, m)
 					}
 				}
@@ -1504,6 +1513,62 @@ func (rc *receiver) ownMethods(r *related, cands []decl, name string) []decl {
 	}
 
 	return cands
+}
+
+// onlySignatures reports whether ms, a type's members of a name, are all
+// method signatures, and there is one.
+func onlySignatures(ms []member) bool {
+	return len(ms) > 0 && !slices.ContainsFunc(ms, func(m member) bool { return !m.signature })
+}
+
+// subtypeOf reports whether the method m is declared by a subtype of the
+// type o: o is m's type, one it extends, or one these implement
+// (TypeScript), and the types those extend. A supertype that can't be
+// resolved leaves m out.
+func (r *related) subtypeOf(m, o decl) bool {
+	f := r.files[m.path]
+	if f == nil {
+		return false
+	}
+	var owners []decl
+	for _, t := range f.decls {
+		if t.isType && t.declares(m) {
+			owners = append(owners, t)
+		}
+	}
+	if len(owners) == 0 {
+		return false
+	}
+	ups := r.withSupers(owners).decls()
+	var impl []decl
+	for _, t := range ups {
+		for _, c := range t.implements {
+			if tf := r.files[t.path]; tf != nil && !r.outside(ref{c, tf}) {
+				impl = append(impl, r.typeDecls(ref{c, tf})...)
+			}
+		}
+	}
+
+	if len(impl) > 0 {
+		ups = append(ups, r.withSupers(impl).decls()...)
+	}
+
+	return slices.ContainsFunc(ups, o.same)
+}
+
+// declares reports whether the type t declares the method m: m's owner is
+// t's name, and m is in t's body, or for Go in t's package (directory). A
+// type of the name elsewhere (odds.Quota, football.Quota) is another.
+func (t decl) declares(m decl) bool {
+	if m.owner != t.name {
+		return false
+	}
+
+	if strings.HasSuffix(t.path, ".go") {
+		return path.Dir(m.path) == path.Dir(t.path)
+	}
+
+	return m.path == t.path && t.start <= m.start && m.start <= t.end
 }
 
 // same reports whether o is the declaration d.
@@ -1610,6 +1675,28 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		}
 	}
 	return out, incomplete
+}
+
+// tsImplements returns the types a TypeScript class declaration n
+// implements: implements Store, ns.Store, Store<T>.
+func tsImplements(fam string, n *node, lang *gotreesitter.Language, src []byte) []call {
+	if fam != famJS {
+		return nil
+	}
+
+	var out []call
+	for _, h := range namedChildren(n) {
+		if h.Type(lang) != "class_heritage" {
+			continue
+		}
+		for _, ic := range descendants(h, lang, "implements_clause") {
+			for _, ty := range namedChildren(ic) {
+				out = append(out, classesOf(fam, ty, lang, src)...)
+			}
+		}
+	}
+
+	return out
 }
 
 // pyBase reads a Python base class: Base, or models.Base.

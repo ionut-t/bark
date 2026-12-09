@@ -680,7 +680,7 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	cands := r.candidates(c, from)
 	// A method call on a receiver of a known type calls the method of that
 	// type, or of the nearest supertype declaring it.
-	cands = c.recv.reachable(cands, c.name, nil)
+	cands = c.recv.reachable(cands, c.name, nil, r.subtypeOf)
 	// A Go call qualified by an imported package (time.Since) refers to
 	// that package only: outside the repository, nothing here is it. A
 	// parameter or local named like the package isn't it.
@@ -1704,6 +1704,9 @@ type decl struct {
 	// TypeScript class extends.
 	open   bool
 	supers []call
+	// implements are the types a TypeScript class implements: their
+	// methods are its own, so they only tell its supertypes (subtypeOf).
+	implements []call
 	// incomplete reports whether a type's values may have methods neither
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
@@ -1842,6 +1845,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
+					d.implements = tsImplements(sp.family, n, lang, src)
 					d.incomplete = d.incomplete || t == "abstract_class_declaration" ||
 						len(d.members["__getattr__"]) > 0 || len(d.members["__getattribute__"]) > 0
 				}

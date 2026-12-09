@@ -37,6 +37,9 @@ type member struct {
 	// body: unlike a field or a signature (abstract, or an interface's),
 	// it can't hold a function declared elsewhere.
 	method bool
+	// signature reports whether the member is a TypeScript method
+	// signature (abstract, or an interface's): a subtype implements it.
+	signature bool
 	// exact is a field's classes as far as they can be told (classesOf):
 	// from its type, or T in = inject(T) or = new T(); see receivers.go.
 	exact []call
@@ -660,7 +663,7 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 					}
 				}
 			case "method_signature", "abstract_method_signature":
-				add(text(name), m, nil)
+				out[text(name)] = append(out[text(name)], member{span: span{int(m.StartPoint().Row) + 1, int(m.EndPoint().Row) + 1}, signature: true})
 			}
 		}
 	case famPython:
