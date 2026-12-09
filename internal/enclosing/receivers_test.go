@@ -947,6 +947,26 @@ func TestReceivers_Callers(t *testing.T) {
 			[]string{"viaImported calls lockAll", "viaCallerImport calls lockAll"},
 			[]string{"viaAbstract calls lockAll", "viaProperty calls lockAll"})
 	})
+	// In Python too, a method call doesn't reach a top-level function, on
+	// a value of a known class (self, a typed parameter) or of an unknown
+	// one (settings from a call). A module's function (routes.leagues,
+	// under any alias) is a plain call, and so is a bare one.
+	t.Run("python, a method named like a top-level function", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/__init__.py": "",
+			"app/routes.py":   "def leagues():\n    return 1\n",
+			"app/config.py":   "class Settings:\n    def leagues(self):\n        return []\n\n\ndef get_settings():\n    return Settings()\n",
+			"app/capture.py": "from app.config import Settings, get_settings\n\n\ndef via_unknown():\n    settings = get_settings()\n" +
+				"    return settings.leagues()\n\n\ndef via_typed(s: Settings):\n    return s.leagues()\n\n\n" +
+				"class Live:\n    def leagues(self):\n        return 2\n\n    def via_self(self):\n        return self.leagues()\n",
+			"app/web.py": "from app import routes\nimport app.routes as r\nfrom app.routes import leagues\n\n\n" +
+				"def via_module():\n    return routes.leagues()\n\n\ndef via_alias():\n    return r.leagues()\n\n\n" +
+				"def via_import():\n    return leagues()\n",
+		}
+		assertCallers(t, repo, "app/routes.py", "return 1",
+			[]string{"via_module calls leagues", "via_alias calls leagues", "via_import calls leagues"},
+			[]string{"via_unknown calls leagues", "via_typed calls leagues", "via_self calls leagues"})
+	})
 	t.Run("ts, a test class's own method", func(t *testing.T) {
 		repo := fakeRepo{
 			"src/store.ts":      "export class Store {\n  provider() {\n    return 1;\n  }\n}\n",
