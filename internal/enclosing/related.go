@@ -1900,6 +1900,10 @@ func parse(p string, src []byte) *parsedFile {
 			readBindings(f, n, t, lang, src)
 		}
 		switch t {
+		case "shorthand_property_identifier": // { f }: f's value
+			if f.ts != nil {
+				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+			}
 		case "identifier":
 			f.idents[row] = append(f.idents[row], n.Text(src))
 			if f.ts != nil && isTSValue(n, lang) {

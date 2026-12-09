@@ -36,7 +36,7 @@ type tsModule struct {
 	// defaultName is the declaration export default names.
 	defaultName string
 	// values are the identifiers passed as values, by line: arguments,
-	// array elements and property values, such as f in map(f).
+	// array elements and property values, such as f in map(f) or { f }.
 	values map[int][]call
 }
 
@@ -58,7 +58,7 @@ func isTSValue(n *node, lang *gotreesitter.Language) bool {
 }
 
 // importedFunctions returns the functions line of f passes as values, such
-// as f in map(f) or canActivate: [guard]: names f imports from a module in
+// as f in map(f), { f } or canActivate: [guard]: names f imports from a module in
 // the repository that declares a function of that name. Only imports are
 // followed, so no name is searched for: a name used as a value is too
 // often something else (a local, a constant) to look up by name.

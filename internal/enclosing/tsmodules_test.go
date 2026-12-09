@@ -170,6 +170,15 @@ func TestRelated_TypeScriptImportedFunctionValues(t *testing.T) {
 			want: []string{"src/links.ts:1-3 definition of createLinks"},
 		},
 		{
+			name: "a shorthand property",
+			app:  "import { createLinks } from './links';\n\nexport function f() {\n  return { createLinks };\n}\n",
+			want: []string{"src/links.ts:1-3 definition of createLinks"},
+		},
+		{
+			name: "a shorthand property of a parameter of the name",
+			app:  "import { createLinks } from './links';\n\nexport function f(createLinks: () => void) {\n  return { createLinks };\n}\n",
+		},
+		{
 			name: "not imported: no search",
 			app:  "export function f(xs: string[][]) {\n  return xs.map(createLinks);\n}\n",
 		},
