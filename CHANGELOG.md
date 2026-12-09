@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.44.1](https://github.com/ionut-t/bark/compare/v2.44.0...v2.44.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **enclosing:** dedup callers before the 4-caller cap ([#242](https://github.com/ionut-t/bark/issues/242)) ([15275e5](https://github.com/ionut-t/bark/commit/15275e5bd2d0d703bb317720fe832c99123e9401))
+* **enclosing:** distinguish same-named classes in different modules ([#247](https://github.com/ionut-t/bark/issues/247)) ([ec40895](https://github.com/ionut-t/bark/commit/ec4089581ee80f1edbdc0a927e6aa70ef8a756e4))
+* **enclosing:** exclude comments and strings from caller detection ([#236](https://github.com/ionut-t/bark/issues/236)) ([78b10fd](https://github.com/ionut-t/bark/commit/78b10fd1dc368be4a426ab53603775766cd1f3a5))
+* **enclosing:** exclude Python method calls from top-level function matches ([#246](https://github.com/ionut-t/bark/issues/246)) ([4eab5c2](https://github.com/ionut-t/bark/commit/4eab5c29c1cc48e67a29b7c49841ac3afeb2d78e))
+* **enclosing:** ignore deletions occurring immediately above declarations ([#245](https://github.com/ionut-t/bark/issues/245)) ([6a66d0a](https://github.com/ionut-t/bark/commit/6a66d0a90d4c3a29b7b639065bcb9ad7d773cbd9))
+* **enclosing:** refine caller resolution and sorting for high call site counts ([#238](https://github.com/ionut-t/bark/issues/238)) ([7ef8a83](https://github.com/ionut-t/bark/commit/7ef8a83e0fb9051df5f95ea9a4712ef492ab327f))
+* **enclosing:** refine TypeScript member reachability and dynamic import resolution ([#244](https://github.com/ionut-t/bark/issues/244)) ([945069c](https://github.com/ionut-t/bark/commit/945069cf87c11dd656a56269a6aa7a17ee434dbc))
+* **enclosing:** resolve qualified built-in names via imports ([#249](https://github.com/ionut-t/bark/issues/249)) ([b40ae33](https://github.com/ionut-t/bark/commit/b40ae33db075487f98b233c2c1d990e50dca614a))
+* **enclosing:** restrict local function callers to defining scope ([#241](https://github.com/ionut-t/bark/issues/241)) ([5893c34](https://github.com/ionut-t/bark/commit/5893c34f00687d50b2139171552d2790e9166346))
+* **enclosing:** support method callers on continuation lines ([#243](https://github.com/ionut-t/bark/issues/243)) ([6c3f08a](https://github.com/ionut-t/bark/commit/6c3f08afc66d735ea5bab6a8d129dae65fc103cf))
+* **python:** resolve imports within function scopes ([#248](https://github.com/ionut-t/bark/issues/248)) ([0c6b2f6](https://github.com/ionut-t/bark/commit/0c6b2f6dcea43f5b124c61c405d697b870dbaf44))
+* **ts:** handle imported functions passed as values ([#250](https://github.com/ionut-t/bark/issues/250)) ([1dd4042](https://github.com/ionut-t/bark/commit/1dd4042f8c31858ab19b958cfa0648d3c78da1aa))
+* **ts:** resolve workspace packages and handle large barrels ([#240](https://github.com/ionut-t/bark/issues/240)) ([fb0c6f9](https://github.com/ionut-t/bark/commit/fb0c6f958424c73e74cb9be78a5bff76f84dc02c))
+
+
+### Performance Improvements
+
+* **git:** optimise file reads using git cat-file --batch ([#239](https://github.com/ionut-t/bark/issues/239)) ([94bce0c](https://github.com/ionut-t/bark/commit/94bce0cb36cd2467fe828baba76c6592aea1cc5d))
+
 ## [2.44.0](https://github.com/ionut-t/bark/compare/v2.43.0...v2.44.0) (2026-12-06)
 
 
