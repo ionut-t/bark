@@ -92,6 +92,9 @@ type binding struct {
 	// imported is the module and name a TypeScript local destructured
 	// from a dynamic import binds: const { a } = await import('m').
 	imported *tsImport
+	// pyImported is what a Python function's import binds the local to:
+	// from m import a, inside the function.
+	pyImported *pyImport
 }
 
 // funcScopes are the nodes whose parameters and function-scoped variables
@@ -561,25 +564,13 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			}
 		}
 	case "import_statement", "import_from_statement":
-		for i := 0; i < n.ChildCount(); i++ {
-			if n.FieldNameForChild(i, lang) != "name" {
-				continue
+		pyImports(n, lang, src, func(local string, imp pyImport) {
+			if first, _, dotted := strings.Cut(local, "."); dotted {
+				untyped(first) // import a.b binds a, not what a.b names
+			} else if b := f.declare(n, local, nil, false, true, lang); b != nil {
+				b.pyImported = &imp
 			}
-
-			switch c := n.Child(i); c.Type(lang) {
-			case "aliased_import":
-				if alias := c.ChildByFieldName("alias", lang); alias != nil {
-					untyped(alias.Text(src))
-				}
-			case "dotted_name": // import a.b binds a; from m import a binds a
-				ids := identifiers(c, lang, src)
-				if len(ids) > 0 && t == "import_statement" {
-					untyped(ids[0])
-				} else if len(ids) > 0 {
-					untyped(ids[len(ids)-1])
-				}
-			}
-		}
+		}, func(string) {})
 	}
 }
 
@@ -855,8 +846,8 @@ func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 	q := c.qualifier // only a bare name can be a package: pkg.Var.M() is a method
 	switch f.spec.family {
 	case famPython:
-		imp, ok := f.py.imported(q)
-		if !ok || f.shadows(q, line, c.col) {
+		imp, ok := f.pyImportAt(q, pos{line, c.col})
+		if !ok {
 			return true
 		}
 		// import m as q, or from pkg import q where q is a module.
@@ -872,10 +863,11 @@ func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 }
 
 // shadows reports whether a function around line, column col declares
-// name there: a parameter, the Go receiver or a local, of any form.
+// name there: a parameter, the Go receiver or a local, of any form. A
+// Python function's lone import of the name is an import, not a value.
 func (f *parsedFile) shadows(name string, line, col int) bool {
-	_, ok := f.lookup(name, pos{line, col})
-	return ok
+	b, n := f.nearest(name, pos{line, col})
+	return n > 0 && (n > 1 || b.pyImported == nil)
 }
 
 // goGenericStd are the standard library's packages whose functions may

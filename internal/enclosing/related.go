@@ -1166,8 +1166,9 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 // call that can't be followed (CommonJS require, a star import) may be d's.
 // A Python call on self or cls is a method's. A TypeScript bare call whose
 // name a function or block binds there is that local's, or, destructured
-// from a dynamic import, that module's; in Python, a function's import
-// binds the name too, so a local isn't told apart yet.
+// from a dynamic import, that module's. In Python, a function's own import
+// of the name is followed (resolveImport); other locals aren't told apart
+// yet.
 func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
 		return false

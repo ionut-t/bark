@@ -3,6 +3,7 @@ package enclosing
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -125,17 +126,24 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 		return nil, false
 	}
 	key := from.path + "\x00" + c.qualifier + "\x00" + c.name + "\x00" + string(rune('0'+c.kind))
+	var local *pyImport
+	if from.py != nil {
+		if b, ok := from.pyLocalImport(c); ok {
+			local = b.pyImported
+			key += fmt.Sprintf("\x00%d:%d", b.at.line, b.at.col)
+		}
+	}
 	if res, ok := r.imported[key]; ok {
 		return res, res != nil
 	}
-	res := r.resolveImportUncached(c, from)
+	res := r.resolveImportUncached(c, from, local)
 	r.imported[key] = res
 	return res, res != nil
 }
 
-func (r *related) resolveImportUncached(c call, from *parsedFile) []decl {
+func (r *related) resolveImportUncached(c call, from *parsedFile, local *pyImport) []decl {
 	if from.py != nil {
-		return r.resolvePyImport(c, from)
+		return r.resolvePyImport(c, from, local)
 	}
 	var source, name string
 	if c.qualifier != "" {

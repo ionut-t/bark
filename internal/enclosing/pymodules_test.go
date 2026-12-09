@@ -156,3 +156,59 @@ func TestPyModuleBases(t *testing.T) {
 		})
 	}
 }
+
+// pyRunners is a package with two functions named run, each imported
+// inside the one CLI command that uses it, and each module imported under
+// one alias inside the one operation that uses it: one name, two
+// bindings, each in its own function's scope.
+func pyRunners() fakeRepo {
+	return fakeRepo{
+		"pkg/__init__.py": "",
+		"pkg/server.py":   "def run(purge=False):\n    return purge\n",
+		"pkg/webapp.py":   "def run(host, port):\n    return host, port\n",
+		"pkg/ops.py":      "def stop():\n    from pkg import server as backend\n\n    backend.run()\n\n\ndef serve():\n    from pkg import webapp as backend\n\n    backend.run(1, 2)\n",
+		"pkg/cli.py":      "def daemon_start(purge):\n    from pkg.server import run\n\n    run(purge=purge)\n\n\ndef web(host, port):\n    from pkg.webapp import DEFAULT, run\n\n    run(host=host, port=port)\n",
+	}
+}
+
+func TestRelated_PythonFunctionScopedImports(t *testing.T) {
+	// An import inside a function binds the name there: a call in that
+	// function is the import's, whatever another function imports.
+	tests := []struct {
+		name, path, changed string
+		want                []string
+	}{
+		{
+			name:    "callers of the function one command imports",
+			path:    "pkg/webapp.py",
+			changed: "return host, port",
+			want:    []string{"pkg/cli.py:7-10 web calls run", "pkg/ops.py:7-10 serve calls run"},
+		},
+		{
+			name:    "callers of the function the other command imports",
+			path:    "pkg/server.py",
+			changed: "return purge",
+			want:    []string{"pkg/cli.py:1-4 daemon_start calls run", "pkg/ops.py:1-4 stop calls run"},
+		},
+		{
+			name:    "the definition a command's call resolves to",
+			path:    "pkg/cli.py",
+			changed: "run(host=host, port=port)",
+			want:    []string{"pkg/webapp.py:1-2 definition of run"},
+		},
+		{
+			name:    "the definition a call through a module alias resolves to",
+			path:    "pkg/ops.py",
+			changed: "backend.run()",
+			want:    []string{"pkg/server.py:1-2 definition of run"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := pyRunners()
+			line := lineOf(t, repo[tt.path], tt.changed)
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
