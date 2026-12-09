@@ -74,8 +74,17 @@ func isPyValue(n *node, lang *gotreesitter.Language) bool {
 
 // readPyImport records n, an import statement, in m. Imports anywhere in
 // the file count, such as those under if TYPE_CHECKING: or in a function;
-// a name two of them bind differently is marked rebound.
+// a name two of them bind differently is marked rebound. A function's
+// import also binds the name in that function (readPyBindings), which a
+// call there resolves through first.
 func readPyImport(m *pyModule, n *node, lang *gotreesitter.Language, src []byte) {
+	pyImports(n, lang, src, m.bind, func(module string) { m.starImports = append(m.starImports, module) })
+}
+
+// pyImports calls bind for each local name n, a Python import statement,
+// binds, and star for the module of a star import. import a.b binds a.b:
+// a.b.f() is qualified by it.
+func pyImports(n *node, lang *gotreesitter.Language, src []byte, bind func(local string, imp pyImport), star func(module string)) {
 	t := n.Type(lang)
 	if t != "import_statement" && t != "import_from_statement" {
 		return
@@ -92,7 +101,7 @@ func readPyImport(m *pyModule, n *node, lang *gotreesitter.Language, src []byte)
 		c := n.Child(i)
 		switch {
 		case c.Type(lang) == "wildcard_import":
-			m.starImports = append(m.starImports, module)
+			star(module)
 		case n.FieldNameForChild(i, lang) != "name":
 		case c.Type(lang) == "aliased_import":
 			name, alias := c.ChildByFieldName("name", lang), c.ChildByFieldName("alias", lang)
@@ -100,26 +109,30 @@ func readPyImport(m *pyModule, n *node, lang *gotreesitter.Language, src []byte)
 				continue
 			}
 			if t == "import_statement" {
-				m.bind(alias.Text(src), pyImport{module: name.Text(src)})
+				bind(alias.Text(src), pyImport{module: name.Text(src)})
 			} else {
-				m.bind(alias.Text(src), pyImport{module, name.Text(src)})
+				bind(alias.Text(src), pyImport{module, name.Text(src)})
 			}
 		case t == "import_statement":
-			// import a.b: a.b.f() is qualified by a.b.
-			m.bind(c.Text(src), pyImport{module: c.Text(src)})
+			bind(c.Text(src), pyImport{module: c.Text(src)})
 		default:
-			m.bind(c.Text(src), pyImport{module, c.Text(src)})
+			bind(c.Text(src), pyImport{module, c.Text(src)})
 		}
 	}
 }
 
 // resolvePyImport looks c up through from's imports: a name it imports, a
 // name in a module it imports, or, if neither, a declaration in from
-// itself or a module it star-imports. It returns nil when it can't tell,
-// for name-based lookup.
-func (r *related) resolvePyImport(c call, from *parsedFile) []decl {
+// itself or a module it star-imports. local, if not nil, is the import
+// that alone binds c's name, or its qualifier, in the function around c:
+// it is looked up instead. It returns nil when it can't tell, for
+// name-based lookup.
+func (r *related) resolvePyImport(c call, from *parsedFile, local *pyImport) []decl {
 	if c.qualifier != "" {
 		imp, ok := from.py.imported(c.qualifier)
+		if local != nil {
+			imp, ok = *local, true
+		}
 		if !ok {
 			return nil
 		}
@@ -129,7 +142,68 @@ func (r *related) resolvePyImport(c call, from *parsedFile) []decl {
 		}
 		return r.findPyExport(mod, c.name, c.kind, map[string]bool{})
 	}
+	if local != nil {
+		if local.name == "" {
+			return nil // a module, called
+		}
+		mod := r.resolvePyModule(from.path, local.module)
+		if mod == "" {
+			return nil
+		}
+		return r.findPyExport(mod, local.name, c.kind, map[string]bool{})
+	}
 	return r.findPyExport(from.path, c.name, c.kind, map[string]bool{})
+}
+
+// pyImportAt returns what name is imported as at p: the import of the
+// function around p if it alone binds name there, else the file's, unless
+// a function there binds name otherwise (a parameter, a local, two
+// imports).
+func (f *parsedFile) pyImportAt(name string, p pos) (pyImport, bool) {
+	b, n := f.nearest(name, p)
+	switch {
+	case n == 0, n == 1 && b.pyDotted:
+		return f.py.imported(name)
+	case n == 1 && b.pyImported != nil:
+		return *b.pyImported, true
+	}
+	return pyImport{}, false
+}
+
+// pyLocal returns how the function around c binds the name c is looked
+// up by (its qualifier's first name, if it has one): local is the import
+// that alone binds it there, and shadowed reports any other binding (a
+// parameter, a local, the name bound twice), which no import tells.
+// A qualifier going on past the import (a.b.f()) names a module below
+// it. Neither: the file's imports decide, as they do outside functions.
+func (f *parsedFile) pyLocal(c call) (local *pyImport, shadowed bool) {
+	name, rest, dotted := c.name, "", false
+	if c.qualifier != "" {
+		name, rest, dotted = strings.Cut(c.qualifier, ".")
+	}
+	b, n := f.nearest(name, pos{c.line, c.col})
+	switch {
+	case n == 0, n == 1 && b.pyDotted:
+		return nil, false
+	case n == 1 && b.pyImported != nil && dotted:
+		// a.b.f() after from pkg import a: module pkg.a.b.
+		return &pyImport{module: pyModuleName(*b.pyImported) + "." + rest}, false
+	case n == 1 && b.pyImported != nil:
+		return b.pyImported, false
+	}
+	return nil, true
+}
+
+// pyModuleName returns the module imp names, were it a module: m for
+// import m, m.a for from m import a, ..a for from .. import a.
+func pyModuleName(imp pyImport) string {
+	switch {
+	case imp.name == "":
+		return imp.module
+	case strings.HasSuffix(imp.module, "."):
+		return imp.module + imp.name
+	}
+	return imp.module + "." + imp.name
 }
 
 // importedClasses returns the classes line of f names as values, such as
@@ -156,14 +230,7 @@ func (r *related) importedClasses(f *parsedFile, line int) []ref {
 // pyImportedModule returns the file of the module imp binds: import a.b as
 // m, or from a import b where b is a submodule.
 func (r *related) pyImportedModule(from string, imp pyImport) string {
-	if imp.name == "" {
-		return r.resolvePyModule(from, imp.module)
-	}
-	sub := imp.module + "." + imp.name
-	if strings.HasSuffix(imp.module, ".") {
-		sub = imp.module + imp.name // from .. import models
-	}
-	return r.resolvePyModule(from, sub)
+	return r.resolvePyModule(from, pyModuleName(imp)) // from .. import models: ..models
 }
 
 // findPyExport finds the declaration named name in module p: declared
