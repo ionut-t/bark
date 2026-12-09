@@ -697,10 +697,12 @@ func TestReceivers_TSChains(t *testing.T) {
 			keep: []site{panelSave}, reject: []site{draftSave},
 		},
 		{
+			// An abstract method is a subclass's: Panel and Draft don't
+			// extend Base, so their save isn't it.
 			name: "an abstract method",
 			path: "src/use.ts",
 			code: imp + "export abstract class Base {\n  abstract save(): void;\n\n  run(other: Panel) {\n    other.close();\n    this.save();\n  }\n}\n",
-			keep: []site{panelClose, panelSave, draftSave}, reject: []site{draftClose},
+			keep: []site{panelClose}, reject: []site{panelSave, draftSave, draftClose},
 		},
 		{
 			name: "a field holding a function",
@@ -946,6 +948,72 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, repo, "src/lock.ts", "return 1",
 			[]string{"viaImported calls lockAll", "viaCallerImport calls lockAll"},
 			[]string{"viaAbstract calls lockAll", "viaProperty calls lockAll"})
+	})
+	// A class of the same name in another module isn't the changed
+	// method's class or one of its supertypes: its value can't reach the
+	// method, while a value of the changed class or of its base still does.
+	t.Run("python, a same-named class in another module", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/__init__.py": "",
+			"app/odds.py": "class Base:\n    def describe(self):\n        return 0\n\n\nclass Quota(Base):\n    def describe(self):\n        return 1\n\n\n" +
+				"def via_own(q: Quota):\n    return q.describe()\n\n\ndef via_base(b: Base):\n    return b.describe()\n",
+			"app/football.py": "class Quota:\n    def describe(self):\n        return 2\n\n\nclass Provider:\n    def __init__(self):\n" +
+				"        self._last = Quota()\n\n    def via_other(self):\n        return self._last.describe()\n",
+		}
+		assertCallers(t, repo, "app/odds.py", "return 1",
+			[]string{"via_own calls describe", "via_base calls describe"}, []string{"via_other calls describe"})
+	})
+	t.Run("ts, a same-named class in another module", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/odds.ts": "export class Base {\n  describe() {\n    return 0;\n  }\n}\n\nexport class Quota extends Base {\n  describe() {\n    return 1;\n  }\n}\n\n" +
+				"export function viaOwn(q: Quota) {\n  return q.describe();\n}\n\nexport function viaBase(b: Base) {\n  return b.describe();\n}\n",
+			"src/football.ts": "class Quota {\n  describe() {\n    return 2;\n  }\n}\n\nexport class Provider {\n  private last = new Quota();\n\n" +
+				"  viaOther() {\n    return this.last.describe();\n  }\n}\n",
+		}
+		assertCallers(t, repo, "src/odds.ts", "return 1",
+			[]string{"viaOwn calls describe", "viaBase calls describe"}, []string{"viaOther calls describe"})
+	})
+	// A call on an abstract class's value reaches its subclasses' methods
+	// (an Angular DI service: the abstract class is the token), not a
+	// same-named method of a class outside its hierarchy.
+	t.Run("ts, an abstract class's method", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/abstractions/cipher.service.ts": "export abstract class CipherService {\n  abstract createWithServer(c: string): Promise<void>;\n}\n",
+			"src/abstractions/sdk.service.ts":    "export abstract class SdkService {\n  abstract createWithServer(c: string): Promise<void>;\n}\n",
+			"src/services/cipher.service.ts": "import { CipherService as CipherServiceAbstraction } from '../abstractions/cipher.service';\n\n" +
+				"export class DefaultCipherService implements CipherServiceAbstraction {\n  async createWithServer(c: string) {\n    return;\n  }\n}\n",
+			"src/services/sdk.service.ts": "import { SdkService } from '../abstractions/sdk.service';\n\n" +
+				"export class DefaultSdkService implements SdkService {\n  async createWithServer(c: string) {\n    return;\n  }\n}\n",
+			"src/form.ts": "import { CipherService } from './abstractions/cipher.service';\nimport { SdkService } from './abstractions/sdk.service';\n\n" +
+				"export class Form {\n  constructor(\n    private cipherService: CipherService,\n    private sdk: SdkService,\n  ) {}\n\n" +
+				"  viaCipher() {\n    return this.cipherService.createWithServer('a');\n  }\n\n" +
+				"  viaSdk() {\n    return this.sdk.createWithServer('a');\n  }\n}\n",
+		}
+		assertCallers(t, repo, "src/services/sdk.service.ts", "return;",
+			[]string{"viaSdk calls createWithServer"}, []string{"viaCipher calls createWithServer"})
+	})
+	// The types a class implements are its supertypes too, through any
+	// number of implements: a value of one may be the class. A type name
+	// with two declarations, one concrete and one only a signature, may be
+	// either. An implements inside an extends expression is that class's.
+	t.Run("ts, implemented types", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/base.ts":    "export class Base {\n  load() {\n    return 0;\n  }\n}\n",
+			"src/outer.ts":   "export abstract class Outer {\n  abstract load(): number;\n}\n",
+			"src/mid.ts":     "import { Outer } from './outer';\n\nexport abstract class Mid implements Outer {\n  abstract load(): number;\n}\n",
+			"lib/a/store.ts": "export abstract class Store {\n  abstract load(): number;\n}\n",
+			"lib/b/store.ts": "export class Store {\n  load() {\n    return 2;\n  }\n}\n",
+			"src/other.ts":   "export abstract class Other {\n  abstract load(): number;\n}\n",
+			"src/impl.ts": "import { Base } from './base';\nimport { Mid } from './mid';\nimport { Store } from '../lib/a/store';\nimport { Other } from './other';\n\n" +
+				"export class Impl extends (class implements Other {\n  load() {\n    return 3;\n  }\n}) implements Base, Mid, Store {\n" +
+				"  load() {\n    return 1;\n  }\n}\n",
+			"src/use.ts": "import { Base } from './base';\nimport { Outer } from './outer';\nimport { Other } from './other';\n\n" +
+				"export function viaBase(b: Base) {\n  return b.load();\n}\n\nexport function viaOuter(o: Outer) {\n  return o.load();\n}\n\n" +
+				"export function viaOther(o: Other) {\n  return o.load();\n}\n",
+			"src/global.ts": "export function viaAmbiguous(s: Store) {\n  return s.load();\n}\n",
+		}
+		assertCallers(t, repo, "src/impl.ts", "return 1;",
+			[]string{"viaBase calls load", "viaOuter calls load", "viaAmbiguous calls load"}, []string{"viaOther calls load"})
 	})
 	// In Python too, a method call doesn't reach a top-level function, on
 	// a value of a known class (self, a typed parameter) or of an unknown
