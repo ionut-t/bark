@@ -1408,17 +1408,22 @@ func (x lexSyntax) code(s string, visit func(i int, c byte)) {
 }
 
 // rustChar returns how many bytes after the ' that starts s a Rust char
-// literal takes ('(' 2, '\\” 3, '\\u{28}' 7), or 0 for a lifetime ('a).
+// literal takes ('(' 2, '\” 3, '\u{28}' 7), or 0 for a lifetime ('a) or a
+// quote that doesn't close on its line.
 func rustChar(s string) int {
-	if len(s) > 3 && strings.HasPrefix(s, "'\\") {
-		if end := strings.IndexByte(s[3:], '\''); end >= 0 {
-			return end + 3
+	line, _, _ := strings.Cut(s, "\n") // a char literal never spans lines
+	if strings.HasPrefix(line, "'\\") {
+		if len(line) > 3 {
+			if end := strings.IndexByte(line[3:], '\''); end >= 0 {
+				return end + 3
+			}
 		}
+
 		return 0
 	}
 
-	_, n := utf8.DecodeRuneInString(s[1:])
-	if n > 0 && 1+n < len(s) && s[1+n] == '\'' {
+	_, n := utf8.DecodeRuneInString(line[1:])
+	if n > 0 && 1+n < len(line) && line[1+n] == '\'' {
 		return n + 1
 	}
 

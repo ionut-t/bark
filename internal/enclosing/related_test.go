@@ -1145,6 +1145,31 @@ func TestDeletedAboveLines(t *testing.T) {
 	})
 }
 
+func TestRustChar(t *testing.T) {
+	// How many bytes after the opening ' a char literal takes; 0 for a
+	// lifetime or a quote that doesn't close on its line.
+	tests := []struct {
+		s    string
+		want int
+	}{
+		{"'('", 2},
+		{"'é'", 3},
+		{`'\''`, 3},
+		{`'\u{28}'`, 7},
+		{"'a>", 0},
+		{"'a", 0},
+		{"'", 0},
+		{`'\`, 0},
+		{`'\'`, 0},
+		{"'\\\nlet x = '('", 0},
+		{"'\\u\nlet x = '('", 0},
+		{"'\n'", 0},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, rustChar(tt.s), "%q", tt.s)
+	}
+}
+
 func TestRelated_LocalFunctionCallers(t *testing.T) {
 	// A function declared inside another one is a local name: only its
 	// enclosing function calls it by that name. A same-named call
