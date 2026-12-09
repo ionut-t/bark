@@ -33,6 +33,10 @@ type span struct{ start, end int }
 type member struct {
 	span
 	types []call
+	// method reports whether the member is a TypeScript method with a
+	// body: unlike a field or a signature (abstract, or an interface's),
+	// it can't hold a function declared elsewhere.
+	method bool
 	// exact is a field's classes as far as they can be told (classesOf):
 	// from its type, or T in = inject(T) or = new T(); see receivers.go.
 	exact []call
@@ -613,12 +617,15 @@ func structFields(st *node, lang *gotreesitter.Language) []*node {
 // the types each field's declaration names.
 func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[string][]member {
 	out := map[string][]member{}
-	add := func(name string, at *node, types []call) {
+	addKind := func(name string, at *node, types []call, method bool) {
 		if name == "" || at == nil {
 			return
 		}
-		out[name] = append(out[name], member{span: span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1}, types: types})
+
+		out[name] = append(out[name], member{span: span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1}, types: types, method: method})
 	}
+
+	add := func(name string, at *node, types []call) { addKind(name, at, types, false) }
 	text := func(n *node) string {
 		if n == nil {
 			return ""
@@ -639,7 +646,8 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 				add(text(name), m, append(typeRefs(fam, m, lang, src), injected(m.ChildByFieldName("value", lang), lang, src)...))
 				setExact(out, text(name), fieldClass(m, lang, src))
 			case "method_definition":
-				add(text(name), m, nil)
+				addKind(text(name), m, nil, true)
+
 				if text(name) == "constructor" {
 					// Parameter properties: constructor(private store: Store).
 					ps := m.ChildByFieldName("parameters", lang)

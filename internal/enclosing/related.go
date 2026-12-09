@@ -656,7 +656,7 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	cands := r.candidates(c, from)
 	// A method call on a receiver of a known type calls the method of that
 	// type, or of the nearest supertype declaring it.
-	cands = c.recv.reachable(cands, c.name)
+	cands = c.recv.reachable(cands, c.name, nil)
 	// A Go call qualified by an imported package (time.Since) refers to
 	// that package only: outside the repository, nothing here is it. A
 	// parameter or local named like the package isn't it.
@@ -1140,7 +1140,10 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 // Python function d's name on line n of f all reach another declaration
 // through f's imports: one f declares, or imports from another module. A
 // call that can't be followed (CommonJS require, a star import) may be d's.
-// A Python call on self or cls is a method's.
+// A Python call on self or cls is a method's. A TypeScript bare call whose
+// name a function or block binds there is that local's, or, destructured
+// from a dynamic import, that module's; in Python, a function's import
+// binds the name too, so a local isn't told apart yet.
 func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
 		return false
@@ -1154,12 +1157,30 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 		if f.py != nil && (c.qualifier == "self" || c.qualifier == "cls") {
 			continue
 		}
+
+		if b, k := f.nearest(d.name, pos{c.line, c.col}); f.ts != nil && c.qualifier == "" && k > 0 {
+			// A local of the name (a nested function, a parameter) is
+			// another value, unless it is d through a dynamic import.
+			if k == 1 && b.imported != nil && r.dynamicImports(f, *b.imported, d) {
+				return false
+			}
+			continue
+		}
+
 		ds, ok := r.resolveImport(c, f)
 		if !ok || slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
 			return false
 		}
 	}
+
 	return seen
+}
+
+// dynamicImports reports whether imp, a dynamic import in f, binds d. A
+// module that can't be resolved doesn't: the unknown leaves the call out.
+func (r *related) dynamicImports(f *parsedFile, imp tsImport, d decl) bool {
+	mod := r.resolveModule(f.path, imp.source)
+	return mod != "" && slices.ContainsFunc(r.findExport(mod, imp.name, refCall, map[string]bool{}), d.same)
 }
 
 // importsDir reports whether the import path imp names the repository

@@ -89,6 +89,9 @@ type binding struct {
 	// results a refCall type is: b in a, b := f().
 	at     pos
 	result int
+	// imported is the module and name a TypeScript local destructured
+	// from a dynamic import binds: const { a } = await import('m').
+	imported *tsImport
 }
 
 // funcScopes are the nodes whose parameters and function-scoped variables
@@ -367,8 +370,15 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			return
 		}
 		if name.Type(lang) != "identifier" { // const { a, b } = deps
+			mod, dynamic := dynamicImport(n.ChildByFieldName("value", lang), lang, src)
+			imported := map[string]string{}
+			if dynamic && name.Type(lang) == "object_pattern" {
+				imported = importedNames(name, lang, src)
+			}
 			for _, id := range boundNames(name, lang, src) {
-				f.declare(n, id, nil, block, !block, lang)
+				if b := f.declare(n, id, nil, block, !block, lang); b != nil && imported[id] != "" {
+					b.imported = &tsImport{mod, imported[id]}
+				}
 			}
 			return
 		}
@@ -443,6 +453,45 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.thisScopes = append(f.thisScopes, thisScope{scopeOf(n), ""}) // an object's method
 		}
 	}
+}
+
+// dynamicImport returns the module a TypeScript value imports dynamically,
+// import('m') or await import('m'), and whether it is one.
+func dynamicImport(v *node, lang *gotreesitter.Language, src []byte) (string, bool) {
+	if v != nil && v.Type(lang) == "await_expression" && v.NamedChildCount() > 0 {
+		v = v.NamedChild(0)
+	}
+	if v == nil || v.Type(lang) != "call_expression" || v.NamedChildCount() == 0 || v.NamedChild(0).Type(lang) != "import" {
+		return "", false
+	}
+	args := v.ChildByFieldName("arguments", lang)
+	if args == nil || args.NamedChildCount() != 1 || args.NamedChild(0).Type(lang) != "string" {
+		return "", false // import(name): a module that can't be told
+	}
+	return strings.Trim(args.NamedChild(0).Text(src), "'\""), true
+}
+
+// importedNames maps the locals an object pattern's top-level properties
+// bind to the properties they read: a and c for { a, b: c, d = 1 } read
+// a and b, d reads d.
+func importedNames(pat *node, lang *gotreesitter.Language, src []byte) map[string]string {
+	out := map[string]string{}
+	for _, c := range namedChildren(pat) {
+		if c.Type(lang) == "object_assignment_pattern" {
+			c = c.ChildByFieldName("left", lang)
+		}
+		switch {
+		case c == nil:
+		case c.Type(lang) == "shorthand_property_identifier_pattern":
+			out[c.Text(src)] = c.Text(src)
+		case c.Type(lang) == "pair_pattern":
+			k, v := c.ChildByFieldName("key", lang), c.ChildByFieldName("value", lang)
+			if k != nil && k.Type(lang) == "property_identifier" && v != nil && v.Type(lang) == "identifier" {
+				out[v.Text(src)] = k.Text(src)
+			}
+		}
+	}
+	return out
 }
 
 // assign records that the TypeScript names are assigned to at n.
@@ -719,10 +768,12 @@ func (rc receiver) onlyOutside() bool {
 // reachable returns the candidates for a method call, cands, that the
 // receiver's types can reach: for each type, the method its nearest type
 // declares. It returns them all when that can't be told: the receiver is
-// unknown or open, or a type's nearest declaration of the name is a field,
-// which may hold any function. None, when the method is a type's from
-// outside the repository.
-func (rc *receiver) reachable(cands []decl, name string) []decl {
+// unknown or open, or a type's nearest declaration of the name is a member
+// that isn't a candidate (a field, which may hold any function, or an
+// interface's method), one holds accepts when holds isn't nil; one it
+// rejects is the name's declaration, which no candidate is. None, when
+// the method is a type's from outside the repository.
+func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool) []decl {
 	if rc == nil || !rc.known || rc.open {
 		return cands
 	}
@@ -739,9 +790,18 @@ func (rc *receiver) reachable(cands []decl, name string) []decl {
 			switch {
 			case hit:
 				found = true
-			case depth == ch.openAt || slices.ContainsFunc(level, func(o decl) bool { return len(o.members[name]) > 0 }):
+			case depth == ch.openAt || slices.ContainsFunc(level, func(o decl) bool {
+				return len(o.members[name]) > 0 && (holds == nil || holds(o))
+			}):
+
 				return cands // an interface's method, or a field
+			case holds != nil && slices.ContainsFunc(level, func(o decl) bool { return len(o.members[name]) > 0 }):
+				// Members that can't hold the function declare the name: a
+				// type the chain can't tell (an abstract class's subclass)
+				// may only implement them.
+				found = true
 			}
+
 			if found && !ch.noHiding {
 				break
 			}
@@ -1201,7 +1261,8 @@ func (r *related) inRepo(imp string, from *parsedFile) bool {
 // of f are all on receivers that can't reach d, or are functions of a
 // package or namespace, so the line doesn't call d. A method call on a
 // value of a known class can't call d if d is a top-level TypeScript
-// function, unless the class has a field of its name. A call on a receiver
+// function, unless the class has a member of its name that may hold d
+// (mayHold). A call on a receiver
 // whose type can't be told isn't taken for d's, unless f's imports lead it
 // to d (a member of an imported object, api.fixtures()): a caller shown
 // must be one, so the unknown leaves it out.
@@ -1272,11 +1333,55 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 		// The receiver's own types' methods of d's name, wherever they
 		// are declared: a class in a test file isn't a candidate.
 		cands = rc.ownMethods(r, cands, d.name)
-		if slices.ContainsFunc(rc.reachable(cands, d.name), d.same) {
+		var holds func(o decl) bool
+		if topLevelFunc {
+			holds = func(o decl) bool { return r.mayHold(o, f, d) }
+		}
+
+		if slices.ContainsFunc(rc.reachable(cands, d.name, holds), d.same) {
 			return false // the receiver's type finds d first
 		}
 	}
 	return seen
+}
+
+// mayHold reports whether a member of class o named like d, a top-level
+// TypeScript function, may hold d: a field or a signature (abstract, or
+// an interface's, which an object or subclass may meet with a property),
+// not a method with a body, when o's file or f, the caller's, declares or
+// imports d. A field set from elsewhere (this.lockAll = opts.lockAll) may
+// hold any function, but the unknown leaves the caller out.
+func (r *related) mayHold(o decl, f *parsedFile, d decl) bool {
+	if !slices.ContainsFunc(o.members[d.name], func(m member) bool { return !m.method }) {
+		return false
+	}
+	return r.importsDecl(f, d) || r.importsDecl(r.file(o.path, false), d)
+}
+
+// importsDecl reports whether f, a TypeScript file, is d's or imports it,
+// under any name or through a namespace.
+func (r *related) importsDecl(f *parsedFile, d decl) bool {
+	if f == nil {
+		return false
+	}
+	if f.path == d.path {
+		return true
+	}
+	if f.ts == nil {
+		return false
+	}
+	for local, imp := range f.ts.imports {
+		c := call{name: local, kind: refCall}
+		if imp.name == "*" {
+			c = call{qualifier: local, name: d.name, kind: refCall}
+		}
+
+		if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, d.same) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // otherRustReceiver reports whether line n of f names the Rust method d
