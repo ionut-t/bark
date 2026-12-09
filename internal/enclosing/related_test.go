@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,6 +59,18 @@ func addDiff(repo fakeRepo, p string, first, last int) string {
 		b.WriteString(l)
 		b.WriteString("\n")
 	}
+	return b.String()
+}
+
+// deleteDiff returns a diff that removes the lines removed from p just above
+// its new-side line at, with that line as context.
+func deleteDiff(repo fakeRepo, p string, at int, removed ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,1 @@\n", p, p, p, p, at, len(removed)+1, at)
+	for _, l := range removed {
+		fmt.Fprintf(&b, "-%s\n", l)
+	}
+	fmt.Fprintf(&b, " %s\n", strings.Split(repo[p], "\n")[at-1])
 	return b.String()
 }
 
@@ -989,6 +1002,172 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 			"app/a4.ts:3-5 a4 calls second",
 		}, labels(got))
 	})
+}
+
+func TestRelated_DeletionAboveADeclaration(t *testing.T) {
+	// A deletion has no new-side line: the diff maps it to the line after
+	// it. That line being a declaration's first line doesn't make the
+	// deletion part of the declaration.
+	const store = "package store\n\ntype Store struct {\n\tdata map[string]string\n}\n\nfunc (s *Store) Load(key string) string {\n\t_ = 1\n\treturn s.data[key]\n}\n"
+	load := lineOf(t, store, "func (s *Store) Load")
+	callers := func(t *testing.T, repo fakeRepo, diff string) []string {
+		t.Helper()
+		var out []string
+		for _, l := range labels(findRelated(t, repo, diff, RelatedOptions{})) {
+			if strings.Contains(l, " calls ") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+
+	t.Run("a declaration deleted above it", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load, "func (s *Store) Old() {", "}", "")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
+	t.Run("its doc comment deleted", func(t *testing.T) {
+		// Documentation changes neither what it does nor how it is called.
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load, "// Load is nil-safe.")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
+	t.Run("a line deleted inside it", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", load+1, "\tif s == nil {", "\t\treturn \"\"", "\t}")
+		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
+	})
+
+	t.Run("a line deleted before its closing brace", func(t *testing.T) {
+		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		diff := deleteDiff(repo, "store/store.go", lineOf(t, store, "\treturn s.data")+1, "\t_ = 2")
+		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
+	})
+
+	t.Run("its decorator deleted", func(t *testing.T) {
+		// A decorator changes how it is called.
+		repo := fakeRepo{
+			"pkg/__init__.py": "",
+			"pkg/util.py":     "def describe(x):\n    return x\n",
+			"pkg/use.py":      "from .util import describe\n\n\ndef a():\n    describe(1)\n",
+		}
+		diff := deleteDiff(repo, "pkg/util.py", 1, "@staticmethod")
+		assert.Equal(t, []string{"pkg/use.py:4-5 a calls describe"}, callers(t, repo, diff))
+	})
+
+	t.Run("the types on its first line", func(t *testing.T) {
+		// The line after the deletion is unchanged: what it names is no
+		// definition the change needs.
+		repo := fakeRepo{
+			"store/config.go": "package store\n\ntype Config struct {\n\tName string\n}\n",
+			"store/load.go":   "package store\n\nfunc Load(c Config) string {\n\treturn c.Name\n}\n",
+		}
+		diff := deleteDiff(repo, "store/load.go", 3, "func Old() {", "}", "")
+		assert.Empty(t, labels(findRelated(t, repo, diff, RelatedOptions{})))
+	})
+
+	t.Run("a decorated field deleted above it", func(t *testing.T) {
+		repo := fakeRepo{
+			"lib/facade.ts": "export class Facade {\n  load() {\n    return 1;\n  }\n}\n",
+			"app/a.ts":      "import { Facade } from '../lib/facade';\n\nexport function a(f: Facade) {\n  return f.load();\n}\n",
+		}
+		diff := deleteDiff(repo, "lib/facade.ts", 2, "  @Input() name: string;")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+
+	t.Run("a method deleted above it in a class", func(t *testing.T) {
+		repo := fakeRepo{
+			"lib/facade.ts": "export class Facade {\n  load() {\n    return 1;\n  }\n}\n",
+			"app/a.ts":      "import { Facade } from '../lib/facade';\n\nexport function a(f: Facade) {\n  return f.load();\n}\n",
+		}
+		diff := deleteDiff(repo, "lib/facade.ts", 2, "  loadOld() {", "    return 0;", "  }", "")
+		assert.Empty(t, callers(t, repo, diff))
+	})
+}
+
+func TestDeletedAboveLines(t *testing.T) {
+	// d is the line after the deleted block: true if the block is no part
+	// of what is on d, false if it ends with d's decorators or attributes.
+	tests := []struct {
+		name    string
+		file    string // a.ts if empty
+		removed []string
+		want    bool
+	}{
+		{"a function", "", []string{"func old() {", "}", ""}, true},
+		{"a doc comment", "", []string{"// kept is one."}, true},
+		{"a decorator", "", []string{"@staticmethod"}, false},
+		{"a Rust attribute", "", []string{"#[inline]"}, false},
+		{"a decorator then a blank line", "", []string{"@cache", ""}, false},
+		{"a multi-line decorator", "", []string{"@pytest.mark.parametrize(", "    \"x\",", "    [1, 2],", ")"}, false},
+		{"a multi-line Angular decorator", "", []string{"@Component({", "  selector: 'app-x',", "})"}, false},
+		{"a multi-line Rust attribute", "", []string{"#[derive(", "    Debug,", ")]"}, false},
+		{"a decorated function", "", []string{"@cache", "def old():", "    return 1", ""}, true},
+		{"a decorated field", "", []string{"  @Input() name: string;"}, true},
+		{"a decorator then its field", "", []string{"  @Input()", "  name: string;"}, true},
+		{"a decorated method", "", []string{"  @HostListener('click')", "  onClick() {", "    return 1;", "  }"}, true},
+		{"the end of a function before it", "", []string{"    return 1;", "  }", "@Component({", "})"}, false},
+		{"a lone @", "", []string{"@"}, true},
+		{"a decorator and a comment", "a.py", []string{"@cache  # memoized"}, false},
+		{"a decorator with arguments and a comment", "", []string{"@Input() // the name"}, false},
+		{"a bracket in a decorator's string", "", []string{`@deprecated("use foo() instead :)")`}, false},
+		{"a bracket in a multi-line decorator's string", "a.py", []string{"@pytest.mark.parametrize(", `    "expr",`, `    [")"],`, ")"}, false},
+		{"a bracket in a template string", "", []string{"@Component({", "  template: `<p>(</p>`,", "})"}, false},
+		{"a bracket in a decorator's comment", "", []string{"@Component({", "  selector: 'app-x', // (was app-y", "})"}, false},
+		{"a bracket in a decorator's Python comment", "a.py", []string{"@pytest.mark.parametrize(  # (cases", "    \"x\", [1],", ")"}, false},
+		{"a bracket in a decorator's block comment", "", []string{"@Component({ /* ( */", "})"}, false},
+		{"a decorated call with a bracket in a string", "", []string{`@foo("(") bar()`}, true},
+		{"an escaped quote in a decorator's string", "", []string{`@deprecated("say \")\"")`}, false},
+		{"a Rust attribute then a function with lifetimes", "a.rs", []string{"#[inline]", "fn f<'a>(x: &'a str) -> &'a str {", "    x", "}"}, true},
+		{"a Rust function with bracket chars then an attribute", "a.rs", []string{"fn f(c: char) -> bool {", "    c == '(' || c == '\"'", "}", "#[inline]"}, false},
+		{"a Rust function with escaped and multi-byte chars then an attribute", "a.rs", []string{"fn f(c: char) -> bool {", "    c == '\\'' || c == '\\u{28}' || c == 'é' || c == '('", "}", "#[inline]"}, false},
+		{"a Rust attribute with a lifetime then a function", "a.rs", []string{"#[inline]", "fn f<'a>(x: &'a str) -> char {", "    '('", "}"}, true},
+		{"a block comment before a decorator's arguments", "", []string{"@Component /* note */ ({", "  selector: 'app-x',", "})"}, false},
+		{"a Rust line ending in a char's escape", "a.rs", []string{"let c = '\\"}, true},
+		{"a string after a decorator's name", "a.scss", []string{`@import "foo.css";`}, true},
+		{"a string between a decorator's name and arguments", "", []string{`@foo "bar" ()`}, true},
+		{"a bracket in a Rust attribute's string", "a.rs", []string{"#[doc = \"(\"]"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := cmp.Or(tt.file, "a.ts")
+			repo := fakeRepo{file: "x\nkept\n"}
+			got := deletedAboveLines(deleteDiff(repo, file, 2, tt.removed...))
+			assert.Equal(t, map[string]map[int]bool{file: {2: tt.want}}, got)
+		})
+	}
+
+	t.Run("a deletion replaced by an added line", func(t *testing.T) {
+		diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -2,2 +2,2 @@\n-old\n+new\n kept\n"
+		assert.Empty(t, deletedAboveLines(diff)["a.go"])
+	})
+}
+
+func TestRustChar(t *testing.T) {
+	// How many bytes after the opening ' a char literal takes; 0 for a
+	// lifetime or a quote that doesn't close on its line.
+	tests := []struct {
+		s    string
+		want int
+	}{
+		{"'('", 2},
+		{"'é'", 3},
+		{`'\''`, 3},
+		{`'\u{28}'`, 7},
+		{"'a>", 0},
+		{"'a", 0},
+		{"'", 0},
+		{`'\`, 0},
+		{`'\'`, 0},
+		{"'\\\nlet x = '('", 0},
+		{"'\\u\nlet x = '('", 0},
+		{"'\n'", 0},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, rustChar(tt.s), "%q", tt.s)
+	}
 }
 
 func TestRelated_LocalFunctionCallers(t *testing.T) {
