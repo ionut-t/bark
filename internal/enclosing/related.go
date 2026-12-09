@@ -413,7 +413,10 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		words[key] = append(words[key], name)
 	}
 	skip := func(rf ref) bool {
-		return rf.from == nil || rf.from.spec.builtins[rf.c.name] || !isName(rf.from.unalias(rf.c).name)
+		if rf.from == nil || !isName(rf.from.unalias(rf.c).name) {
+			return true
+		}
+		return rf.from.spec.builtins[rf.c.name] && !r.importedBuiltin(rf)
 	}
 	for _, rf := range refs {
 		if skip(rf) {
@@ -452,6 +455,19 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		}
 	}
 	return out
+}
+
+// importedBuiltin reports whether rf, named like a builtin (get, filter),
+// is a function of the repository its file's imports lead to: cache.get()
+// after from . import cache, or get() after from .cache import get, is
+// that module's get, not dict.get. A library's (import { filter } from
+// 'rxjs') leads nowhere, so it stays the builtin.
+func (r *related) importedBuiltin(rf ref) bool {
+	if rf.from.shadowsQualifier(rf.c) {
+		return false
+	}
+	_, ok := r.resolveImport(rf.c, rf.from)
+	return ok
 }
 
 func sortedLines(lines map[int]bool) []int {
