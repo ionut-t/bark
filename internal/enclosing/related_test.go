@@ -219,6 +219,95 @@ func TestRelated_ImportedPackageCalls(t *testing.T) {
 	}, labels(got))
 }
 
+func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
+	// A builtin's name (get, filter) qualified by a module the file imports
+	// is that module's function, found through the import. Unqualified, or
+	// on a value, it is still the builtin and isn't looked up.
+	tests := []struct {
+		name string
+		repo fakeRepo
+		path string // the changed file
+		line string // the changed line
+		want []string
+	}{
+		{
+			name: "Python, a module imported from its package",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "from . import cache\n\n\ndef scores(key):\n    return cache.get(key)\n",
+			},
+			path: "pkg/odds.py", line: "cache.get(key)",
+			want: []string{"pkg/cache.py:1-2 definition of get"},
+		},
+		{
+			name: "Python, a module imported under an alias",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "import pkg.cache as c\n\n\ndef scores(key):\n    return c.get(key)\n",
+			},
+			path: "pkg/odds.py", line: "c.get(key)",
+			want: []string{"pkg/cache.py:1-2 definition of get"},
+		},
+		{
+			name: "Python, a parameter named like the module",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "from . import cache\n\n\ndef scores(cache, key):\n    return cache.get(key)\n",
+			},
+			path: "pkg/odds.py", line: "cache.get(key)",
+			want: nil,
+		},
+		{
+			name: "Python, a dict's get",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "def scores(counts, key):\n    return counts.get(key)\n",
+			},
+			path: "pkg/odds.py", line: "counts.get(key)",
+			want: nil,
+		},
+		{
+			name: "Python, unqualified",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/cache.py":    "def get(key):\n    return key\n",
+				"pkg/odds.py":     "def scores(key):\n    return get(key)\n",
+			},
+			path: "pkg/odds.py", line: "get(key)",
+			want: nil,
+		},
+		{
+			name: "TypeScript, a namespace import",
+			repo: fakeRepo{
+				"src/list.ts": "export function filter(xs: number[]) {\n  return xs;\n}\n",
+				"src/use.ts":  "import * as list from './list';\n\nexport function use(xs: number[]) {\n  return list.filter(xs);\n}\n",
+			},
+			path: "src/use.ts", line: "list.filter(xs)",
+			want: []string{"src/list.ts:1-3 definition of filter"},
+		},
+		{
+			name: "TypeScript, an array's filter",
+			repo: fakeRepo{
+				"src/list.ts": "export function filter(xs: number[]) {\n  return xs;\n}\n",
+				"src/use.ts":  "export function use(xs: number[]) {\n  return xs.filter((x) => x > 0);\n}\n",
+			},
+			path: "src/use.ts", line: "xs.filter(",
+			want: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.path], tt.line)
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.path, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_CallersByImport(t *testing.T) {
 	// A caller of a top-level TypeScript or Python function must reach it
 	// through its imports: a file that declares or imports another function
