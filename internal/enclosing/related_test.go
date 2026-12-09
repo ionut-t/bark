@@ -1154,6 +1154,38 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 	}
 }
 
+func TestRelated_LocalNameHidesTopLevelFunction(t *testing.T) {
+	// In TypeScript, a bare call whose name a function or block binds (a
+	// nested function calling itself, a parameter) is that local's, not a
+	// top-level function's of another file, even when the file doesn't
+	// import that function. A name destructured from a dynamic import is
+	// what that module exports, comments (a bundler's) and all.
+	repo := fakeRepo{
+		"src/lazy.ts": "export async function viaDynamic() {\n  const { installedVersion } = await import('./version');\n" +
+			"  return installedVersion('a');\n}\n\nexport async function viaOtherModule() {\n" +
+			"  const { installedVersion } = await import('./other');\n  return installedVersion('a');\n}\n\n" +
+			"export async function viaUnresolved() {\n  const { installedVersion } = await import('@ext/versions');\n" +
+			"  return installedVersion('a');\n}\n\nexport async function viaCommented() {\n" +
+			"  const { installedVersion } = await /* lazy */ import(/* webpackChunkName: \"v\" */ './version');\n" +
+			"  return installedVersion('a');\n}\n",
+		"src/other.ts":   "export function installedVersion(name: string) {\n  return name;\n}\n",
+		"src/version.ts": "export function installedVersion(name: string) {\n  return name.trim();\n}\n",
+		"src/migrate.ts": "function makeResolver() {\n  function installedVersion(n: string): string {\n" +
+			"    return n ? installedVersion('') : n;\n  }\n  return installedVersion;\n}\n\n" +
+			"export function viaParam(installedVersion: (n: string) => string) {\n  return installedVersion('a');\n}\n",
+		"src/use.ts": "import { installedVersion } from './version';\n\nexport function viaImport() {\n  return installedVersion('a');\n}\n",
+	}
+	line := lineOf(t, repo["src/version.ts"], "name.trim()")
+
+	got := findRelated(t, repo, addDiff(repo, "src/version.ts", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{
+		"src/lazy.ts:1-4 viaDynamic calls installedVersion",
+		"src/lazy.ts:16-19 viaCommented calls installedVersion",
+		"src/use.ts:3-5 viaImport calls installedVersion",
+	}, labels(got))
+}
+
 func TestRelated_GoFunctionCallers(t *testing.T) {
 	const rootGo = "package cmd\n\nfunc ExitCode(err error) int {\n\treturn 1\n}\n"
 	change := lineOf(t, rootGo, "return 1")

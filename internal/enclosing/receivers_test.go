@@ -924,6 +924,29 @@ func TestReceivers_Callers(t *testing.T) {
 		repo := rust("\nimpl crate::other::Popup {\n    fn draw(&self) {\n        self.render();\n    }\n}\n")
 		assertCallers(t, repo, "src/popup.rs", "let _ = 1", nil, append([]string{"draw calls render"}, others...))
 	})
+	// A method call on a value of a known class reaches a top-level
+	// TypeScript function only through a property holding it, and only
+	// when the property's class's file or the caller's file imports the
+	// function: a method or abstract method of its name can't hold it, and
+	// a property set from elsewhere (opts.lockAll) is unknown.
+	t.Run("ts, a class member named like a top-level function", func(t *testing.T) {
+		repo := fakeRepo{
+			"src/lock.ts":         "export function lockAll() {\n  return 1;\n}\n",
+			"src/lock.service.ts": "export abstract class LockService {\n  abstract lockAll(): Promise<void>;\n}\n",
+			"src/switcher.ts": "import { LockService } from './lock.service';\n\nexport class Switcher {\n" +
+				"  constructor(private lockService: LockService) {}\n\n  viaAbstract() {\n    this.lockService.lockAll();\n  }\n}\n",
+			"src/migrator.ts": "export class Migrator {\n  readonly lockAll: () => number;\n\n" +
+				"  constructor(opts: { lockAll: () => number }) {\n    this.lockAll = opts.lockAll;\n  }\n\n" +
+				"  viaProperty() {\n    return this.lockAll();\n  }\n}\n",
+			"src/holder.ts": "import { lockAll } from './lock';\n\nexport class Holder {\n  lockAll = lockAll;\n\n" +
+				"  viaImported() {\n    return this.lockAll();\n  }\n}\n",
+			"src/runner.ts": "import { lockAll as lock } from './lock';\nimport { Migrator } from './migrator';\n\n" +
+				"export function viaCallerImport() {\n  const m = new Migrator({ lockAll: lock });\n  return m.lockAll();\n}\n",
+		}
+		assertCallers(t, repo, "src/lock.ts", "return 1",
+			[]string{"viaImported calls lockAll", "viaCallerImport calls lockAll"},
+			[]string{"viaAbstract calls lockAll", "viaProperty calls lockAll"})
+	})
 	t.Run("ts, a test class's own method", func(t *testing.T) {
 		repo := fakeRepo{
 			"src/store.ts":      "export class Store {\n  provider() {\n    return 1;\n  }\n}\n",
