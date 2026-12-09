@@ -95,6 +95,9 @@ type binding struct {
 	// pyImported is what a Python function's import binds the local to:
 	// from m import a, inside the function.
 	pyImported *pyImport
+	// pyDotted reports a Python function's import a.b, which binds a:
+	// the file's imports tell what a.b names.
+	pyDotted bool
 }
 
 // funcScopes are the nodes whose parameters and function-scoped variables
@@ -566,7 +569,9 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 	case "import_statement", "import_from_statement":
 		pyImports(n, lang, src, func(local string, imp pyImport) {
 			if first, _, dotted := strings.Cut(local, "."); dotted {
-				untyped(first) // import a.b binds a, not what a.b names
+				if b := f.declare(n, first, nil, false, true, lang); b != nil {
+					b.pyDotted = true // import a.b binds a, not what a.b names
+				}
 			} else if b := f.declare(n, local, nil, false, true, lang); b != nil {
 				b.pyImported = &imp
 			}
@@ -867,7 +872,7 @@ func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 // Python function's lone import of the name is an import, not a value.
 func (f *parsedFile) shadows(name string, line, col int) bool {
 	b, n := f.nearest(name, pos{line, col})
-	return n > 0 && (n > 1 || b.pyImported == nil)
+	return n > 0 && (n > 1 || (b.pyImported == nil && !b.pyDotted))
 }
 
 // goGenericStd are the standard library's packages whose functions may

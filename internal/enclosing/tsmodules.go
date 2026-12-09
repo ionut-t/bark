@@ -128,9 +128,13 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 	key := from.path + "\x00" + c.qualifier + "\x00" + c.name + "\x00" + string(rune('0'+c.kind))
 	var local *pyImport
 	if from.py != nil {
-		if b, ok := from.pyLocalImport(c); ok {
-			local = b.pyImported
-			key += fmt.Sprintf("\x00%d:%d", b.at.line, b.at.col)
+		var shadowed bool
+		local, shadowed = from.pyLocal(c)
+		if shadowed {
+			return nil, false // a parameter or local: no import tells
+		}
+		if local != nil {
+			key += fmt.Sprintf("\x00%p", local)
 		}
 	}
 	if res, ok := r.imported[key]; ok {

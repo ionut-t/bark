@@ -212,3 +212,41 @@ func TestRelated_PythonFunctionScopedImports(t *testing.T) {
 		})
 	}
 }
+
+func TestRelated_PythonShadowedImports(t *testing.T) {
+	// A parameter or local of an imported name, or of the module it is
+	// called through, is another value: no import tells what it is.
+	tests := []struct {
+		name, content string
+		want          []string
+	}{
+		{
+			name:    "a parameter named like a module another function imports",
+			content: "def stop():\n    from pkg import server as backend\n\n    backend.run()\n\n\ndef other(backend):\n    backend.run()\n",
+			want:    []string{"pkg/x.py:1-4 stop calls run"},
+		},
+		{
+			name:    "a parameter named like a module the file imports",
+			content: "from pkg import server as backend\n\n\ndef other(backend):\n    backend.run()\n",
+		},
+		{
+			name:    "a parameter named like a function the file imports",
+			content: "from pkg.server import run\n\n\ndef other(run):\n    run()\n",
+		},
+		{
+			name:    "a function's import bound again",
+			content: "def other():\n    from pkg.server import run\n    run = wrap(run)\n    run()\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := pyRunners()
+			repo["pkg/x.py"] = tt.content
+			delete(repo, "pkg/cli.py")
+			delete(repo, "pkg/ops.py")
+			line := lineOf(t, repo["pkg/server.py"], "return purge")
+			got := findRelated(t, repo, addDiff(repo, "pkg/server.py", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}

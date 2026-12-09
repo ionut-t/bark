@@ -162,7 +162,7 @@ func (r *related) resolvePyImport(c call, from *parsedFile, local *pyImport) []d
 func (f *parsedFile) pyImportAt(name string, p pos) (pyImport, bool) {
 	b, n := f.nearest(name, p)
 	switch {
-	case n == 0:
+	case n == 0, n == 1 && b.pyDotted:
 		return f.py.imported(name)
 	case n == 1 && b.pyImported != nil:
 		return *b.pyImported, true
@@ -170,17 +170,24 @@ func (f *parsedFile) pyImportAt(name string, p pos) (pyImport, bool) {
 	return pyImport{}, false
 }
 
-// pyLocalImport returns the binding of the name c is looked up by (its
-// qualifier, if it has one) in the function around c, if that function
-// binds it once, by an import. Bound more than once, or otherwise, the
-// file's imports decide, as they do outside functions.
-func (f *parsedFile) pyLocalImport(c call) (binding, bool) {
+// pyLocal returns how the function around c binds the name c is looked
+// up by (its qualifier's first name, if it has one): local is the import
+// that alone binds it there, and shadowed reports any other binding (a
+// parameter, a local, the name bound twice), which no import tells.
+// Neither: the file's imports decide, as they do outside functions.
+func (f *parsedFile) pyLocal(c call) (local *pyImport, shadowed bool) {
 	name := c.name
 	if c.qualifier != "" {
-		name = c.qualifier
+		name, _, _ = strings.Cut(c.qualifier, ".")
 	}
 	b, n := f.nearest(name, pos{c.line, c.col})
-	return b, n == 1 && b.pyImported != nil
+	switch {
+	case n == 0, n == 1 && b.pyDotted:
+		return nil, false
+	case n == 1 && b.pyImported != nil:
+		return b.pyImported, false
+	}
+	return nil, true
 }
 
 // importedClasses returns the classes line of f names as values, such as
