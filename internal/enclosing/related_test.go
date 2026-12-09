@@ -1125,6 +1125,9 @@ func TestDeletedAboveLines(t *testing.T) {
 		{"a Rust function with escaped and multi-byte chars then an attribute", "a.rs", []string{"fn f(c: char) -> bool {", "    c == '\\'' || c == '\\u{28}' || c == 'é' || c == '('", "}", "#[inline]"}, false},
 		{"a Rust attribute with a lifetime then a function", "a.rs", []string{"#[inline]", "fn f<'a>(x: &'a str) -> char {", "    '('", "}"}, true},
 		{"a block comment before a decorator's arguments", "", []string{"@Component /* note */ ({", "  selector: 'app-x',", "})"}, false},
+		{"a Rust line ending in a char's escape", "a.rs", []string{"let c = '\\"}, true},
+		{"a string after a decorator's name", "a.scss", []string{`@import "foo.css";`}, true},
+		{"a string between a decorator's name and arguments", "", []string{`@foo "bar" ()`}, true},
 		{"a bracket in a Rust attribute's string", "a.rs", []string{"#[doc = \"(\"]"}, false},
 	}
 	for _, tt := range tests {

@@ -1358,7 +1358,9 @@ func syntaxOf(file string) lexSyntax {
 }
 
 // code calls visit with each byte of s, and its index, that is code: not
-// in a string or comment. A string or comment ends with its line, so a
+// in a string or comment. A string's or char's opening quote is visited, as
+// code that is there, so the string inside is never read as brackets. A
+// string or comment ends with its line, so a
 // multi-line one is misread; that can only make a block look like more than
 // an annotation (see annotationOnly), never less.
 func (x lexSyntax) code(s string, visit func(i int, c byte)) {
@@ -1386,8 +1388,10 @@ func (x lexSyntax) code(s string, visit func(i int, c byte)) {
 				quote = 0
 			}
 		case c == '\'' && x.rustChars:
+			visit(i, c)
 			i += rustChar(s[i:]) // a lifetime is code, and no bracket
 		case c == '"' || c == '`' || c == '\'':
+			visit(i, c)
 			quote = c
 		case x.hashComments && c == '#':
 			comment = 1
@@ -1406,7 +1410,7 @@ func (x lexSyntax) code(s string, visit func(i int, c byte)) {
 // rustChar returns how many bytes after the ' that starts s a Rust char
 // literal takes ('(' 2, '\\” 3, '\\u{28}' 7), or 0 for a lifetime ('a).
 func rustChar(s string) int {
-	if strings.HasPrefix(s, "'\\") {
+	if len(s) > 3 && strings.HasPrefix(s, "'\\") {
 		if end := strings.IndexByte(s[3:], '\''); end >= 0 {
 			return end + 3
 		}
