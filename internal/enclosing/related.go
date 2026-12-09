@@ -218,6 +218,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 				types = append(types, ref{c, f})
 			}
 			types = append(types, r.importedClasses(f, l)...)
+			calls = append(calls, r.importedFunctions(f, l)...)
 			for _, c := range f.uses[l] {
 				if r.methodCall(f, c, c.line) {
 					c.at = c.line // lookupAll types its receiver
@@ -1843,7 +1844,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	if sp.family == famJS {
-		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}}
+		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}}
 	}
 	if sp.family == famPython {
 		f.py = newPyModule()
@@ -1899,8 +1900,15 @@ func parse(p string, src []byte) *parsedFile {
 			readBindings(f, n, t, lang, src)
 		}
 		switch t {
+		case "shorthand_property_identifier": // { f }: f's value
+			if f.ts != nil {
+				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+			}
 		case "identifier":
 			f.idents[row] = append(f.idents[row], n.Text(src))
+			if f.ts != nil && isTSValue(n, lang) {
+				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+			}
 			if f.py != nil && isPyValue(n, lang) {
 				f.py.values[row] = append(f.py.values[row], n.Text(src))
 			}

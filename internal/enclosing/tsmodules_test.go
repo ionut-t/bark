@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -132,6 +133,76 @@ func TestRelated_TypeScriptRelativeImports(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			line := lineOf(t, tt.repo["src/app.ts"], "return")
 			got := findRelated(t, tt.repo, addDiff(tt.repo, "src/app.ts", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A function passed as a value, not called, is looked up through its
+// import only: a name nothing imports is searched for nowhere.
+func TestRelated_TypeScriptImportedFunctionValues(t *testing.T) {
+	links := "export function createLinks(ids: string[]) {\n  return ids;\n}\n"
+	tests := []struct {
+		name string
+		app  string
+		at   string // the changed line, if not the one with return
+		more fakeRepo
+		want []string
+	}{
+		{
+			name: "an argument",
+			app:  "import { createLinks } from './links';\n\nexport function f(xs: string[][]) {\n  return xs.map(createLinks);\n}\n",
+			want: []string{"src/links.ts:1-3 definition of createLinks"},
+		},
+		{
+			name: "array elements, const arrow functions",
+			app:  "import { guardA } from './guards';\nimport { guardB } from './more/guards';\n\nexport const routes = [\n  { path: '', canActivate: [guardA, guardB] },\n];\n",
+			at:   "canActivate",
+			more: fakeRepo{
+				"src/guards.ts":      "export const guardA = () => {\n  return true;\n};\n",
+				"src/more/guards.ts": "export const guardB = async () => {\n  return false;\n};\n",
+			},
+			want: []string{"src/guards.ts:1-3 definition of guardA", "src/more/guards.ts:1-3 definition of guardB"},
+		},
+		{
+			name: "a property's value, under another name",
+			app:  "import { createLinks as make } from './links';\n\nexport function f() {\n  return { transform: make };\n}\n",
+			want: []string{"src/links.ts:1-3 definition of createLinks"},
+		},
+		{
+			name: "a shorthand property",
+			app:  "import { createLinks } from './links';\n\nexport function f() {\n  return { createLinks };\n}\n",
+			want: []string{"src/links.ts:1-3 definition of createLinks"},
+		},
+		{
+			name: "a shorthand property of a parameter of the name",
+			app:  "import { createLinks } from './links';\n\nexport function f(createLinks: () => void) {\n  return { createLinks };\n}\n",
+		},
+		{
+			name: "not imported: no search",
+			app:  "export function f(xs: string[][]) {\n  return xs.map(createLinks);\n}\n",
+		},
+		{
+			name: "a parameter of the name",
+			app:  "import { createLinks } from './links';\n\nexport function f(xs: string[][], createLinks: (ids: string[]) => string[]) {\n  return xs.map(createLinks);\n}\n",
+		},
+		{
+			name: "a library's",
+			app:  "import { identity } from 'rxjs';\n\nexport function f(xs: string[][]) {\n  return xs.map(identity);\n}\n",
+			more: fakeRepo{"src/identity.ts": "export function identity<T>(x: T) {\n  return x;\n}\n"},
+		},
+		{
+			name: "a class, not a function",
+			app:  "import { Store } from './store';\n\nexport function f() {\n  return [Store];\n}\n",
+			more: fakeRepo{"src/store.ts": "export class Store {\n  n = 1;\n}\n"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/links.ts": links, "src/app.ts": tt.app}
+			maps.Copy(repo, tt.more)
+			line := lineOf(t, tt.app, cmp.Or(tt.at, "return"))
+			got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
