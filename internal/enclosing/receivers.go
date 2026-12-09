@@ -568,7 +568,15 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		}
 	case "import_statement", "import_from_statement":
 		pyImports(n, lang, src, func(local string, imp pyImport) {
-			if first, _, dotted := strings.Cut(local, "."); dotted {
+			first, _, dotted := strings.Cut(local, ".")
+			if b := f.pyPackageBinding(n, first, lang); b != nil && (dotted || imp == pyImport{module: first}) {
+				// import a, import a.b: the same package a, bound once.
+				if !dotted {
+					b.pyImported, b.pyDotted = &imp, false
+				}
+				return
+			}
+			if dotted {
 				if b := f.declare(n, first, nil, false, true, lang); b != nil {
 					b.pyDotted = true // import a.b binds a, not what a.b names
 				}
@@ -577,6 +585,24 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			}
 		}, func(string) {})
 	}
+}
+
+// pyPackageBinding returns the binding of the package name a Python
+// function's import a or import a.b at n has already made in that
+// function, if any.
+func (f *parsedFile) pyPackageBinding(n *node, name string, lang *gotreesitter.Language) *binding {
+	sc, ok := f.enclosingScope(n, false, lang)
+	if !ok {
+		return nil
+	}
+	s := scopeOf(sc)
+	bs := f.bindings[name]
+	for i := range bs {
+		if b := &bs[i]; b.scope == s && (b.pyDotted || (b.pyImported != nil && *b.pyImported == pyImport{module: name})) {
+			return b
+		}
+	}
+	return nil
 }
 
 // readParams records the parameters of the function n, of type t: typed by

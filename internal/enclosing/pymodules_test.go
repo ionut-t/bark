@@ -215,7 +215,8 @@ func TestRelated_PythonFunctionScopedImports(t *testing.T) {
 
 func TestRelated_PythonShadowedImports(t *testing.T) {
 	// A parameter or local of an imported name, or of the module it is
-	// called through, is another value: no import tells what it is.
+	// called through, is another value: no import tells what it is. Two
+	// imports of one package bind the same package, not two values.
 	tests := []struct {
 		name, content string
 		want          []string
@@ -232,6 +233,16 @@ func TestRelated_PythonShadowedImports(t *testing.T) {
 		{
 			name:    "a parameter named like a function the file imports",
 			content: "from pkg.server import run\n\n\ndef other(run):\n    run()\n",
+		},
+		{
+			name:    "two imports of one package's modules",
+			content: "def other():\n    import pkg.server\n    import pkg.webapp\n\n    pkg.server.run()\n\n\ndef web():\n    import pkg.server\n    import pkg.webapp\n\n    pkg.webapp.run(1, 2)\n",
+			want:    []string{"pkg/x.py:1-5 other calls run"},
+		},
+		{
+			name:    "a package and one of its modules imported",
+			content: "def other():\n    import pkg\n    import pkg.server\n\n    pkg.server.run()\n",
+			want:    []string{"pkg/x.py:1-5 other calls run"},
 		},
 		{
 			name:    "a function's import bound again",

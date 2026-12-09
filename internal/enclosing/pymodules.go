@@ -174,15 +174,17 @@ func (f *parsedFile) pyImportAt(name string, p pos) (pyImport, bool) {
 // up by (its qualifier's first name, if it has one): local is the import
 // that alone binds it there, and shadowed reports any other binding (a
 // parameter, a local, the name bound twice), which no import tells.
-// Neither: the file's imports decide, as they do outside functions.
+// Neither, or a package a qualifier goes on into (a.b.f()): the file's
+// imports decide, as they do outside functions.
 func (f *parsedFile) pyLocal(c call) (local *pyImport, shadowed bool) {
-	name := c.name
+	name, dotted := c.name, false
 	if c.qualifier != "" {
-		name, _, _ = strings.Cut(c.qualifier, ".")
+		name, _, dotted = strings.Cut(c.qualifier, ".")
 	}
 	b, n := f.nearest(name, pos{c.line, c.col})
 	switch {
-	case n == 0, n == 1 && b.pyDotted:
+	case n == 0, n == 1 && b.pyDotted, n == 1 && dotted && b.pyImported != nil:
+		// a.b.f() after import a: the file's import a.b tells.
 		return nil, false
 	case n == 1 && b.pyImported != nil:
 		return b.pyImported, false
