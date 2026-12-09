@@ -458,17 +458,22 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 // dynamicImport returns the module a TypeScript value imports dynamically,
 // import('m') or await import('m'), and whether it is one.
 func dynamicImport(v *node, lang *gotreesitter.Language, src []byte) (string, bool) {
-	if v != nil && v.Type(lang) == "await_expression" && v.NamedChildCount() > 0 {
-		v = v.NamedChild(0)
+	// namedChildren: a comment is an extra named child, as in
+	// await /* lazy */ import(/* webpackChunkName: "v" */ './version').
+	if cs := namedChildren(v); v != nil && v.Type(lang) == "await_expression" && len(cs) > 0 {
+		v = cs[0]
 	}
-	if v == nil || v.Type(lang) != "call_expression" || v.NamedChildCount() == 0 || v.NamedChild(0).Type(lang) != "import" {
+
+	if cs := namedChildren(v); v == nil || v.Type(lang) != "call_expression" || len(cs) == 0 || cs[0].Type(lang) != "import" {
 		return "", false
 	}
-	args := v.ChildByFieldName("arguments", lang)
-	if args == nil || args.NamedChildCount() != 1 || args.NamedChild(0).Type(lang) != "string" {
+
+	args := namedChildren(v.ChildByFieldName("arguments", lang))
+	if len(args) != 1 || args[0].Type(lang) != "string" {
 		return "", false // import(name): a module that can't be told
 	}
-	return strings.Trim(args.NamedChild(0).Text(src), "'\""), true
+
+	return strings.Trim(args[0].Text(src), "'\""), true
 }
 
 // importedNames maps the locals an object pattern's top-level properties
