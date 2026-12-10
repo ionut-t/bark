@@ -1190,6 +1190,12 @@ func skipPost(w io.Writer, events []findings.Event, scope prreview.Scope, hist p
 			break
 		}
 	}
+	for _, e := range events {
+		if e.Finding != nil && e.Finding.Doubt != "" {
+			why += ", or was doubted by the check"
+			break
+		}
+	}
 	_, _ = fmt.Fprintf(w, "bark: not posted: nothing new since the last review at %s: %s\n", hist.Head[:min(7, len(hist.Head))], why)
 	return true
 }

@@ -64,6 +64,10 @@ type Finding struct {
 	// request raised that this finding repeats, as Bark's check found. Empty
 	// if it isn't a repeat.
 	RaisedBefore string `json:"-"`
+	// RaisedAt is, on a repeat (RaisedBefore set), the severity the
+	// earlier review raised that point at; empty if it recorded none.
+	// Severity stays this round's, which the check didn't judge.
+	RaisedAt Severity `json:"-"`
 	// Escalates is, on a finding that repeats a point raised before on the
 	// pull request at a higher severity, as Bark's check found, that earlier
 	// point. Unlike a repeat, it isn't set aside: the problem is still there

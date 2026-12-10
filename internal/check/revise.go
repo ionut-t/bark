@@ -37,6 +37,12 @@ func NeedsRevision(events []findings.Event) bool {
 // verdict, the findings that remain, those still open from earlier reviews
 // of the pull request (repeats, not posted again) and those set aside:
 // doubted by the check, or dismissed on the pull request.
+//
+// Repeats are listed at the severity the earlier review raised them at, or
+// without one if it recorded none: not at this round's, which the check
+// didn't judge and no review may have raised the point at. Given that one,
+// the rewrite blamed the author for "high-priority problems" raised before
+// when the earlier review called the point minor.
 func RevisePrompt(events []findings.Event) string {
 	var b strings.Builder
 	var kept, open, doubted strings.Builder
@@ -49,7 +55,7 @@ func RevisePrompt(events []findings.Event) string {
 		case e.Finding != nil && (e.Finding.Doubt != "" || e.Finding.Dismissed != ""):
 			fmt.Fprintf(&doubted, "- %s\n", summary(*e.Finding))
 		case e.Finding != nil && e.Finding.RaisedBefore != "":
-			fmt.Fprintf(&open, "- %s\n", summary(*e.Finding))
+			fmt.Fprintf(&open, "- %s\n", raised(*e.Finding))
 		case e.Finding != nil:
 			fmt.Fprintf(&kept, "- %s: %s\n", summary(*e.Finding), oneLine(e.Finding.Body))
 		}
@@ -69,11 +75,25 @@ func RevisePrompt(events []findings.Event) string {
 }
 
 func summary(f findings.Finding) string {
-	s := fmt.Sprintf("[%s] %s", strings.ToUpper(string(f.Severity)), f.Title)
-	if f.File != "" {
-		s += " (" + f.File + ")"
+	return fmt.Sprintf("[%s] %s", strings.ToUpper(string(f.Severity)), where(f))
+}
+
+// raised is how a repeat is listed: at the severity it was raised at, if
+// known.
+func raised(f findings.Finding) string {
+	if !isScale(f.RaisedAt) {
+		return where(f)
 	}
-	return s
+	f.Severity = f.RaisedAt
+	return summary(f)
+}
+
+// where is f's title and file.
+func where(f findings.Finding) string {
+	if f.File == "" {
+		return f.Title
+	}
+	return f.Title + " (" + f.File + ")"
 }
 
 func oneLine(s string) string {
