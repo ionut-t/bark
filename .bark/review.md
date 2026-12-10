@@ -15,7 +15,7 @@ Prefix every finding with a severity label:
 
 ## Error Handling
 
-- Flag ignored errors (`_` on error returns)
+- Flag ignored errors (`_` on error returns) only when losing the error changes what the user sees or gets: a wrong result, lost data, or a failure reported as success. A best-effort write to stderr or a log, ignored on purpose, is not a finding.
 - Flag errors returned without context — they should be wrapped with `fmt.Errorf("context: %w", err)`
 - Flag panics used as a substitute for proper error handling
 - Flag raw API error strings surfaced directly to the user — LLM errors (rate limits, quota, invalid key) need clear human-readable messages
