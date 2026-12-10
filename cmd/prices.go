@@ -28,7 +28,7 @@ stderr. Bark reads the repo's .bark/prices.json first, then the one in its cache
 directory ($XDG_CACHE_HOME/bark, ~/.cache/bark by default); it never downloads
 prices on its own. Commit .bark/prices.json (bark prices
 --repo) to show costs in CI. Run it again to update them.`,
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			output, _ := cmd.Flags().GetString("output")
 			repo, _ := cmd.Flags().GetBool("repo")

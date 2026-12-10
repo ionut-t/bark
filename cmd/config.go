@@ -42,6 +42,7 @@ func configCmd(getCfg configFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Manage configuration",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if migrate {
 				if err := migrateAlone(cmd.Flags()); err != nil {

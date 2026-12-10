@@ -170,3 +170,22 @@ func (b *syncBuffer) Bytes() []byte {
 	defer b.mu.Unlock()
 	return b.buf.Bytes()
 }
+
+// noArgs is cobra.NoArgs with a clearer error. Cobra would otherwise let a
+// command without subcommands take any stray word and ignore it, so a flag
+// written without its "--" (approve-below critical) would leave the flag at
+// its default with no error. When the first stray word names one of the
+// command's flags, the error suggests the flag.
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+
+	arg := args[0]
+	name, _, _ := strings.Cut(arg, "=")
+	if len(name) > 1 && cmd.Flags().Lookup(name) != nil {
+		return fmt.Errorf("unexpected argument %q for %q: did you mean --%s?", arg, cmd.CommandPath(), arg)
+	}
+
+	return fmt.Errorf("unexpected argument %q for %q: it takes no arguments", arg, cmd.CommandPath())
+}

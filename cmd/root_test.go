@@ -217,3 +217,33 @@ func TestExitCode(t *testing.T) {
 	assert.Equal(t, 3, ExitCode(&plain.FailOnError{Threshold: findings.High}))
 	assert.Equal(t, 3, ExitCode(fmt.Errorf("wrapped: %w", &plain.FailOnError{Threshold: findings.High})))
 }
+
+// Every command that takes no positional arguments must refuse a stray one
+// before loading the config, rather than run as if it weren't there. add,
+// delete and edit take a name, so they are left out.
+func TestCommandsRejectStrayArguments(t *testing.T) {
+	t.Parallel()
+
+	takesName := map[string]bool{"add": true, "delete": true, "edit": true}
+	root := newRootCmd(func(string) (config.Config, error) {
+		return config.New("", config.Data{}), nil
+	})
+	for _, sub := range root.Commands() {
+		name := sub.Name()
+		if takesName[name] {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded := false
+			_, err := runRootCmd(t, func(string) (config.Config, error) {
+				loaded = true
+				return config.New("", config.Data{}), nil
+			}, name, "stray")
+
+			require.EqualError(t, err, `unexpected argument "stray" for "bark `+name+`": it takes no arguments`)
+			assert.False(t, loaded, "config loaded before the arguments were checked")
+		})
+	}
+}
