@@ -1559,6 +1559,53 @@ func TestRelated_LocalFunctionCallers(t *testing.T) {
 			file: "pkg/outer.py", change: "8 + 8",
 			want: nil,
 		},
+		{
+			// A del after the call binds no other value: the call reaches
+			// the def or fails.
+			name: "python del after the call",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 9 + 9\n\n    def run():\n        return helper()\n\n" +
+					"    x = run()\n    del helper\n    return x\n",
+			},
+			file: "pkg/outer.py", change: "9 + 9",
+			want: []string{"pkg/outer.py:5-6 run calls helper"},
+		},
+		{
+			// run is defined after the del: its call never reaches the def.
+			name: "python del before the call",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 10 + 10\n\n    del helper\n\n" +
+					"    def run():\n        return helper()\n\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "10 + 10",
+			want: nil,
+		},
+		{
+			// An assignment after the del is another value: which one run
+			// calls can't be told.
+			name: "python del then a rebinding",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 12 + 12\n\n    def run():\n        return helper()\n\n" +
+					"    x = run()\n    del helper\n    helper = None\n    return run()\n",
+			},
+			file: "pkg/outer.py", change: "12 + 12",
+			want: nil,
+		},
+		{
+			// A del alone makes helper run's local: the call before it
+			// isn't outer's def.
+			name: "python del making the name local",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/outer.py": "def outer():\n    def helper():\n        return 11 + 11\n\n    def run():\n        x = helper()\n        del helper\n        return x\n\n" +
+					"    return run()\n",
+			},
+			file: "pkg/outer.py", change: "11 + 11",
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

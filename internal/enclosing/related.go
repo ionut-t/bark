@@ -1223,7 +1223,8 @@ func (f *parsedFile) boundLocally(d decl) bool {
 // bare call of its name whose innermost binding is d's own. A parameter or
 // variable of the name in a scope between, or a block's binding outside
 // that block, is another value; so is the name where a scope binds it more
-// than once (a Python helper = None before def helper), which can't be told.
+// than once (a Python helper = None before def helper), which can't be told,
+// unless the other binding is a del after the call.
 func (f *parsedFile) callsLocal(n int, d decl) bool {
 	if f.path != d.path {
 		return false
@@ -1243,6 +1244,12 @@ func (f *parsedFile) callsLocal(n int, d decl) bool {
 			case b.scope == inner[0].scope:
 				inner = append(inner, b)
 			}
+		}
+
+		// A del after the call binds no other value: the call reaches the
+		// def or fails. A del alone still makes the name the scope's own.
+		if slices.ContainsFunc(inner, func(b binding) bool { return !b.pyDel }) {
+			inner = slices.DeleteFunc(inner, func(b binding) bool { return b.pyDel && at.atOrBefore(b.at) })
 		}
 
 		if len(inner) > 0 && !slices.ContainsFunc(inner, func(b binding) bool { return b.at != d.at }) {
