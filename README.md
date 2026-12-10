@@ -345,6 +345,7 @@ The workflows use the `bark-review` and `bark-pr-description` actions from this 
 - **Provider:** `BARK_PROVIDER` is optional; the model name (`claude-*`, `gpt-*`…) usually provides it.
 - **Inline comments:** on (like `--comment`). Set `BARK_INLINE_COMMENTS` to `false` for one plain comment.
 - **Permissions:** `contents: write`, only to [resolve fixed threads](#resolving-fixed-threads). With `resolve-fixed: false`, `contents: read` will do.
+- **Forks and Dependabot:** GitHub passes no secrets to their pull requests, so the actions skip them with a notice instead of failing. An empty `api-key` on any other pull request fails: the secret is missing.
 
 Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
 

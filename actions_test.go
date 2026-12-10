@@ -512,3 +512,108 @@ func TestWithContextPassedBothWays(t *testing.T) {
 		}
 	}
 }
+
+// TestAPIKeyCheck runs the script that starts each action. GitHub passes no
+// secrets to pull requests from forks or Dependabot, so the api-key input
+// is empty there: the action then skips with a notice instead of failing.
+// An empty key anywhere else is a missing secret, and fails saying so.
+func TestAPIKeyCheck(t *testing.T) {
+	tests := []struct {
+		name     string
+		key      string
+		headRepo string
+		actor    string
+		wantSkip bool
+		wantErr  string
+	}{
+		{name: "key set", key: "k", headRepo: "o/r", actor: "someone"},
+		{name: "key set on a fork", key: "k", headRepo: "fork/r", actor: "someone"},
+		{name: "fork without key", headRepo: "fork/r", actor: "someone", wantSkip: true},
+		{name: "dependabot without key", headRepo: "o/r", actor: "dependabot[bot]", wantSkip: true},
+		{name: "missing secret", headRepo: "o/r", actor: "someone", wantErr: "the api-key input is empty"},
+		{name: "blank secret", key: " \n", headRepo: "o/r", actor: "someone", wantErr: "the api-key input is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			require.NoError(t, os.WriteFile(output, nil, 0o644))
+			cmd := exec.Command("bash", ".github/actions/api-key-check.sh")
+			cmd.Env = append(os.Environ(),
+				"BARK_API_KEY="+tt.key,
+				"REPO=o/r",
+				"PR_HEAD_REPO="+tt.headRepo,
+				"ACTOR="+tt.actor,
+				"GITHUB_OUTPUT="+output,
+			)
+			var stdout, stderr strings.Builder
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			out, readErr := os.ReadFile(output)
+			require.NoError(t, readErr)
+
+			if tt.wantErr != "" {
+				assert.Error(t, err)
+				assert.Contains(t, stderr.String(), tt.wantErr)
+				assert.NotContains(t, string(out), "skip=true")
+				return
+			}
+			require.NoError(t, err, stderr.String())
+			if tt.wantSkip {
+				assert.Contains(t, string(out), "skip=true\n")
+				assert.Contains(t, stdout.String(), "::notice")
+			} else {
+				assert.NotContains(t, string(out), "skip=true")
+			}
+		})
+	}
+}
+
+// TestActionsSkipWithoutAPIKey checks that each action starts with the
+// API key check and that every later step is skipped when it says so:
+// checking out, installing Bark and posting are pointless without a key.
+func TestActionsSkipWithoutAPIKey(t *testing.T) {
+	for file, steps := range scriptSteps(t) {
+		if !strings.HasPrefix(file, ".github/actions/") {
+			continue
+		}
+		require.NotEmpty(t, steps, file)
+		first := steps[0]
+		assert.Equal(t, "key", first.ID, "%s: the first step checks the API key", file)
+		assert.Contains(t, first.Run, "api-key-check.sh", file)
+		for _, s := range steps[1:] {
+			assert.Contains(t, s.If, "steps.key.outputs.skip != 'true'", "%s: step %q runs without an API key", file, s.Name)
+		}
+	}
+}
+
+// TestBarkWorkflowSkipsForks checks that Bark's own workflow doesn't run
+// its jobs that need the API key on pull requests from forks or Dependabot,
+// which get no secrets.
+func TestBarkWorkflowSkipsForks(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/bark.yaml")
+	require.NoError(t, err)
+	var wf struct {
+		Jobs map[string]struct {
+			If    string `yaml:"if"`
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &wf))
+	checked := 0
+	for name, job := range wf.Jobs {
+		needsKey := false
+		for _, s := range job.Steps {
+			if strings.Contains(s.Run, "$BARK_API_KEY") {
+				needsKey = true
+			}
+		}
+		if !needsKey {
+			continue
+		}
+		checked++
+		assert.Contains(t, job.If, "github.event.pull_request.head.repo.full_name == github.repository", "job %s", name)
+		assert.Contains(t, job.If, "github.actor != 'dependabot[bot]'", "job %s", name)
+	}
+	assert.Equal(t, 2, checked)
+}
