@@ -21,6 +21,7 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "review",
 		Short: "Review code changes",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runReviewCmd(cmd, getCfg())
 		},

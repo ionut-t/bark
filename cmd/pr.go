@@ -15,6 +15,7 @@ func prCmd(getCfg configFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pr",
 		Short: "Generate a pull request description",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPRCmd(cmd, getCfg())
 		},

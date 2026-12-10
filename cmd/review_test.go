@@ -161,3 +161,38 @@ func TestUseOwnConfigForOtherRepository(t *testing.T) {
 	assert.True(t, useOwnConfigForOtherRepository(t.Context(), cfg, "https://github.com/other/repo/pull/7"))
 	assert.Empty(t, cfg.GetPreferredReviewers())
 }
+
+// A stray word, such as a flag name missing its "--", must stop the review
+// before the config is loaded, so nothing reaches git or the model, and
+// must not leave the flag it was meant to be at its default.
+func TestReviewRejectsStrayArguments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{
+			args: []string{"review", "--pr", "2", "--comment", "--approve", "approve-below", "critical"},
+			want: `unexpected argument "approve-below" for "bark review": did you mean --approve-below?`,
+		},
+		{
+			args: []string{"review", "--changes", "main"},
+			want: `unexpected argument "main" for "bark review": it takes no arguments`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Parallel()
+
+			loaded := false
+			_, err := runRootCmd(t, func(string) (config.Config, error) {
+				loaded = true
+				return config.New("", config.Data{}), nil
+			}, tt.args...)
+
+			require.EqualError(t, err, tt.want)
+			assert.False(t, loaded, "config loaded before the arguments were checked")
+		})
+	}
+}

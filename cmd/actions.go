@@ -13,6 +13,7 @@ func actionsCmd(getCfg configFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "actions",
 		Short: "Scaffold GitHub Actions workflows",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runActionsCmd(getCfg())
 		},

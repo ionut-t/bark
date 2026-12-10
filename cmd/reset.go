@@ -13,6 +13,7 @@ func resetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reset",
 		Short: "Reset reviewers and/or instructions to default",
+		Args:  noArgs,
 		Long: `Reset reviewers and/or instructions to their default state by overwriting any existing custom files.
 This does not affect any files that you may have created or modified outside of the default set, unless you use the --hard flag.
 		`,
