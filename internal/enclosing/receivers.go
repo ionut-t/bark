@@ -98,6 +98,8 @@ type binding struct {
 	// pyDotted reports a Python function's import a.b, which binds a:
 	// the file's imports tell what a.b names.
 	pyDotted bool
+	// pyDel reports a Python del, which unbinds the name: no other value.
+	pyDel bool
 }
 
 // funcScopes are the nodes whose parameters and function-scoped variables
@@ -538,7 +540,11 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			untyped(identifiers(left, lang, src)...)
 		}
 	case "delete_statement": // del x unbinds x: a write
-		untyped(identifiers(n, lang, src)...)
+		for _, name := range identifiers(n, lang, src) {
+			if b := f.declare(n, name, nil, false, true, lang); b != nil {
+				b.pyDel = true
+			}
+		}
 	case "augmented_assignment", "for_statement":
 		untyped(identifiers(n.ChildByFieldName("left", lang), lang, src)...)
 	case "for_in_clause": // [x for x in xs]: the comprehension's own
