@@ -353,6 +353,10 @@ func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			switch {
 			case len(values) == len(names):
 				types = valueTypes(values[i], lang, src)
+			case len(values) == 1 && values[0].Type(lang) == "type_assertion_expression":
+				if i == 0 { // t, ok := x.(T)
+					types = valueTypes(values[0], lang, src)
+				}
 			case len(values) == 1: // a, b := f()
 				types, result = valueTypes(values[0], lang, src), i
 			}
@@ -701,7 +705,8 @@ func pyMethodClass(n *node, t string, lang *gotreesitter.Language, src []byte) (
 }
 
 // valueTypes returns the types a Go expression's value may have, when its
-// form says: a composite literal (T{}, &T{}) or the result of a call.
+// form says: a composite literal (T{}, &T{}), a type assertion (x.(T)) or
+// the result of a call.
 func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 	if v.Type(lang) == "unary_expression" {
 		if op := v.ChildByFieldName("operand", lang); op != nil && op.Type(lang) == "composite_literal" {
@@ -709,7 +714,7 @@ func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 		}
 	}
 	switch v.Type(lang) {
-	case "composite_literal":
+	case "composite_literal", "type_assertion_expression": // T{}, x.(T)
 		return classesOf(famGo, v.ChildByFieldName("type", lang), lang, src)
 	case "call_expression":
 		fn := v.ChildByFieldName("function", lang)
@@ -750,6 +755,11 @@ var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
 // maybe qualified by a package: in parentheses, maybe addressed
 // ((&Store{}), (pkg.T{k: v})), or bare (Store{}). A generic type
 // (T[int]{}) isn't matched: its type stays unknown.
+// goAssertionRe matches a Go type assertion used as a receiver, its type
+// maybe a pointer and qualified by a package: m.(model), x.(*pkg.T). A
+// generic type isn't matched.
+var goAssertionRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.\(\s*\*?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\)$`)
+
 var goLiteralRe = regexp.MustCompile(`^\(\s*&?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}\s*\)$|^(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}$`)
 
 // receiver is what a method call's receiver may be.
@@ -959,9 +969,16 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		if len(ds) == 0 {
 			return receiver{} // not found: can't tell
 		}
+		if slices.ContainsFunc(ds, func(d decl) bool { return d.isType && !d.topLevel && t.from.spec.family == famGo }) {
+			// A function's own type: its methods are its embedded
+			// types', which chains match by name only.
+			return receiver{}
+		}
+
 		for _, d := range ds {
 			rc.open = rc.open || d.open
 		}
+
 		rc.chains = append(rc.chains, r.withSupers(ds))
 	}
 	return rc
@@ -1039,6 +1056,11 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 			c := call{qualifier: m[1] + m[3], name: m[2] + m[4], kind: refType}
 			return []ref{{c, f}}, true
 		}
+
+		if m := goAssertionRe.FindStringSubmatch(q); m != nil {
+			// m.(model).View(): the assertion names its type.
+			return []ref{{call{qualifier: m[1], name: m[2], kind: refType, line: line}, f}}, true
+		}
 	}
 
 	if (f.spec.family != famGo && f.spec.family != famJS && f.spec.family != famPython) || !receiverRe.MatchString(q) {
@@ -1074,6 +1096,9 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 	var out []ref
 	for _, c := range b.types {
+		if f.spec.family == famGo && c.line == 0 {
+			c.line = b.at.line // which function-local type it may be
+		}
 		if c.kind != refCall {
 			if b.fromValue && c.qualifier == "" && f.shadows(c.name, b.at.line, b.at.col) {
 				return nil // new Store() with a parameter Store: not the class
@@ -1109,9 +1134,12 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 		}
 		switch {
 		case len(fns) == 0 && len(classes) > 0:
-			out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType}, f})
+			out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType, line: c.line}, f})
 		case len(fns) == 1 && len(classes) == 0 && b.result < len(fns[0].results) && len(fns[0].results[b.result]) > 0:
 			for _, s := range fns[0].results[b.result] {
+				if fns[0].path != "" && s.line == 0 && r.files[fns[0].path].spec.family == famGo {
+					s.line = fns[0].start // a signature names the package's types
+				}
 				out = append(out, ref{s, r.files[fns[0].path]})
 			}
 		default:
@@ -1176,7 +1204,7 @@ func (r *related) fieldTypes(ts []ref, field string) ([]ref, bool) {
 
 // typeDecls returns the repository's declarations of the type t.
 func (r *related) typeDecls(t ref) []decl {
-	return r.find(call{qualifier: t.c.qualifier, name: t.c.name, kind: refType}, t.from)
+	return r.find(call{qualifier: t.c.qualifier, name: t.c.name, kind: refType, line: t.c.line}, t.from)
 }
 
 // find looks c up as lookupAll does: through from's imports, then by name.

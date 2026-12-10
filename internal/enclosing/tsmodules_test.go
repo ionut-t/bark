@@ -221,6 +221,26 @@ func TestTsPathsCandidates(t *testing.T) {
 	assert.Equal(t, []string{"root/rxjs"}, c.candidates("rxjs"))
 }
 
+// Between patterns with prefixes of the same length, the first one written
+// wins, as in tsc, on every run: not the map's order.
+func TestTsPathsCandidates_FirstWrittenWins(t *testing.T) {
+	for _, tt := range []struct {
+		paths string
+		want  string
+	}{
+		{`{ "@org/*/src": ["a/*"], "@org/*": ["b/*"] }`, "root/a/x"},
+		{`{ "@org/*": ["b/*"], "@org/*/src": ["a/*"] }`, "root/b/x/src"},
+	} {
+		repo := fakeRepo{"root/tsconfig.json": `{ "compilerOptions": { "paths": ` + tt.paths + ` } }`}
+		r := &related{ctx: t.Context(), repo: repo}
+		c, ok := r.loadTsconfig("root/tsconfig.json", 0)
+		require.True(t, ok)
+		for range 20 {
+			assert.Equal(t, []string{tt.want}, c.candidates("@org/x/src"), tt.paths)
+		}
+	}
+}
+
 // Paths are relative to baseUrl when any config in the extends chain sets
 // it, inherited or not, and otherwise to the config that declares them.
 // Checked against tsc 6.0.3's --traceResolution: with the parent's baseUrl

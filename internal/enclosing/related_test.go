@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/stretchr/testify/assert"
@@ -31,7 +33,8 @@ func (f fakeRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
 }
 
 func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]string, error) {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+	// As git grep -w: no word character either side, so flag$ is a word.
+	re := regexp.MustCompile(`(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
 	var out []string
 	for p, c := range f {
 		match := false
@@ -185,6 +188,84 @@ func TestRelated_SameNamedDefinitions(t *testing.T) {
 				repo[p+"/f.go"] = load(p)
 			}
 			got := findRelated(t, repo, addDiff(repo, "app/app.go", 4, 4), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A Go type declared in a function is visible only there: a use elsewhere
+// is the package's type, and a use in that function is the local one.
+func TestRelated_GoFunctionLocalTypes(t *testing.T) {
+	const refGo = "package app\n\ntype ref struct {\n\tname string\n}\n"
+	const denseGo = "package app\n\nfunc dense() int {\n\ttype ref struct{ n int }\n\tr := ref{n: 1}\n\treturn r.n\n}\n"
+	tests := []struct {
+		name   string
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "elsewhere", file: "app/use.go", change: "ref{name",
+			want: []string{"app/ref.go:3-5 definition of ref"},
+		},
+		{
+			name: "in the function", file: "app/dense.go", change: "r := ref{n: 1}",
+			want: []string{"app/dense.go:4-4 definition of ref"},
+		},
+		{
+			name: "qualified, in a function declaring the name", file: "app/item.go", change: "other.Item{}",
+			want: []string{"other/other.go:3-3 definition of Item"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"go.mod":         "module example.com/m\n",
+				"app/ref.go":     refGo,
+				"app/dense.go":   denseGo,
+				"app/use.go":     "package app\n\nfunc use() any {\n\treturn ref{name: \"a\"}\n}\n",
+				"app/item.go":    "package app\n\nimport \"example.com/m/other\"\n\nfunc item() any {\n\ttype Item struct{}\n\t_ = Item{}\n\treturn other.Item{}\n}\n",
+				"other/other.go": "package other\n\ntype Item struct{}\n",
+			}
+			line := lineOf(t, repo[tt.file], tt.change)
+			got := findRelated(t, repo, addDiff(repo, tt.file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// In Go, a call qualified by an imported package (redact.Mask()) is a
+// function or a conversion, never a method, and a call on a value
+// (github.New().PullRef()) is a method, never a type.
+func TestRelated_GoQualifiedCallKinds(t *testing.T) {
+	const redactGo = "package redact\n\nfunc Mask(s string) string {\n\treturn s\n}\n\ntype Client struct{}\n\nfunc (c *Client) Mask(s string) string {\n\treturn s\n}\n"
+	const ghGo = "package github\n\ntype PullRef struct {\n\tSHA string\n}\n\ntype Client struct{}\n\nfunc New() *Client {\n\treturn nil\n}\n\nfunc (c *Client) PullRef() PullRef {\n\treturn PullRef{}\n}\n"
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "a package's function",
+			body: "_ = redact.Mask(\"a\")",
+			want: []string{"redact/redact.go:3-5 definition of Mask"},
+		},
+		{
+			name: "a method on a call's result",
+			body: "_ = github.New().PullRef()",
+			// The struct comes in as the method's result type.
+			want: []string{
+				"github/github.go:13-15 definition of PullRef", "github/github.go:9-11 definition of New",
+				"github/github.go:3-5 definition of PullRef", "github/github.go:7-7 definition of Client",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := "package app\n\nimport (\n\t\"example.com/m/github\"\n\t\"example.com/m/redact\"\n)\n\nfunc Run() {\n\t" + tt.body + "\n}\n"
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "redact/redact.go": redactGo, "github/github.go": ghGo, "app/app.go": app}
+			line := lineOf(t, app, tt.body)
+			got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
@@ -1114,7 +1195,7 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 
 	t.Run("a caller already shown takes no slot", func(t *testing.T) {
 		// a0 to a3 call both changed functions: they are shown once, as
-		// callers of first, and second's slots go to a4.
+		// callers of both, and second's slots go to a4.
 		repo := fakeRepo{"lib/lib.ts": "export function first() {\n  return 1;\n}\n\nexport function second() {\n  return 2;\n}\n"}
 		for i := range maxCallers {
 			repo[fmt.Sprintf("app/a%d.ts", i)] = fmt.Sprintf("import { first, second } from '../lib/lib';\n\nexport function a%d() {\n  return first() + second();\n}\n", i)
@@ -1123,12 +1204,39 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 		diff := addDiff(repo, "lib/lib.ts", 2, 2) + addDiff(repo, "lib/lib.ts", 6, 6)
 		got := findRelated(t, repo, diff, RelatedOptions{})
 		assert.Equal(t, []string{
-			"app/a0.ts:3-5 a0 calls first",
-			"app/a1.ts:3-5 a1 calls first",
-			"app/a2.ts:3-5 a2 calls first",
-			"app/a3.ts:3-5 a3 calls first",
+			"app/a0.ts:3-5 a0 calls first, second",
+			"app/a1.ts:3-5 a1 calls first, second",
+			"app/a2.ts:3-5 a2 calls first, second",
+			"app/a3.ts:3-5 a3 calls first, second",
 			"app/a4.ts:3-5 a4 calls second",
 		}, labels(got))
+	})
+
+	t.Run("a definition that calls the change says so", func(t *testing.T) {
+		repo := fakeRepo{
+			"lib/lib.ts":  "export function search(x: number) {\n  return x;\n}\n",
+			"lib/grep.ts": "import { search } from './lib';\n\nexport function grep(x: number) {\n  return search(x);\n}\n",
+			"app/app.ts":  "import { grep } from '../lib/grep';\n\nexport function app() {\n  return grep(1);\n}\n",
+		}
+		diff := addDiff(repo, "lib/lib.ts", 2, 2) + addDiff(repo, "app/app.ts", 4, 4)
+		got := findRelated(t, repo, diff, RelatedOptions{})
+		assert.Equal(t, []string{"lib/grep.ts:3-5 definition of grep; calls search"}, labels(got))
+	})
+
+	t.Run("a long caller shown around two calls", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("import { first, second } from '../lib/lib';\n\nexport function app() {\n")
+		for range 45 {
+			b.WriteString("  const x = 1;\n")
+		}
+		b.WriteString("  return first() + second();\n}\n")
+		repo := fakeRepo{
+			"lib/lib.ts": "export function first() {\n  return 1;\n}\n\nexport function second() {\n  return 2;\n}\n",
+			"app/app.ts": b.String(),
+		}
+		diff := addDiff(repo, "lib/lib.ts", 2, 2) + addDiff(repo, "lib/lib.ts", 6, 6)
+		got := findRelated(t, repo, diff, RelatedOptions{})
+		assert.Equal(t, []string{"app/app.ts:39-50 app calls first, second; lines around the call, app is lines 3-50"}, labels(got))
 	})
 }
 
@@ -1680,6 +1788,479 @@ func TestRelated_GoFunctionCallersByImport(t *testing.T) {
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
+}
+
+// A Go function passed as a value, not called, is looked up only where it
+// can be told: a function of an imported package (prreview.Withdraw), or a
+// method value on a receiver of a known repository type (api.Fixtures).
+func TestRelated_GoFunctionValues(t *testing.T) {
+	const prGo = "package prreview\n\nfunc Withdraw(n int) error {\n\treturn nil\n}\n"
+	const clientGo = "package client\n\ntype Client struct {\n\tRetry func() error\n}\n\nfunc (c *Client) Fixtures() error {\n\treturn nil\n}\n"
+	const otherGo = "package other\n\ntype Other struct{}\n\nfunc (o *Other) Fixtures() error {\n\treturn nil\n}\n\nfunc (o *Other) Retry() error {\n\treturn nil\n}\n\nfunc Withdraw(n int) error {\n\treturn nil\n}\n"
+	wantClient := []string{"client/client.go:3-5 definition of Client"}
+
+	tests := []struct {
+		name string
+		body string // the changed line, in func Run(api *client.Client, x Unknown, s Source)
+		want []string
+	}{
+		{
+			name: "a package function as an argument",
+			body: "conclude(prreview.Withdraw)",
+			want: []string{"prreview/pr.go:3-5 definition of Withdraw"},
+		},
+		{
+			name: "a package function assigned",
+			body: "f := prreview.Withdraw",
+			want: []string{"prreview/pr.go:3-5 definition of Withdraw"},
+		},
+		{
+			name: "a package function in a composite literal",
+			body: "_ = Hooks{Done: prreview.Withdraw}",
+			want: []string{"prreview/pr.go:3-5 definition of Withdraw"},
+		},
+		{
+			name: "a package function returned",
+			body: "return prreview.Withdraw",
+			want: []string{"prreview/pr.go:3-5 definition of Withdraw"},
+		},
+		{
+			name: "a package outside the repository",
+			body: "conclude(strings.Withdraw)",
+		},
+		{
+			name: "a method value on a typed receiver",
+			body: "fetch := api.Fixtures",
+			want: append(slices.Clone(wantClient), "client/client.go:7-9 definition of Fixtures"),
+		},
+		{
+			name: "a field of the name, not a method",
+			body: "retry := api.Retry",
+			want: wantClient,
+		},
+		{
+			name: "an untyped receiver",
+			body: "fetch := x.Fixtures",
+		},
+		{
+			name: "an interface's method",
+			body: "fetch := s.Fixtures",
+			want: []string{"app/app.go:10-12 definition of Source"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := "package app\n\nimport (\n\t\"strings\"\n\n\t\"example.com/m/client\"\n\t\"example.com/m/prreview\"\n)\n\n" +
+				"type Source interface {\n\tFixtures() error\n}\n\n" +
+				"func Run(api *client.Client, x Unknown, s Source) any {\n\t" + tt.body + "\n\treturn nil\n}\n"
+			repo := fakeRepo{
+				"go.mod":           "module example.com/m\n",
+				"prreview/pr.go":   prGo,
+				"client/client.go": clientGo,
+				"other/other.go":   otherGo,
+				"app/app.go":       app,
+			}
+			line := lineOf(t, app, tt.body)
+			got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A bare call whose name a TypeScript or Python import or local function
+// binds is that declaration, found without a search: one letter is enough
+// then (<A>, c()), and a same-named declaration elsewhere isn't it.
+func TestRelated_ImportedAndLocalFunctions(t *testing.T) {
+	tests := []struct {
+		name   string
+		repo   fakeRepo
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "an imported one-letter component",
+			repo: fakeRepo{
+				"src/ui.tsx":   "export function A(props: { href: string }) {\n  return <a href={props.href} />;\n}\n",
+				"src/page.tsx": "import { A } from './ui';\n\nexport function Page(props: { id: string }) {\n  return <A href={props.id} />;\n}\n",
+			},
+			file: "src/page.tsx", change: "<A href",
+			want: []string{"src/ui.tsx:1-3 definition of A"},
+		},
+		{
+			name: "an imported one-letter function",
+			repo: fakeRepo{
+				"src/fmt.ts":  "export function f(n: number) {\n  return n.toFixed(2);\n}\n",
+				"src/page.ts": "import { f } from './fmt';\n\nexport function page(n: number) {\n  return f(n);\n}\n",
+			},
+			file: "src/page.ts", change: "return f(n)",
+			want: []string{"src/fmt.ts:1-3 definition of f"},
+		},
+		{
+			name: "a local one-letter arrow function",
+			repo: fakeRepo{
+				"src/cache.tsx": "export function Cache(props: { cache: () => number[] }) {\n  const c = () => props.cache();\n  const n = () => c().length;\n  return <p>{n()}</p>;\n}\n",
+			},
+			file: "src/cache.tsx", change: "c().length",
+			want: []string{"src/cache.tsx:2-2 definition of c"},
+		},
+		{
+			name: "a local function, not a same-named one elsewhere",
+			repo: fakeRepo{
+				"src/format.ts": "export function odds(v: number) {\n  return v.toFixed(2);\n}\n",
+				"src/cache.tsx": "export function Cache(props: { c: number[] }) {\n  const odds = () => props.c.length;\n  const n = () => odds() + 1;\n  return <p>{n()}</p>;\n}\n",
+			},
+			file: "src/cache.tsx", change: "odds() + 1",
+			want: []string{"src/cache.tsx:2-2 definition of odds"},
+		},
+		{
+			name: "a one-letter parameter",
+			repo: fakeRepo{
+				"src/c.ts":    "export function c() {\n  return 1;\n}\n",
+				"src/page.ts": "export function page(c: () => number) {\n  return c();\n}\n",
+			},
+			file: "src/page.ts", change: "return c()",
+		},
+		{
+			name: "a one-letter name neither imported nor local",
+			repo: fakeRepo{
+				"src/c.ts":    "export function c() {\n  return 1;\n}\n",
+				"src/page.ts": "export function page() {\n  return c();\n}\n",
+			},
+			file: "src/page.ts", change: "return c()",
+		},
+		{
+			name: "a python import and a local function",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/ui.py":       "def A(x):\n    return x\n",
+				"pkg/page.py":     "from pkg.ui import A\n\n\ndef page(n):\n    def c():\n        return n\n    return A(c())\n",
+			},
+			file: "pkg/page.py", change: "return A(c())",
+			want: []string{"pkg/ui.py:1-2 definition of A", "pkg/page.py:5-6 definition of c"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.file], tt.change)
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// JavaScript names may hold $ (RxJS's flag$, jQuery's $el): they are
+// declared, called and searched for like any other, and flag$ is not flag.
+func TestRelated_DollarNames(t *testing.T) {
+	const flagsTS = "export function flagState$(n: number) {\n  return n;\n}\n\nexport function flagState(n: number) {\n  return n;\n}\n"
+	const authTS = "export class Auth {\n  canDelete$(id: string) {\n    return this.deletePermitted$(id);\n  }\n\n" +
+		"  canEdit(id: string) {\n    return this.deletePermitted(id);\n  }\n\n" +
+		"  private deletePermitted$(id: string) {\n    return id;\n  }\n\n" +
+		"  private deletePermitted(id: string) {\n    return id;\n  }\n}\n"
+	tests := []struct {
+		name   string
+		repo   fakeRepo
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "a definition",
+			repo: fakeRepo{
+				"src/flags.ts": flagsTS,
+				"src/page.ts":  "import { flagState$ } from './flags';\n\nexport function page() {\n  return flagState$(1).pipe();\n}\n",
+			},
+			file: "src/page.ts", change: "flagState$(1)",
+			want: []string{"src/flags.ts:1-3 definition of flagState$"},
+		},
+		{
+			name: "a definition found by name",
+			repo: fakeRepo{
+				"src/flags.ts": flagsTS,
+				"src/page.ts":  "export function page(svc: { x: number }) {\n  return $loader(svc.x);\n}\n",
+				"src/load.ts":  "export function $loader(n: number) {\n  return n;\n}\n",
+			},
+			file: "src/page.ts", change: "$loader(",
+			want: []string{"src/load.ts:1-3 definition of $loader"},
+		},
+		{
+			name: "callers of a $ method",
+			repo: fakeRepo{"src/auth.ts": authTS},
+			file: "src/auth.ts", change: "return id;",
+			want: []string{"src/auth.ts:2-4 canDelete$ calls deletePermitted$"},
+		},
+		{
+			name: "callers of the method without $",
+			repo: fakeRepo{"src/auth.ts": authTS},
+			file: "src/auth.ts", change: "private deletePermitted(",
+			want: []string{"src/auth.ts:6-8 canEdit calls deletePermitted"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.file], tt.change)
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A TypeScript class field the change reads through this, whose value is
+// derived by a call (an NgRx ComponentStore's this.select(...), a
+// computed signal), is shown like a definition: what the observable or
+// signal holds. Injected services, plain values and fields of other
+// classes aren't.
+func TestRelated_DerivedFieldsThroughThis(t *testing.T) {
+	const storeTS = "export class Store {\n" +
+		"  readonly items$ = this.select((s) => s.items);\n" + // 2
+		"  readonly service = inject(Service);\n" + // 3
+		"  count = 0;\n" + // 4
+		"  readonly total = computed(() =>\n    this.count + 1,\n  );\n" + // 5-7
+		"  readonly subject = new Subject<number>();\n" + // 8
+		"  readonly long$ = this.select(\n    this.items$,\n    (xs) => xs.length,\n  );\n" + // 9-12
+		"\n" +
+		"  run() {\n" + // 14
+		"    return [withLatestFrom(this.items$), this.total(), this.service, this.count, this.subject];\n" +
+		"  }\n" +
+		"}\n"
+	tests := []struct {
+		name   string
+		change string
+		want   []string
+	}{
+		{
+			name:   "derived fields the change reads",
+			change: "withLatestFrom",
+			want:   []string{"src/store.ts:2-2 definition of items$", "src/store.ts:5-7 definition of total"},
+		},
+		{
+			name:   "in another field's value",
+			change: "    this.items$,",
+			want:   []string{"src/store.ts:2-2 definition of items$"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/store.ts": storeTS}
+			line := lineOf(t, storeTS, tt.change)
+			got := findRelated(t, repo, addDiff(repo, "src/store.ts", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A change in a local function changes the functions around it too: their
+// callers are looked up.
+func TestRelated_ChangeInALocalFunction(t *testing.T) {
+	tests := []struct {
+		name   string
+		repo   fakeRepo
+		file   string
+		change string
+		want   []string
+	}{
+		{
+			name: "typescript",
+			repo: fakeRepo{
+				"src/doc.ts": "export const patchDoc = (n: number) => {\n  const inner = () => {\n    return n + 1;\n  };\n  return inner();\n};\n",
+				"src/app.ts": "import { patchDoc } from './doc';\n\nexport function save() {\n  return patchDoc(1);\n}\n",
+			},
+			file: "src/doc.ts", change: "return n + 1",
+			want: []string{"src/app.ts:3-5 save calls patchDoc"},
+		},
+		{
+			name: "python, two levels",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/doc.py":      "def patch_doc(n):\n    def outer():\n        def inner():\n            return n + 1\n        return inner()\n    return outer()\n",
+				"pkg/app.py":      "from pkg.doc import patch_doc\n\n\ndef save():\n    return patch_doc(1)\n",
+			},
+			file: "pkg/doc.py", change: "return n + 1",
+			want: []string{"pkg/app.py:4-5 save calls patch_doc"},
+		},
+		{
+			name: "a local function in a one-line local function",
+			repo: fakeRepo{
+				"src/doc.ts": "export function patchDoc(n: number) {\n  const f = () => { const a = () => n + 1; return a(); };\n  return f();\n}\n",
+				"src/app.ts": "import { patchDoc } from './doc';\n\nexport function save() {\n  return patchDoc(1);\n}\n",
+			},
+			file: "src/doc.ts", change: "n + 1",
+			want: []string{"src/app.ts:3-5 save calls patchDoc"},
+		},
+		{
+			name: "two local functions on one line",
+			repo: fakeRepo{
+				"src/doc.ts": "export function patchDoc(n: number) {\n  const a = () => n + 1, b = () => n + 2;\n  return a() + b();\n}\n",
+				"src/app.ts": "import { patchDoc } from './doc';\n\nexport function save() {\n  return patchDoc(1);\n}\n",
+			},
+			file: "src/doc.ts", change: "n + 1",
+			want: []string{"src/app.ts:3-5 save calls patchDoc"},
+		},
+		{
+			name: "a method's local function",
+			repo: fakeRepo{
+				"src/store.ts": "export class Store {\n  load(n: number) {\n    const inner = () => n + 1;\n    return inner();\n  }\n}\n",
+				"src/app.ts":   "import { Store } from './store';\n\nexport function save(s: Store) {\n  return s.load(1);\n}\n",
+			},
+			file: "src/store.ts", change: "n + 1",
+			want: []string{"src/app.ts:3-5 save calls load"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, tt.repo[tt.file], tt.change)
+			done := make(chan []Piece, 1)
+			go func() { done <- findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{}) }()
+			select {
+			case got := <-done:
+				assert.Equal(t, tt.want, labels(got))
+			case <-time.After(10 * time.Second):
+				t.Fatal("Related did not return")
+			}
+		})
+	}
+}
+
+// A TypeScript call may pass type arguments: createWorkspace<T>(...), also
+// awaited, which the grammar parses as a call of await createWorkspace.
+func TestRelated_TypeScriptTypeArguments(t *testing.T) {
+	const wsTS = "export async function createWorkspace<T>(opts: T) {\n  return opts;\n}\n"
+	tests := []struct {
+		name   string
+		app    string
+		change string // in app.ts, or "" for the change in ws.ts
+		want   []string
+	}{
+		{
+			name:   "a definition, awaited",
+			app:    "import { createWorkspace } from './ws';\n\nexport async function main() {\n  return await createWorkspace<Preset>({});\n}\n",
+			change: "await createWorkspace",
+			want:   []string{"src/ws.ts:1-3 definition of createWorkspace"},
+		},
+		{
+			name:   "a definition",
+			app:    "import { createWorkspace } from './ws';\n\nexport function main() {\n  return createWorkspace<Record<string, number[]>>({});\n}\n",
+			change: "return createWorkspace",
+			want:   []string{"src/ws.ts:1-3 definition of createWorkspace"},
+		},
+		{
+			name: "a caller, awaited",
+			app:  "import { createWorkspace } from './ws';\n\nexport async function main() {\n  return await createWorkspace<Preset>({});\n}\n",
+			want: []string{"src/app.ts:3-5 main calls createWorkspace"},
+		},
+		{
+			name: "a caller",
+			app:  "import { createWorkspace } from './ws';\n\nexport function main() {\n  return createWorkspace<Record<string, number[]>>({});\n}\n",
+			want: []string{"src/app.ts:3-5 main calls createWorkspace"},
+		},
+		{
+			name: "a comparison is no call",
+			app:  "import { createWorkspace } from './ws';\n\nexport function main(a: number) {\n  return createWorkspace < a && a > (1);\n}\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/ws.ts": wsTS, "src/app.ts": tt.app}
+			file, line := "src/ws.ts", 2
+			if tt.change != "" {
+				file, line = "src/app.ts", lineOf(t, tt.app, tt.change)
+			}
+			got := findRelated(t, repo, addDiff(repo, file, line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A default export is called under whatever name its import gives it.
+func TestRelated_DefaultImportCallers(t *testing.T) {
+	const genTS = "export default async function generator(tree: number) {\n  return tree;\n}\n"
+	tests := []struct {
+		name string
+		spec string
+		want []string
+	}{
+		{
+			name: "another name",
+			spec: "import runGenerator from './generator';\n\nexport async function setup() {\n  await runGenerator(1);\n}\n",
+			want: []string{"src/run.ts:3-5 setup calls generator"},
+		},
+		{
+			name: "another module's default",
+			spec: "import runGenerator from './other';\n\nexport async function setup() {\n  await runGenerator(1);\n}\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"src/generator.ts": genTS,
+				"src/other.ts":     "export default function other() {\n  return 1;\n}\n",
+				"src/run.ts":       tt.spec,
+			}
+			got := findRelated(t, repo, addDiff(repo, "src/generator.ts", 2, 2), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A call outside any declaration (a file's top level, a test framework's
+// callbacks) is a caller too: the file around it is shown.
+func TestRelated_CallersOutsideDeclarations(t *testing.T) {
+	const sumTS = "export function sum(n: number) {\n  return n;\n}\n"
+	var long strings.Builder
+	long.WriteString("import { sum } from './sum';\n\ndescribe('sum', () => {\n")
+	for range 40 {
+		long.WriteString("  const x = 1;\n")
+	}
+	long.WriteString("  it('adds', () => {\n    expect(sum(1)).toBe(1);\n  });\n});\n")
+	tests := []struct {
+		name string
+		repo fakeRepo
+		want []string
+	}{
+		{
+			name: "a top-level call",
+			repo: fakeRepo{"src/main.ts": "import { sum } from './sum';\n\nconsole.info(sum(1));\n"},
+			want: []string{"src/main.ts:1-3 main.ts calls sum"},
+		},
+		{
+			name: "in test callbacks, around the call",
+			repo: fakeRepo{"src/sum.spec.ts": long.String()},
+			want: []string{"src/sum.spec.ts:35-47 sum.spec.ts calls sum; lines around the call"},
+		},
+		{
+			name: "another function of the name",
+			repo: fakeRepo{"src/main.ts": "import { sum } from './other';\n\nconsole.info(sum(1));\n", "src/other.ts": sumTS},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/sum.ts": sumTS}
+			maps.Copy(repo, tt.repo)
+			got := findRelated(t, repo, addDiff(repo, "src/sum.ts", 2, 2), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A call in a class field's value (an NgRx effect) is the field's: each
+// field is a caller of its own, not one window of the class.
+func TestRelated_CallersInClassFields(t *testing.T) {
+	const apiTS = "export class Api {\n  getAbsences(id: string) {\n    return id;\n  }\n}\n"
+	var b strings.Builder
+	b.WriteString("import { inject } from '@angular/core';\nimport { Api } from './api';\n\nexport class Effects {\n  private readonly api = inject(Api);\n\n")
+	b.WriteString("  load$ = createEffect(() =>\n    this.api.getAbsences('a'),\n  );\n\n")
+	for range 40 {
+		b.WriteString("  n = 1;\n")
+	}
+	b.WriteString("  other$ = createEffect(() => this.api.getAbsences('b'));\n}\n")
+	repo := fakeRepo{"src/api.ts": apiTS, "src/effects.ts": b.String()}
+
+	got := findRelated(t, repo, addDiff(repo, "src/api.ts", 3, 3), RelatedOptions{})
+
+	assert.Equal(t, []string{
+		"src/effects.ts:7-9 load$ calls getAbsences",
+		"src/effects.ts:51-51 other$ calls getAbsences",
+	}, labels(got))
 }
 
 // A line of a long type that declares two names the change uses is shown

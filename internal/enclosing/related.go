@@ -130,8 +130,8 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	sort.Strings(paths)
 
 	have := map[string]bool{}
-	skip := func(p string, start, end int) bool {
-		if opt.Skip[p] || have[fmt.Sprintf("%s:%d", p, start)] {
+	visible := func(p string, start, end int) bool {
+		if opt.Skip[p] {
 			return true
 		}
 		for l := range shown[p] {
@@ -141,6 +141,25 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		}
 		return false
 	}
+	skip := func(p string, start, end int) bool {
+		return have[fmt.Sprintf("%s:%d", p, start)] || visible(p, start, end)
+	}
+
+	// A caller already a piece says it calls one more changed function.
+	also := map[string][]string{}
+	merge := func(pc Piece, callee string) bool {
+		key := fmt.Sprintf("%s:%d", pc.Path, pc.Start)
+		if !have[key] {
+			return false
+		}
+
+		if !slices.Contains(also[key], callee) {
+			also[key] = append(also[key], callee)
+		}
+
+		return true
+	}
+
 	add := func(out *[]Piece, pc Piece) {
 		have[fmt.Sprintf("%s:%d", pc.Path, pc.Start)] = true
 		*out = append(*out, pc)
@@ -153,14 +172,18 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	seenChanged := map[string]bool{}
 	var types, calls []ref
 	var pending []selfUse // fields read through a Go or Rust receiver
+	var fields []Piece    // derived TypeScript fields read through this
 	accessed := map[string]bool{}
+
 	for _, p := range paths {
 		f := r.file(p, true)
 		if f == nil {
 			continue
 		}
+
 		lines := sortedLines(targets[p])
 		callLines := targets[p]
+
 		if opt.Focus != nil {
 			callLines = map[int]bool{}
 		} else if len(above[p]) > 0 {
@@ -197,6 +220,25 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 				seenChanged[p+":"+d.name] = true
 				changed = append(changed, d)
 			}
+
+			// A local function's change is its outer functions' too. Each
+			// outer one holds the last, so the walk ends.
+			for inner := d; inner.local; {
+				outer, ok := f.innermost(inner.start, func(x decl) bool {
+					return x.callable && x.encloses(inner)
+				})
+
+				if !ok {
+					break
+				}
+
+				if !seenChanged[p+":"+outer.name] {
+					seenChanged[p+":"+outer.name] = true
+					changed = append(changed, outer)
+				}
+
+				inner = outer
+			}
 		}
 
 		// The types of the parameters the lines use.
@@ -219,6 +261,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			}
 			types = append(types, r.importedClasses(f, l)...)
 			calls = append(calls, r.importedFunctions(f, l)...)
+			calls = append(calls, r.goFunctionValues(f, l)...)
 			for _, c := range f.uses[l] {
 				if r.methodCall(f, c, c.line) {
 					c.at = c.line // lookupAll types its receiver
@@ -235,6 +278,10 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			for _, field := range f.selfs[l] {
 				if cls, ok := f.enclosingType(l); ok {
 					for _, m := range cls.members[field] {
+						if m.derived {
+							fields = append(fields, Piece{Path: f.path, Start: m.start, End: min(m.end, m.start+maxDefinitionLines-1), Label: "definition of " + field})
+						}
+
 						for _, c := range m.types {
 							types = append(types, ref{c, f})
 						}
@@ -295,6 +342,13 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			addDefs(&callDefs, ds)
 		}
 	}
+
+	for _, pc := range fields {
+		if !skip(pc.Path, pc.Start, pc.End) {
+			add(&callDefs, pc)
+		}
+	}
+
 	for i, ds := range r.lookupAll(next, nil) {
 		if nextIsType[i] {
 			addDefs(&typeDefs, ds)
@@ -311,7 +365,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		return changed[i].start < changed[j].start
 	})
 	for _, d := range changed {
-		for _, pc := range r.callers(d, skip) {
+		for _, pc := range r.callers(d, visible, merge) {
 			add(&callers, pc)
 		}
 	}
@@ -326,11 +380,33 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			continue
 		}
 		budget -= n
+		if more := also[fmt.Sprintf("%s:%d", pc.Path, pc.Start)]; len(more) > 0 {
+			pc.Label = withCallees(pc.Label, more)
+		}
+
 		lines := r.files[pc.Path].lines
 		pc.Lines = lines[pc.Start-1 : min(pc.End, len(lines))]
 		out = append(out, pc)
 	}
 	return out
+}
+
+// withCallees returns a piece's label naming more changed functions it
+// calls: a caller's (a calls b; lines around ...) lists them after its
+// own, any other piece's ends with them (definition of a; calls b, c).
+func withCallees(label string, callees []string) string {
+	head, tail, cut := strings.Cut(label, ";")
+	if strings.Contains(head, " calls ") {
+		label = head + ", " + strings.Join(callees, ", ")
+
+		if cut {
+			label += ";" + tail
+		}
+
+		return label
+	}
+
+	return label + "; calls " + strings.Join(callees, ", ")
 }
 
 // ref is a name a file uses.
@@ -413,20 +489,32 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		globsOf[key] = sp.globs
 		words[key] = append(words[key], name)
 	}
+	// A one-letter name is looked up only through an import or a local
+	// function's binding: searched for, it would be anything.
 	skip := func(rf ref) bool {
-		if rf.from == nil || !isName(rf.from.unalias(rf.c).name) {
+		if rf.from == nil || !isIdent(rf.from.unalias(rf.c).name) {
 			return true
 		}
+
+		if !isName(rf.from.unalias(rf.c).name) && rf.from.localFunction(rf.c) == nil {
+			if _, ok := r.resolveImport(rf.c, rf.from); !ok {
+				return true
+			}
+		}
+
 		return rf.from.spec.builtins[rf.c.name] && !r.importedBuiltin(rf)
 	}
+
 	for _, rf := range refs {
-		if skip(rf) {
+		if skip(rf) || rf.from.localFunction(rf.c) != nil {
 			continue
 		}
+
 		if _, ok := r.resolveImport(rf.c, rf.from); !ok {
 			want(rf.from.unalias(rf.c).name, rf.from.spec)
 		}
 	}
+
 	for _, d := range changed {
 		want(d.name, r.files[d.path].spec)
 	}
@@ -449,13 +537,65 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			}
 			rf.c.recv = &rc
 		}
-		if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
+		if d := rf.from.localFunction(rf.c); d != nil {
+			out[i] = []decl{*d}
+		} else if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
 			out[i] = ds
 		} else {
 			out[i] = r.definitions(rf.from.unalias(rf.c), rf.from)
 		}
+
+		if rf.c.value {
+			out[i] = goFunctionValue(rf.c, out[i])
+		}
+	}
+
+	return out
+}
+
+// goFunctionValues returns the Go functions line of f passes as values (see
+// parsedFile.goValues) that may be told: one of a package f imports
+// (prreview.Withdraw), or a method of a value (api.Fixtures), whose
+// receiver lookupAll types. A local named like the package is a value.
+func (r *related) goFunctionValues(f *parsedFile, line int) []ref {
+	var out []ref
+	for _, c := range f.goValues[line] {
+		c.kind, c.value = refCall, true
+		if r.methodCall(f, c, c.line) {
+			c.at = c.line
+		}
+		out = append(out, ref{c, f})
 	}
 	return out
+}
+
+// goFunctionValue keeps, of the declarations ds found for c, a Go function
+// passed as a value, those it is: a package's function (definitions has
+// kept only the imported package's), or a method its receiver's known
+// types declare. A field of the name, an interface's method or a receiver
+// that can't be typed leave nothing: a selector is too often a field read
+// to be looked up by name.
+func goFunctionValue(c call, ds []decl) []decl {
+	if c.at == 0 {
+		return slices.DeleteFunc(ds, func(d decl) bool { return !d.callable || d.owner != "" })
+	}
+	rc := c.recv
+	if rc == nil || !rc.known || rc.open || len(rc.chains) == 0 {
+		return nil
+	}
+	var types []decl
+	for _, ch := range rc.chains {
+		if ch.partial || ch.openAt >= 0 {
+			return nil
+		}
+		types = append(types, ch.decls()...)
+	}
+	for _, d := range ds {
+		if !d.callable || !slices.ContainsFunc(types, func(t decl) bool { return t.declares(d) }) {
+			return nil // reachable couldn't tell: a field, maybe
+		}
+	}
+	return ds
 }
 
 // importedBuiltin reports whether rf, named like a builtin (get, filter),
@@ -694,7 +834,25 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	if from.spec.builtins[c.name] && (c.kind != refType || from.spec.family != famGo || goPredeclared[c.name]) {
 		return nil
 	}
+	if !isName(c.name) {
+		return nil // one letter: too common to search for
+	}
 	cands := r.candidates(c, from)
+	if from.spec.family == famGo {
+		var ok bool
+		if cands, ok = goScopedTypes(c, from, cands); !ok {
+			return nil
+		}
+
+		if c.qualifier != "" && c.kind == refCall && c.line > 0 {
+			// pkg.F() is a function or a conversion, x.M() a method.
+			method := r.methodCall(from, c, c.line)
+			cands = slices.DeleteFunc(cands, func(d decl) bool {
+				return (method && d.isType) || (!method && d.owner != "")
+			})
+		}
+	}
+
 	// A method call on a receiver of a known type calls the method of that
 	// type, or of the nearest supertype declaring it.
 	cands = c.recv.reachable(cands, c.name, nil, r.subtypeOf)
@@ -723,6 +881,35 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		}
 	}
 	return nil
+}
+
+// goScopedTypes applies Go's scopes to cands, the declarations of c's
+// name: a type declared in a function is visible only there, where it
+// hides the package's unqualified name. It reports false when that can't
+// be told: c's line is unknown, and from declares such a type.
+func goScopedTypes(c call, from *parsedFile, cands []decl) ([]decl, bool) {
+	var hiding *decl
+	for i, d := range from.decls {
+		// other.Item, x.Item(): never a function's own type.
+		if c.qualifier != "" || !d.isType || d.topLevel || d.name != c.name {
+			continue
+		}
+
+		if c.line == 0 {
+			return nil, false
+		}
+
+		fn, ok := from.enclosingCallable(d.start)
+		if ok && d.start <= c.line && c.line <= fn.end && (hiding == nil || hiding.start < d.start) {
+			hiding = &from.decls[i]
+		}
+	}
+
+	if hiding != nil {
+		return []decl{*hiding}, true
+	}
+
+	return slices.DeleteFunc(cands, func(d decl) bool { return d.isType && !d.topLevel }), true
 }
 
 // candidates returns the repository's declarations of c's name, of the
@@ -793,13 +980,13 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 
 // callers returns the declarations that call d, production code first;
 // test code only when nothing else calls it. Callers skip reports (the diff
-// shows them, or they are already pieces) are left out first, so they take
-// no other caller's place. The closest are shown first (see closeness), up
+// shows them) are left out first, so they take no other caller's place;
+// so are those merge takes (already pieces, which then say they call d). The closest are shown first (see closeness), up
 // to maxCallers, labelled with how many there are.
 // With more than maxCallSites call sites, or d's name in more than
 // maxGrepFiles files (see wideGrep), only callers whose call reaches d (see
 // reaches) are kept.
-func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Piece {
+func (r *related) callers(d decl, skip func(p string, start, end int) bool, merge func(pc Piece, callee string) bool) []Piece {
 	from := r.files[d.path]
 	paths := []string{d.path} // a local function's callers are in its scope
 	if !d.local {
@@ -812,10 +999,12 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 		wide = len(paths) > 0
 	}
 
-	pattern := `\b` + regexp.QuoteMeta(d.name) + `\s*(\[[^\]]*\]\s*)?\(`
+	start, end := wordBounds(from.spec.family)
+	pattern := start + regexp.QuoteMeta(d.name) + typeArgs(from.spec.family) + `\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
-		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + `\b` // rendered: <Badge />
+		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
 	}
+
 	callRe := regexp.MustCompile(pattern)
 	// A calling declaration and its lines that name d. Past maxCallSites,
 	// the first that reaches d stands for it; otherwise the first.
@@ -824,7 +1013,10 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 		f       *parsedFile
 		lines   []int
 		aliases []string
+		// file reports calls outside any declaration: enc is the file.
+		file bool
 	}
+
 	var prod, test []*site
 	sites := 0
 	for _, p := range paths {
@@ -839,7 +1031,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 			var alts []string
 			for _, a := range aliases {
 				q := regexp.QuoteMeta(a)
-				alts = append(alts, `\b`+q+`\s*(?:\[[^\]]*\]\s*)?\(`, `<`+q+`\b`)
+				alts = append(alts, start+q+typeArgs(from.spec.family)+`\(`, `<`+q+end)
 			}
 			aliasRe = regexp.MustCompile(strings.Join(alts, "|"))
 		}
@@ -871,17 +1063,24 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 			}
 
 			enc, ok := f.enclosing(n)
-			if !ok || (enc.name == d.name && enc.start == n) {
+			key := enc.start
+			if !ok {
+				// Outside any declaration: a file's top level, a test
+				// framework's callbacks. The file stands for the caller.
+				enc, key = decl{name: path.Base(p), start: 1, end: len(f.lines)}, 0
+			} else if enc.name == d.name && enc.start == n {
 				continue
+			} else if fd, ok := enc.fieldAt(n); ok {
+				enc, key = fd, fd.start // an NgRx effect: the field calls d
 			}
 
-			if s := seen[enc.start]; s != nil {
+			if s := seen[key]; s != nil {
 				s.lines = append(s.lines, n)
 				continue
 			}
 
-			s := &site{enc, f, []int{n}, aliases}
-			seen[enc.start] = s
+			s := &site{enc, f, []int{n}, aliases, !ok}
+			seen[key] = s
 			sites++
 
 			if isTestFile(p) {
@@ -891,6 +1090,12 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 			}
 		}
 	}
+	// A component's template calls its methods by bare name.
+	if tf, enc, lines, ok := r.templateCaller(d); ok {
+		prod = append([]*site{{enc, tf, lines, nil, true}}, prod...) // its own file's first
+		sites++
+	}
+
 	// Closest first; past maxCallSites, only the callers that reach d.
 	ordered := func(sites []*site, over bool) []Piece {
 		var out []Piece
@@ -907,9 +1112,12 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool) []Pi
 			pc := Piece{Path: s.f.path, Start: enc.start, End: enc.end, Label: fmt.Sprintf("%s calls %s", enc.name, d.name)}
 			if enc.end-enc.start+1 > maxCallerLines {
 				pc.Start, pc.End = max(enc.start, n-callerWindow), min(enc.end, n+callerWindow)
-				pc.Label += fmt.Sprintf("; lines around the call, %s is lines %d-%d", enc.name, enc.start, enc.end)
+				pc.Label += "; lines around the call"
+				if !s.file {
+					pc.Label += fmt.Sprintf(", %s is lines %d-%d", enc.name, enc.start, enc.end)
+				}
 			}
-			if skip(pc.Path, pc.Start, pc.End) {
+			if skip(pc.Path, pc.Start, pc.End) || merge(pc, d.name) {
 				continue
 			}
 			out = append(out, pc)
@@ -972,6 +1180,31 @@ func appendTo[V any](m map[string][]V, k string, v ...V) map[string][]V {
 	}
 	m[k] = append(m[k], v...)
 	return m
+}
+
+// localFunction returns the local function (see decl.local) a bare
+// TypeScript or Python call c of f names: the only binding of its name
+// there, not assigned again. nil when c names anything else.
+func (f *parsedFile) localFunction(c call) *decl {
+	if c.qualifier != "" || c.line == 0 || (f.ts == nil && f.py == nil) {
+		return nil
+	}
+
+	b, n := f.nearest(c.name, pos{c.line, c.col})
+	if n != 1 || slices.ContainsFunc(f.assigns[c.name], func(at pos) bool {
+		o, k := f.nearest(c.name, at)
+		return k > 0 && o.scope == b.scope
+	}) {
+		return nil
+	}
+
+	for i, d := range f.decls {
+		if d.local && d.callable && d.name == c.name && d.at == b.at {
+			return &f.decls[i]
+		}
+	}
+
+	return nil
 }
 
 // boundLocally reports whether f binds the function d in a function or
@@ -1714,11 +1947,12 @@ type decl struct {
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
-	// at is where the declaration's node starts, and local whether it is a
-	// TypeScript or Python function bound in a function or block: a local
-	// name, which only calls its binding reaches (see callsLocal).
-	at    pos
-	local bool
+	// at and endAt are where the declaration's node starts and ends, and
+	// local whether it is a TypeScript or Python function bound in a
+	// function or block: a local name, which only calls its binding
+	// reaches (see callsLocal).
+	at, endAt pos
+	local     bool
 	// open is an interface or TypeScript type alias: a call on it matches
 	// methods by name (receivers.go). supers are the types whose methods a
 	// type's values have too: the types a Go struct embeds, the class a
@@ -1728,6 +1962,10 @@ type decl struct {
 	// implements are the types a TypeScript class implements: their
 	// methods are its own, so they only tell its supertypes (subtypeOf).
 	implements []call
+	// template is an Angular component class's template (templates.go),
+	// and setter reports a TypeScript set accessor.
+	template *componentTemplate
+	setter   bool
 	// incomplete reports whether a type's values may have methods neither
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
@@ -1759,6 +1997,10 @@ type call struct {
 	// path reports a Rust path's call (Self::render, self::render), not
 	// a method call on a value (self.render).
 	path bool
+	// value reports a Go function passed as a value, not called
+	// (run(pkg.F), f := api.Fixtures): lookupAll keeps only what it can
+	// tell it is (see goFunctionValue).
+	value bool
 }
 
 type parsedFile struct {
@@ -1791,6 +2033,11 @@ type parsedFile struct {
 	// and JSX text, by line: a name there is not a call. An f-string's or
 	// template's substitutions are code, so they're left out.
 	text map[int][][2]int
+	// goValues are the Go selectors passed as values, by line: an
+	// argument, an assigned or returned value, a composite literal's
+	// element, such as pkg.F in run(pkg.F) or api.Fixtures in f :=
+	// api.Fixtures.
+	goValues map[int][]call
 	// pkg is the file's Go package name, and imports its Go import paths
 	// by alias.
 	pkg     string
@@ -1835,7 +2082,7 @@ func parse(p string, src []byte) *parsedFile {
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
 		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
-		parents: map[*node]*node{}, text: map[int][][2]int{},
+		parents: map[*node]*node{}, text: map[int][][2]int{}, goValues: map[int][]call{},
 	}
 	lineStarts := []int{0}
 	for i, b := range src {
@@ -1857,7 +2104,7 @@ func parse(p string, src []byte) *parsedFile {
 		if k, ok := sp.decls[t]; ok {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
-				d.at = startPos(n)
+				d.at, d.endAt = startPos(n), endPos(n)
 				d.sig = signature(sp.family, n, t, lang, src)
 				if d.callable {
 					d.results = results(sp.family, n, t, lang, src)
@@ -1867,6 +2114,10 @@ func parse(p string, src []byte) *parsedFile {
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
 					d.implements = tsImplements(sp.family, n, lang, src)
+					if sp.family == famJS && t == "class_declaration" {
+						d.template = readComponentTemplate(n, lang, src, p)
+					}
+
 					d.incomplete = d.incomplete || t == "abstract_class_declaration" ||
 						len(d.members["__getattr__"]) > 0 || len(d.members["__getattribute__"]) > 0
 				}
@@ -1879,6 +2130,7 @@ func parse(p string, src []byte) *parsedFile {
 						d.selfMode = rustSelfMode(n, lang)
 					}
 
+					d.setter = t == "method_definition" && hasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 					if sp.family == famGo {
 						recv = d.self
@@ -1903,6 +2155,13 @@ func parse(p string, src []byte) *parsedFile {
 		case "shorthand_property_identifier": // { f }: f's value
 			if f.ts != nil {
 				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+			}
+		case "selector_expression":
+			if sp.family == famGo && isGoValue(n, lang) {
+				if c, ok := readCall(n, lang, src); ok {
+					c.line, c.col = row, int(n.StartPoint().Column)+1
+					f.goValues[row] = append(f.goValues[row], c)
+				}
 			}
 		case "identifier":
 			f.idents[row] = append(f.idents[row], n.Text(src))
@@ -1968,6 +2227,11 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if field, ok := sp.calls[t]; ok {
 			fn := n.ChildByFieldName(field, lang)
+			if fn != nil && fn.Type(lang) == "await_expression" && n.ChildByFieldName("type_arguments", lang) != nil && fn.NamedChildCount() == 1 {
+				// await f<T>(x) parses as a call of await f: it is f's.
+				fn = fn.NamedChild(0)
+			}
+
 			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
@@ -1984,6 +2248,10 @@ func parse(p string, src []byte) *parsedFile {
 			// One letter is enough: it may be an alias (import { Project
 			// as P }); lookupAll drops it if it isn't.
 			if isIdent(c.name) && !sp.builtins[c.name] {
+				if sp.family == famGo {
+					c.line = row // which function-local type it may be
+				}
+
 				f.types[row] = append(f.types[row], c)
 			}
 		}) {
@@ -2143,6 +2411,44 @@ func isFunctionValue(v *gotreesitter.Node, lang *gotreesitter.Language, src []by
 	return false
 }
 
+// isGoValue reports whether n, a Go selector expression, is passed as a
+// value: an argument, the right side of an assignment, a returned value, or
+// a composite literal's element (not its key). Not a call's function, a
+// longer selector's operand, or what an assignment writes to.
+func isGoValue(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
+	p := n.Parent()
+	if p == nil {
+		return false
+	}
+
+	switch p.Type(lang) {
+	case "argument_list":
+		return true
+	case "literal_element":
+		kv := p.Parent()
+		return kv == nil || kv.Type(lang) != "keyed_element" || kv.ChildByFieldName("key", lang) == nil ||
+			kv.ChildByFieldName("key", lang).StartByte() != p.StartByte()
+	case "expression_list":
+		g := p.Parent()
+		if g == nil {
+			return false
+		}
+		switch g.Type(lang) {
+		case "return_statement":
+			return true
+		case "short_var_declaration", "assignment_statement", "var_spec", "const_spec":
+			v := g.ChildByFieldName("right", lang)
+			if v == nil {
+				v = g.ChildByFieldName("value", lang)
+			}
+
+			return v != nil && v.StartByte() == p.StartByte()
+		}
+	}
+
+	return false
+}
+
 // objectOwner returns the name of the top-level constant whose value is the
 // TypeScript object obj (export const api = {...}), or "".
 func objectOwner(obj *gotreesitter.Node, lang *gotreesitter.Language, src []byte) string {
@@ -2190,7 +2496,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 	}
 
 	if name == n {
-		return call{name: n.Text(src)}, isName(n.Text(src))
+		return call{name: n.Text(src)}, isIdent(n.Text(src))
 	}
 
 	c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
@@ -2201,7 +2507,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 		}
 	}
 
-	return c, isName(c.name)
+	return c, isIdent(c.name)
 }
 
 // nameOf returns the node of the name a call or type use n refers to: n
@@ -2220,13 +2526,41 @@ func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Nod
 	return nil
 }
 
+// A JavaScript name may hold $ (flag$, $el); no other language's
+// grammar gives one.
 var (
-	nameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]+$`)
-	identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	nameRe  = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]+$`)
+	identRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 )
 
+// typeArgs returns the pattern for what may come between a function's
+// name and its call's parenthesis: space, and Go's type arguments (f[T])
+// or TypeScript's (f<Record<string, T[]>>). Those are kept to names,
+// dots, commas and brackets, so a comparison (a < b && c > (d)) isn't
+// taken for them; a union or intersection type argument is missed.
+func typeArgs(fam string) string {
+	if fam == famJS {
+		return `\s*(?:<[\w$.,\s\[\]<>]*>\s*)?`
+	}
+
+	return `\s*(?:\[[^\]]*\]\s*)?`
+}
+
+// wordBounds returns the patterns that match where a name starts and ends
+// in a family's code. JavaScript's names may hold $, which \b takes for a
+// boundary: flag is not flag$, and $el is not el. Its start pattern then
+// matches the character before the name too.
+func wordBounds(fam string) (start, end string) {
+	if fam == famJS {
+		return `(?:^|[^\w$])`, `(?:[^\w$]|$)`
+	}
+
+	return `\b`, `\b`
+}
+
 // importAliases returns the names f imports d under, other than its own:
-// import { Badge as StatusBadge }, from .ui import badge as status_badge.
+// import { Badge as StatusBadge }, import Badge2 from './badge', from .ui
+// import badge as status_badge.
 func (r *related) importAliases(f *parsedFile, d decl) []string {
 	if !d.topLevel || d.owner != "" || f.path == d.path {
 		return nil
@@ -2235,7 +2569,8 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 	switch {
 	case f.ts != nil:
 		for local, imp := range f.ts.imports {
-			if local != d.name && imp.name == d.name {
+			// A default import names d whatever its local name.
+			if local != d.name && (imp.name == d.name || imp.name == "default") {
 				locals = append(locals, local)
 			}
 		}
@@ -2294,6 +2629,25 @@ func (f *parsedFile) enclosing(line int) (decl, bool) {
 	return best, found
 }
 
+// fieldAt returns, when t is a type, its field whose declaration holds
+// line (a TypeScript field's value, a Python class attribute's), as a
+// declaration of its own.
+func (t decl) fieldAt(line int) (decl, bool) {
+	if !t.isType {
+		return decl{}, false
+	}
+
+	for name, ms := range t.members {
+		for _, m := range ms {
+			if !m.method && !m.signature && m.start <= line && line <= m.end {
+				return decl{path: t.path, name: name, start: m.start, end: m.end}, true
+			}
+		}
+	}
+
+	return decl{}, false
+}
+
 // enclosingType returns the innermost type declaration around line, for a
 // field read through this or self.
 func (f *parsedFile) enclosingType(line int) (decl, bool) {
@@ -2303,6 +2657,12 @@ func (f *parsedFile) enclosingType(line int) (decl, bool) {
 // enclosingCallable returns the innermost function around line.
 func (f *parsedFile) enclosingCallable(line int) (decl, bool) {
 	return f.innermost(line, func(d decl) bool { return d.callable })
+}
+
+// encloses reports whether d's node holds inner's, and is not inner's.
+func (d decl) encloses(inner decl) bool {
+	return d.at != inner.at && atOrBefore(d.at.line, d.at.col, inner.at.line, inner.at.col) &&
+		atOrBefore(inner.endAt.line, inner.endAt.col, d.endAt.line, d.endAt.col)
 }
 
 func (f *parsedFile) innermost(line int, ok func(decl) bool) (decl, bool) {
