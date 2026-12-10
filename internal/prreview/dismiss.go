@@ -159,7 +159,8 @@ func commentFinding(body string) (title, first string, ok bool) {
 
 // commentParts returns the title and the first paragraph of the body of
 // the finding an inline comment of Bark's posted (see commentBody): the
-// note that Bark's check didn't check it is skipped, and a suggestion or
+// notes that Bark's check didn't check it, or that it was raised before at a
+// lower severity, are skipped, and a suggestion or
 // remark isn't the body.
 func commentParts(body string) (title, para string, ok bool) {
 	head, rest, _ := strings.Cut(strings.TrimSpace(body), "\n")
@@ -168,8 +169,11 @@ func commentParts(body string) (title, para string, ok bool) {
 		return "", "", false
 	}
 	rest = strings.TrimSpace(rest)
-	if strings.HasPrefix(rest, findings.UncheckedNote) {
-		_, rest, _ = strings.Cut(rest, "\n\n")
+	for _, note := range []string{findings.UncheckedNote, findings.EscalatedNote} {
+		if strings.HasPrefix(rest, note) {
+			_, rest, _ = strings.Cut(rest, "\n\n")
+			rest = strings.TrimSpace(rest)
+		}
 	}
 	para, _, _ = strings.Cut(strings.TrimSpace(rest), "\n\n")
 	if strings.HasPrefix(para, "```") || strings.HasPrefix(para, "> _") {

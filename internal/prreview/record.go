@@ -22,6 +22,14 @@ type recorded struct {
 	EndLine int    `json:"end_line,omitempty"`
 	Title   string `json:"title"`
 	Body    string `json:"body,omitempty"`
+	// Severity is the finding's severity, so a later finding that repeats
+	// it at a higher one is posted again (see check.Apply). Reviews posted
+	// before Bark recorded it have none.
+	Severity string `json:"severity,omitempty"`
+	// Raises is the title of the point raised before, in the same file,
+	// that this finding repeated at a higher severity: that point is now
+	// as severe as this one.
+	Raises string `json:"raises,omitempty"`
 	// Dismissed was set on a finding set aside as a repeat of a point
 	// dismissed on the pull request. Bark no longer records repeats (see
 	// record), but still reads it from reviews that did.
@@ -66,10 +74,14 @@ func record(events []findings.Event, scope Scope) string {
 		}
 		// json.Marshal escapes < and >, so no title or body can end the
 		// comment early.
-		line, err := json.Marshal(recorded{
+		r := recorded{
 			File: f.File, Line: f.Line, EndLine: f.EndLine, Title: f.Title,
-			Body: findings.FirstSentence(f.Body), Doubted: f.Doubt != "",
-		})
+			Body: findings.FirstSentence(f.Body), Severity: string(f.Severity), Doubted: f.Doubt != "",
+		}
+		if f.Escalates != nil {
+			r.Raises = f.Escalates.Title
+		}
+		line, err := json.Marshal(r)
 		if err != nil {
 			continue
 		}
@@ -128,7 +140,10 @@ func Recorded(body string) []findings.Finding {
 		}
 		f := findings.Finding{
 			File: r.File, Line: r.Line, EndLine: r.EndLine, Title: findings.CleanTitle(r.Title), Body: r.Body,
-			Dismissed: r.Dismissed,
+			Severity: findings.Severity(strings.ToLower(strings.TrimSpace(r.Severity))), Dismissed: r.Dismissed,
+		}
+		if r.Raises != "" {
+			f.Escalates = &findings.Finding{File: r.File, Title: findings.CleanTitle(r.Raises)}
 		}
 		if r.Doubted {
 			f.Doubt = findings.DoubtedEarlier

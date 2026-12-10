@@ -62,6 +62,10 @@ type ReportFinding struct {
 	// Dismissed is the point someone dismissed on the pull request that
 	// this finding repeats.
 	Dismissed string `json:"dismissed,omitempty"`
+	// Escalates is the point an earlier review of the pull request raised
+	// at a lower severity that this finding repeats. Unlike a repeat, it
+	// isn't set aside: it's posted again.
+	Escalates string `json:"escalates,omitempty"`
 	// Unchecked is why Bark's check didn't check the finding. Unlike the
 	// three above, it doesn't set the finding aside.
 	Unchecked string `json:"unchecked,omitempty"`
@@ -110,6 +114,7 @@ func reportFinding(f Finding) ReportFinding {
 		Doubt:        f.Doubt,
 		RaisedBefore: f.RaisedBefore,
 		Dismissed:    f.Dismissed,
+		Escalates:    Escalated(f),
 		Unchecked:    f.Unchecked,
 		Repaired:     f.Repaired,
 	}

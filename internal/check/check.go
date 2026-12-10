@@ -45,7 +45,9 @@ type Result struct {
 	// found repeat a point raised before on the pull request (these have
 	// RaisedBefore set instead of Doubt), and Dismissed how many it found
 	// repeat a point dismissed on the pull request (Dismissed set instead).
-	Checked, Doubted, RaisedBefore, Dismissed int
+	// Escalated is how many it found repeat a point raised before at a
+	// lower severity: those are kept, with Escalates set.
+	Checked, Doubted, RaisedBefore, Dismissed, Escalated int
 	// Unchecked is the number of findings the check gave no verdict on;
 	// they're kept as they are.
 	Unchecked int
@@ -134,6 +136,8 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 			case o.RaisedBefore != "":
 				res.RaisedBefore++
 				f.RaisedBefore = o.RaisedBefore
+			case f.Escalates != nil:
+				res.Escalated++
 			case !o.Kept:
 				res.Doubted++
 				f.Doubt = o.Reason
@@ -273,16 +277,26 @@ const maxPriorPoints = 40
 // priorPoints returns the points raised before that the check is shown and
 // numbered by: each point once (the same file and title, in any case, is
 // one point; its most recent copy is kept, dismissed if any copy was), the
-// most recent maxPriorPoints. A copy Bark resolved as fixed is left out: a
+// most recent maxPriorPoints. A point that a later review raised again at a
+// higher severity (see Apply) takes that severity. A copy Bark resolved as
+// fixed is left out: a
 // finding that makes that point again is a regression, not a repeat. So is
 // a copy the check doubted: it was never posted, so a finding that makes
 // that point again is judged afresh and, if kept, posted with a thread.
 func priorPoints(prior []findings.Finding) []findings.Finding {
 	key := priorKey
 	dismissed := map[string]string{}
+	raised := map[string]findings.Severity{}
 	for _, p := range prior {
 		if p.Dismissed != "" {
 			dismissed[key(p)] = p.Dismissed
+		}
+
+		if e := p.Escalates; e != nil {
+			k := key(findings.Finding{File: p.File, Title: e.Title})
+			if raised[k] == "" || p.Severity.Raises(raised[k]) {
+				raised[k] = p.Severity
+			}
 		}
 	}
 	seen := map[string]bool{}
@@ -295,6 +309,9 @@ func priorPoints(prior []findings.Finding) []findings.Finding {
 		seen[k] = true
 		if p.Dismissed == "" {
 			p.Dismissed = dismissed[k]
+		}
+		if raised[k] != "" && raised[k].Raises(p.Severity) {
+			p.Severity = raised[k]
 		}
 		out = append(out, p)
 		if len(out) == maxPriorPoints {
@@ -580,6 +597,13 @@ type Outcome struct {
 // with evidence that appears in the diff or the files; otherwise it is
 // dropped. A kept finding takes the check's severity, and loses its
 // suggestion if the check found it broken.
+//
+// A finding dropped as a repeat of a point raised before at a lower
+// severity is kept instead, with Escalates set: what was posted understates
+// it, and fail_on and the approval count it at its own severity. The check
+// asks question 6 only of a finding that passes the others, so it was
+// judged sound. A repeat of a dismissed point stays dismissed, whatever
+// its severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
 	code := newCorpus(in.Diff, excerpts(in.Files, shownFor(fs, in.Threads)), in.Related)
 	points := priorPoints(in.Prior)
@@ -593,9 +617,14 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 			out[i] = Outcome{Finding: f, Reason: v.Reason}
 			if p, ok := raisedBefore(v.Reason, f, points); ok {
 				point := fmt.Sprintf("%s (`%s`)", oneLine(p.Title), location(p))
-				if p.Dismissed != "" {
+				switch {
+				case p.Dismissed != "":
 					out[i].Dismissed = point
-				} else {
+				case f.Severity.Raises(p.Severity):
+					p.Escalates = nil
+					f.Escalates = &p
+					out[i] = Outcome{Finding: f, Kept: true, Reason: v.Reason}
+				default:
 					out[i].RaisedBefore = point
 				}
 			}

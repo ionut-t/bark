@@ -403,6 +403,9 @@ func commentBody(f findings.Finding, applicable bool) string {
 	if f.Unchecked != "" {
 		fmt.Fprintf(&b, "%s %s\n\n", findings.UncheckedNote, strings.Join(strings.Fields(f.Unchecked), " "))
 	}
+	if f.Escalates != nil {
+		fmt.Fprintf(&b, "%s %s\n\n", findings.EscalatedNote, findings.Escalated(f))
+	}
 
 	if f.Body != "" {
 		b.WriteString(f.Body)

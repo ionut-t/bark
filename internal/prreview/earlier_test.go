@@ -46,6 +46,8 @@ func TestBuildRecordsFindings(t *testing.T) {
 		{Finding: &findings.Finding{File: "a.go", Line: 3, EndLine: 4, Title: "Ends a comment -->", Body: "b", Doubt: "No."}},
 		{Finding: &findings.Finding{File: "a.go", Line: 20, Title: "Again", Body: "c", RaisedBefore: "Earlier"}},
 		{Finding: &findings.Finding{File: "a.go", Line: 21, Title: "Dismissed again", Body: "d", Dismissed: "Earlier"}},
+		{Finding: &findings.Finding{File: "a.go", Line: 22, Severity: findings.Critical, Title: "Worse now", Body: "e",
+			Escalates: &findings.Finding{File: "a.go", Line: 9, Severity: findings.Low, Title: "Was a nit"}}},
 		{Verdict: "Bye."},
 	}
 
@@ -56,8 +58,10 @@ func TestBuildRecordsFindings(t *testing.T) {
 		hidden := review.Body[strings.LastIndex(review.Body, recordStart):]
 		assert.Equal(t, 1, strings.Count(hidden, "-->"), "a title can't end the hidden block")
 		assert.Equal(t, []findings.Finding{
-			{File: "a.go", Line: 2, Title: "Kept", Body: "First sentence."},
+			{File: "a.go", Line: 2, Severity: findings.High, Title: "Kept", Body: "First sentence."},
 			{File: "a.go", Line: 3, EndLine: 4, Title: "Ends a comment -->", Body: "b", Doubt: findings.DoubtedEarlier},
+			{File: "a.go", Line: 22, Severity: findings.Critical, Title: "Worse now", Body: "e",
+				Escalates: &findings.Finding{File: "a.go", Title: "Was a nit"}},
 		}, Recorded(review.Body))
 	}
 }
