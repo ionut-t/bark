@@ -64,6 +64,11 @@ type Finding struct {
 	// request raised that this finding repeats, as Bark's check found. Empty
 	// if it isn't a repeat.
 	RaisedBefore string `json:"-"`
+	// Escalates is, on a finding that repeats a point raised before on the
+	// pull request at a higher severity, as Bark's check found, that earlier
+	// point. Unlike a repeat, it isn't set aside: the problem is still there
+	// and worse than what was posted, so it's posted again, with a note.
+	Escalates *Finding `json:"-"`
 	// Dismissed is set when someone dismissed a point on the pull request
 	// (a 👎 or a "won't fix" reply on Bark's inline comment). On a point
 	// raised before, it says how it was dismissed; on a new finding, it

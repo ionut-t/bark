@@ -798,7 +798,7 @@ func headings(lines []string) []int {
 func noteLines(lines []string, h int) int {
 	if h+2 < len(lines) && (strings.HasPrefix(lines[h+2], findings.DoubtedNote) ||
 		strings.HasPrefix(lines[h+2], findings.RaisedBeforeNote) || strings.HasPrefix(lines[h+2], findings.DismissedNote) ||
-		strings.HasPrefix(lines[h+2], findings.UncheckedNote)) {
+		strings.HasPrefix(lines[h+2], findings.UncheckedNote) || strings.HasPrefix(lines[h+2], findings.EscalatedNote)) {
 		return 2
 	}
 	return 0

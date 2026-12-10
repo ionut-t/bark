@@ -258,6 +258,9 @@ func TestReviewCheckKeepsCursorOnFinding(t *testing.T) {
 
 	unchecked := "### [HIGH] Nil map\n\n`a.go:2`\n\nb\n\n### [LOW] Typo\n\n> **Not checked by Bark's check:** it gave no verdict on this finding.\n\n`b.go:5`\n\nt\n"
 	assert.Equal(t, 10, followCursor(old, unchecked, 8), "on Typo's location line, below its unchecked note")
+
+	escalated := "### [HIGH] Nil map\n\n`a.go:2`\n\nb\n\n### [LOW] Typo\n\n> **Raised before at a lower severity:** Typo (`b.go:5`), raised as low\n\n`b.go:5`\n\nt\n"
+	assert.Equal(t, 10, followCursor(old, escalated, 8), "on Typo's location line, below its note")
 }
 
 // Two findings can share a heading; the cursor stays on its own one.

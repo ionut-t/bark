@@ -1055,6 +1055,9 @@ func checkSummary(res check.Result) string {
 	if res.RaisedBefore > 0 {
 		s += fmt.Sprintf("; %d raised before on this pull request, not posted again", res.RaisedBefore)
 	}
+	if res.Escalated > 0 {
+		s += fmt.Sprintf("; %d raised before at a lower severity, posted again", res.Escalated)
+	}
 	if res.Dismissed > 0 {
 		s += fmt.Sprintf("; %d dismissed on this pull request, not posted", res.Dismissed)
 	}

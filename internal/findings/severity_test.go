@@ -33,6 +33,30 @@ func TestSeverityAtLeast(t *testing.T) {
 	}
 }
 
+func TestSeverityRaises(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		s, earlier Severity
+		want       bool
+	}{
+		{High, Low, true},
+		{Critical, High, true},
+		{High, High, false},
+		{Low, Medium, false},
+		{High, " LOW ", true},
+		// An earlier severity that's missing or off the scale is unknown.
+		{Critical, "", false},
+		{Critical, "nuclear", false},
+		// A new one off the scale counts as medium.
+		{"nuclear", Low, true},
+		{"", Medium, false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, tt.s.Raises(tt.earlier), "%q raises %q", tt.s, tt.earlier)
+	}
+}
+
 func TestDropBelow(t *testing.T) {
 	t.Parallel()
 

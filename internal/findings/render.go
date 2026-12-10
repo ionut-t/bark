@@ -15,7 +15,26 @@ const (
 	RaisedBeforeNote = "> **Raised before on this pull request:**"
 	DismissedNote    = "> **Dismissed on this pull request:**"
 	UncheckedNote    = "> **Not checked by Bark's check:**"
+	// EscalatedNote is under a finding that repeats a point raised before
+	// at a lower severity, in Markdown and in its inline comment: it isn't
+	// set aside, so it's always shown.
+	EscalatedNote = "> **Raised before at a lower severity:**"
 )
+
+// Escalated says which point raised before f repeats at a higher severity,
+// and at what severity it was raised: "Title (`file:line`), raised as low".
+// It's empty unless f.Escalates is set.
+func Escalated(f Finding) string {
+	p := f.Escalates
+	if p == nil {
+		return ""
+	}
+	s := oneLine(p.Title)
+	if loc := location(*p); loc != "" {
+		s += " (`" + loc + "`)"
+	}
+	return s + ", raised as " + strings.ToLower(strings.TrimSpace(string(p.Severity)))
+}
 
 // MarkUnchecked returns events with every finding marked Unchecked for
 // reason, for when Bark's check failed. The events passed in are left
@@ -230,6 +249,8 @@ func writeFinding(b *strings.Builder, f Finding, open string) {
 		fmt.Fprintf(b, "%s %s\n\n", DoubtedNote, oneLine(f.Doubt))
 	case f.Unchecked != "":
 		fmt.Fprintf(b, "%s %s\n\n", UncheckedNote, oneLine(f.Unchecked))
+	case f.Escalates != nil:
+		fmt.Fprintf(b, "%s %s\n\n", EscalatedNote, Escalated(f))
 	}
 
 	if loc := location(f); loc != "" {

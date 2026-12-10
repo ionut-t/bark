@@ -34,7 +34,7 @@ func TestBuildPutsDismissedFindingsInCollapsedBlock(t *testing.T) {
 		"Someone with write access dismissed these points on an earlier review (👎 or \"won't fix\"), so they aren't posted again.\n\n"+
 		"- **[CRITICAL] Again** `a.go:3`\n  Dismissed point: Same thing (`a.go:3`)\n\n</details>\n\n## Verdict\n\nBye.")
 	assert.Equal(t, []findings.Finding{
-		{File: "a.go", Line: 2, Title: "Kept", Body: "b"},
+		{File: "a.go", Line: 2, Severity: findings.High, Title: "Kept", Body: "b"},
 	}, Recorded(review.Body))
 }
 
@@ -180,6 +180,16 @@ func TestCommentFindingSkipsUncheckedNote(t *testing.T) {
 	t.Parallel()
 
 	title, body, ok := commentFinding("**[HIGH] Nil map**\n\n" + findings.UncheckedNote + " it failed.\n\nm may be nil. It panics.")
+	require.True(t, ok)
+	assert.Equal(t, "Nil map", title)
+	assert.Equal(t, "m may be nil.", body)
+}
+
+// So does an inline comment of a finding raised before at a lower severity.
+func TestCommentFindingSkipsEscalatedNote(t *testing.T) {
+	t.Parallel()
+
+	title, body, ok := commentFinding("**[HIGH] Nil map**\n\n" + findings.EscalatedNote + " Map (`a.go:3`), raised as low\n\nm may be nil. It panics.")
 	require.True(t, ok)
 	assert.Equal(t, "Nil map", title)
 	assert.Equal(t, "m may be nil.", body)

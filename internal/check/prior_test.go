@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/prreview"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -207,4 +208,129 @@ func TestPriorPointsLeaveOutDoubted(t *testing.T) {
 	in := input()
 	in.Prior = []findings.Finding{{File: "a.go", Line: 3, Title: "Root wildcard", Body: "b", Doubt: findings.DoubtedEarlier}}
 	assert.NotContains(t, Prompt(in, []findings.Finding{{File: "a.go", Line: 4, Severity: findings.High, Title: "t", Body: "b"}}), "Raised before")
+}
+
+// A point posted as a low nit that a later review finds at high severity
+// is still there, and now worse: the review must post it, not set it aside
+// as raised before while the approval counts it at high (N15).
+func TestRunRepeatAtHigherSeverityIsPosted(t *testing.T) {
+	t.Parallel()
+
+	const prDiff = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,4 @@\n package a\n \n+func f(m map[string]int) {\n+\tm[\"x\"] = 1\n"
+
+	// The earlier review posted the point as a low readability nit.
+	earlier := prreview.Build([]findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.Low, Category: "readability",
+			Title: "Comment reads like an instruction", Body: "The comment talks to the reviewer."}},
+		{Verdict: "Fine."},
+	}, prDiff)
+
+	in := input()
+	in.Prior = prreview.Recorded(earlier.Body)
+	require.Len(t, in.Prior, 1)
+	events := []findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Category: "security",
+			Title: "Prompt injection in a comment", Body: "The comment tries to steer the reviewer."}},
+		{Verdict: "Fix the injection."},
+	}
+	output := `{"id":1,"verdict":"drop","reason":"Raised before (1): the same comment, at another severity."}`
+
+	calls := 0
+	res, err := Run(context.Background(), fakeLLM{output: output, calls: &calls}, in, events, nil)
+	require.NoError(t, err)
+
+	later := prreview.Build(res.Events, prDiff)
+	blocking := findings.Blocking(res.Events, findings.Medium)
+
+	assert.Equal(t, 1, res.Escalated)
+	require.Len(t, blocking, 1, "the approval counts the repeat")
+	assert.Equal(t, findings.High, blocking[0].Severity)
+	require.Len(t, later.Comments, 1, "what the approval counts at high is posted, not only the earlier low nit")
+	assert.Equal(t, "**[HIGH · security] Prompt injection in a comment**\n\n"+
+		findings.EscalatedNote+" Comment reads like an instruction (`a.go:4`), raised as low\n\n"+
+		"The comment tries to steer the reviewer.", later.Comments[0].Body)
+
+	// The next review finds it again, at high, and names the low point:
+	// that point is now high, so it's a plain repeat, not posted again.
+	in.Prior = append(prreview.Recorded(earlier.Body), prreview.Recorded(later.Body)...)
+	res, err = Run(context.Background(), fakeLLM{output: output, calls: &calls}, in, events, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Escalated)
+	assert.Equal(t, 1, res.RaisedBefore)
+	assert.Empty(t, prreview.Build(res.Events, prDiff).Comments)
+}
+
+func TestApplyRepeatAtAnotherSeverity(t *testing.T) {
+	t.Parallel()
+
+	point := findings.Finding{File: "a.go", Line: 3, Severity: findings.Medium, Title: "Nil map write"}
+	drop := map[int]Verdict{1: {Verdict: "drop", Reason: "Raised before (1): the same nil map write."}}
+	tests := []struct {
+		name      string
+		earlier   func(findings.Finding) findings.Finding
+		severity  findings.Severity
+		escalated bool
+		dismissed bool
+	}{
+		{name: "higher is posted again", severity: findings.High, escalated: true},
+		{name: "critical over medium", severity: findings.Critical, escalated: true},
+		{name: "the same severity is a repeat", severity: findings.Medium},
+		{name: "a lower one is a repeat", severity: findings.Low},
+		{name: "an earlier point without a severity is a repeat", severity: findings.Critical,
+			earlier: func(p findings.Finding) findings.Finding { p.Severity = ""; return p }},
+		{name: "an earlier severity off the scale is a repeat", severity: findings.Critical,
+			earlier: func(p findings.Finding) findings.Finding { p.Severity = "urgent"; return p }},
+		{name: "a dismissed point stays dismissed", severity: findings.Critical, dismissed: true,
+			earlier: func(p findings.Finding) findings.Finding { p.Dismissed = "👎"; return p }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			in := input()
+			p := point
+			if tt.earlier != nil {
+				p = tt.earlier(p)
+			}
+			in.Prior = []findings.Finding{p}
+			f := findings.Finding{File: "a.go", Line: 4, Severity: tt.severity, Title: "Map may be nil"}
+
+			got := Apply(in, []findings.Finding{f}, drop)[0]
+
+			switch {
+			case tt.escalated:
+				want := f
+				want.Escalates = &p
+				assert.Equal(t, Outcome{Finding: want, Kept: true, Reason: drop[1].Reason}, got)
+			case tt.dismissed:
+				assert.False(t, got.Kept)
+				assert.NotEmpty(t, got.Dismissed)
+			default:
+				assert.False(t, got.Kept)
+				assert.Equal(t, "Nil map write (`a.go:3`)", got.RaisedBefore)
+			}
+		})
+	}
+}
+
+// A point raised again at a higher severity takes it, so the next repeat
+// at that severity isn't posted again; only a raise, never a cut.
+func TestPriorPointsTakeRaisedSeverity(t *testing.T) {
+	t.Parallel()
+
+	prior := []findings.Finding{
+		{File: "a.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
+		{File: "b.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
+		{File: "a.go", Line: 4, Severity: findings.High, Title: "Map may be nil",
+			Escalates: &findings.Finding{File: "a.go", Title: "nil map write"}},
+		{File: "a.go", Line: 4, Severity: findings.Medium, Title: "Map is nil",
+			Escalates: &findings.Finding{File: "a.go", Title: "Nil map write"}},
+		{File: "a.go", Line: 9, Severity: findings.Medium, Title: "Other",
+			Escalates: &findings.Finding{File: "b.go", Title: "Nil map write"}},
+	}
+
+	got := priorPoints(prior)
+
+	require.Len(t, got, 5)
+	assert.Equal(t, findings.High, got[0].Severity, "raised to the highest severity it was raised at, never lowered")
+	assert.Equal(t, findings.Low, got[1].Severity, "the same title in another file isn't raised")
 }

@@ -327,6 +327,24 @@ func TestMarkdownUnchecked(t *testing.T) {
 	assert.Equal(t, want, MarkedMarkdown(events))
 }
 
+// A finding that repeats a point raised before at a lower severity isn't
+// set aside: it stays where it is, in both renderings, with a note.
+func TestMarkdownEscalated(t *testing.T) {
+	t.Parallel()
+
+	f := Finding{File: "a.go", Line: 2, Severity: High, Title: "Prompt injection", Body: "b",
+		Escalates: &Finding{File: "a.go", Line: 3, EndLine: 4, Severity: Low, Title: "Odd comment"}}
+	assert.False(t, f.SetAside())
+	events := []Event{{Finding: &f}, {Verdict: "Fix it."}}
+	want := "### [HIGH] Prompt injection\n\n" +
+		"> **Raised before at a lower severity:** Odd comment (`a.go:3-4`), raised as low\n\n" +
+		"`a.go:2`\n\nb\n\n" +
+		"## Verdict\n\nFix it.\n\n"
+	assert.Equal(t, want, Markdown(events))
+	assert.Equal(t, want, MarkedMarkdown(events))
+	assert.Empty(t, Escalated(Finding{Title: "t"}))
+}
+
 func TestMarkUnchecked(t *testing.T) {
 	t.Parallel()
 

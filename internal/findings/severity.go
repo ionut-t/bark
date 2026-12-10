@@ -1,5 +1,7 @@
 package findings
 
+import "strings"
+
 // rank orders severities; a value outside the scale counts as Medium.
 func (s Severity) rank() int {
 	switch normaliseSeverity(s) {
@@ -18,6 +20,17 @@ func (s Severity) rank() int {
 // is no threshold.
 func (s Severity) AtLeast(min Severity) bool {
 	return min == "" || s.rank() >= min.rank()
+}
+
+// Raises reports whether s is more severe than earlier. An earlier severity
+// that isn't on the scale is unknown (points recorded before Bark kept
+// severities have none), so nothing raises it.
+func (s Severity) Raises(earlier Severity) bool {
+	switch Severity(strings.ToLower(strings.TrimSpace(string(earlier)))) {
+	case Critical, High, Medium, Low:
+		return s.rank() > earlier.rank()
+	}
+	return false
 }
 
 // DropBelow returns events without the findings less severe than min, and
