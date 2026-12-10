@@ -408,20 +408,34 @@ func RunReview(opts ReviewOptions) error {
 
 	var checkFn func([]findings.Event) ([]findings.Event, int)
 	if checking {
-		r := check.Review{Client: client, ReviewDiff: reviewDiff, Diff: diff, HouseRules: rules.Text, LogDir: opts.Paths.State, Provider: provider, Model: model, Pricing: meter.Pricing()}
+		checkReview := check.Review{
+			Client:       client,
+			ReviewDiff:   reviewDiff,
+			Diff:         diff,
+			HouseRules:   rules.Text,
+			Instructions: reviewInstructions,
+			LogDir:       opts.Paths.State,
+			Provider:     provider,
+			Model:        model,
+			Pricing:      meter.Pricing(),
+		}
+
 		if !opts.Stream {
 			// Nothing is shown before the check, so the intro and verdict
 			// can still be rewritten to match it.
-			r.Persona = reviewer.Prompt
+			checkReview.Persona = reviewer.Prompt
 		}
-		r.Prior = hist.Findings
-		r.SameLines = sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps))
-		r.Threads = toCheck
+
+		checkReview.Prior = hist.Findings
+		checkReview.SameLines = sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps))
+		checkReview.Threads = toCheck
+
 		checkFn = func(events []findings.Event) ([]findings.Event, int) {
-			events, checked, fixed = checkFindings(r, events, meter, opts.Config.GetLLMTimeout(defaultReviewTimeout))
+			events, checked, fixed = checkFindings(checkReview, events, meter, opts.Config.GetLLMTimeout(defaultReviewTimeout))
 			return events, checked
 		}
 	}
+
 	events := finishReview(out, output, truncated, opts.Stream, structured, minSeverity, checkFn, secrets)
 	if opts.JSON {
 		// Before posting and fail_on, so the report is there whatever

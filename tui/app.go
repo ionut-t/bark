@@ -1013,14 +1013,15 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	m.review.setPricing(m.pricing)
 	if structured && m.config.GetCheckFindings() {
 		m.review.setCheck(m.llmTimeout(), check.Review{
-			Client:     m.llm,
-			ReviewDiff: msg.reviewDiff,
-			Diff:       diff,
-			HouseRules: msg.houseRules.Text,
-			LogDir:     m.paths.State,
-			Provider:   m.llmProvider,
-			Model:      m.getLlmModelName(),
-			Pricing:    m.pricing,
+			Client:       m.llm,
+			ReviewDiff:   msg.reviewDiff,
+			Diff:         diff,
+			HouseRules:   msg.houseRules.Text,
+			Instructions: msg.instruction,
+			LogDir:       m.paths.State,
+			Provider:     m.llmProvider,
+			Model:        m.getLlmModelName(),
+			Pricing:      m.pricing,
 		})
 	}
 	m.currentView = viewReview

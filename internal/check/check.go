@@ -201,6 +201,10 @@ type Input struct {
 	// HouseRules are the repository's own rules (see houserules.Rules.Text);
 	// a finding that the change breaks one isn't a preference.
 	HouseRules string
+	// Instructions are the review instructions the reviewer followed
+	// (.bark/review.md or --instructions); a finding of something they ask
+	// to flag isn't a preference.
+	Instructions string
 	// Threads are open threads of Bark's inline comments whose code
 	// changed since they were posted; the check says which are fixed. Their
 	// files must be in Files, as the findings' are.
@@ -237,6 +241,14 @@ func Prompt(in Input, fs []findings.Finding) string {
 		b.WriteString("\n## House rules\n\nThe repository's own rules for contributors and coding agents.\n\n")
 		b.WriteString(in.HouseRules)
 		if !strings.HasSuffix(in.HouseRules, "\n") {
+			b.WriteString("\n")
+		}
+	}
+
+	if in.Instructions != "" {
+		b.WriteString("\n## Review instructions\n\nThe instructions the reviewer followed: what this repository asks a review to look for.\n\n")
+		b.WriteString(in.Instructions)
+		if !strings.HasSuffix(in.Instructions, "\n") {
 			b.WriteString("\n")
 		}
 	}
@@ -804,6 +816,8 @@ type Review struct {
 	SameLines func([]findings.Finding) map[int]findings.Finding
 	// HouseRules are the repository's own rules (see Input.HouseRules).
 	HouseRules string
+	// Instructions are the review instructions (see Input.Instructions).
+	Instructions string
 	// Threads are open threads to check for fixes (see Input.Threads).
 	Threads []Thread
 	// LogDir, Provider and Model are for the BARK_DEBUG log. OnLog, if not
@@ -823,14 +837,15 @@ func (r Review) Run(ctx context.Context, events []findings.Event) (Result, error
 		return r.ReviewDiff.NewSideFile(ctx, path)
 	})
 	in := Input{
-		Header:     r.ReviewDiff.ContextHeader,
-		Notes:      r.ReviewDiff.Notes,
-		Diff:       r.Diff,
-		Files:      files,
-		Related:    related(ctx, r.ReviewDiff, r.ReviewDiff.Diff, inDiff, files),
-		Prior:      r.Prior,
-		HouseRules: r.HouseRules,
-		Threads:    r.Threads,
+		Header:       r.ReviewDiff.ContextHeader,
+		Notes:        r.ReviewDiff.Notes,
+		Diff:         r.Diff,
+		Files:        files,
+		Related:      related(ctx, r.ReviewDiff, r.ReviewDiff.Diff, inDiff, files),
+		Prior:        r.Prior,
+		HouseRules:   r.HouseRules,
+		Instructions: r.Instructions,
+		Threads:      r.Threads,
 	}
 	if r.SameLines != nil {
 		in.SameLines = r.SameLines(fs)
