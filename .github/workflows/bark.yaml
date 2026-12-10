@@ -24,9 +24,10 @@ jobs:
   pr-description:
     name: Generate PR Description
     runs-on: ubuntu-latest
-    # Pull requests from forks get no secrets, so no API key.
+    # Pull requests from forks or Dependabot get no secrets, so no API key.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
       && (github.event.action == 'opened'
         || (github.event.action == 'labeled' && github.event.label.name == 'bark: describe'))
     permissions:
@@ -107,9 +108,10 @@ jobs:
     needs: pr-description
     # always() lets the job run when pr-description is skipped (a "bark: review" label).
     # PRs from chore/, docs/ and build/ branches aren't reviewed on open; the label still works.
-    # Pull requests from forks get no secrets, so no API key.
+    # Pull requests from forks or Dependabot get no secrets, so no API key.
     if: >-
-      always() && github.event.pull_request.head.repo.full_name == github.repository && (
+      always() && github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]' && (
         (github.event.action == 'opened' && needs.pr-description.result == 'success'
           && !startsWith(github.head_ref, 'chore/')
           && !startsWith(github.head_ref, 'docs/')

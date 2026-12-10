@@ -588,8 +588,8 @@ func TestActionsSkipWithoutAPIKey(t *testing.T) {
 }
 
 // TestBarkWorkflowSkipsForks checks that Bark's own workflow doesn't run
-// its jobs that need the API key on pull requests from forks, which get no
-// secrets.
+// its jobs that need the API key on pull requests from forks or Dependabot,
+// which get no secrets.
 func TestBarkWorkflowSkipsForks(t *testing.T) {
 	data, err := os.ReadFile(".github/workflows/bark.yaml")
 	require.NoError(t, err)
@@ -613,6 +613,7 @@ func TestBarkWorkflowSkipsForks(t *testing.T) {
 		}
 		checked++
 		assert.Contains(t, job.If, "github.event.pull_request.head.repo.full_name == github.repository", "job %s", name)
+		assert.Contains(t, job.If, "github.actor != 'dependabot[bot]'", "job %s", name)
 	}
 	assert.Equal(t, 2, checked)
 }
