@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/stretchr/testify/assert"
@@ -211,14 +212,20 @@ func TestRelated_GoFunctionLocalTypes(t *testing.T) {
 			name: "in the function", file: "app/dense.go", change: "r := ref{n: 1}",
 			want: []string{"app/dense.go:4-4 definition of ref"},
 		},
+		{
+			name: "qualified, in a function declaring the name", file: "app/item.go", change: "other.Item{}",
+			want: []string{"other/other.go:3-3 definition of Item"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
-				"go.mod":       "module example.com/m\n",
-				"app/ref.go":   refGo,
-				"app/dense.go": denseGo,
-				"app/use.go":   "package app\n\nfunc use() any {\n\treturn ref{name: \"a\"}\n}\n",
+				"go.mod":         "module example.com/m\n",
+				"app/ref.go":     refGo,
+				"app/dense.go":   denseGo,
+				"app/use.go":     "package app\n\nfunc use() any {\n\treturn ref{name: \"a\"}\n}\n",
+				"app/item.go":    "package app\n\nimport \"example.com/m/other\"\n\nfunc item() any {\n\ttype Item struct{}\n\t_ = Item{}\n\treturn other.Item{}\n}\n",
+				"other/other.go": "package other\n\ntype Item struct{}\n",
 			}
 			line := lineOf(t, repo[tt.file], tt.change)
 			got := findRelated(t, repo, addDiff(repo, tt.file, line, line), RelatedOptions{})
@@ -2072,6 +2079,24 @@ func TestRelated_ChangeInALocalFunction(t *testing.T) {
 			want: []string{"pkg/app.py:4-5 save calls patch_doc"},
 		},
 		{
+			name: "a local function in a one-line local function",
+			repo: fakeRepo{
+				"src/doc.ts": "export function patchDoc(n: number) {\n  const f = () => { const a = () => n + 1; return a(); };\n  return f();\n}\n",
+				"src/app.ts": "import { patchDoc } from './doc';\n\nexport function save() {\n  return patchDoc(1);\n}\n",
+			},
+			file: "src/doc.ts", change: "n + 1",
+			want: []string{"src/app.ts:3-5 save calls patchDoc"},
+		},
+		{
+			name: "two local functions on one line",
+			repo: fakeRepo{
+				"src/doc.ts": "export function patchDoc(n: number) {\n  const a = () => n + 1, b = () => n + 2;\n  return a() + b();\n}\n",
+				"src/app.ts": "import { patchDoc } from './doc';\n\nexport function save() {\n  return patchDoc(1);\n}\n",
+			},
+			file: "src/doc.ts", change: "n + 1",
+			want: []string{"src/app.ts:3-5 save calls patchDoc"},
+		},
+		{
 			name: "a method's local function",
 			repo: fakeRepo{
 				"src/store.ts": "export class Store {\n  load(n: number) {\n    const inner = () => n + 1;\n    return inner();\n  }\n}\n",
@@ -2084,8 +2109,14 @@ func TestRelated_ChangeInALocalFunction(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			line := lineOf(t, tt.repo[tt.file], tt.change)
-			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{})
-			assert.Equal(t, tt.want, labels(got))
+			done := make(chan []Piece, 1)
+			go func() { done <- findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{}) }()
+			select {
+			case got := <-done:
+				assert.Equal(t, tt.want, labels(got))
+			case <-time.After(10 * time.Second):
+				t.Fatal("Related did not return")
+			}
 		})
 	}
 }

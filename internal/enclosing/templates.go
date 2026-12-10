@@ -154,6 +154,8 @@ func templateExpressions(text string) [][2]int {
 		for i := m[1]; i < len(text); i++ {
 			c := text[i]
 			switch {
+			case quote != 0 && c == '\\':
+				i++ // an escaped character: 'it\'s'
 			case quote != 0:
 				if c == quote {
 					quote = 0
@@ -181,8 +183,14 @@ func blankStrings(expr string) string {
 	b := []byte(expr)
 	var quote byte
 
-	for i, c := range b {
-		switch {
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quote != 0 && c == '\\':
+			b[i] = ' ' // an escape and its character: 'it\'s'
+			if i+1 < len(b) {
+				i++
+				b[i] = ' '
+			}
 		case quote != 0 && c == quote:
 			quote = 0
 		case quote != 0:

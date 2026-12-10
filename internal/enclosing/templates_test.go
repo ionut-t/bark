@@ -34,6 +34,8 @@ func TestTemplateRefs(t *testing.T) {
 		{"an object key", `<p [ngClass]="{ save: ok }">`, nil},
 		{"a microsyntax key", `<p *ngFor="let x of xs; trackBy: save">`, []int{1}},
 		{"a string in an expression", `<p (click)="go('save')">`, nil},
+		{"a string with an escaped quote", `<p (click)="go('it\'s save')">`, nil},
+		{"after a string with an escaped quote", `@if (x === 'a\')' || save()) {}`, []int{1}},
 		{"another name", `<p>{{ saved() + save_all }}</p>`, nil},
 		{"a template reference variable", "<input #save>\n<p>{{ save.value }}</p>\n<p>{{ save() }}</p>", nil},
 		{"a let variable", `<p *ngFor="let save of xs">{{ save }}</p>`, nil},

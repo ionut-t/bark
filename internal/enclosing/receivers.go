@@ -969,9 +969,16 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		if len(ds) == 0 {
 			return receiver{} // not found: can't tell
 		}
+		if slices.ContainsFunc(ds, func(d decl) bool { return d.isType && !d.topLevel && t.from.spec.family == famGo }) {
+			// A function's own type: its methods are its embedded
+			// types', which chains match by name only.
+			return receiver{}
+		}
+
 		for _, d := range ds {
 			rc.open = rc.open || d.open
 		}
+
 		rc.chains = append(rc.chains, r.withSupers(ds))
 	}
 	return rc
@@ -1052,7 +1059,7 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 
 		if m := goAssertionRe.FindStringSubmatch(q); m != nil {
 			// m.(model).View(): the assertion names its type.
-			return []ref{{call{qualifier: m[1], name: m[2], kind: refType}, f}}, true
+			return []ref{{call{qualifier: m[1], name: m[2], kind: refType, line: line}, f}}, true
 		}
 	}
 
@@ -1089,6 +1096,9 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 	var out []ref
 	for _, c := range b.types {
+		if f.spec.family == famGo && c.line == 0 {
+			c.line = b.at.line // which function-local type it may be
+		}
 		if c.kind != refCall {
 			if b.fromValue && c.qualifier == "" && f.shadows(c.name, b.at.line, b.at.col) {
 				return nil // new Store() with a parameter Store: not the class
@@ -1124,9 +1134,12 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 		}
 		switch {
 		case len(fns) == 0 && len(classes) > 0:
-			out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType}, f})
+			out = append(out, ref{call{qualifier: c.qualifier, name: c.name, kind: refType, line: c.line}, f})
 		case len(fns) == 1 && len(classes) == 0 && b.result < len(fns[0].results) && len(fns[0].results[b.result]) > 0:
 			for _, s := range fns[0].results[b.result] {
+				if fns[0].path != "" && s.line == 0 && r.files[fns[0].path].spec.family == famGo {
+					s.line = fns[0].start // a signature names the package's types
+				}
 				out = append(out, ref{s, r.files[fns[0].path]})
 			}
 		default:
@@ -1191,7 +1204,7 @@ func (r *related) fieldTypes(ts []ref, field string) ([]ref, bool) {
 
 // typeDecls returns the repository's declarations of the type t.
 func (r *related) typeDecls(t ref) []decl {
-	return r.find(call{qualifier: t.c.qualifier, name: t.c.name, kind: refType}, t.from)
+	return r.find(call{qualifier: t.c.qualifier, name: t.c.name, kind: refType, line: t.c.line}, t.from)
 }
 
 // find looks c up as lookupAll does: through from's imports, then by name.

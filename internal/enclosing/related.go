@@ -221,10 +221,11 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 				changed = append(changed, d)
 			}
 
-			// A local function's change is its outer functions' too.
+			// A local function's change is its outer functions' too. Each
+			// outer one holds the last, so the walk ends.
 			for inner := d; inner.local; {
 				outer, ok := f.innermost(inner.start, func(x decl) bool {
-					return x.callable && x.start <= inner.start && inner.end <= x.end && x.at != inner.at
+					return x.callable && x.encloses(inner)
 				})
 
 				if !ok {
@@ -884,12 +885,13 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 
 // goScopedTypes applies Go's scopes to cands, the declarations of c's
 // name: a type declared in a function is visible only there, where it
-// hides the package's. It reports false when that can't be told: c's line
-// is unknown, and from declares such a type.
+// hides the package's unqualified name. It reports false when that can't
+// be told: c's line is unknown, and from declares such a type.
 func goScopedTypes(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 	var hiding *decl
 	for i, d := range from.decls {
-		if !d.isType || d.topLevel || d.name != c.name {
+		// other.Item, x.Item(): never a function's own type.
+		if c.qualifier != "" || !d.isType || d.topLevel || d.name != c.name {
 			continue
 		}
 
@@ -1945,11 +1947,12 @@ type decl struct {
 	// owner is the type a Go method's receiver or a Rust impl names, and
 	// self the name the method reads it through.
 	owner, self string
-	// at is where the declaration's node starts, and local whether it is a
-	// TypeScript or Python function bound in a function or block: a local
-	// name, which only calls its binding reaches (see callsLocal).
-	at    pos
-	local bool
+	// at and endAt are where the declaration's node starts and ends, and
+	// local whether it is a TypeScript or Python function bound in a
+	// function or block: a local name, which only calls its binding
+	// reaches (see callsLocal).
+	at, endAt pos
+	local     bool
 	// open is an interface or TypeScript type alias: a call on it matches
 	// methods by name (receivers.go). supers are the types whose methods a
 	// type's values have too: the types a Go struct embeds, the class a
@@ -2101,7 +2104,7 @@ func parse(p string, src []byte) *parsedFile {
 		if k, ok := sp.decls[t]; ok {
 			if d, ok := readDecl(n, k, t, lang, src); ok {
 				d.path = p
-				d.at = startPos(n)
+				d.at, d.endAt = startPos(n), endPos(n)
 				d.sig = signature(sp.family, n, t, lang, src)
 				if d.callable {
 					d.results = results(sp.family, n, t, lang, src)
@@ -2654,6 +2657,12 @@ func (f *parsedFile) enclosingType(line int) (decl, bool) {
 // enclosingCallable returns the innermost function around line.
 func (f *parsedFile) enclosingCallable(line int) (decl, bool) {
 	return f.innermost(line, func(d decl) bool { return d.callable })
+}
+
+// encloses reports whether d's node holds inner's, and is not inner's.
+func (d decl) encloses(inner decl) bool {
+	return d.at != inner.at && atOrBefore(d.at.line, d.at.col, inner.at.line, inner.at.col) &&
+		atOrBefore(inner.endAt.line, inner.endAt.col, d.endAt.line, d.endAt.col)
 }
 
 func (f *parsedFile) innermost(line int, ok func(decl) bool) (decl, bool) {

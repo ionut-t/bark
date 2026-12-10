@@ -1999,6 +1999,20 @@ func TestRelated_GoTypeAssertionReceivers(t *testing.T) {
 			want:   []string{"ui/render.go:3-5 render calls View"},
 		},
 		{
+			name:   "a local type of the name in another function",
+			caller: "package ui\n\nfunc local() any {\n\ttype model struct{}\n\treturn model{}\n}\n\nfunc render(m any) string {\n\treturn m.(model).View()\n}\n",
+			want:   []string{"ui/render.go:8-10 render calls View"},
+		},
+		{
+			name:   "a parameter, with a local type of the name in another function",
+			caller: "package ui\n\nfunc local() any {\n\ttype model struct{}\n\treturn model{}\n}\n\nfunc render(m model) string {\n\treturn m.View()\n}\n",
+			want:   []string{"ui/render.go:8-10 render calls View"},
+		},
+		{
+			name:   "a parameter of a type local to the function",
+			caller: "package ui\n\nfunc render() string {\n\ttype model struct{ other }\n\tvar m model\n\treturn m.View()\n}\n",
+		},
+		{
 			name:   "another type",
 			caller: "package ui\n\nfunc render(m any) string {\n\troot, _ := m.(other)\n\treturn root.View() + m.(other).View()\n}\n",
 		},
