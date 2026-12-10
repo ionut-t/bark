@@ -1524,7 +1524,7 @@ func changedFiles(diff string) map[string]bool {
 	out := map[string]bool{}
 	for l := range strings.SplitSeq(diff, "\n") {
 		if strings.HasPrefix(l, "+++ ") {
-			if p := newFilePath(l); p != "" {
+			if p := NewFilePath(l); p != "" {
 				out[p] = true
 			}
 		}
@@ -1554,7 +1554,7 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 			file, line = "", -1
 			reset()
 		case line == -1 && strings.HasPrefix(l, "+++ "):
-			file = newFilePath(l)
+			file = NewFilePath(l)
 			syntax = syntaxOf(file)
 		case strings.HasPrefix(l, "@@ "):
 			line = -1
@@ -1766,7 +1766,7 @@ func addedLines(diff string) map[string]map[int]bool {
 		case strings.HasPrefix(l, "diff --git "):
 			file, line = "", -1
 		case line == -1 && strings.HasPrefix(l, "+++ "):
-			file = newFilePath(l)
+			file = NewFilePath(l)
 		case strings.HasPrefix(l, "@@ "):
 			line = -1
 			if parts := strings.Split(l, " "); len(parts) >= 3 {

@@ -284,11 +284,11 @@ func firstNonWhitespaceColumn(lines []string, row uint32) uint32 {
 	return 0
 }
 
-// newFilePath extracts the new-side path from a `+++ ` diff header line.
+// NewFilePath extracts the new-side path from a `+++ ` diff header line.
 // It handles git-quoted paths (`+++ "b/caf\303\251.go"`) and paths containing
 // spaces, which git ends with a tab. Returns "" for `+++ /dev/null` (deleted
 // file) or unparsable lines.
-func newFilePath(line string) string {
+func NewFilePath(line string) string {
 	p := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
 	if p == "/dev/null" {
 		return ""
@@ -339,7 +339,7 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 		// The `+++ ` header names the new-side file. It only appears while
 		// currentLine == -1, so it can never be miscounted as hunk content.
 		if currentLine == -1 && strings.HasPrefix(line, "+++ ") {
-			currentFile = newFilePath(line)
+			currentFile = NewFilePath(line)
 			if currentFile == "" {
 				skipFile = true
 			}
