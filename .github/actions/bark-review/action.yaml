@@ -170,7 +170,20 @@ inputs:
 runs:
   using: composite
   steps:
+    # GitHub passes no secrets to pull requests from forks or Dependabot:
+    # without a key, the rest is skipped with a notice instead of failing.
+    - name: Check API key
+      id: key
+      shell: bash
+      env:
+        BARK_API_KEY: ${{ inputs.api-key }}
+        REPO: ${{ github.repository }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        ACTOR: ${{ github.actor }}
+      run: bash "$GITHUB_ACTION_PATH/../api-key-check.sh"
+
     - name: Checkout code
+      if: steps.key.outputs.skip != 'true'
       uses: actions/checkout@v7
       with:
         # The whole history: a review of only the changes since the last
@@ -178,6 +191,7 @@ runs:
         fetch-depth: 0
 
     - name: Install bark
+      if: steps.key.outputs.skip != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -185,6 +199,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/../install-bark.sh"
 
     - name: Run bark review
+      if: steps.key.outputs.skip != 'true'
       id: review
       shell: bash
       env:
@@ -338,7 +353,7 @@ runs:
         fi
 
     - name: Post or update PR comment
-      if: inputs.inline-comments != 'true'
+      if: steps.key.outputs.skip != 'true' && inputs.inline-comments != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -372,6 +387,7 @@ runs:
         fi
 
     - name: Add reviewer label
+      if: steps.key.outputs.skip != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -384,7 +400,7 @@ runs:
         gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL"
 
     - name: Fail on findings
-      if: steps.review.outputs.status == '3'
+      if: steps.key.outputs.skip != 'true' && steps.review.outputs.status == '3'
       shell: bash
       env:
         BARK_FAIL_ON: ${{ inputs.fail-on }}

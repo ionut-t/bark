@@ -24,7 +24,11 @@ jobs:
   pr-description:
     name: Generate PR Description
     runs-on: ubuntu-latest
-    if: "github.event.action == 'opened' || (github.event.action == 'labeled' && github.event.label.name == 'bark: describe')"
+    # Pull requests from forks get no secrets, so no API key.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action == 'opened'
+        || (github.event.action == 'labeled' && github.event.label.name == 'bark: describe'))
     permissions:
       contents: read
       pull-requests: write
@@ -103,8 +107,9 @@ jobs:
     needs: pr-description
     # always() lets the job run when pr-description is skipped (a "bark: review" label).
     # PRs from chore/, docs/ and build/ branches aren't reviewed on open; the label still works.
+    # Pull requests from forks get no secrets, so no API key.
     if: >-
-      always() && (
+      always() && github.event.pull_request.head.repo.full_name == github.repository && (
         (github.event.action == 'opened' && needs.pr-description.result == 'success'
           && !startsWith(github.head_ref, 'chore/')
           && !startsWith(github.head_ref, 'docs/')
