@@ -300,6 +300,230 @@ func TestRelated_ImportedPackageCalls(t *testing.T) {
 	}, labels(got))
 }
 
+func TestRelated_GoQualifierNotNamedByItsImportPath(t *testing.T) {
+	// k8s.io/klog/v2 is package klog: klog.NewContext is klog's, not the
+	// repository's eval.NewContext. A repository package whose directory
+	// isn't its name (go-store holds package store) is still found.
+	const evalGo = "package eval\n\nfunc NewContext(ctx any, user string) any {\n\treturn ctx\n}\n\ntype Fake struct{}\n\nfunc (f *Fake) WithValues(kv ...any) *Fake {\n\treturn f\n}\n"
+	const storeGo = "package store\n\nfunc Open() int {\n\treturn 1\n}\n"
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "a module's major version", body: "_ = klog.NewContext(ctx, nil)"},
+		{name: "a method on its function's result", body: "_ = klog.NewKlogr().WithValues(\"a\", 1)"},
+		{name: "a method on a field of its type", body: "_ = s.Log.WithValues(\"a\", 1)", want: []string{"app/app.go:10-12 definition of Server"}},
+		{name: "a method down a chain on its function's result", body: "_ = klog.NewKlogr().WithName(\"a\").WithValues(\"a\", 1)"},
+		{
+			name: "a type assertion in the chain",
+			body: "_ = klog.Background().Value(1).(*eval.Fake).WithValues(\"a\", 1)",
+			want: []string{"eval/context.go:7-7 definition of Fake", "eval/context.go:9-11 definition of WithValues"},
+		},
+		{name: "a directory not named as its package", body: "_ = store.Open()", want: []string{"go-store/store.go:3-5 definition of Open"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := "package app\n\nimport (\n\t\"k8s.io/klog/v2\"\n\n\t\"example.com/m/eval\"\n\t\"example.com/m/go-store\"\n)\n\ntype Server struct {\n\tLog klog.Logger\n}\n\nfunc (s *Server) Run(ctx any) {\n\t" + tt.body + "\n}\n"
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "eval/context.go": evalGo, "go-store/store.go": storeGo, "app/app.go": app}
+			line := lineOf(t, app, tt.body)
+
+			got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestAssumedPackageName(t *testing.T) {
+	tests := map[string]string{
+		"time":                        "time",
+		"example.com/m/store":         "store",
+		"k8s.io/klog/v2":              "klog",
+		"github.com/go-chi/chi/v5":    "chi",
+		"gopkg.in/ini.v1":             "ini",
+		"github.com/mattn/go-sqlite3": "sqlite3",
+		"github.com/x/go-":            "go-",
+		"v2":                          "v2",
+		"example.com/m/v":             "v",
+	}
+	for importPath, want := range tests {
+		assert.Equal(t, want, assumedPackageName(importPath), importPath)
+	}
+}
+
+func TestRelated_GoUnexportedNamesStayInTheirPackage(t *testing.T) {
+	// An unexported Go name is its own package's: the folder package's
+	// fakeStore isn't the rbac test's, which a test file of its own
+	// directory declares.
+	const folderFake = "package folder\n\ntype fakeStore struct {\n\tfolders []string\n}\n"
+	const rbacFake = "package rbac\n\ntype fakeStore struct {\n\tusers []string\n}\n"
+	tests := []struct {
+		name string
+		path string
+		repo fakeRepo
+		want []string
+	}{
+		{
+			name: "declared in a test file of the same directory",
+			path: "rbac/service_test.go",
+			repo: fakeRepo{"folder/store_fake.go": folderFake, "rbac/fakes_test.go": rbacFake},
+			want: []string{"rbac/fakes_test.go:3-5 definition of fakeStore"},
+		},
+		{
+			name: "declared only in another package",
+			path: "rbac/service.go",
+			repo: fakeRepo{"folder/store_fake.go": folderFake},
+		},
+		{
+			name: "a test function's own type is visible only in it",
+			path: "rbac/service_test.go",
+			repo: fakeRepo{
+				"rbac/store.go":      "package rbac\n\ntype fakeStore struct {\n\tid int\n}\n",
+				"rbac/bench_test.go": "package rbac\n\nfunc benchmark() {\n\ttype fakeStore struct{ n int }\n\t_ = fakeStore{}\n}\n",
+			},
+			want: []string{"rbac/store.go:3-5 definition of fakeStore"},
+		},
+		{
+			name: "production code doesn't see test files",
+			path: "rbac/service.go",
+			repo: fakeRepo{"folder/store_fake.go": folderFake, "rbac/fakes_test.go": rbacFake},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code := "package rbac\n\nfunc setup() any {\n\treturn &fakeStore{}\n}\n"
+			repo := with(tt.repo, fakeRepo{"go.mod": "module example.com/m\n", tt.path: code})
+			line := lineOf(t, code, "fakeStore{}")
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_GoPackageVarOfAnOutsideType(t *testing.T) {
+	// mu is a sync.RWMutex: its RLock is sync's, not a repository
+	// locker's, wherever the package declares it.
+	const lockerGo = "package locker\n\ntype locker struct{}\n\nfunc (l *locker) RLock(key any) {\n}\n"
+	tests := []struct{ name, vars string }{
+		{name: "in a var block", vars: "var (\n\tmu    sync.RWMutex // guards cache\n\tcache *int\n)\n"},
+		{name: "on its own", vars: "var mu sync.RWMutex\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := "package app\n\nimport \"sync\"\n\n" + tt.vars + "\nfunc Get() {\n\tmu.RLock()\n}\n"
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "locker/locker.go": lockerGo, "app/app.go": app}
+			line := lineOf(t, app, "mu.RLock()")
+
+			got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
+
+			assert.Empty(t, labels(got))
+		})
+	}
+}
+
+func TestRelated_GoPackageVarInAnotherFile(t *testing.T) {
+	// store, declared in another file of the package, is a *Store: its
+	// Load, not Cache's.
+	const typesGo = "package app\n\ntype Store struct{}\n\nfunc (s *Store) Load() {\n}\n\ntype Cache struct{}\n\nfunc (c *Cache) Load() {\n}\n"
+	const varsGo = "package app\n\nvar store = &Store{}\n"
+	const app = "package app\n\nfunc Get() {\n\tstore.Load()\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/types.go": typesGo, "app/vars.go": varsGo, "app/app.go": app}
+	line := lineOf(t, app, "store.Load()")
+
+	got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{"app/types.go:5-6 definition of Load"}, labels(got))
+}
+
+func TestRelated_PythonNamesImportedFromOutside(t *testing.T) {
+	// A name imported from a module the repository doesn't hold is that
+	// module's: only a declaration under the module's path can be it,
+	// wherever the repository's roots are.
+	repo := fakeRepo{
+		"app/report.py":        "class Consumer:\n    pass\n\n\nclass Store:\n    pass\n",
+		"app/flag.py":          "def asdict(x):\n    return x\n",
+		"app/accountant.py":    "def _shutdown():\n    pass\n",
+		"backend/lib/store.py": "class Store:\n    pass\n",
+	}
+	tests := []struct {
+		name, code, line string
+		want             []string
+	}{
+		{
+			name: "a class from a package",
+			code: "from confluent_kafka import Consumer\n\n\ndef run(conf):\n    return Consumer(conf)\n",
+			line: "Consumer(conf)",
+		},
+		{
+			name: "a function from the standard library",
+			code: "from dataclasses import asdict\n\n\ndef run(x):\n    return asdict(x)\n",
+			line: "asdict(x)",
+		},
+		{
+			name: "a method of a value of an outside class",
+			code: "from arroyo import StreamProcessor\n\n\ndef run():\n    p = StreamProcessor()\n    p._shutdown()\n",
+			line: "p._shutdown()",
+		},
+		{
+			name: "a module under a root the lookup doesn't search",
+			code: "from lib.store import Store\n\n\ndef run():\n    return Store()\n",
+			line: "Store()",
+			want: []string{"backend/lib/store.py:1-2 definition of Store"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := with(repo, fakeRepo{"tests/test_run.py": tt.code})
+			line := lineOf(t, tt.code, tt.line)
+
+			got := findRelated(t, r, addDiff(r, "tests/test_run.py", line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_LocallyBoundCalls(t *testing.T) {
+	// A call of a parameter or a local is a call of its value, not of a
+	// same-named function elsewhere in the repository.
+	tests := []struct {
+		name, path, code, line string
+		other                  fakeRepo
+	}{
+		{
+			name: "a useState setter",
+			path: "src/wizard.tsx", line: "setStep(1)",
+			code:  "import { useState } from 'react';\n\nexport function Wizard() {\n  const [step, setStep] = useState(0);\n  setStep(1);\n  return step;\n}\n",
+			other: fakeRepo{"src/setup.tsx": "export function setStep(n: number) {\n  return n;\n}\n"},
+		},
+		{
+			name: "a destructured prop",
+			path: "src/dialog.tsx", line: "onCancel()",
+			code:  "export function Dialog({ onCancel }: { onCancel: () => void }) {\n  onCancel();\n}\n",
+			other: fakeRepo{"src/timezone.tsx": "export const onCancel = () => {\n  return 1;\n};\n"},
+		},
+		{
+			name: "a python parameter",
+			path: "app/run.py", line: "validate(x)",
+			code:  "def run(x, validate):\n    return validate(x)\n",
+			other: fakeRepo{"app/vl.py": "def validate(x):\n    return x\n"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := with(tt.other, fakeRepo{tt.path: tt.code})
+			line := lineOf(t, tt.code, tt.line)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+
+			assert.Empty(t, labels(got))
+		})
+	}
+}
+
 func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
 	// A builtin's name (get, filter) that the file imports, or qualifies by
 	// a module it imports, is that module's function, found through the
@@ -2342,4 +2566,51 @@ func TestDefinitionPieces_SameCutRange(t *testing.T) {
 		got := labels(definitionPieces(d, map[string]bool{"a": true, "b": true}))
 		require.Equal(t, []string{"a.go:10-69 a in T, lines 1-400", "a.go:10-69 b in T, lines 1-400"}, got)
 	}
+}
+
+// A minified file, such as Yarn's committed release bundle, is never shown
+// as a definition: its lines are thousands of characters long.
+func TestRelated_MinifiedFilesAreLeftOut(t *testing.T) {
+	bundle := "#!/usr/bin/env node\n" +
+		"function isArray(e){return Array.isArray(e)}" + strings.Repeat(";var a=1", 400) + "\n"
+	app := "export function use(x: unknown) {\n  return Array.isArray(x);\n}\n"
+	repo := fakeRepo{".yarn/releases/yarn-3.4.1.cjs": bundle, "src/app.ts": app}
+	line := lineOf(t, app, "Array.isArray")
+
+	got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
+
+	assert.Empty(t, labels(got), "the bundle's isArray isn't Array's")
+}
+
+// A piece is capped by bytes too: one line can hold a whole program.
+func TestRelated_PieceOverTheByteCap(t *testing.T) {
+	short := strings.Repeat("\t_ = 1\n", 40)
+	tests := []struct {
+		name, body string
+		kept       bool
+	}{
+		{name: "short lines", body: short, kept: true},
+		{name: "a line over maxLineChars", body: "\t_ = \"" + strings.Repeat("x", maxLineChars) + "\"\n"},
+		{name: "lines over maxPieceChars together", body: strings.Repeat("\t_ = \""+strings.Repeat("x", maxLineChars-10)+"\"\n", maxPieceChars/(maxLineChars-10)+1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			helper := "package app\n\n" + strings.Repeat("// padding\n", 300) + "func helper() {\n" + tt.body + "}\n\nfunc other() {}\n"
+			repo := fakeRepo{"app/app.go": "package app\n\nfunc Run() {\n\thelper()\n\tother()\n}\n", "app/helper.go": helper}
+
+			got := strings.Join(labels(findRelated(t, repo, addDiff(repo, "app/app.go", 4, 5), RelatedOptions{})), "\n")
+
+			assert.Equal(t, tt.kept, strings.Contains(got, "definition of helper"), got)
+			assert.Contains(t, got, "definition of other")
+		})
+	}
+}
+
+// A file averaging over maxAverageLineChars a line is minified; a short
+// file with long lines isn't.
+func TestMinified(t *testing.T) {
+	assert.True(t, minified([]byte(strings.Repeat("x", 2*maxAverageLineChars)+"\nyy\n")))
+	assert.True(t, minified([]byte(strings.Repeat("x", maxAverageLineChars+1))), "no trailing newline")
+	assert.False(t, minified([]byte("// "+strings.Repeat("x", 150)+"\nexport { a } from './a';\n")))
+	assert.False(t, minified(nil))
 }

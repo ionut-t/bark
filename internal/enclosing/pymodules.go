@@ -340,3 +340,35 @@ func pyModuleBases(from, module string) []string {
 	}
 	return out
 }
+
+// pyOutsideModule returns the module an import binds c's name, or its
+// qualifier's first name, to, when that module isn't found in the
+// repository: a library's, or one under a root resolvePyModule doesn't
+// search. Only a declaration under that module's path can be c then.
+func (r *related) pyOutsideModule(c call, from *parsedFile) (string, bool) {
+	if from.py == nil {
+		return "", false
+	}
+	name := c.name
+	if c.qualifier != "" {
+		name, _, _ = strings.Cut(c.qualifier, ".")
+	}
+	imp, ok := from.py.imported(name)
+	if c.line > 0 {
+		imp, ok = from.pyImportAt(name, pos{c.line, c.col})
+	}
+	switch {
+	case !ok, strings.HasPrefix(imp.module, "."), c.qualifier == "" && imp.name == "":
+		return "", false // not imported, relative, or a module called
+	case r.resolvePyModule(from.path, imp.module) != "":
+		return "", false // resolveImport follows it
+	}
+	return imp.module, true
+}
+
+// underPyModule reports whether the file p may hold module, or be below
+// it: some directory of p's, or p itself, is the module's path.
+func underPyModule(p, module string) bool {
+	m := "/" + strings.ReplaceAll(module, ".", "/")
+	return strings.Contains("/"+p, m+"/") || strings.HasSuffix("/"+p, m+".py")
+}

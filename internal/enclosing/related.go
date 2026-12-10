@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -74,6 +75,12 @@ const (
 	// maxCallers is how many callers are shown, the closest first.
 	maxCallSites = 12
 	maxCallers   = 4
+	// maxPieceChars is the most bytes a piece may hold, newlines left
+	// out, and maxLineChars the most one of its lines may: one line can
+	// hold a whole program, so lines alone don't cap a piece. A longer
+	// piece is left out.
+	maxPieceChars = 8000
+	maxLineChars  = 1000
 )
 
 // Related finds code the diff's changes depend on and code that depends on
@@ -379,16 +386,35 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		if n > budget {
 			continue
 		}
+		lines := r.files[pc.Path].lines
+		pc.Lines = lines[pc.Start-1 : min(pc.End, len(lines))]
+		if tooLong(pc.Lines) {
+			continue
+		}
+
 		budget -= n
 		if more := also[fmt.Sprintf("%s:%d", pc.Path, pc.Start)]; len(more) > 0 {
 			pc.Label = withCallees(pc.Label, more)
 		}
 
-		lines := r.files[pc.Path].lines
-		pc.Lines = lines[pc.Start-1 : min(pc.End, len(lines))]
 		out = append(out, pc)
 	}
+
 	return out
+}
+
+// tooLong reports whether a piece's lines are over maxPieceChars bytes
+// together, or one of them over maxLineChars.
+func tooLong(lines []string) bool {
+	n := 0
+	for _, l := range lines {
+		if len(l) > maxLineChars {
+			return true
+		}
+		n += len(l)
+	}
+
+	return n > maxPieceChars
 }
 
 // withCallees returns a piece's label naming more changed functions it
@@ -541,6 +567,8 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			out[i] = []decl{*d}
 		} else if ds, ok := r.resolveImport(rf.c, rf.from); ok && !rf.from.shadowsQualifier(rf.c) {
 			out[i] = ds
+		} else if ds := r.goTestScope(rf.c, rf.from); len(ds) > 0 {
+			out[i] = ds // as find: a test's own helper or fake comes first
 		} else {
 			out[i] = r.definitions(rf.from.unalias(rf.c), rf.from)
 		}
@@ -805,11 +833,31 @@ func (r *related) load(p string) *parsedFile {
 	if r.diffFiles[p] {
 		read = r.repo.NewSideFile
 	}
+
 	src, err := read(r.ctx, p)
-	if err != nil || strings.IndexByte(string(src), 0) >= 0 {
+	if err != nil || strings.IndexByte(string(src), 0) >= 0 || minified(src) {
 		return nil
 	}
+
 	return parse(p, src)
+}
+
+// maxAverageLineChars is the longest average line, in bytes, of a file
+// that isn't minified. GitHub Linguist's 110 also takes short hand-written
+// files with a long comment or two; a minified bundle averages thousands.
+const maxAverageLineChars = 300
+
+// minified reports whether src looks minified, such as a committed Yarn
+// release or a bundle: no definition or caller in it is readable.
+func minified(src []byte) bool {
+	newlines := bytes.Count(src, []byte("\n"))
+	lines := newlines
+
+	if len(src) > 0 && src[len(src)-1] != '\n' {
+		lines++
+	}
+
+	return len(src)-newlines > maxAverageLineChars*lines
 }
 
 // read reads a file that isn't parsed, such as a tsconfig.json, from the
@@ -837,7 +885,25 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	if !isName(c.name) {
 		return nil // one letter: too common to search for
 	}
+
+	if (from.ts != nil || from.py != nil) && c.qualifier == "" && c.line > 0 && from.shadows(c.name, c.line, c.col) {
+		// A parameter or local, such as a useState setter or a
+		// destructured prop: its value is called, not a declaration of
+		// its name (a local function or import is followed before).
+		return nil
+	}
+
 	cands := r.candidates(c, from)
+	if module, ok := r.pyOutsideModule(c, from); ok {
+		cands = slices.DeleteFunc(cands, func(d decl) bool { return !underPyModule(d.path, module) })
+	}
+
+	if from.py != nil && c.kind == refCall && c.line > 0 && (c.recv == nil || !c.recv.known) && r.methodCall(from, c, c.line) {
+		// x.f() on a value of a type not known: a method, not a module's
+		// function (otherReceiver's rule for callers, #246).
+		cands = slices.DeleteFunc(cands, func(d decl) bool { return d.callable && !d.isType && d.owner == "" && d.topLevel })
+	}
+
 	if from.spec.family == famGo {
 		var ok bool
 		if cands, ok = goScopedTypes(c, from, cands); !ok {
@@ -913,9 +979,23 @@ func goScopedTypes(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 }
 
 // candidates returns the repository's declarations of c's name, of the
-// kind c names, outside test files.
+// kind c names, outside test files. An unexported Go name is its own
+// package's: only from's directory is searched (goTestScope looks in its
+// test files).
 func (r *related) candidates(c call, from *parsedFile) []decl {
+	if from.spec.family == famGo && goUnexported(c) {
+		dir := path.Dir(from.path)
+		return r.declsNamed(c, from, func(p string) bool { return path.Dir(p) == dir && !isTestFile(p) })
+	}
+
 	return r.declsNamed(c, from, func(p string) bool { return !isTestFile(p) })
+}
+
+// goUnexported reports whether c names an unexported Go declaration: a
+// name that starts with no upper-case letter, unless cgo's C qualifies it.
+func goUnexported(c call) bool {
+	first, _ := utf8.DecodeRuneInString(c.name)
+	return c.qualifier != "C" && !unicode.IsUpper(first)
 }
 
 // declsNamed returns the declarations of c's name, of the kind c names, in
@@ -2056,6 +2136,8 @@ type parsedFile struct {
 	// assigns, where TypeScript variables are assigned to; thisScopes,
 	// what TypeScript's this is where (see receivers.go).
 	bindings map[string][]binding
+	// goVars are a Go file's package-level vars, by name.
+	goVars map[string][]binding
 	// globals are the scopes whose Python global statement binds a name
 	// in the module, and nonlocals the Python nonlocal statements, which
 	// bind it in an enclosing function, by name.
@@ -2205,10 +2287,10 @@ func parse(p string, src []byte) *parsedFile {
 			p := strings.Trim(imp.Text(src), "`\"")
 			switch {
 			case alias == nil:
-				// By the path's last element: usually the package name.
-				// When it isn't, callsPackageFunc checks the callee's
-				// package name against plainImports.
-				f.imports[path.Base(p)] = p
+				// By the name goimports assumes, usually the package
+				// name. When it isn't, callsPackageFunc checks the
+				// callee's package name against plainImports.
+				f.imports[assumedPackageName(p)] = p
 				f.plainImports = append(f.plainImports, p)
 			case alias.Text(src) == ".":
 				f.dotImports = append(f.dotImports, p)
@@ -2352,6 +2434,26 @@ func (f *parsedFile) unalias(c call) call {
 		c.name = orig
 	}
 	return c
+}
+
+// assumedPackageName returns the name goimports assumes the Go package at
+// importPath has, and names it by when it doesn't: the last element, or
+// the one before a major version (k8s.io/klog/v2 is klog), without a "go-"
+// prefix and from the first character a name can't hold on (go-store is
+// store, gopkg.in/ini.v1 is ini).
+func assumedPackageName(importPath string) string {
+	base := path.Base(importPath)
+	if v, ok := strings.CutPrefix(base, "v"); ok && v != "" && strings.Trim(v, "0123456789") == "" && path.Dir(importPath) != "." {
+		base = path.Base(path.Dir(importPath))
+	}
+	base = strings.TrimPrefix(base, "go-")
+	if i := strings.IndexFunc(base, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }); i >= 0 {
+		base = base[:i]
+	}
+	if base == "" {
+		return path.Base(importPath)
+	}
+	return base
 }
 
 func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Language, src []byte) (decl, bool) {
