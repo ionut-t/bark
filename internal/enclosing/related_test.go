@@ -524,6 +524,87 @@ func TestRelated_LocallyBoundCalls(t *testing.T) {
 	}
 }
 
+func TestRelated_MethodsOfOutsideClasses(t *testing.T) {
+	// A value of a class from a module the repository doesn't hold has
+	// that class's methods: no repository class's method of the name is
+	// it. A class of the repository is still followed, and a receiver
+	// whose type isn't known still matches by name.
+	pyRepo := fakeRepo{
+		"app/producer.py": "class SingletonProducer:\n    def _shutdown(self):\n        pass\n",
+		"app/proc.py":     "class Processor:\n    def _shutdown(self):\n        pass\n",
+	}
+	tsRepo := fakeRepo{"src/producer.ts": "export class SingletonProducer {\n  shutdown() {\n    return 1;\n  }\n}\n"}
+	goRepo := fakeRepo{
+		"go.mod":               "module example.com/m\n",
+		"producer/producer.go": "package producer\n\ntype Singleton struct{}\n\nfunc (s *Singleton) Shutdown() {\n}\n",
+	}
+	tests := []struct {
+		name, path, code, line string
+		repo                   fakeRepo
+		want                   []string
+	}{
+		{
+			name: "python, a local bound to a call of an outside class", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor\n\n\ndef test_run():\n    p = StreamProcessor(consumer=None)\n    p._shutdown()\n",
+		},
+		{
+			name: "python, the class imported under an alias", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor as SP\n\n\ndef test_run():\n    p = SP(consumer=None)\n    p._shutdown()\n",
+		},
+		{
+			name: "python, a module-level variable", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor\n\np = StreamProcessor(consumer=None)\n\n\ndef test_run():\n    p._shutdown()\n",
+		},
+		{
+			name: "python, a parameter annotated with the outside class", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor\n\n\ndef run(p: StreamProcessor):\n    p._shutdown()\n",
+		},
+		{
+			name: "python, a class of the repository", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from app.proc import Processor\n\n\ndef test_run():\n    p = Processor()\n    p._shutdown()\n",
+			want: []string{"app/proc.py:2-3 definition of _shutdown"},
+		},
+		{
+			name: "python, a receiver of unknown type", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "def run(p):\n    p._shutdown()\n",
+			want: []string{"app/proc.py:2-3 definition of _shutdown", "app/producer.py:2-3 definition of _shutdown"},
+		},
+		{
+			name: "python, a module-level variable bound twice", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor\n\np = StreamProcessor(consumer=None)\np = make()\n\n\ndef test_run():\n    p._shutdown()\n",
+			want: []string{"app/proc.py:2-3 definition of _shutdown", "app/producer.py:2-3 definition of _shutdown"},
+		},
+		{
+			name: "python, a module-level variable a function rebinds", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "from arroyo.processing import StreamProcessor\n\np = StreamProcessor(consumer=None)\n\n\ndef reset():\n    global p\n    p = make()\n\n\ndef test_run():\n    p._shutdown()\n",
+			want: []string{"app/proc.py:2-3 definition of _shutdown", "app/producer.py:2-3 definition of _shutdown"},
+		},
+		{
+			name: "python, a library function may return what it was given", repo: pyRepo, path: "tests/test_run.py", line: "p._shutdown()",
+			code: "import copy\n\nfrom app.proc import Processor\n\n\ndef test_run(proc: Processor):\n    p = copy.copy(proc)\n    p._shutdown()\n",
+			want: []string{"app/proc.py:2-3 definition of _shutdown", "app/producer.py:2-3 definition of _shutdown"},
+		},
+		{
+			name: "typescript, a local bound to new of a package's class", repo: tsRepo, path: "src/run.ts", line: "p.shutdown()",
+			code: "import { StreamProcessor } from 'arroyo';\n\nexport function run() {\n  const p = new StreamProcessor();\n  p.shutdown();\n}\n",
+		},
+		{
+			name: "go, a parameter of an outside type", repo: goRepo, path: "app/run.go", line: "p.Shutdown()",
+			code: "package app\n\nimport \"github.com/getsentry/arroyo\"\n\nfunc run(p *arroyo.StreamProcessor) {\n\tp.Shutdown()\n}\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := with(tt.repo, fakeRepo{tt.path: tt.code})
+			line := lineOf(t, tt.code, tt.line)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
 	// A builtin's name (get, filter) that the file imports, or qualifies by
 	// a module it imports, is that module's function, found through the

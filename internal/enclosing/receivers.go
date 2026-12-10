@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/odvcencio/gotreesitter"
 )
@@ -539,16 +541,34 @@ func (f *parsedFile) assign(names []string, n *node) {
 var pyComprehensions = set("list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression")
 
 func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
+	// A module-level binding: recorded apart, as a variable of the module
+	// (pyModuleVar). Any other binding of the name there makes it two.
+	moduleVar := func(name string, types []call) {
+		if name == "" || name == "_" || !f.pyTopLevel(n, lang) {
+			return
+		}
+
+		if f.pyVars == nil {
+			f.pyVars = map[string][]binding{}
+		}
+
+		f.pyVars[name] = append(f.pyVars[name], binding{name: name, types: types, at: startPos(n)})
+	}
+
 	untyped := func(names ...string) {
 		for _, name := range names {
 			f.declare(n, name, nil, false, true, lang)
+			moduleVar(name, nil)
 		}
 	}
+
 	switch t {
 	case "assignment": // x = Store(), x: Store = ..., a, b = ...
 		left := n.ChildByFieldName("left", lang)
 		if left != nil && left.Type(lang) == "identifier" {
-			f.declare(n, left.Text(src), pyValueClass(n, lang, src), false, true, lang)
+			types := pyValueClass(n, lang, src)
+			f.declare(n, left.Text(src), types, false, true, lang)
+			moduleVar(left.Text(src), types)
 		} else {
 			untyped(identifiers(left, lang, src)...)
 		}
@@ -557,6 +577,7 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			if b := f.declare(n, name, nil, false, true, lang); b != nil {
 				b.pyDel = true
 			}
+			moduleVar(name, nil)
 		}
 	case "augmented_assignment", "for_statement":
 		untyped(identifiers(n.ChildByFieldName("left", lang), lang, src)...)
@@ -779,6 +800,51 @@ var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
 // generic type isn't matched.
 var goAssertionRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.\(\s*\*?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\)$`)
 
+// pyImportedName returns the name c calls as its module declares it:
+// StreamProcessor for SP() after from m import StreamProcessor as SP.
+func (f *parsedFile) pyImportedName(c call) string {
+	if c.qualifier == "" {
+		if imp, ok := f.py.imported(c.name); ok && imp.name != "" {
+			return imp.name
+		}
+	}
+
+	return c.name
+}
+
+// pyClassName reports whether name is spelled as PEP 8 names classes,
+// in CapWords (StreamProcessor, not a CONSTANT or a function): calling
+// a library's class makes an instance of it, while a library function
+// may return a value it was given (dataclasses.replace(store)).
+func pyClassName(name string) bool {
+	first, _ := utf8.DecodeRuneInString(name)
+	return unicode.IsUpper(first) && strings.ContainsFunc(name, unicode.IsLower)
+}
+
+// pyModuleVar returns the module-level variable name of the Python file
+// f, bound once at the top of the file and nowhere else: no function
+// declares it global, and it isn't imported.
+func (f *parsedFile) pyModuleVar(name string) (binding, bool) {
+	if f.py == nil || len(f.pyVars[name]) != 1 || len(f.globals[name]) > 0 {
+		return binding{}, false
+	}
+	if _, imported := f.py.imports[name]; imported {
+		return binding{}, false
+	}
+	return f.pyVars[name][0], true
+}
+
+// pyTopLevel reports whether n is at the top of a Python module: in no
+// function or class body.
+func (f *parsedFile) pyTopLevel(n *node, lang *gotreesitter.Language) bool {
+	for p := f.parent(n); p != nil; p = f.parent(p) {
+		if t := p.Type(lang); funcScopes[famPython][t] || t == "class_definition" {
+			return false
+		}
+	}
+	return true
+}
+
 // goBareCallRe matches a Go receiver that starts with a package's
 // function called with no arguments, and no type arguments, maybe with
 // more after it (pkg.New().With("a")): the rest is m[3].
@@ -946,14 +1012,21 @@ var goGenericStd = map[string]bool{
 // (append), a generic standard package's function (slices.Clone), any
 // other module's, and any TypeScript or Python library's.
 func (f *parsedFile) genericResult(c call) bool {
+	if f.py != nil {
+		return !pyClassName(f.pyImportedName(c))
+	}
+
 	if f.spec.family != famGo {
 		return true
 	}
+
 	if c.qualifier == "" {
 		return true
 	}
+
 	imp, ok := f.imports[c.qualifier]
 	first, _, _ := strings.Cut(imp, "/")
+
 	return !ok || strings.Contains(first, ".") || goGenericStd[imp]
 }
 
@@ -1111,6 +1184,8 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 		cur = r.bindingTypes(b, f)
 	} else if b, bf, ok := r.goPackageVar(f, parts[0]); ok {
 		cur = r.bindingTypes(b, bf)
+	} else if b, ok := f.pyModuleVar(parts[0]); ok {
+		cur = r.bindingTypes(b, f)
 	}
 	if len(cur) == 0 {
 		return nil, false

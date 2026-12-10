@@ -2138,6 +2138,8 @@ type parsedFile struct {
 	bindings map[string][]binding
 	// goVars are a Go file's package-level vars, by name.
 	goVars map[string][]binding
+	// pyVars are a Python module's top-level bindings, by name.
+	pyVars map[string][]binding
 	// globals are the scopes whose Python global statement binds a name
 	// in the module, and nonlocals the Python nonlocal statements, which
 	// bind it in an enclosing function, by name.
