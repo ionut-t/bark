@@ -1973,3 +1973,42 @@ func TestRelated_ReceiverTypesEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+// A Go type assertion names its type: root, ok := m.(model) and
+// m.(model).View() call model's View, m.(other).View() another's.
+func TestRelated_GoTypeAssertionReceivers(t *testing.T) {
+	const modelGo = "package ui\n\ntype model struct{}\n\nfunc (m model) View() string {\n\treturn \"\"\n}\n\ntype other struct{}\n\nfunc (o other) View() string {\n\treturn \"\"\n}\n"
+	tests := []struct {
+		name   string
+		caller string
+		want   []string
+	}{
+		{
+			name:   "assigned with comma ok",
+			caller: "package ui\n\nfunc render(m any) string {\n\troot, ok := m.(model)\n\tif !ok {\n\t\treturn \"\"\n\t}\n\treturn root.View()\n}\n",
+			want:   []string{"ui/render.go:3-9 render calls View"},
+		},
+		{
+			name:   "assigned",
+			caller: "package ui\n\nfunc render(m any) string {\n\troot := m.(*model)\n\treturn root.View()\n}\n",
+			want:   []string{"ui/render.go:3-6 render calls View"},
+		},
+		{
+			name:   "called on the assertion",
+			caller: "package ui\n\nfunc render(m any) string {\n\treturn m.(model).View()\n}\n",
+			want:   []string{"ui/render.go:3-5 render calls View"},
+		},
+		{
+			name:   "another type",
+			caller: "package ui\n\nfunc render(m any) string {\n\troot, _ := m.(other)\n\treturn root.View() + m.(other).View()\n}\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "ui/model.go": modelGo, "ui/render.go": tt.caller}
+			line := lineOf(t, modelGo, "return") // model's View
+			got := findRelated(t, repo, addDiff(repo, "ui/model.go", line, line), RelatedOptions{})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}

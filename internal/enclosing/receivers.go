@@ -353,6 +353,10 @@ func readGoBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			switch {
 			case len(values) == len(names):
 				types = valueTypes(values[i], lang, src)
+			case len(values) == 1 && values[0].Type(lang) == "type_assertion_expression":
+				if i == 0 { // t, ok := x.(T)
+					types = valueTypes(values[0], lang, src)
+				}
 			case len(values) == 1: // a, b := f()
 				types, result = valueTypes(values[0], lang, src), i
 			}
@@ -701,7 +705,8 @@ func pyMethodClass(n *node, t string, lang *gotreesitter.Language, src []byte) (
 }
 
 // valueTypes returns the types a Go expression's value may have, when its
-// form says: a composite literal (T{}, &T{}) or the result of a call.
+// form says: a composite literal (T{}, &T{}), a type assertion (x.(T)) or
+// the result of a call.
 func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 	if v.Type(lang) == "unary_expression" {
 		if op := v.ChildByFieldName("operand", lang); op != nil && op.Type(lang) == "composite_literal" {
@@ -709,7 +714,7 @@ func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 		}
 	}
 	switch v.Type(lang) {
-	case "composite_literal":
+	case "composite_literal", "type_assertion_expression": // T{}, x.(T)
 		return classesOf(famGo, v.ChildByFieldName("type", lang), lang, src)
 	case "call_expression":
 		fn := v.ChildByFieldName("function", lang)
@@ -750,6 +755,11 @@ var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
 // maybe qualified by a package: in parentheses, maybe addressed
 // ((&Store{}), (pkg.T{k: v})), or bare (Store{}). A generic type
 // (T[int]{}) isn't matched: its type stays unknown.
+// goAssertionRe matches a Go type assertion used as a receiver, its type
+// maybe a pointer and qualified by a package: m.(model), x.(*pkg.T). A
+// generic type isn't matched.
+var goAssertionRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.\(\s*\*?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\)$`)
+
 var goLiteralRe = regexp.MustCompile(`^\(\s*&?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}\s*\)$|^(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}$`)
 
 // receiver is what a method call's receiver may be.
@@ -1038,6 +1048,11 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 			// (&Store{}).Load(): the literal names its type.
 			c := call{qualifier: m[1] + m[3], name: m[2] + m[4], kind: refType}
 			return []ref{{c, f}}, true
+		}
+
+		if m := goAssertionRe.FindStringSubmatch(q); m != nil {
+			// m.(model).View(): the assertion names its type.
+			return []ref{{call{qualifier: m[1], name: m[2], kind: refType}, f}}, true
 		}
 	}
 

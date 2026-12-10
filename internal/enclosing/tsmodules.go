@@ -3,6 +3,7 @@ package enclosing
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -1123,6 +1124,9 @@ type tsPaths struct {
 	// resolves bare module names.
 	base, baseURL string
 	paths         map[string][]string
+	// order is paths' patterns as written: between two with prefixes of
+	// the same length, tsc takes the first.
+	order []string
 }
 
 // candidates returns the paths, without extensions, a bare module name may
@@ -1130,7 +1134,12 @@ type tsPaths struct {
 func (c tsPaths) candidates(source string) []string {
 	var out []string
 	best, star, bestLen := "", "", -1
-	for pat := range c.paths {
+	order := c.order
+	if len(order) != len(c.paths) {
+		order = slices.Sorted(maps.Keys(c.paths))
+	}
+
+	for _, pat := range order {
 		if pat == source {
 			best, star = pat, ""
 			break
@@ -1213,7 +1222,7 @@ func (r *related) loadTsconfig(p string, depth int) (tsPaths, bool) {
 				out.baseURL = parent.baseURL
 			}
 			if parent.paths != nil {
-				out.paths, out.base = parent.paths, parent.base
+				out.paths, out.base, out.order = parent.paths, parent.base, parent.order
 			}
 		}
 	}
@@ -1221,13 +1230,43 @@ func (r *related) loadTsconfig(p string, depth int) (tsPaths, bool) {
 	if b := cfg.CompilerOptions.BaseURL; b != nil {
 		out.baseURL = path.Join(dir, *b)
 	}
+
 	if cfg.CompilerOptions.Paths != nil {
-		out.paths, out.base = cfg.CompilerOptions.Paths, dir
+		out.paths, out.base, out.order = cfg.CompilerOptions.Paths, dir, pathsOrder(src)
 	}
+
 	if out.baseURL != "" {
 		out.base = out.baseURL // paths are relative to baseUrl when set
 	}
+
 	return out, true
+}
+
+// pathsOrder returns the patterns of a tsconfig's compilerOptions.paths in
+// the order written.
+func pathsOrder(src []byte) []string {
+	v, err := decodeOrdered(stripJSONC(src))
+	if err != nil {
+		return nil
+	}
+
+	member := func(v any, key string) any {
+		obj, _ := v.(jsonObject)
+		for _, m := range obj {
+			if m.key == key {
+				return m.value
+			}
+		}
+		return nil
+	}
+
+	paths, _ := member(member(v, "compilerOptions"), "paths").(jsonObject)
+	var out []string
+	for _, m := range paths {
+		out = append(out, m.key)
+	}
+
+	return out
 }
 
 // stripJSONC removes the comments and trailing commas tsconfig files allow.

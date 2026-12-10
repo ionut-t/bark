@@ -43,6 +43,10 @@ type member struct {
 	// exact is a field's classes as far as they can be told (classesOf):
 	// from its type, or T in = inject(T) or = new T(); see receivers.go.
 	exact []call
+	// derived reports a TypeScript field whose value a call derives from
+	// the class or a function: this.select(...), computed(() => ...),
+	// toSignal(this.items$). Not inject(T), signal(0) or new T().
+	derived bool
 }
 
 // lang families, from spec.family.
@@ -646,8 +650,12 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 			name := m.ChildByFieldName("name", lang)
 			switch m.Type(lang) {
 			case "public_field_definition", "property_signature":
-				add(text(name), m, append(typeRefs(fam, m, lang, src), injected(m.ChildByFieldName("value", lang), lang, src)...))
+				v := m.ChildByFieldName("value", lang)
+				add(text(name), m, append(typeRefs(fam, m, lang, src), injected(v, lang, src)...))
 				setExact(out, text(name), fieldClass(m, lang, src))
+				if ms := out[text(name)]; len(ms) > 0 && derivedValue(v, lang) {
+					ms[len(ms)-1].derived = true
+				}
 			case "method_definition":
 				addKind(text(name), m, nil, true)
 
@@ -778,6 +786,23 @@ func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add fun
 		add(attr.Text(src), a, types)
 		exact(attr.Text(src), cls)
 	}
+}
+
+// derivedValue reports whether v, a TypeScript field's value, is derived
+// by a call from the class's other members or a function: a call that
+// reads this or is passed a function (see member.derived).
+func derivedValue(v *node, lang *gotreesitter.Language) bool {
+	if v == nil || v.Type(lang) != "call_expression" {
+		return false
+	}
+
+	if t := v.ChildByFieldName("function", lang); t != nil && t.Type(lang) == "member_expression" {
+		if o := t.ChildByFieldName("object", lang); o != nil && o.Type(lang) == "this" {
+			return true // this.select(...)
+		}
+	}
+
+	return len(descendants(v, lang, "this", "arrow_function", "function_expression")) > 0
 }
 
 // injected returns the classes a TypeScript field's initializer is made
