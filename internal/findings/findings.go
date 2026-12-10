@@ -189,11 +189,20 @@ func parseLine(raw string) (Event, bool) {
 	if !strings.HasPrefix(s, "{") {
 		return Event{Text: strings.TrimRight(raw, "\r")}, true
 	}
-	if json.Unmarshal([]byte(s), &l) != nil {
+
+	// Models sometimes close an inline code span or a fence right after the
+	// object; backticks there carry nothing. Any other trailing text still
+	// fails to parse.
+	obj := s
+	if t := strings.TrimRight(s, "` \t"); strings.HasSuffix(t, "}") {
+		obj = t
+	}
+
+	if json.Unmarshal([]byte(obj), &l) != nil {
 		// Models often leave code in a string half-escaped; try to fix it
 		// before showing the line as text.
 		l = line{}
-		if json.Unmarshal([]byte(repair(s)), &l) != nil {
+		if json.Unmarshal([]byte(repair(obj)), &l) != nil {
 			return Event{Text: strings.TrimRight(raw, "\r")}, true
 		}
 		repaired = true

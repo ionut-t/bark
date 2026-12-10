@@ -78,6 +78,29 @@ func TestParse(t *testing.T) {
 			want:   []Event{{Text: `{"file":"a.go","title":`}},
 		},
 		{
+			name:   "a stray backtick after an intro, a finding or a verdict is ignored",
+			output: `{"type":"intro","text":"Hi."}` + "`\n" + `{"file":"a.go","severity":"low","title":"T"}` + "`\n" + `{"type":"verdict","text":"ok"}` + "`",
+			want: []Event{
+				{Intro: "Hi."},
+				{Finding: &Finding{File: "a.go", Severity: Low, Title: "T"}},
+				{Verdict: "ok"},
+			},
+		},
+		{
+			name:   "backticks and spaces after the object are ignored",
+			output: `{"type":"verdict","text":"ok"}` + " ``` \r\n",
+			want:   []Event{{Verdict: "ok"}},
+		},
+		{
+			name:   "other text after the object is kept as text",
+			output: `{"type":"intro","text":"Hi."} and more` + "\n" + `{"type":"verdict","text":"ok"}` + "`x\n" + `{"type":"verdict","text":"ok"}.` + "`",
+			want: []Event{
+				{Text: `{"type":"intro","text":"Hi."} and more`},
+				{Text: `{"type":"verdict","text":"ok"}` + "`x"},
+				{Text: `{"type":"verdict","text":"ok"}.` + "`"},
+			},
+		},
+		{
 			name:   "object without title or body is kept as text",
 			output: `{"foo":1}`,
 			want:   []Event{{Text: `{"foo":1}`}},
@@ -103,6 +126,28 @@ func TestParserFeedAcrossChunks(t *testing.T) {
 	want := Parse(output)
 	require.Len(t, want, 3)
 
+	for size := 1; size <= len(output); size++ {
+		var p Parser
+		var got []Event
+		for i := 0; i < len(output); i += size {
+			got = append(got, p.Feed(output[i:min(i+size, len(output))])...)
+		}
+		got = append(got, p.Flush()...)
+		require.Equal(t, want, got, "chunk size %d", size)
+	}
+}
+
+// A stray backtick after a line parses like the clean line, in any split.
+func TestParserFeedTrailingBacktick(t *testing.T) {
+	t.Parallel()
+
+	clean := `{"type":"intro","text":"Hi."}` + "\n" +
+		`{"file":"a.go","line":1,"severity":"low","title":"A","body":"x"}` + "\n" +
+		`{"type":"verdict","text":"done"}`
+	want := Parse(clean)
+	require.Len(t, want, 3)
+
+	output := strings.ReplaceAll(clean, "}\n", "}`\n") + "`"
 	for size := 1; size <= len(output); size++ {
 		var p Parser
 		var got []Event

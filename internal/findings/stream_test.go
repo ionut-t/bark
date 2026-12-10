@@ -44,6 +44,23 @@ func TestRendererMatchesWholeRender(t *testing.T) {
 	}
 }
 
+// A stray backtick after an intro, a finding or a verdict streams the same
+// Markdown as the clean line, whatever the chunking.
+func TestRendererTrailingBacktick(t *testing.T) {
+	t.Parallel()
+
+	clean := `{"type":"intro","text":"Hi there."}` + "\n" +
+		`{"file":"a.go","line":4,"severity":"high","category":"bug","title":"Nil map","body":"m is nil.","remark":"Ugh."}` + "\n" +
+		`{"type":"verdict","text":"Fix it."}`
+	want := Markdown(Parse(clean))
+	require.Contains(t, want, "Hi there.")
+
+	output := strings.ReplaceAll(clean, "}\n", "}`\n") + "`"
+	for size := 1; size <= len(output); size++ {
+		require.Equal(t, want, renderInChunks(output, size), "chunk size %d", size)
+	}
+}
+
 // Prose appears while its line is still arriving, not when it completes.
 func TestRendererStreamsUnfinishedLines(t *testing.T) {
 	t.Parallel()
