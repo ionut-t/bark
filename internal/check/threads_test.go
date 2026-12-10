@@ -2,6 +2,8 @@ package check
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -362,4 +364,74 @@ func TestRunNamesUnreadableVerdictLines(t *testing.T) {
 		require.EqualError(t, err, "the check gave no verdict on any of the 1 open thread(s); 2 lines of its answer couldn't be read as JSON")
 		assert.Equal(t, []string{unreadable, unreadable}, res.Unreadable, "also when the check fails")
 	})
+}
+
+// farFix builds a.go before and after a fix to a point raised on its
+// line 4, the loop's condition, and the numbered diff between them: the
+// fix changes that line and adds a helper far below it, past what the
+// check is shown around the thread. b.go gets a line added too.
+func farFix() (before, now, diff string) {
+	const head = "package a\n\nfunc walk(x, inner decl) {\n"
+	filler := strings.Repeat("\t_ = 0\n", 2000)
+	before = head + "\tfor x.callable {\n" + filler + "}\n"
+	now = head + "\tfor x.callable && x.encloses(inner) {\n" + filler + "}\n" +
+		"\nfunc (d decl) encloses(o decl) bool {\n\treturn d.start < o.start && o.end <= d.end\n}\n"
+	end := 4 + 2000 + 1 // the closing brace of walk
+	diff = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n" +
+		"@@ -3,2 +3,2 @@\n" +
+		"     3  func walk(x, inner decl) {\n" +
+		"       -\tfor x.callable {\n" +
+		"     4 +\tfor x.callable && x.encloses(inner) {\n" +
+		fmt.Sprintf("@@ -%d,1 +%d,5 @@\n", end, end) +
+		fmt.Sprintf("%6d  }\n", end) +
+		fmt.Sprintf("%6d +\n", end+1) +
+		fmt.Sprintf("%6d +func (d decl) encloses(o decl) bool {\n", end+2) +
+		fmt.Sprintf("%6d +\treturn d.start < o.start && o.end <= d.end\n", end+3) +
+		fmt.Sprintf("%6d +}\n", end+4) +
+		"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n" +
+		"@@ -1,1 +1,2 @@\n" +
+		"     1  package a\n" +
+		"     2 +const limit = 100\n"
+	return before, now, diff
+}
+
+// A thread whose lines changed is fixed by evidence from lines the diff
+// adds to its file, though they are far from the thread and not in what
+// the check is shown around it: a fix often lives in a new helper.
+// Added lines of another file, or of its own file that were already there
+// when the point was raised, don't count.
+func TestApplyThreadsFixedInNewHelper(t *testing.T) {
+	t.Parallel()
+
+	before, now, diff := farFix()
+	thread := Thread{
+		Point: findings.Finding{File: "a.go", Line: 4, EndLine: 4, Title: "Infinite loop", Body: "The loop never ends.", Commit: postedOn},
+		Line:  4, EndLine: 4,
+		Before: before,
+	}
+	tests := []struct {
+		name, evidence, open string
+	}{
+		{name: "the new helper", evidence: "func (d decl) encloses(o decl) bool {\n\treturn d.start < o.start && o.end <= d.end"},
+		{name: "the thread's line and the new helper", evidence: "for x.callable && x.encloses(inner) {\n...\nreturn d.start < o.start && o.end <= d.end"},
+		{name: "a line added to another file", evidence: "const limit = 100", open: "the check called it fixed, but the code it quoted isn't in the code now"},
+		{name: "code that was already there", evidence: "func walk(x, inner decl) {\n\t_ = 0", open: "the check called it fixed, but the code it quoted was already there when the point was raised"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			verdict, err := json.Marshal(Verdict{Thread: 1, Verdict: "fixed", Evidence: tt.evidence, Reason: "The loop stops."})
+			require.NoError(t, err)
+			in := Input{Diff: diff, Files: map[string]string{"a.go": now}, Threads: []Thread{thread}}
+			fixed, open := applyThreads(in, nil, parseThreadVerdicts(string(verdict)), "the check gave no verdict")
+			if tt.open == "" {
+				assert.Equal(t, map[int]string{0: "The loop stops."}, fixed)
+				assert.Empty(t, open)
+				return
+			}
+			assert.Empty(t, fixed)
+			assert.Equal(t, map[int]string{0: tt.open}, open)
+		})
+	}
 }

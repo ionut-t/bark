@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/redact"
 )
@@ -121,19 +122,26 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 // applyThreads returns the open threads of in that the verdicts find fixed,
 // by index, with the check's reason, and why each other thread stays open.
 // A thread is fixed only with a reason, and with evidence quoted from the
-// new code the check was shown (the files, around fs and the threads, and
-// the related code) that changed since the point was raised (newCode): the
-// code that fixes it, not code that was already there. A thread whose
-// lines didn't change (Thread.Elsewhere) is fixed only with evidence from
-// lines the diff adds.
+// new code the check was shown (the files, around fs and the threads, the
+// related code, and the lines the diff adds to the thread's file, as a fix
+// often adds a helper far from the thread) that changed since the point
+// was raised (newCode): the code that fixes it, not code that was already
+// there. A thread whose lines didn't change (Thread.Elsewhere) is fixed
+// only with evidence from lines the diff adds.
 //
 // noVerdict is the reason a thread the check gave no verdict on stays open.
 func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string) {
 	if len(in.Threads) == 0 {
 		return nil, nil
 	}
+
 	now := newCorpus("", excerpts(in.Files, shownFor(fs, in.Threads)), in.Related)
 	added := addedLines(in.Diff)
+	var anyAdded corpus
+	for _, c := range added {
+		anyAdded.lines = append(anyAdded.lines, c.lines...)
+	}
+
 	fixed, open = map[int]string{}, map[int]string{}
 	for i, t := range in.Threads {
 		v, ok := verdicts[i+1]
@@ -151,12 +159,12 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		case t.Before == "":
 			open[i] = "the check called it fixed, but Bark couldn't read the code it was about then"
 		case t.Elsewhere:
-			if added.contains(v.Evidence) {
+			if anyAdded.contains(v.Evidence) {
 				fixed[i] = reason
 			} else {
 				open[i] = "the check called it fixed, but its code didn't change and the code it quoted isn't all in lines the diff adds"
 			}
-		case !now.contains(v.Evidence):
+		case !now.with(added[t.Point.File]).contains(v.Evidence):
 			open[i] = "the check called it fixed, but the code it quoted isn't in the code now"
 		case !newCode(v.Evidence, t.Before, in.Files[t.Point.File]):
 			open[i] = "the check called it fixed, but the code it quoted was already there when the point was raised"
@@ -167,22 +175,37 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 	return orNil(fixed), orNil(open)
 }
 
-// addedLines returns the lines diff adds, as NumberDiffLines numbers them
-// (a number, a space, then "+"), with secrets masked as in the prompt.
-func addedLines(diff string) corpus {
-	var c corpus
+// addedLines returns the lines diff adds to each file, as NumberDiffLines
+// numbers them (a number, a space, then "+"), with secrets masked as in
+// the prompt.
+func addedLines(diff string) map[string]corpus {
+	out := map[string]corpus{}
+	var file string
 	diff, _ = redact.Mask(diff)
+
 	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			file = ""
+			continue
+		case strings.HasPrefix(l, "+++ "):
+			file = enclosing.NewFilePath(l)
+			continue
+		}
 		t := strings.TrimLeft(l, " ")
 		i := 0
 		for i < len(t) && t[i] >= '0' && t[i] <= '9' {
 			i++
 		}
+
 		if i > 0 && strings.HasPrefix(t[i:], " +") {
+			c := out[file]
 			c.add(t[i+2:])
+			out[file] = c
 		}
 	}
-	return c
+
+	return out
 }
 
 // orNil returns m, or nil when it's empty.

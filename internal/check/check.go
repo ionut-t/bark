@@ -700,6 +700,11 @@ func elided(l string) bool {
 	return l == "..." || l == "…"
 }
 
+// with returns the lines of c and then of o, leaving c as it is.
+func (c corpus) with(o corpus) corpus {
+	return corpus{lines: append(slices.Clip(c.lines), o.lines...)}
+}
+
 func (c corpus) has(s string) bool {
 	for _, l := range c.lines {
 		if strings.Contains(l, s) {
