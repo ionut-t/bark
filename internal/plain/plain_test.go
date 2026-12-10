@@ -860,6 +860,16 @@ func TestSkipPost(t *testing.T) {
 			"every finding repeats a point raised before or dismissed\n", w.String())
 	})
 
+	t.Run("repeats and doubted findings", func(t *testing.T) {
+		t.Parallel()
+
+		var w strings.Builder
+		doubted := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 3, Title: "Hmm", Doubt: "No."}}
+		assert.True(t, skipPost(&w, []findings.Event{repeat, doubted}, scope, last))
+		assert.Equal(t, "bark: not posted: nothing new since the last review at fc4cb81: "+
+			"every finding repeats a point raised before or dismissed, or was doubted by the check\n", w.String())
+	})
+
 	t.Run("no findings", func(t *testing.T) {
 		t.Parallel()
 

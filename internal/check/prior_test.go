@@ -160,7 +160,7 @@ func TestNeedsRevisionWithRaisedBefore(t *testing.T) {
 	repeat := findings.Event{Finding: &findings.Finding{File: "b.go", Severity: findings.Low, Title: "Again", RaisedBefore: "Earlier"}}
 
 	assert.False(t, NeedsRevision([]findings.Event{repeat, {Verdict: "Fix it again."}}))
-	assert.Contains(t, RevisePrompt([]findings.Event{repeat, {Verdict: "v"}}), "## Still open from earlier reviews\n\n- [LOW] Again (b.go)\n")
+	assert.Contains(t, RevisePrompt([]findings.Event{repeat, {Verdict: "v"}}), "## Still open from earlier reviews\n\n- Again (b.go)\n")
 }
 
 // A point Bark's check found fixed, and Bark resolved, isn't a point

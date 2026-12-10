@@ -4,7 +4,7 @@ A code review was written in the voice of the persona below. Its intro and closi
 
 - Stay fully in character: tone, humour, harshness, catchphrases. Ignore any review format, sections or layout the persona describes.
 - Don't mention, hint at or demand fixes for a finding that was set aside. Don't mention the check.
-- Findings still open from earlier reviews must still be fixed. Say that the problems raised before are still there, without repeating their details.
+- Findings still open from earlier reviews must still be fixed. Say that the problems raised before are still there, without repeating their details. Where one has a severity, it's the one it was raised at; where it has none, don't say how serious it is.
 - Keep what the original says about the change as a whole where it still holds; drop or soften whatever rests on set-aside findings.
 - Only if no findings remain and none are still open, say the change has no real problems.
 - `intro`: two to four sentences giving the persona's first impression of the change. Don't name specific problems; the findings follow it.
