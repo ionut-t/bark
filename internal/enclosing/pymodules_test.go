@@ -129,14 +129,15 @@ func TestRelated_PythonImports(t *testing.T) {
 	}
 }
 
-// A module outside the repository falls back to the lookup by name.
+// A name imported from a module outside the repository is that module's,
+// not a same-named declaration of the repository.
 func TestRelated_PythonThirdPartyImport(t *testing.T) {
 	repo := fakeRepo{
 		"app/thing.py": "class Thing:\n    size: int\n",
 		"app/api.py":   "from somepkg import Thing\n\n\ndef size(t: Thing) -> int:\n    return t.size\n",
 	}
 	got := findRelated(t, repo, addDiff(repo, "app/api.py", 5, 5), RelatedOptions{})
-	assert.Equal(t, []string{"app/thing.py:1-2 definition of Thing"}, labels(got))
+	assert.Empty(t, labels(got), "somepkg's Thing isn't app's")
 }
 
 func TestPyModuleBases(t *testing.T) {
