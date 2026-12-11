@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.44.2](https://github.com/ionut-t/bark/compare/v2.44.1...v2.44.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **check:** include review instructions in automated checks ([#259](https://github.com/ionut-t/bark/issues/259)) ([da4ca7a](https://github.com/ionut-t/bark/commit/da4ca7ab431a330d226c9ea59804569fe4b78534))
+* **check:** post repeats raised at a higher severity ([#254](https://github.com/ionut-t/bark/issues/254)) ([d3e3cf6](https://github.com/ionut-t/bark/commit/d3e3cf619c8d4c704e8cd52b62c659368eac104f))
+* **check:** recognise thread fixes implemented in distant helpers ([#253](https://github.com/ionut-t/bark/issues/253)) ([644cbb6](https://github.com/ionut-t/bark/commit/644cbb68b7d32262da94ac77d0ba49513845aaa9))
+* **ci:** skip actions when API key is missing for forks and dependabot ([#260](https://github.com/ionut-t/bark/issues/260)) ([1876489](https://github.com/ionut-t/bark/commit/18764894ecb00d6fc76505854c6e3a1a89befbb7))
+* **cmd:** reject unexpected positional arguments ([#255](https://github.com/ionut-t/bark/issues/255)) ([02014e9](https://github.com/ionut-t/bark/commit/02014e91817d5ea9a83ef4b10e91c0e3320215e1))
+* **enclosing:** exclude external package imports from callers ([#264](https://github.com/ionut-t/bark/issues/264)) ([c7b6723](https://github.com/ionut-t/bark/commit/c7b6723513a9d1eba945831d3d76725d53671c71))
+* **enclosing:** find more callers and definitions ([#251](https://github.com/ionut-t/bark/issues/251)) ([2bf8c74](https://github.com/ionut-t/bark/commit/2bf8c74b129529f640d9239ccd7a19e8c90d1c4b))
+* **enclosing:** handle python del in local caller detection ([#261](https://github.com/ionut-t/bark/issues/261)) ([74ba5bb](https://github.com/ionut-t/bark/commit/74ba5bb21a6b623c4ff589cc5e902fef72a76dd5))
+* **enclosing:** stop showing unrelated related context and share caller slots fairly ([#262](https://github.com/ionut-t/bark/issues/262)) ([7aa9487](https://github.com/ionut-t/bark/commit/7aa9487bb349b93ecf75b89593d128bc3207d086))
+* **findings:** ignore trailing backticks after JSON objects ([#257](https://github.com/ionut-t/bark/issues/257)) ([c4dafe7](https://github.com/ionut-t/bark/commit/c4dafe71b6129114122b3be3e1199052c57a8a85))
+* **review:** use original severity for repeats and skip redundant reviews ([#256](https://github.com/ionut-t/bark/issues/256)) ([748053f](https://github.com/ionut-t/bark/commit/748053fddb32b63065d894a6b0397d0e55d9e5fd))
+
 ## [2.44.1](https://github.com/ionut-t/bark/compare/v2.44.0...v2.44.1) (2026-12-09)
 
 
