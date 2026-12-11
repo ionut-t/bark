@@ -73,6 +73,17 @@ inputs:
     description: Include enclosing declarations (functions, structs, classes) and related code (definitions the change uses, callers of changed functions) as context for review. On by default; set to false to leave it out, since it adds input tokens to each review.
     required: false
     default: "true"
+  library-code:
+    description: |
+      Before the review, download the Go modules the change calls into the
+      module cache, so the review shows their declarations and doc comments:
+      what a library function does, at the version go.mod requires. Off by
+      default: it fetches modules from the Go proxy, which takes a few
+      seconds. Needs a go command on the runner (actions/setup-go before
+      this action). Private modules (GOPRIVATE) are never fetched or shown.
+      No effect with with-context set to false.
+    required: false
+    default: "false"
   inline-comments:
     description: |
       Post the review as a pull request review, with findings as inline
@@ -197,6 +208,17 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         BARK_VERSION: ${{ inputs.bark-version }}
       run: bash "$GITHUB_ACTION_PATH/../install-bark.sh"
+
+    - name: Download Go modules for library code
+      if: steps.key.outputs.skip != 'true' && inputs.library-code == 'true'
+      shell: bash
+      env:
+        # No API key: this step calls no model. GH_TOKEN only lets Bark
+        # read the pull request; go never sees it.
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BARK_WITH_CONTEXT: ${{ inputs.with-context }}
+      run: bash "$GITHUB_ACTION_PATH/../download-library-modules.sh"
 
     - name: Run bark review
       if: steps.key.outputs.skip != 'true'

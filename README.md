@@ -112,6 +112,8 @@ Without `-i`, Bark uses the repo's `.bark/review.md` if there is one (see [Repos
 
 By default Bark sends more than the diff: the functions, structs and classes around each change, the definitions the change uses, and the callers of functions it changed. Reviewers who can see the code tend to say fewer stupid things. Turn it off with `--with-context=false`.
 
+For Go, it also sends what the change calls from other modules: each function's, method's or type's declaration and doc comment, read from the Go module cache at the version `go.mod` requires. A model that doesn't know a library still learns what its functions do. Bark never downloads anything itself: modules not in the cache (`go mod download` fills it) are left out, and so are private ones (`GOPRIVATE`).
+
 ### House rules
 
 If your repo has an `AGENTS.md` or `CLAUDE.md`, Bark reads it and holds the change to it. No such files, no difference.
@@ -348,6 +350,8 @@ The workflows use the `bark-review` and `bark-pr-description` actions from this 
 - **Forks and Dependabot:** GitHub passes no secrets to their pull requests, so the actions skip them with a notice instead of failing. An empty `api-key` on any other pull request fails: the secret is missing.
 
 Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
+
+For Go library code in CI, set the `bark-review` action's `library-code` input to `true`, with `actions/setup-go` earlier in the job. The action downloads only the modules the change calls (never running their code) before the review.
 
 The `bark-review` action's `reviewer` input sets the reviewer for every pull request. To pick one for a single PR, add a `bark: as <name>` label, such as `bark: as Yoda`. The label stays, so every later review of that PR uses the same reviewer. It has to be a built-in or saved reviewer (not a file path), and a PR can have only one. Set `reviewer-from-label: false` to ignore these labels.
 

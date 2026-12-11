@@ -617,3 +617,86 @@ func TestBarkWorkflowSkipsForks(t *testing.T) {
 	}
 	assert.Equal(t, 2, checked)
 }
+
+// TestDownloadLibraryModules runs download-library-modules.sh with fake bark
+// and go commands: it downloads only what Bark lists as module@version,
+// asks again for modules reached through a type alias until nothing new
+// comes back, runs go outside the checkout without GH_TOKEN, and never
+// fails the job.
+func TestDownloadLibraryModules(t *testing.T) {
+	script, err := filepath.Abs(".github/actions/download-library-modules.sh")
+	require.NoError(t, err)
+
+	logGo := "echo \"$* | token=${GH_TOKEN:-} | toolchain=${GOTOOLCHAIN:-} | pwd=$PWD\" >> \"$GO_LOG\"\n"
+	// run runs the script with a fake bark answering with bark's script,
+	// and a fake go running goScript ("": no go command).
+	run := func(t *testing.T, bark, goScript string) (calls []string, barkArgs string) {
+		t.Helper()
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		require.NoError(t, os.MkdirAll(bin, 0o755))
+		log := filepath.Join(dir, "go.log")
+		// The fake bark answers pass n with the lines of the n-th
+		// answer, and the last answer after that.
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "bark"), []byte("#!/bin/bash\n"+
+			"echo \"$*\" > \""+dir+"/bark.args\"\n"+
+			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
+		if goScript != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/bash\n"+goScript), 0o755))
+		}
+
+		cmd := exec.Command("bash", script)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "GH_TOKEN=secret", "PR_NUMBER=7", "RUNNER_TEMP=" + dir, "GO_LOG=" + log}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+
+		data, _ := os.ReadFile(log)
+		for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if l != "" {
+				calls = append(calls, l)
+			}
+		}
+		args, _ := os.ReadFile(filepath.Join(dir, "bark.args"))
+		return calls, strings.TrimSpace(string(args))
+	}
+
+	t.Run("modules through an alias, asked for again", func(t *testing.T) {
+		bark := "case $n in\n" +
+			"1) printf 'k8s.io/klog/v2@v2.120.1\\nNothing to review\\n../escape@v1.0.0\\nexample.com/a..b@v1.0.0\\nx@latest\\n' ;;\n" +
+			"*) printf 'github.com/go-logr/logr@v1.4.1\\nk8s.io/klog/v2@v2.120.1\\n' ;;\nesac\n"
+
+		calls, barkArgs := run(t, bark, logGo)
+
+		require.Len(t, calls, 2, "the third pass lists nothing new")
+		assert.True(t, strings.HasPrefix(calls[0], "mod download k8s.io/klog/v2@v2.120.1 | token= | toolchain=local | pwd="), calls[0])
+		assert.True(t, strings.HasPrefix(calls[1], "mod download github.com/go-logr/logr@v1.4.1 | token= | "), calls[1])
+		assert.Contains(t, calls[0], "/bark-modules.", "go runs in a directory of its own, outside the checkout")
+		assert.Equal(t, "review --pr 7 --full --library-modules --with-context=true", barkArgs)
+	})
+
+	t.Run("bark fails", func(t *testing.T) {
+		calls, _ := run(t, "exit 1\n", logGo)
+
+		assert.Empty(t, calls)
+	})
+
+	// The script exits 0 in both (run requires it).
+	t.Run("go fails", func(t *testing.T) {
+		calls, _ := run(t, "printf 'k8s.io/klog/v2@v2.120.1\\n'\n", logGo+"exit 1\n")
+
+		assert.Len(t, calls, 1, "a module that fails isn't retried")
+	})
+
+	t.Run("no go command", func(t *testing.T) {
+		for _, d := range []string{"/usr/bin", "/bin"} {
+			if _, err := os.Stat(filepath.Join(d, "go")); err == nil {
+				t.Skip("go is installed in " + d)
+			}
+		}
+
+		calls, _ := run(t, "printf 'k8s.io/klog/v2@v2.120.1\\n'\n", "")
+
+		assert.Empty(t, calls)
+	})
+}

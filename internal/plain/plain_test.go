@@ -1539,6 +1539,23 @@ func TestRunReviewJSONConflicts(t *testing.T) {
 	assert.ErrorContains(t, err, "dry run")
 }
 
+// Listing library modules prints module versions, not a review: none of
+// a review's outputs go with it.
+func TestRunReviewLibraryModulesConflicts(t *testing.T) {
+	diff := "diff --git a/a.go b/a.go\n"
+	cfg := config.New("", config.Data{})
+	for _, opts := range []ReviewOptions{
+		{Comment: true, PR: "1"},
+		{DryRun: true},
+		{JSON: true},
+		{Stream: true},
+	} {
+		opts.Diff, opts.Config, opts.LibraryModules = &diff, cfg, true
+
+		assert.ErrorIs(t, RunReview(opts), ErrLibraryModulesAlone)
+	}
+}
+
 // The report is one line of JSON, with how much of a cut diff was
 // reviewed.
 func TestWriteReport(t *testing.T) {

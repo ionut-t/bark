@@ -432,7 +432,8 @@ func (c Context) DroppedSummary() string {
 const reviewRelatedLines = 400
 
 // ForReview returns the context sections for a review's diff: the enclosing
-// declarations of the changed lines, then related code (see Related). Files
+// declarations of the changed lines, then related code (see Related), then
+// library code from the Go module cache (see LibraryPieces). Files
 // are read from the version whose line numbers the diff uses (see
 // git.ReviewDiff.NewSideFile). A diff without a source gets none.
 func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
@@ -442,6 +443,11 @@ func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
 	}
 	if rel := FormatRelated(Related(ctx, r.Diff, r, RelatedOptions{MaxLines: reviewRelatedLines})); rel != "" {
 		c.Text += "\n" + rel + "\n"
+	}
+	// The review's first pass only: the check never takes library text as
+	// evidence, such as that a thread was fixed.
+	if lib := FormatLibraryPieces(LibraryPieces(ctx, r.Diff, r)); lib != "" {
+		c.Text += "\n" + lib + "\n"
 	}
 	return c, nil
 }
