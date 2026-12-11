@@ -371,9 +371,24 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		}
 		return changed[i].start < changed[j].start
 	})
+	// Each changed declaration's callers come closest first; they take
+	// turns, so on a tight budget every changed declaration gets its
+	// closest caller before any gets a second.
+	var each [][]Piece
 	for _, d := range changed {
+		var cs []Piece
 		for _, pc := range r.callers(d, visible, merge) {
-			add(&callers, pc)
+			add(&cs, pc)
+		}
+		each = append(each, cs)
+	}
+	for rank, more := 0, true; more; rank++ {
+		more = false
+		for _, cs := range each {
+			if rank < len(cs) {
+				callers = append(callers, cs[rank])
+				more = true
+			}
 		}
 	}
 

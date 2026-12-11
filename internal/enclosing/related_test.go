@@ -605,6 +605,46 @@ func TestRelated_MethodsOfOutsideClasses(t *testing.T) {
 	}
 }
 
+func TestRelated_TypesNamedLikeLocals(t *testing.T) {
+	// A local or parameter named like a type doesn't hide the type: in
+	// TypeScript types have a namespace of their own, and a Python
+	// parameter's annotation is read outside the function.
+	tests := []struct {
+		name, path, code, line string
+		other                  fakeRepo
+		want                   []string
+	}{
+		{
+			name: "a typescript parameter", path: "src/render.ts", line: "function render",
+			code:  "import { User } from './user';\n\nexport function render(User: string): User {\n  return { name: User };\n}\n",
+			other: fakeRepo{"src/user.ts": "export interface User {\n  name: string;\n}\n"},
+			want:  []string{"src/user.ts:1-3 definition of User"},
+		},
+		{
+			name: "a typescript local", path: "src/render.ts", line: "const u: User",
+			code:  "import { User, makeUser } from './user';\n\nexport function render() {\n  const User = makeUser();\n  const u: User = User;\n  return u;\n}\n",
+			other: fakeRepo{"src/user.ts": "export interface User {\n  name: string;\n}\n\nexport function makeUser(): any {\n  return {};\n}\n"},
+			want:  []string{"src/user.ts:1-3 definition of User"},
+		},
+		{
+			name: "a python parameter", path: "app/run.py", line: "def f",
+			code:  "from app.thing import Thing\n\n\ndef f(Thing: Thing):\n    return Thing\n",
+			other: fakeRepo{"app/thing.py": "class Thing:\n    size: int\n"},
+			want:  []string{"app/thing.py:1-2 definition of Thing"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := with(tt.other, fakeRepo{tt.path: tt.code})
+			line := lineOf(t, tt.code, tt.line)
+
+			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestRelated_BuiltinNamesThroughAnImport(t *testing.T) {
 	// A builtin's name (get, filter) that the file imports, or qualifies by
 	// a module it imports, is that module's function, found through the
@@ -1141,6 +1181,27 @@ func TestRelated_Budget(t *testing.T) {
 	assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "app/helper.go:3-5 definition of helper"}, labels(got))
 }
 
+// On a tight budget every changed function gets its closest caller before
+// any gets a second one: callers take turns, not files' order.
+func TestRelated_CallersTakeTurns(t *testing.T) {
+	caller := func(name, callee string) string {
+		return "package app\n\nfunc " + name + "() {\n\t" + callee + "()\n" + strings.Repeat("\t_ = 1\n", 6) + "}\n"
+	}
+	repo := fakeRepo{
+		"app/a.go":  "package app\n\nfunc A() {\n\t_ = 1\n}\n",
+		"app/b.go":  "package app\n\nfunc B() {\n\t_ = 1\n}\n",
+		"app/a1.go": caller("a1", "A"),
+		"app/a2.go": caller("a2", "A"),
+		"app/a3.go": caller("a3", "A"),
+		"app/b1.go": caller("b1", "B"),
+	}
+	diff := addDiff(repo, "app/a.go", 4, 4) + addDiff(repo, "app/b.go", 4, 4)
+
+	got := findRelated(t, repo, diff, RelatedOptions{MaxLines: 30})
+
+	assert.Equal(t, []string{"app/a1.go:3-11 a1 calls A", "app/b1.go:3-11 b1 calls B", "app/a2.go:3-11 a2 calls A"}, labels(got))
+}
+
 func TestRelated_Skip(t *testing.T) {
 	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	run := lineOf(t, appGo, "func Run")
@@ -1509,11 +1570,12 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 		diff := addDiff(repo, "lib/lib.ts", 2, 2) + addDiff(repo, "lib/lib.ts", 6, 6)
 		got := findRelated(t, repo, diff, RelatedOptions{})
 		assert.Equal(t, []string{
+			// Callers take turns: second's closest after first's.
 			"app/a0.ts:3-5 a0 calls first, second",
+			"app/a4.ts:3-5 a4 calls second",
 			"app/a1.ts:3-5 a1 calls first, second",
 			"app/a2.ts:3-5 a2 calls first, second",
 			"app/a3.ts:3-5 a3 calls first, second",
-			"app/a4.ts:3-5 a4 calls second",
 		}, labels(got))
 	})
 
