@@ -699,9 +699,11 @@ type related struct {
 	tsconfigs   map[string]tsPaths
 	// packageJSONs caches package.json files by directory (nil: none);
 	// workspace maps the repository's package names to their directories
-	// (see workspacePackages).
+	// (see workspacePackages); registryDeps its dependencies by whether
+	// every package.json declaring one gets it from a registry.
 	packageJSONs map[string]*packageJSON
 	workspace    map[string][]string
+	registryDeps map[string]bool
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
@@ -906,6 +908,10 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		// destructured prop: its value is called, not a declaration of
 		// its name (a local function or import is followed before).
 		return nil
+	}
+
+	if from.ts != nil && r.packageImport(c, from, decl{}) {
+		return nil // a library's (import { createEvent } from "ics")
 	}
 
 	cands := r.candidates(c, from)
@@ -1547,6 +1553,10 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 			continue
 		}
 
+		if r.packageImport(c, f, d) {
+			continue // a library's function (import { createEvent } from "ics")
+		}
+
 		ds, ok := r.resolveImport(c, f)
 		if !ok || slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
 			return false
@@ -1554,6 +1564,35 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 	}
 
 	return seen
+}
+
+// packageImport reports whether the call c in f, of d's name, can't reach
+// d because an import from outside the repository binds c's name, or its
+// qualifier's first name, there: a TypeScript import of a package (see
+// tsPackageImport), or a Python one of a module not found in the
+// repository (see pyOutsideModule) that d's path isn't under.
+func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
+	if f.py != nil {
+		module, ok := r.pyOutsideModule(c, f)
+		return ok && !underPyModule(d.path, module)
+	}
+
+	if f.ts == nil {
+		return false
+	}
+
+	name := c.name
+	if c.qualifier != "" {
+		name, _, _ = strings.Cut(c.qualifier, ".")
+	}
+
+	if c.line > 0 && f.shadows(name, c.line, c.col) {
+		return false // a parameter or local of the name
+	}
+
+	imp, ok := f.ts.imports[name]
+
+	return ok && r.tsPackageImport(f.path, imp.source)
 }
 
 // dynamicImports reports whether imp, a dynamic import in f, binds d. A
