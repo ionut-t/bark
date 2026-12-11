@@ -427,8 +427,16 @@ func (r *related) workspacePackages() map[string][]string {
 	}
 
 	r.workspace, r.registryDeps = map[string][]string{}, map[string]bool{}
-	paths, _ := r.repo.Grep(r.ctx, "name", "*package.json")
-	for _, p := range paths {
+	// Every package.json with a name or dependencies: a monorepo's root,
+	// or an app's, often has no name.
+	var paths []string
+	for _, field := range []string{"name", "dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
+		found, _ := r.repo.Grep(r.ctx, field, "*package.json")
+		paths = append(paths, found...)
+	}
+
+	slices.Sort(paths)
+	for _, p := range slices.Compact(paths) {
 		if path.Base(p) != "package.json" || strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/") {
 			continue
 		}

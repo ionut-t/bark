@@ -863,6 +863,23 @@ func TestRelated_CallersOfPackageImports(t *testing.T) {
 			},
 		},
 		{
+			// package.json files without a name declare dependencies too:
+			// one hoists ics, another links vendor as a directory.
+			name: "TypeScript, manifests without a name",
+			repo: fakeRepo{
+				"package.json":                 `{"private": true, "workspaces": ["apps/*", "packages/*"]}`,
+				"apps/web/package.json":        `{"private": true, "dependencies": {"ics": "^2.37.0", "vendor": "link:../../vendor"}}`,
+				"apps/api/package.json":        `{"name": "api", "dependencies": {"vendor": "^1.0.0"}}`,
+				"vendor/package.json":          `{"private": true}`,
+				"packages/emails/package.json": `{"name": "emails", "dependencies": {}}`,
+				"lib/calendar.ts":              "export const createEvent = async (x: number) => {\n  return x;\n};\n",
+				"packages/emails/named.ts":     "import { createEvent } from \"ics\";\n\nexport function getiCal() {\n  return createEvent({});\n}\n",
+				"packages/emails/linked.ts":    "import { createEvent } from \"vendor\";\n\nexport function viaVendor() {\n  return createEvent({});\n}\n",
+			},
+			path: "lib/calendar.ts",
+			want: []string{"packages/emails/linked.ts:3-5 viaVendor calls createEvent"},
+		},
+		{
 			name: "Python",
 			repo: fakeRepo{
 				"pkg/__init__.py": "",
