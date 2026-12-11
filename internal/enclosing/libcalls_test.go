@@ -120,6 +120,14 @@ func TestLibraryCalls_Python(t *testing.T) {
 			want: []string{`app/run.py:6 python p.run "arroyo" method=true type=StreamProcessor`},
 		},
 		{
+			// Which of two Loggers declares warn can't be told, so no
+			// package's declaration is shown for it.
+			name: "a method of a field of two packages' classes of one name",
+			code: "import lib_b\nfrom lib_a import Logger\n\n\nclass Server:\n    def __init__(self):\n        self.log = Logger()\n\n    def reset(self):\n        self.log = lib_b.Logger()\n\n    def run(self):\n        self.log.warn()\n",
+			line: "self.log.warn()",
+			want: []string{`app/run.py:13 python self.log.warn "" method=true`},
+		},
+		{
 			name: "a repository module's function",
 			code: "from app.store import load\n\n\ndef run(x):\n    return load(x)\n",
 			line: "load(x)",

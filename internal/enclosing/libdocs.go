@@ -291,7 +291,9 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req goRequire, imp string
 
 	withDoc := !l.changed[req.module] && !l.changed[req.path]
 	var lines []string
-	start := pkg.fset.Position(d.node.Pos())
+	// Positions as in the file on disk: a //line directive doesn't move
+	// them.
+	start := pkg.fset.PositionFor(d.node.Pos(), false)
 	if withDoc {
 		lines = sourceLines(pkg, d, start)
 	} else {
@@ -331,13 +333,15 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req goRequire, imp string
 func sourceLines(pkg *libraryPackage, d libraryDecl, start token.Position) []string {
 	from := start.Line
 	if d.doc != nil {
-		from = pkg.fset.Position(d.doc.Pos()).Line
+		from = pkg.fset.PositionFor(d.doc.Pos(), false).Line
 	}
 
-	end := pkg.fset.Position(d.node.End()).Line
+	end := pkg.fset.PositionFor(d.node.End(), false).Line
 	fn, isFunc := d.node.(*ast.FuncDecl)
+	var lbrace token.Position
 	if isFunc && fn.Body != nil {
-		end = pkg.fset.Position(fn.Body.Lbrace).Line
+		lbrace = pkg.fset.PositionFor(fn.Body.Lbrace, false)
+		end = lbrace.Line
 	}
 
 	all := strings.Split(string(pkg.src[start.Filename]), "\n")
@@ -347,9 +351,15 @@ func sourceLines(pkg *libraryPackage, d libraryDecl, start token.Position) []str
 
 	lines := slices.Clone(all[from-1 : end])
 	if isFunc && fn.Body != nil {
+		// Cut at the brace, not at the line's end: a one-line body or a
+		// comment after the brace stays behind.
 		last := len(lines) - 1
-		lines[last] = strings.TrimSpace(strings.TrimSuffix(strings.TrimRight(lines[last], " \t"), "{"))
-		if lines[last] == "" {
+		col := lbrace.Column - 1
+		if col < 0 || col > len(lines[last]) {
+			return nil
+		}
+		lines[last] = strings.TrimRight(lines[last][:col], " \t")
+		if strings.TrimSpace(lines[last]) == "" {
 			lines = lines[:last]
 		}
 	}

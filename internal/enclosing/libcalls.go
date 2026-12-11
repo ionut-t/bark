@@ -151,14 +151,15 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 			return LibraryCall{}, false
 		}
 		p := r.typePackage(t)
-		if p != "" {
-			pkg = p
-		}
 		switch name := t.c.name; {
-		case i == 0 && p != "" && name != outsideType:
-			typ = name
+		case i == 0:
+			if p != "" && name != outsideType {
+				pkg, typ = p, name
+			}
 		case name != typ || p != pkg:
-			typ = "" // more than one type: which declares it can't be told
+			// More than one type, or one of two packages: which declares
+			// the method can't be told.
+			pkg, typ = "", ""
 		}
 	}
 

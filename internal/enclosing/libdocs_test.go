@@ -182,6 +182,50 @@ func TestLibraryPieces_NothingToShow(t *testing.T) {
 	}
 }
 
+// A function's signature is cut at its body's opening brace, wherever on
+// the line it is: a one-line body or a comment after the brace never comes
+// along, and the signature keeps its indentation.
+func TestLibraryPieces_SignatureCutAtTheBrace(t *testing.T) {
+	const flags = "package klog\n\n// Enabled reports false.\nfunc Enabled() bool { return false }\n\n// Flush flushes.\nfunc Flush() error { // a note\n\treturn nil\n}\n\n// Run runs.\nfunc Run(\n\ta int) {\n}\n"
+	goModDiff := "diff --git a/go.mod b/go.mod\n--- a/go.mod\n+++ b/go.mod\n@@ -7,1 +7,1 @@\n-\tk8s.io/klog/v2 v2.110.0\n+\tk8s.io/klog/v2 v2.120.1 // bump\n"
+	tests := []struct {
+		name, body, diff string
+		want             []string
+	}{
+		{name: "a one-line body", body: "_ = klog.Enabled()", want: []string{"// Enabled reports false.", "func Enabled() bool"}},
+		{name: "a comment after the brace", body: "_ = klog.Flush()", want: []string{"// Flush flushes.", "func Flush() error"}},
+		{name: "a comment after the brace, module re-pinned", body: "_ = klog.Flush()", diff: goModDiff, want: []string{"func Flush() error"}},
+		{name: "the brace on a parameter's line", body: "klog.Run(1)", want: []string{"// Run runs.", "func Run(", "\ta int)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := libCache(t)
+			writeCacheFile(t, filepath.Join(cache, "k8s.io/klog/v2@v2.120.1/flags.go"), flags)
+			repo := fakeRepo{"go.mod": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", tt.body)}
+
+			got := libraryPieces(t, repo, tt.diff)
+
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.want, got[0].Lines)
+		})
+	}
+}
+
+// A //line directive (in generated code) doesn't move where a declaration
+// is read from: the file on disk, at its own lines.
+func TestLibraryPieces_LineDirectivesIgnored(t *testing.T) {
+	cache := libCache(t)
+	writeCacheFile(t, filepath.Join(cache, "k8s.io/klog/v2@v2.120.1/gen.go"), "package klog\n\n//line contextual.go:1\n\n// Gen generates.\nfunc Gen() int {\n\treturn 1\n}\n")
+	repo := fakeRepo{"go.mod": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Gen()")}
+
+	got := libraryPieces(t, repo, "")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "k8s.io/klog/v2@v2.120.1/gen.go", got[0].Path)
+	assert.Equal(t, 6, got[0].Start)
+	assert.Equal(t, []string{"// Gen generates.", "func Gen() int"}, got[0].Lines)
+}
+
 func TestLibraryPieces_ModuleChangedByTheDiffLosesDocComments(t *testing.T) {
 	// A module the change adds or re-pins may be one its author published:
 	// its doc comments are left out, its declarations kept.
