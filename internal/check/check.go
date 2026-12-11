@@ -8,6 +8,7 @@
 package check
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -518,9 +519,9 @@ type Verdict struct {
 	Reason     string `json:"reason"`
 }
 
-// ParseVerdicts reads the check's JSON Lines output. Lines that aren't
-// verdicts are ignored; a later verdict for the same id replaces an earlier
-// one.
+// ParseVerdicts reads the check's output: JSON Lines, or a JSON array of
+// verdicts (see eachVerdict). Lines that aren't verdicts are ignored; a
+// later verdict for the same id replaces an earlier one.
 func ParseVerdicts(output string) map[int]Verdict {
 	out := map[int]Verdict{}
 	eachVerdict(output, func(v Verdict) {
@@ -531,26 +532,133 @@ func ParseVerdicts(output string) map[int]Verdict {
 	return out
 }
 
-// eachVerdict calls fn with each verdict line of the check's output, and
-// returns the lines that looked like one (a JSON object) but couldn't be
-// read, trimmed.
+// eachVerdict calls fn with each verdict of the check's output, in order,
+// and returns what looked like one (a JSON object) but couldn't be read,
+// trimmed.
+//
+// The output should be JSON Lines, but models also answer with a JSON
+// array, on one line, pretty-printed or an object a line. So when the
+// lines read no verdict, or leave some unread (as the lines of an array
+// that end in a comma), a JSON array in the output is read instead, if
+// there is one.
 func eachVerdict(output string, fn func(Verdict)) (unreadable []string) {
+	vs, unreadable := verdictLines(output)
+	if len(vs) == 0 || len(unreadable) > 0 {
+		avs, aunreadable, ok, arrayLine := verdictArray(output)
+		switch {
+		case ok:
+			vs, unreadable = avs, aunreadable
+		case len(vs) == 0 && len(unreadable) == 0 && arrayLine != "":
+			// An array on one line, which the lines can't name.
+			unreadable = []string{arrayLine}
+		}
+	}
+
+	for _, v := range vs {
+		fn(normalised(v))
+	}
+
+	return unreadable
+}
+
+// verdictLines reads the check's output as JSON Lines: each line that
+// starts with "{" is a verdict. It returns the verdicts, in order, and the
+// lines that couldn't be read, trimmed.
+func verdictLines(output string) (vs []Verdict, unreadable []string) {
 	for raw := range strings.SplitSeq(output, "\n") {
 		s := strings.TrimSpace(raw)
 		if !strings.HasPrefix(s, "{") {
 			continue
 		}
+
 		var v Verdict
 		if json.Unmarshal([]byte(s), &v) != nil && json.Unmarshal([]byte(escapeControl(s)), &v) != nil {
 			unreadable = append(unreadable, s)
 			continue
 		}
-		v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
-		v.Severity = strings.ToLower(strings.TrimSpace(v.Severity))
-		v.Suggestion = strings.ToLower(strings.TrimSpace(v.Suggestion))
-		fn(v)
+
+		vs = append(vs, v)
 	}
-	return unreadable
+
+	return vs, unreadable
+}
+
+// verdictArray reads the first JSON array of objects in the check's
+// output that starts a line (a fence or prose around it is skipped), and
+// returns its verdicts, in order, and its objects that couldn't be read
+// as one, on one line. ok is false without such an array; arrayLine is
+// then the first line that starts one but couldn't be read, trimmed, or
+// "".
+func verdictArray(output string) (vs []Verdict, unreadable []string, ok bool, arrayLine string) {
+	for i := 0; i < len(output); {
+		end := strings.IndexByte(output[i:], '\n')
+		if end < 0 {
+			end = len(output)
+		} else {
+			end += i
+		}
+		line := strings.TrimSpace(output[i:end])
+		if strings.HasPrefix(line, "[") {
+			rest := strings.TrimLeft(output[i:], " \t")
+			if elems, read := jsonArray(rest); read {
+				vs, unreadable, ok = arrayVerdicts(elems)
+				if ok {
+					return vs, unreadable, true, ""
+				}
+			} else if arrayLine == "" && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(line, "[")), "{") {
+				arrayLine = line
+			}
+		}
+		i = end + 1
+	}
+	return nil, nil, false, arrayLine
+}
+
+// jsonArray decodes the JSON array that s starts with, ignoring what
+// follows it, and repairs raw control characters in its strings if it must.
+func jsonArray(s string) ([]json.RawMessage, bool) {
+	for _, s := range []string{s, escapeControl(s)} {
+		var elems []json.RawMessage
+		if json.NewDecoder(strings.NewReader(s)).Decode(&elems) == nil {
+			return elems, true
+		}
+	}
+
+	return nil, false
+}
+
+// arrayVerdicts reads the objects of an array as verdicts; ok is false
+// when it has none.
+func arrayVerdicts(elems []json.RawMessage) (vs []Verdict, unreadable []string, ok bool) {
+	for _, e := range elems {
+		if !bytes.HasPrefix(bytes.TrimSpace(e), []byte("{")) {
+			continue
+		}
+
+		ok = true
+		var v Verdict
+		if json.Unmarshal(e, &v) != nil {
+			var b bytes.Buffer
+			if json.Compact(&b, e) != nil {
+				b.Reset()
+				b.Write(bytes.TrimSpace(e))
+			}
+			unreadable = append(unreadable, b.String())
+			continue
+		}
+		vs = append(vs, v)
+	}
+
+	return vs, unreadable, ok
+}
+
+// normalised returns v with its verdict, severity and suggestion trimmed
+// and in lower case.
+func normalised(v Verdict) Verdict {
+	v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
+	v.Severity = strings.ToLower(strings.TrimSpace(v.Severity))
+	v.Suggestion = strings.ToLower(strings.TrimSpace(v.Suggestion))
+	return v
 }
 
 // unreadableNote says that n lines of the check's output looked like a

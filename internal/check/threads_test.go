@@ -435,3 +435,60 @@ func TestApplyThreadsFixedInNewHelper(t *testing.T) {
 		})
 	}
 }
+
+// gemma3:12b gave its thread verdicts in a JSON array too.
+func TestParseThreadVerdictsFromJSONArray(t *testing.T) {
+	t.Parallel()
+
+	fixed := func(reason string) Verdict {
+		return Verdict{Thread: 1, Verdict: "fixed", Evidence: "if m == nil {", Reason: reason}
+	}
+	const (
+		finding = `{"id":1,"verdict":"drop","reason":"No."}`
+		first   = `{"thread":1,"verdict":"open","reason":"first"}`
+		later   = `{"thread":1,"verdict":"FIXED","evidence":"if m == nil {","reason":"Checked now."}`
+	)
+	tests := []struct{ name, output string }{
+		{"one line", "[" + finding + "," + first + "," + later + "]"},
+		{"pretty-printed in a fence", "```json\n[\n  " + finding + ",\n  " + first + ",\n  {\n    \"thread\": 1,\n" +
+			"    \"verdict\": \"fixed\",\n    \"evidence\": \"if m == nil {\",\n    \"reason\": \"Checked now.\"\n  }\n]\n```"},
+		{"prose around the array", "My verdicts:\n```json\n[" + finding + ",\n" + first + ",\n" + later + "]\n```\nDone."},
+		{"JSON Lines", finding + "\n" + first + "\n" + later},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, map[int]Verdict{1: fixed("Checked now.")}, parseThreadVerdicts(tt.output))
+		})
+	}
+
+	for file, threads := range map[string]map[int]string{
+		"testdata/verdicts-array-pretty.txt":    {1: "fixed"},
+		"testdata/verdicts-array-line-each.txt": {1: "fixed", 2: "fixed", 3: "open"},
+	} {
+		out, err := os.ReadFile(file)
+		require.NoError(t, err)
+		got := map[int]string{}
+		for n, v := range parseThreadVerdicts(string(out)) {
+			got[n] = v.Verdict
+		}
+		assert.Equal(t, threads, got, file)
+	}
+}
+
+func TestRunReadsThreadVerdictsFromJSONArray(t *testing.T) {
+	t.Parallel()
+
+	output := "```json\n[\n  {\n    \"thread\": 1,\n    \"verdict\": \"fixed\",\n" +
+		"    \"evidence\": \"if m == nil {\",\n    \"reason\": \"Checked now.\"\n  },\n" +
+		"  {\n    \"thread\": 2,\n    \"verdict\": \"fixed\",\n    \"reason\": \"Trust me.\"\n  }\n]\n```"
+	calls := 0
+	res, err := Run(context.Background(), fakeLLM{output: output, calls: &calls},
+		threadInput(nilMapThread(), nilMapThread()), []findings.Event{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]string{0: "Checked now."}, res.Fixed)
+	assert.Equal(t, map[int]string{1: "the check called it fixed, but the code it quoted isn't in the code now"}, res.Open,
+		"fixed still needs evidence")
+	assert.Empty(t, res.Unreadable)
+}

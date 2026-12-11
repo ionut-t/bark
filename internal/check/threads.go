@@ -107,7 +107,7 @@ func linesOf(file string, start, end int) string {
 }
 
 // parseThreadVerdicts reads the check's verdicts on open threads from its
-// JSON Lines output, by thread number. A later verdict for the same
+// output (JSON Lines, or a JSON array; see eachVerdict), by thread number. A later verdict for the same
 // thread replaces an earlier one.
 func parseThreadVerdicts(output string) map[int]Verdict {
 	out := map[int]Verdict{}

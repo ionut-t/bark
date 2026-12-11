@@ -491,6 +491,140 @@ func TestParseVerdictsWithRawControlCharacters(t *testing.T) {
 	}, got, "a raw newline splits the line; only a whole line can be repaired")
 }
 
+// gemma3:12b answered with a JSON array of verdicts instead of JSON Lines:
+// on one line, pretty-printed or one object a line, mostly in a fence.
+// Every verdict was lost and every finding posted unchecked.
+func TestParseVerdictsFromJSONArray(t *testing.T) {
+	t.Parallel()
+
+	const (
+		first  = `{"id":2,"verdict":"drop","reason":"first"}`
+		one    = `{"id":1,"verdict":"drop","reason":"r1"}`
+		second = `{"id":2,"verdict":"KEEP","evidence":"x","reason":"second"}`
+	)
+	oneLine := "[" + first + "," + one + "," + second + "]"
+	pretty := "[\n  {\n    \"id\": 2,\n    \"verdict\": \"drop\",\n    \"reason\": \"first\"\n  },\n" +
+		"  {\n    \"id\": 1,\n    \"verdict\": \"drop\",\n    \"reason\": \"r1\"\n  },\n" +
+		"  {\n    \"id\": 2,\n    \"verdict\": \"KEEP\",\n    \"evidence\": \"x\",\n    \"reason\": \"second\"\n  }\n]"
+	lineEach := "[\n  " + first + ",\n  " + one + ",\n  " + second + "\n]"
+	commaLines := "[\n  " + first + "\n  ,\n  " + one + "\n  ,\n  " + second + "\n]"
+	fence := func(s string) string { return "```json\n" + s + "\n```\n" }
+
+	tests := []struct{ name, output string }{
+		{"one line", oneLine},
+		{"pretty-printed", pretty},
+		{"an object a line", lineEach},
+		{"commas on their own lines", commaLines},
+		{"one line in a fence", fence(oneLine)},
+		{"pretty-printed in a fence", fence(pretty)},
+		{"an object a line in a fence", fence(lineEach)},
+		{"prose around the array", "Here are my verdicts [as asked]:\n\n" + fence(pretty) + "\nLet me know if [anything] is unclear."},
+		{"JSON Lines", fence(first + "\n" + one + "\n" + second)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, map[int]Verdict{
+				1: {ID: 1, Verdict: "drop", Reason: "r1"},
+				2: {ID: 2, Verdict: "keep", Evidence: "x", Reason: "second"},
+			}, ParseVerdicts(tt.output), "a later verdict for an id replaces an earlier one")
+			assert.Empty(t, eachVerdict(tt.output, func(Verdict) {}), "nothing is left unread")
+		})
+	}
+}
+
+// Real answers of gemma3:12b, from BARK_DEBUG logs.
+func TestParseVerdictsFromRealJSONArrays(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		file string
+		ids  int
+	}{
+		{"testdata/verdicts-array-one-line.txt", 9},
+		{"testdata/verdicts-array-pretty.txt", 6},
+		{"testdata/verdicts-array-line-each.txt", 9},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := os.ReadFile(tt.file)
+			require.NoError(t, err)
+			got := ParseVerdicts(string(out))
+			assert.Len(t, got, tt.ids)
+			for id := 1; id <= tt.ids; id++ {
+				assert.Contains(t, []string{"keep", "drop"}, got[id].Verdict, "id %d", id)
+				assert.NotEmpty(t, got[id].Reason, "id %d", id)
+			}
+			assert.Empty(t, eachVerdict(string(out), func(Verdict) {}))
+		})
+	}
+
+	out, err := os.ReadFile("testdata/verdicts-array-pretty.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "\tcallCount  int", ParseVerdicts(string(out))[5].Evidence, "a raw tab in a string is repaired")
+}
+
+// The rules for verdicts hold for an array as for JSON Lines: a kept
+// finding needs evidence quoted from the code, and what couldn't be read
+// is named.
+func TestRunReadsJSONArray(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}},
+		{Finding: &findings.Finding{File: "a.go", Line: 3, Severity: findings.Low, Title: "Style"}},
+		{Finding: &findings.Finding{File: "a.go", Line: 1, Severity: findings.Medium, Title: "Other"}},
+	}
+
+	t.Run("verdicts", func(t *testing.T) {
+		t.Parallel()
+
+		output := "Here you go:\n```json\n[\n" +
+			`  {"id": 1, "verdict": "keep", "severity": null, "evidence": "m[\"x\"] = 1", "reason": "m is nil"},` + "\n" +
+			`  {"id": 2, "verdict": "keep", "reason": "Trust me."},` + "\n" +
+			`  {"id": 3, "verdict": "keep", "evidence": "package a", "reason": "first"},` + "\n" +
+			`  {"id": 3, "verdict": "drop", "reason": "second"}` + "\n]\n```"
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{output: output, calls: &calls}, input(), events, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 3, res.Checked)
+		assert.Equal(t, 2, res.Doubted)
+		assert.Zero(t, res.Unchecked)
+		assert.Empty(t, res.Unreadable)
+		assert.Empty(t, res.Events[0].Finding.Doubt)
+		assert.Equal(t, "the check couldn't quote code that backs it", res.Events[1].Finding.Doubt)
+		assert.Equal(t, "second", res.Events[2].Finding.Doubt)
+	})
+
+	t.Run("a verdict that couldn't be read", func(t *testing.T) {
+		t.Parallel()
+
+		output := "```json\n[\n" +
+			`  {"id": 1, "verdict": "drop", "reason": "No."},` + "\n" +
+			"  {\n    \"id\": \"2\",\n    \"verdict\": \"drop\"\n  }\n]\n```"
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{output: output, calls: &calls}, input(), events, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Checked)
+		assert.Equal(t, []string{`{"id":"2","verdict":"drop"}`}, res.Unreadable)
+		const why = "it gave no verdict on this finding; 1 line of its answer couldn't be read as JSON."
+		assert.Equal(t, why, res.Events[1].Finding.Unchecked)
+	})
+
+	t.Run("an array that couldn't be read", func(t *testing.T) {
+		t.Parallel()
+
+		broken := `[{"id":1,"verdict":"keep","evidence":"m["x"]"},{"id":2,"verdict":"drop"}]`
+		calls := 0
+		res, err := Run(context.Background(), fakeLLM{output: "```json\n" + broken + "\n```", calls: &calls}, input(), events, nil)
+		require.EqualError(t, err, "the check gave no verdict on any of the 3 finding(s); 1 line of its answer couldn't be read as JSON")
+		assert.Equal(t, []string{broken}, res.Unreadable)
+	})
+}
+
 // The gate counts a repeat of a point raised before, so the check must only
 // call a finding a repeat once it has passed the other questions.
 func TestSystem_RaisedBeforeOnlyForRealDefects(t *testing.T) {
