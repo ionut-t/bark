@@ -329,6 +329,47 @@ func (r *related) resolveModule(from, source string) string {
 	return p
 }
 
+// tsPackageImport reports whether an import of source from the file from
+// names a package from outside the repository: a Node builtin, or a
+// dependency the nearest package.json declaring it gets from a registry,
+// with no package of its name in the repository. Without one, a package
+// every package.json of the repository declaring it gets from a registry
+// (hoisted in a monorepo) is one too. Anything else that
+// doesn't resolve (a bundler's alias, a workspace package Bark can't link)
+// can't be told.
+func (r *related) tsPackageImport(from, source string) bool {
+	if strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || r.resolveModule(from, source) != "" {
+		return false
+	}
+
+	if strings.HasPrefix(source, "node:") {
+		return true
+	}
+
+	name, _ := splitPackage(source)
+	if name == "" || len(r.workspacePackages()[name]) > 0 {
+		return false
+	}
+
+	if nodeBuiltins[name] {
+		return true
+	}
+
+	if _, spec, ok := r.nearestDependency(path.Dir(from), name); ok {
+		return registrySpec(spec)
+	}
+
+	// Hoisted: a monorepo's other member declares it.
+	return r.registryDeps[name]
+}
+
+// nodeBuiltins are Node's built-in modules that may be imported without
+// the node: prefix.
+var nodeBuiltins = set("assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
+	"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
+	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
+	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
+
 // packageJSON is what module resolution reads from a package.json.
 type packageJSON struct {
 	Name, Version                string
@@ -385,7 +426,7 @@ func (r *related) workspacePackages() map[string][]string {
 		return r.workspace
 	}
 
-	r.workspace = map[string][]string{}
+	r.workspace, r.registryDeps = map[string][]string{}, map[string]bool{}
 	paths, _ := r.repo.Grep(r.ctx, "name", "*package.json")
 	for _, p := range paths {
 		if path.Base(p) != "package.json" || strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/") {
@@ -393,12 +434,37 @@ func (r *related) workspacePackages() map[string][]string {
 		}
 
 		dir := path.Dir(p)
-		if pj := r.packageJSON(dir); pj != nil && pj.Name != "" {
+		pj := r.packageJSON(dir)
+		if pj == nil {
+			continue
+		}
+
+		if pj.Name != "" {
 			r.workspace[pj.Name] = append(r.workspace[pj.Name], dir)
+		}
+
+		for _, deps := range []map[string]string{pj.OptionalDependencies, pj.Dependencies, pj.DevDependencies, pj.PeerDependencies} {
+			for name, spec := range deps {
+				fromRegistry, seen := r.registryDeps[name]
+				r.registryDeps[name] = registrySpec(spec) && (fromRegistry || !seen)
+			}
 		}
 	}
 
 	return r.workspace
+}
+
+// registrySpec reports whether a package.json dependency's version spec
+// installs the package from a registry: not workspace:, link:, file: or
+// portal:, which name a directory or another member.
+func registrySpec(spec string) bool {
+	for _, proto := range []string{"workspace:", "link:", "file:", "portal:"} {
+		if strings.HasPrefix(spec, proto) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // workspaceModule resolves a bare import of source from the file from to

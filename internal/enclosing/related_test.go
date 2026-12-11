@@ -826,6 +826,116 @@ func TestRelated_CallersByImport(t *testing.T) {
 	}
 }
 
+func TestRelated_CallersOfPackageImports(t *testing.T) {
+	// A call of a name imported from a package outside the repository (an
+	// npm dependency, a Node builtin, a Python library) can't reach a
+	// function of the repository, whatever its name. A call through a
+	// repository import, or a local one, still does; so does a bare import
+	// Bark can't place (an undeclared alias, a workspace package's name, a
+	// workspace: dependency it can't link). A dependency another package
+	// declares (hoisted in a monorepo) is a package too.
+	tests := []struct {
+		name string
+		repo fakeRepo
+		path string // the changed file
+		want []string
+	}{
+		{
+			name: "TypeScript",
+			repo: fakeRepo{
+				"package.json":              `{"name": "app", "dependencies": {"ics": "^3.0.0", "kit": "^2.0.0"}}`,
+				"packages/kit/package.json": `{"name": "kit", "version": "1.0.0", "dependencies": {"rrule": "^2.7.1", "shared": "workspace:*"}}`,
+				"emails/hoisted.ts":         "import { createEvent } from \"rrule\";\n\nexport function hoisted() {\n  return createEvent({});\n}\n",
+				"emails/shared.ts":          "import { createEvent } from \"shared\";\n\nexport function viaShared() {\n  return createEvent({});\n}\n",
+				"lib/calendar.ts":           "export const createEvent = async (x: number) => {\n  return x;\n};\n\nexport function again() {\n  return createEvent(2);\n}\n",
+				"emails/named.ts":           "import { createEvent } from \"ics\";\n\nexport function getiCal() {\n  return createEvent({});\n}\n",
+				"emails/renamed.ts":         "import { createEvent as ics } from \"ics\";\nimport { createEvent } from \"ics/dist\";\n\nexport function deep() {\n  return createEvent({});\n}\n",
+				"emails/ns.ts":              "import * as ics from \"ics\";\n\nexport function viaNamespace() {\n  return ics.createEvent({});\n}\n",
+				"emails/node.ts":            "import { createEvent } from \"node:events\";\n\nexport function viaNode() {\n  return createEvent({});\n}\n",
+				"app/book.ts":               "import { createEvent } from \"../lib/calendar\";\n\nexport function book() {\n  return createEvent(1);\n}\n",
+				"app/alias.ts":              "import { createEvent } from \"@/lib/calendar\";\n\nexport function viaAlias() {\n  return createEvent(3);\n}\n",
+				"app/kit.ts":                "import { createEvent } from \"kit\";\n\nexport function viaKit() {\n  return createEvent(4);\n}\n",
+			},
+			path: "lib/calendar.ts",
+			want: []string{
+				"lib/calendar.ts:5-7 again calls createEvent; 4 of 5 callers", "app/alias.ts:3-5 viaAlias calls createEvent; 4 of 5 callers",
+				"app/book.ts:3-5 book calls createEvent; 4 of 5 callers", "app/kit.ts:3-5 viaKit calls createEvent; 4 of 5 callers",
+			},
+		},
+		{
+			name: "Python",
+			repo: fakeRepo{
+				"pkg/__init__.py": "",
+				"pkg/calendar.py": "def create_event(x):\n    return x\n",
+				"pkg/mail.py":     "from ics import create_event\n\n\ndef ical():\n    return create_event({})\n",
+				"pkg/module.py":   "import ics\n\n\ndef ical_module():\n    return ics.create_event({})\n",
+				"pkg/inner.py":    "def ical_inner():\n    from ics import create_event\n    return create_event({})\n",
+				"pkg/book.py":     "from .calendar import create_event\n\n\ndef book():\n    return create_event(1)\n",
+				"pkg/absolute.py": "from pkg.calendar import create_event\n\n\ndef again():\n    return create_event(2)\n",
+			},
+			path: "pkg/calendar.py",
+			want: []string{"pkg/absolute.py:4-5 again calls create_event", "pkg/book.py:4-5 book calls create_event"},
+		},
+		{
+			name: "Go",
+			repo: fakeRepo{
+				"go.mod":       "module example.com/app\n",
+				"cal/cal.go":   "package cal\n\nfunc CreateEvent(x int) int {\n\treturn x\n}\n",
+				"cal/again.go": "package cal\n\nfunc Again() int {\n\treturn CreateEvent(2)\n}\n",
+				"mail/mail.go": "package mail\n\nimport ics \"github.com/arran4/ics\"\n\nfunc Ical() {\n\tics.CreateEvent(1)\n}\n",
+				"mail/dot.go":  "package mail\n\nimport . \"github.com/arran4/ics\"\n\nfunc Dot() {\n\tCreateEvent(1)\n}\n",
+				"book/book.go": "package book\n\nimport \"example.com/app/cal\"\n\nfunc Book() {\n\tcal.CreateEvent(1)\n}\n",
+			},
+			path: "cal/cal.go",
+			want: []string{"cal/again.go:3-5 Again calls CreateEvent", "book/book.go:5-7 Book calls CreateEvent"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := lineOf(t, tt.repo[tt.path], "return x")
+
+			got := findRelated(t, tt.repo, addDiff(tt.repo, tt.path, changed, changed), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_PackageImportsHaveNoDefinition(t *testing.T) {
+	// A call of a name imported from a package outside the repository has
+	// no definition there: a repository function of its name isn't it. One
+	// imported from the repository, or Bark can't place, is looked up.
+	repo := fakeRepo{
+		"package.json":    `{"name": "app", "dependencies": {"ics": "^3.0.0"}}`,
+		"lib/calendar.ts": "export const createEvent = async (x: number) => {\n  return x;\n};\n",
+		"pkg/__init__.py": "",
+		"pkg/calendar.py": "def create_event(x):\n    return x\n",
+	}
+	tests := []struct {
+		name, path, src string
+		want            []string
+	}{
+		{name: "TypeScript package", path: "emails/named.ts", src: "import { createEvent } from \"ics\";\n\nexport function getiCal() {\n  return createEvent({});\n}\n"},
+		{name: "TypeScript namespace", path: "emails/ns.ts", src: "import * as ics from \"ics\";\n\nexport function getiCal() {\n  return ics.createEvent({});\n}\n"},
+		{
+			name: "TypeScript alias", path: "emails/alias.ts", src: "import { createEvent } from \"@/lib/calendar\";\n\nexport function getiCal() {\n  return createEvent({});\n}\n",
+			want: []string{"lib/calendar.ts:1-3 definition of createEvent"},
+		},
+		{name: "Python", path: "pkg/mail.py", src: "from ics import create_event\n\n\ndef ical():\n    return create_event({})\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := maps.Clone(repo)
+			r[tt.path] = tt.src
+			line := lineOf(t, tt.src, "return ")
+
+			got := findRelated(t, r, addDiff(r, tt.path, line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 // uiTSX declares a component, and pageTSX renders it, self-closing and
 // with children, next to HTML elements.
 const (
