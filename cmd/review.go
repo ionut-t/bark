@@ -58,6 +58,8 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().Bool("full", false, "Review the whole pull request, not only the changes since Bark's last posted review of it (requires --pr; matters with --comment)")
 	cmd.Flags().String("format", formatText, "Output format of a plain review: text (Markdown), or json, one object with every finding and what Bark's check made of it, for scripts and agents (json implies --structured and plain output; not with --stream or --dry-run)")
 	cmd.Flags().Bool("dry-run", false, "Print the system prompt and prompt the review would send (diff, related code, house rules, secrets masked) with an estimate of their tokens and cost, then exit without calling the model or posting (implies plain output)")
+	cmd.Flags().Bool("library-modules", false, "Print the Go modules, as module@version, the review would read library code from, then exit without calling the model or posting (implies plain output; for the review action, which downloads them)")
+	_ = cmd.Flags().MarkHidden("library-modules")
 	addPlainFlag(cmd)
 
 	cmd.MarkFlagsMutuallyExclusive("changes", "commit", "branch", "staged", "hash", "pr")
@@ -90,6 +92,7 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 	approveBelow, _ := cmd.Flags().GetString("approve-below")
 	noResolve, _ := cmd.Flags().GetBool("no-resolve")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	libraryModules, _ := cmd.Flags().GetBool("library-modules")
 	format, _ := cmd.Flags().GetString("format")
 
 	asJSON, err := jsonFormat(format, stream, dryRun)
@@ -200,7 +203,7 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 	// Posting and failing on findings run in plain mode: the TUI has no
 	// step for posting, and its exit status means nothing. A dry run prints
 	// prompts, and JSON is for programs, neither of which the TUI shows.
-	if stdinDiff != nil || comment || failOn != "" || dryRun || asJSON || isPlainMode(cmd) {
+	if stdinDiff != nil || comment || failOn != "" || dryRun || libraryModules || asJSON || isPlainMode(cmd) {
 		if err := plainSourceError(commit, source, stdinDiff); err != nil {
 			return err
 		}
@@ -233,6 +236,7 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 			ApproveBelow:      findings.Severity(approveBelow),
 			NoResolve:         noResolve,
 			DryRun:            dryRun,
+			LibraryModules:    libraryModules,
 			JSON:              asJSON,
 		})
 	}

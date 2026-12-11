@@ -87,6 +87,11 @@ type ReviewOptions struct {
 	// JSON prints the review as one findings.Report object on stdout
 	// instead of Markdown. It needs a structured review, and turns one on.
 	JSON bool
+	// LibraryModules prints, one per line as module@version, the Go modules
+	// the review would read library code from (see
+	// enclosing.LibraryModules), and returns before calling the model or
+	// posting. The review action downloads them into the module cache.
+	LibraryModules bool
 
 	// Diff source flags (used when Diff is empty)
 	Staged bool
@@ -119,8 +124,15 @@ var (
 	ErrJSONDryRun = errors.New("a dry run (--dry-run) prints prompts, not a review, so it has no JSON output (--format json)")
 )
 
+// ErrLibraryModulesAlone is why a listing of library modules can't be
+// combined with a review's own outputs.
+var ErrLibraryModulesAlone = errors.New("listing library modules (--library-modules) prints module versions, not a review: not with --comment, --dry-run, --stream or --format json")
+
 // RunReview runs a code review and writes the output to stdout.
 func RunReview(opts ReviewOptions) error {
+	if opts.LibraryModules && (opts.Comment || opts.DryRun || opts.JSON || opts.Stream) {
+		return ErrLibraryModulesAlone
+	}
 	if opts.Comment && (opts.PR == "" || opts.Diff != nil) {
 		return fmt.Errorf("posting the review needs a pull request diff (--pr), not a diff from stdin")
 	}
@@ -258,6 +270,20 @@ func RunReview(opts ReviewOptions) error {
 
 	if reviewDiff.Diff == "" {
 		return emptyDiffError(opts, reviewDiff)
+	}
+
+	if opts.LibraryModules {
+		// Library code is part of the review's context: none without it.
+		if !opts.Config.GetContextEnrichment() {
+			return nil
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+		for _, m := range enclosing.LibraryModules(ctx, reviewDiff.Diff, reviewDiff) {
+			fmt.Println(m)
+		}
+		return nil
 	}
 
 	if reviewerErr != nil {
