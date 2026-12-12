@@ -114,6 +114,15 @@ By default Bark sends more than the diff: the functions, structs and classes aro
 
 For Go, it also sends what the change calls from other modules: each function's, method's or type's declaration and doc comment, read from the Go module cache at the version `go.mod` requires. A model that doesn't know a library still learns what its functions do. Bark never downloads anything itself: modules not in the cache (`go mod download` fills it) are left out, and so are private ones (`GOPRIVATE`).
 
+TypeScript and Python get the same, from the packages installed in the working tree:
+
+- **TypeScript:** `.d.ts` declarations and their JSDoc, from `node_modules` (or the package's `@types`). Yarn's Plug'n'Play installs have no `node_modules`, so they get nothing.
+- **Python:** signatures and docstrings, from `VIRTUAL_ENV`, else `.venv`, else Conda's `CONDA_PREFIX`. A stub package's `.pyi` files come first.
+- **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, or `==` pins in `requirements*.txt` and `requirements/*.txt`.
+- **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
+
+Bark itself never installs anything and never starts Python. To get library code in CI, see the action's [`library-code` input](#library-code-in-ci).
+
 ### House rules
 
 If your repo has an `AGENTS.md` or `CLAUDE.md`, Bark reads it and holds the change to it. No such files, no difference.
@@ -351,8 +360,6 @@ The workflows use the `bark-review` and `bark-pr-description` actions from this 
 
 Most of the review flags above have an action input of the same name: `fail-on`, `full-review`, `approve`, `approve-below`, `with-context`, `timeout` and so on.
 
-For Go library code in CI, set the `bark-review` action's `library-code` input to `true`, with `actions/setup-go` earlier in the job. The action downloads only the modules the change calls (never running their code) before the review.
-
 The `bark-review` action's `reviewer` input sets the reviewer for every pull request. To pick one for a single PR, add a `bark: as <name>` label, such as `bark: as Yoda`. The label stays, so every later review of that PR uses the same reviewer. It has to be a built-in or saved reviewer (not a file path), and a PR can have only one. Set `reviewer-from-label: false` to ignore these labels.
 
 To copy Bark's `bark: …` labels from this repo to yours, run [`scripts/bark-labels.sh`](scripts/bark-labels.sh) with the GitHub CLI signed in (write access to the targets needed):
@@ -363,6 +370,27 @@ scripts/bark-labels.sh --dry-run owner/repo   # look before you leap
 ```
 
 Existing labels with the same name are updated to match; other labels are left alone.
+
+#### Library code in CI
+
+Set the `bark-review` action's `library-code` input to `true`, and before the review the action fetches the packages the change calls, at the versions `go.mod` or your lockfile pins. It fetches only those packages, without their dependencies, and never runs their code.
+
+- **Go:** modules go into the module cache. Needs `actions/setup-go` earlier in the job.
+- **npm:** each package is fetched with `npm pack` into `node_modules`. Needs `actions/setup-node`.
+- **Python:** wheels only, into a new `.venv`. Needs `actions/setup-python`, at your project's Python version so the right wheels exist.
+
+Each npm or Python package must match a hash from your lockfile. That way a public package published under the name of one of your private packages is never read.
+
+- **npm, pnpm, Yarn 1, bun, uv, poetry, pdm, Pipenv:** the lockfile's hash is checked directly.
+- **Yarn 2 and later:** the lockfile's checksum is of Yarn's own zip, so the action rebuilds it with the Yarn release your `packageManager` field names, in an empty project with scripts off that fetches only those packages.
+- **No hash** (such as requirements files written without `--generate-hashes`): left out, unless you set `library-code-without-hashes: true`. Set it only if all your packages come from the public npm registry and PyPI.
+
+Also left out:
+
+- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded, and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
+- **Private packages**, since no registry credentials are used.
+- **Packages your lockfile pins at more than one version.**
+- **npm and Python packages for pull requests from forks**, whose lockfile could name any public package.
 
 ---
 

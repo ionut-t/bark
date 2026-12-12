@@ -290,8 +290,9 @@ func TestFilterDiffMatchesWholePaths(t *testing.T) {
 		"+lock",
 	}, "\n")
 
-	got, ignored := filterDiff(diff, rules)
+	got, ignored, removed := filterDiff(diff, rules)
 	assert.Equal(t, []string{"pkg/vendor/x.go", "go.sum"}, ignored)
+	assert.Equal(t, "diff --git a/pkg/vendor/x.go b/pkg/vendor/x.go\n+vendored\ndiff --git a/go.sum b/go.sum\n+sum", removed)
 	assert.Contains(t, got, "+main")
 	assert.Contains(t, got, "+lock")
 	assert.NotContains(t, got, "+vendored")

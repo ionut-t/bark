@@ -1,0 +1,262 @@
+package enclosing
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLockPins(t *testing.T) {
+	tests := []struct {
+		name, file, src string
+		want            pins
+	}{
+		{
+			name: "package-lock.json, version 3", file: "package-lock.json",
+			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "packages/ui": {"version": "1.0.0"}}}`,
+			want: pins{"zod": {"3.20.0", "3.22.4"}},
+		},
+		{
+			name: "package-lock.json, version 1", file: "package-lock.json",
+			src:  `{"lockfileVersion": 1, "dependencies": {"@scope/a": {"version": "1.0.0", "dependencies": {"zod": {"version": "3.0.0"}}}}}`,
+			want: pins{"@scope/a": {"1.0.0"}, "zod": {"3.0.0"}},
+		},
+		{
+			name: "pnpm-lock.yaml, version 9", file: "pnpm-lock.yaml",
+			src:  "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      zod:\n        specifier: ^3.22.0\n        version: 3.22.4\n\npackages:\n  zod@3.22.4:\n    resolution: {integrity: sha512-x}\n  '@scope/a@1.0.0':\n    resolution: {integrity: sha512-y}\n\nsnapshots:\n  react-dom@18.2.0(react@18.2.0):\n    dependencies: {}\n",
+			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}, "react-dom": {"18.2.0"}},
+		},
+		{
+			name: "pnpm-lock.yaml, versions 5 and 6", file: "pnpm-lock.yaml",
+			src:  "packages:\n  /zod@3.22.4:\n    resolution: {}\n  /@scope/a/1.0.0_react@18.2.0:\n    resolution: {}\n",
+			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
+		},
+		{
+			name: "yarn.lock, version 1", file: "yarn.lock",
+			src:  "# yarn lockfile v1\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\":\n  version \"7.22.5\"\n  resolved \"https://x\"\n\nzod@^3.22.0:\n  version \"3.22.4\"\n",
+			want: pins{"@babel/core": {"7.22.5"}, "zod": {"3.22.4"}},
+		},
+		{
+			name: "yarn.lock, berry", file: "yarn.lock",
+			src:  "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  resolution: \"zod@npm:3.22.4\"\n",
+			want: pins{"zod": {"3.22.4"}},
+		},
+		{
+			// Dependencies named version: the package's own field only.
+			name: "yarn.lock, a dependency named version", file: "yarn.lock",
+			src:  "\"a@npm:^1.0.0\":\n  version: 1.0.0\n  dependencies:\n    version: \"npm:^2.0.0\"\n\nb@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    version \"^2.0.0\"\n",
+			want: pins{"a": {"1.0.0"}, "b": {"1.0.0"}},
+		},
+		{
+			name: "bun.lock", file: "bun.lock",
+			src:  "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": { \"\": { \"dependencies\": { \"zod\": \"^3.22.0\", }, }, },\n  \"packages\": {\n    \"zod\": [\"zod@3.22.4\", \"\", {}, \"sha512-x\"],\n    \"@scope/a\": [\"@scope/a@1.0.0\", \"\", {}, \"sha512-y\"],\n    \"@scope/a/zod\": [\"zod@3.20.0\", \"\", {}, \"sha512-z\"],\n  },\n}\n",
+			want: pins{"zod": {"3.20.0", "3.22.4"}, "@scope/a": {"1.0.0"}},
+		},
+		{
+			name: "requirements-dev.txt", file: "requirements-dev.txt",
+			src:  "pytest==8.0.0\n",
+			want: pins{"pytest": {"8.0.0"}},
+		},
+		{
+			name: "uv.lock", file: "uv.lock",
+			src:  "version = 1\n\n[[package]]\nname = \"Confluent_Kafka\"\nversion = \"2.3.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[[package.wheels]]\nurl = \"x\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n",
+			want: pins{"confluent-kafka": {"2.3.0"}, "requests": {"2.31.0"}},
+		},
+		{
+			name: "Pipfile.lock", file: "Pipfile.lock",
+			src:  `{"default": {"requests": {"version": "==2.31.0"}}, "develop": {"types_requests": {"version": "==2.31.0.1"}, "loose": {"version": "*"}}}`,
+			want: pins{"requests": {"2.31.0"}, "types-requests": {"2.31.0.1"}},
+		},
+		{
+			name: "requirements.txt", file: "requirements.txt",
+			src:  "# pinned\nrequests==2.31.0 \\\n    --hash=sha256:x\nuvicorn[standard]==0.23.0 ; python_version >= \"3.8\"\nflask>=2\n-r other.txt\n",
+			want: pins{"requests": {"2.31.0"}, "uvicorn": {"0.23.0"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]pins{}}
+
+			got, ok := l.lockPins(tt.file)
+
+			assert.True(t, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The nearest lockfile decides; with none, nothing is pinned.
+func TestPinned_NearestLockfile(t *testing.T) {
+	repo := fakeRepo{
+		"package-lock.json":          `{"packages": {"node_modules/zod": {"version": "3.22.4"}}}`,
+		"apps/web/yarn.lock":         "zod@^3.0.0:\n  version \"3.20.0\"\n",
+		"services/api/uv.lock":       "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n",
+		"services/api/app/x.py":      "",
+		"apps/web/src/x.ts":          "",
+		"src/x.ts":                   "",
+		"services/worker/handler.py": "",
+	}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+
+	assert.True(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
+	assert.False(t, l.pinned("apps/web/src/x.ts", "zod", "3.22.4", false))
+	assert.True(t, l.pinned("apps/web/src/x.ts", "zod", "3.20.0", false))
+	assert.True(t, l.pinned("services/api/app/x.py", "Requests", "2.31.0", true))
+	assert.False(t, l.pinned("services/worker/handler.py", "requests", "2.31.0", true))
+}
+
+// Every requirements file of the nearest directory with any counts:
+// requirements.txt, requirements-*.txt, requirements/*.txt.
+func TestPinned_RequirementsFiles(t *testing.T) {
+	repo := fakeRepo{
+		"requirements.txt":             "requests==2.31.0\n",
+		"requirements-dev.txt":         "pytest==8.0.0\nSQLAlchemy==2.0.29\nzope.interface==6.0\n",
+		"requirements/kafka.txt":       "confluent-kafka==2.3.0\n",
+		"app/x.py":                     "",
+		"tools/requirements/build.txt": "build==1.0.0\nrequests==2.30.0\n",
+		"tools/lint/x.py":              "",
+		"other/requirements.txt":       "flask==3.0.0\n",
+		"other/dev-requirements.txt":   "black==24.1.0\n",
+		"other/x.py":                   "",
+	}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+
+	assert.True(t, l.pinned("app/x.py", "requests", "2.31.0", true))
+	assert.True(t, l.pinned("app/x.py", "pytest", "8.0.0", true))
+	assert.True(t, l.pinned("app/x.py", "sqlalchemy", "2.0.29", true), "pip ignores case")
+	assert.True(t, l.pinned("app/x.py", "zope-interface", "6.0", true), "and takes . for -")
+	assert.True(t, l.pinned("app/x.py", "confluent_kafka", "2.3.0", true))
+	assert.False(t, l.pinned("app/x.py", "pytest", "8.1.0", true))
+	assert.True(t, l.pinned("tools/lint/x.py", "build", "1.0.0", true))
+	assert.False(t, l.pinned("tools/lint/x.py", "requests", "2.31.0", true), "tools pins its own")
+	assert.True(t, l.pinned("other/x.py", "black", "24.1.0", true))
+	assert.False(t, l.pinned("other/x.py", "pytest", "8.0.0", true))
+}
+
+func TestChangedPackages(t *testing.T) {
+	const pkgLock = "{\n  \"packages\": {\n    \"node_modules/zod\": {\n      \"version\": \"3.22.4\",\n      \"resolved\": \"x\"\n    },\n    \"node_modules/dayjs\": {\n      \"version\": \"1.11.10\"\n    }\n  }\n}\n"
+	const uvLock = "[[package]]\nname = \"confluent-kafka\"\nversion = \"2.3.0\"\nsource = { registry = \"x\" }\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n"
+	const yarnLock = "zod@^3.22.0:\n  version \"3.22.4\"\n\ndayjs@^1.0.0:\n  version \"1.11.10\"\n"
+	tests := []struct {
+		name, file, src, line string
+		want, notWant         []string
+	}{
+		{name: "package-lock.json's version line", file: "package-lock.json", src: pkgLock, line: "\"3.22.4\"", want: []string{"zod"}, notWant: []string{"dayjs"}},
+		{name: "uv.lock's version line", file: "uv.lock", src: uvLock, line: "\"2.3.0\"", want: []string{"confluent-kafka"}, notWant: []string{"requests"}},
+		{name: "yarn.lock's version line", file: "yarn.lock", src: yarnLock, line: "\"1.11.10\"", want: []string{"dayjs"}, notWant: []string{"zod"}},
+		{name: "package.json's dependency", file: "package.json", src: "{\n  \"dependencies\": {\n    \"@scope/a\": \"^1.0.0\"\n  }\n}\n", line: "@scope/a", want: []string{"@scope/a"}},
+		{name: "requirements.txt's pin", file: "requirements.txt", src: "Confluent_Kafka==2.3.0\n", line: "2.3.0", want: []string{"confluent-kafka"}},
+		{name: "a requirements directory's pin", file: "requirements/dev.txt", src: "pytest==8.0.0\n", line: "8.0.0", want: []string{"pytest"}},
+		{name: "bun.lock's entry", file: "bun.lock", src: "{\n  \"packages\": {\n    \"zod\": [\"zod@3.23.0\", \"\", {}, \"sha512-x\"],\n  },\n}\n", line: "3.23.0", want: []string{"zod"}},
+		{name: "a file that isn't a dependency file", file: "src/zod.ts", src: "export const zod = 1;\n", line: "zod", notWant: []string{"zod"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{tt.file: tt.src}
+			n := lineOf(t, tt.src, tt.line)
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+			got := l.changedPackages(addDiff(repo, tt.file, n, n))
+
+			for _, w := range tt.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
+			for _, w := range tt.notWant {
+				assert.False(t, got[w], "%s changed", w)
+			}
+		})
+	}
+}
+
+func TestPnpmKey(t *testing.T) {
+	for key, want := range map[string]string{
+		"zod@3.22.4":                     "zod 3.22.4",
+		"/zod@3.22.4":                    "zod 3.22.4",
+		"'@scope/a@1.0.0(react@18.2.0)'": "@scope/a 1.0.0",
+		"/@scope/a/1.0.0_react@18.2.0":   "@scope/a 1.0.0",
+		"/zod/3.22.4":                    "zod 3.22.4",
+	} {
+		name, version, ok := pnpmKey(key)
+		assert.True(t, ok, key)
+		assert.Equal(t, want, strings.Join([]string{name, version}, " "), key)
+	}
+}
+
+func TestLockHashes(t *testing.T) {
+	sha512 := "sha512-" + strings.Repeat("A", 86) + "=="
+	sha256a, sha256b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	tests := []struct {
+		name, file, src string
+		want            hashes
+	}{
+		{
+			name: "package-lock.json, version 3", file: "package-lock.json",
+			src:  `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + sha512 + `"}, "node_modules/local": {"version": "1.0.0"}}}`,
+			want: hashes{"zod@3.22.4": {sha512}},
+		},
+		{
+			name: "package-lock.json, version 1", file: "package-lock.json",
+			src:  `{"dependencies": {"a": {"version": "1.0.0", "integrity": "` + sha512 + ` sha1-x", "dependencies": {"zod": {"version": "3.0.0", "integrity": "sha1-y"}}}}}`,
+			want: hashes{"a@1.0.0": {sha512, "sha1-x"}, "zod@3.0.0": {"sha1-y"}},
+		},
+		{
+			name: "pnpm-lock.yaml", file: "pnpm-lock.yaml",
+			src:  "packages:\n\n  zod@3.22.4:\n    resolution: {integrity: " + sha512 + "}\n    engines: {node: '>=16'}\n\n  '@scope/a@1.0.0':\n    resolution: {tarball: https://x/a.tgz}\n\nsnapshots:\n\n  zod@3.22.4: {}\n",
+			want: hashes{"zod@3.22.4": {sha512}},
+		},
+		{
+			name: "yarn.lock, version 1", file: "yarn.lock",
+			src:  "zod@^3.22.0, zod@^3.22.4:\n  version \"3.22.4\"\n  resolved \"https://x\"\n  integrity " + sha512 + "\n",
+			want: hashes{"zod@3.22.4": {sha512}},
+		},
+		{
+			// A checksum of yarn's own zip, not the tarball's.
+			name: "yarn.lock, version 2 on", file: "yarn.lock",
+			src:  "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  resolution: \"zod@npm:3.22.4\"\n  checksum: abc\n",
+			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+		},
+		{
+			name: "yarn.lock, nested fields and a quoted checksum", file: "yarn.lock",
+			src:  "\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  checksum: \"abc\"\n  dependencies:\n    checksum: \"npm:^1.0.0\"\n    integrity: \"npm:^1.0.0\"\n",
+			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+		},
+		{
+			name: "bun.lock", file: "bun.lock",
+			src:  `{"lockfileVersion": 1, "packages": {"zod": ["zod@3.22.4", "", {}, "` + sha512 + `"], "a": ["a@workspace:packages/a"],}}`,
+			want: hashes{"zod@3.22.4": {sha512}},
+		},
+		{
+			name: "uv.lock", file: "uv.lock",
+			src: "[[package]]\nname = \"Requests\"\nversion = \"2.31.0\"\nsdist = { url = \"https://x\", hash = \"" + sha256a + "\", size = 1 }\nwheels = [\n    { url = \"https://y\", hash = \"" + sha256b + "\", size = 1 },\n]\n\n" +
+				"[package.metadata]\nrequires-dist = [{ name = \"x\", hash = \"sha256:" + strings.Repeat("c", 64) + "\" }]\n",
+			want: hashes{"requests==2.31.0": {sha256a, sha256b}},
+		},
+		{
+			name: "poetry.lock", file: "poetry.lock",
+			src:  "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nfiles = [\n    {file = \"requests-2.31.0-py3-none-any.whl\", hash = \"" + sha256a + "\"},\n]\n",
+			want: hashes{"requests==2.31.0": {sha256a}},
+		},
+		{
+			name: "Pipfile.lock", file: "Pipfile.lock",
+			src:  `{"default": {"requests": {"version": "==2.31.0", "hashes": ["` + sha256a + `"]}}}`,
+			want: hashes{"requests==2.31.0": {sha256a}},
+		},
+		{
+			name: "requirements.txt with --generate-hashes", file: "requirements.txt",
+			src:  "requests==2.31.0 \\\n    --hash=" + sha256a + " \\\n    --hash=" + sha256b + "\n    # via -r requirements.in\nidna==3.6\n",
+			want: hashes{"requests==2.31.0": {sha256a, sha256b}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]pins{}}
+
+			_, ok := l.lockPins(tt.file)
+
+			require.True(t, ok)
+			assert.Equal(t, tt.want, l.lockHashes[tt.file])
+		})
+	}
+}

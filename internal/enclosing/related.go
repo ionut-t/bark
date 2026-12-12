@@ -750,6 +750,30 @@ func (r *related) grep(word string, globs []string) []string {
 	return paths
 }
 
+// foldGrepper is a Repo that can search ignoring case.
+type foldGrepper interface {
+	GrepFold(ctx context.Context, word string, globs ...string) ([]string, error)
+}
+
+// grepFold is grep ignoring case, when the repo can; else grep.
+func (r *related) grepFold(word string, globs []string) []string {
+	g, ok := r.repo.(foldGrepper)
+	if !ok {
+		return r.grep(word, globs)
+	}
+	key := "\x01" + word + "\x00" + strings.Join(globs, "\x00")
+	if paths, ok := r.greps[key]; ok {
+		return paths
+	}
+	paths, err := g.GrepFold(r.ctx, word, globs...)
+	if err != nil {
+		paths = nil
+	}
+	paths = r.capGrep(paths)
+	r.greps[key] = paths
+	return paths
+}
+
 // wordGrepper is a Repo that can search for many words in one go.
 type wordGrepper interface {
 	GrepWords(ctx context.Context, words []string, globs ...string) (map[string][]string, error)

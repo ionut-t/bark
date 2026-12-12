@@ -87,10 +87,12 @@ type ReviewOptions struct {
 	// JSON prints the review as one findings.Report object on stdout
 	// instead of Markdown. It needs a structured review, and turns one on.
 	JSON bool
-	// LibraryModules prints, one per line as module@version, the Go modules
-	// the review would read library code from (see
-	// enclosing.LibraryModules), and returns before calling the model or
-	// posting. The review action downloads them into the module cache.
+	// LibraryModules prints, one per line, the Go modules the review would
+	// read library code from, as module@version (see
+	// enclosing.LibraryModules), then the npm and Python packages it looked
+	// for and didn't find installed, as "npm name@version" and "pypi
+	// name==version" (see enclosing.LibraryPackages), and returns before
+	// calling the model or posting. The review action fetches them.
 	LibraryModules bool
 
 	// Diff source flags (used when Diff is empty)
@@ -126,7 +128,7 @@ var (
 
 // ErrLibraryModulesAlone is why a listing of library modules can't be
 // combined with a review's own outputs.
-var ErrLibraryModulesAlone = errors.New("listing library modules (--library-modules) prints module versions, not a review: not with --comment, --dry-run, --stream or --format json")
+var ErrLibraryModulesAlone = errors.New("listing library modules (--library-modules) prints module and package versions, not a review: not with --comment, --dry-run, --stream or --format json")
 
 // RunReview runs a code review and writes the output to stdout.
 func RunReview(opts ReviewOptions) error {
@@ -282,6 +284,9 @@ func RunReview(opts ReviewOptions) error {
 		defer cancel()
 		for _, m := range enclosing.LibraryModules(ctx, reviewDiff.Diff, reviewDiff) {
 			fmt.Println(m)
+		}
+		for _, p := range enclosing.LibraryPackages(ctx, reviewDiff.Diff, reviewDiff) {
+			fmt.Println(p)
 		}
 		return nil
 	}

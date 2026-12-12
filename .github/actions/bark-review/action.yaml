@@ -75,13 +75,41 @@ inputs:
     default: "true"
   library-code:
     description: |
-      Before the review, download the Go modules the change calls into the
-      module cache, so the review shows their declarations and doc comments:
-      what a library function does, at the version go.mod requires. Off by
-      default: it fetches modules from the Go proxy, which takes a few
-      seconds. Needs a go command on the runner (actions/setup-go before
-      this action). Private modules (GOPRIVATE) are never fetched or shown.
-      No effect with with-context set to false.
+      Before the review, fetch the libraries the change calls into, so the
+      review shows their declarations and doc comments: what a library
+      function does, at the version go.mod or the lockfile pins. Off by
+      default: it fetches from the Go proxy, npm and PyPI, which takes a few
+      seconds. Go modules go into the module cache and need a go command
+      (actions/setup-go before this action); private modules (GOPRIVATE)
+      are never fetched or shown. npm packages, each alone and without
+      running anything, go into node_modules and need an npm command
+      (actions/setup-node); Python packages, wheels only and without their
+      dependencies, go into a new .venv and need python3 (actions/setup-
+      python, at the project's version, for its wheels). Each must match a
+      hash in the lockfile, so a public package by a private one's name is
+      never read: npm's integrity, yarn's checksum (checked with the yarn
+      release packageManager names, from npm), pip's --hash. No registry
+      credentials are used: private packages aren't fetched. Pull requests
+      from forks get no npm or Python packages. No effect with with-context
+      set to false.
+    required: false
+    default: "false"
+  library-code-max-size:
+    description: |
+      With library-code, the largest npm or Python package to fetch, in MB,
+      by the size the registry gives before fetching it: npm's tarball, the
+      largest wheel for the runner's platform. A package over it, or one
+      that would unpack to over ten times it, is left out, and the job log
+      names it. 0 fetches any size.
+    required: false
+    default: "200"
+  library-code-without-hashes:
+    description: |
+      With library-code, also fetch npm and Python packages the lockfile
+      records no hash for, such as requirements files written without
+      --generate-hashes. Set it only if all your packages come from the
+      public npm registry and PyPI: a public package by a private one's
+      name would be read otherwise.
     required: false
     default: "false"
   inline-comments:
@@ -219,6 +247,23 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         BARK_WITH_CONTEXT: ${{ inputs.with-context }}
       run: bash "$GITHUB_ACTION_PATH/../download-library-modules.sh"
+
+    - name: Install npm and Python packages for library code
+      # Not for a fork's pull request (pull_request_target gives it the
+      # key): its lockfile could name any public package, hash and all.
+      if: >-
+        steps.key.outputs.skip != 'true' && inputs.library-code == 'true' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      shell: bash
+      env:
+        # No API key: this step calls no model. GH_TOKEN only lets Bark
+        # read the pull request; npm and pip never see it.
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BARK_WITH_CONTEXT: ${{ inputs.with-context }}
+        BARK_LIBRARY_WITHOUT_HASHES: ${{ inputs.library-code-without-hashes }}
+        BARK_LIBRARY_MAX_SIZE: ${{ inputs.library-code-max-size }}
+      run: bash "$GITHUB_ACTION_PATH/../install-library-packages.sh"
 
     - name: Run bark review
       if: steps.key.outputs.skip != 'true'

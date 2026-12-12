@@ -33,13 +33,23 @@ func (f fakeRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
 }
 
 func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]string, error) {
+	return f.grep("", word, globs)
+}
+
+// GrepFold is Grep ignoring case.
+func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]string, error) {
+	return f.grep("(?i)", word, globs)
+}
+
+func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
 	// As git grep -w: no word character either side, so flag$ is a word.
-	re := regexp.MustCompile(`(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
+	re := regexp.MustCompile(flags + `(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
 	var out []string
 	for p, c := range f {
 		match := false
 		for _, g := range globs {
-			if ok, _ := path.Match(g, path.Base(p)); ok {
+			// As a git pathspec too: * crosses / there.
+			if ok, _ := path.Match(g, path.Base(p)); ok || pathspecMatch(g, p) {
 				match = true
 			}
 		}
@@ -53,6 +63,16 @@ func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]strin
 
 // addDiff returns a diff that adds lines first..last of p's content, as if
 // they were new.
+// pathspecMatch reports whether glob, holding a /, matches p as git
+// pathspecs do, * crossing /.
+func pathspecMatch(glob, p string) bool {
+	if !strings.Contains(glob, "/") && !strings.Contains(p, "/") {
+		return false
+	}
+	re := "^" + strings.ReplaceAll(regexp.QuoteMeta(glob), `\*`, ".*") + "$"
+	return regexp.MustCompile(re).MatchString(p)
+}
+
 func addDiff(repo fakeRepo, p string, first, last int) string {
 	lines := strings.Split(repo[p], "\n")
 	var b strings.Builder

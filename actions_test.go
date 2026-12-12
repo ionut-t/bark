@@ -1,10 +1,16 @@
 package main
 
 import (
+	"archive/zip"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -698,5 +704,428 @@ func TestDownloadLibraryModules(t *testing.T) {
 		calls, _ := run(t, "printf 'k8s.io/klog/v2@v2.120.1\\n'\n", "")
 
 		assert.Empty(t, calls)
+	})
+}
+
+// TestLibraryPackagesNotForForks checks that the review action installs
+// npm and Python packages only for a pull request from the repository
+// itself: under pull_request_target a fork's has the key, and its lockfile
+// could name any public package, hashes and all.
+func TestLibraryPackagesNotForForks(t *testing.T) {
+	data, err := os.ReadFile(".github/actions/bark-review/action.yaml")
+	require.NoError(t, err)
+	var action compositeAction
+	require.NoError(t, yaml.Unmarshal(data, &action))
+
+	found := false
+	for _, s := range action.Runs.Steps {
+		if strings.Contains(s.Run, "install-library-packages.sh") {
+			found = true
+			assert.Contains(t, s.If, "github.event.pull_request.head.repo.full_name == github.repository")
+			assert.Contains(t, s.If, "inputs.library-code == 'true'")
+		}
+	}
+	assert.True(t, found)
+}
+
+// TestInstallLibraryPackages runs install-library-packages.sh with fake
+// bark, npm, node (and yarn) and python3 commands: it fetches only what
+// Bark lists as "npm name@version hash…" or "pypi name==version hash…",
+// keeps an npm tarball, or yarn's zip, only when it matches one of those,
+// has pip require the hashes, leaves out packages without a hash unless
+// told to, asks again for packages reached through installed ones, runs
+// npm and pip outside the checkout with no token, unpacks into
+// node_modules without links, installs into a .venv of its own (one by
+// one when a wheel is missing), leaves a .venv or node_modules link
+// already there alone, and never fails the job.
+func TestInstallLibraryPackages(t *testing.T) {
+	script, err := filepath.Abs(".github/actions/install-library-packages.sh")
+	require.NoError(t, err)
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("the fake node hashes with openssl")
+	}
+
+	// The fake npm copies TARBALLS/<name with / as _>.tgz, and logs.
+	fakeNpm := "#!/bin/bash\n" +
+		"echo \"$* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
+		"spec=$2; dest=''; while [ $# -gt 0 ]; do [ \"$1\" = --pack-destination ] && dest=$2; shift; done\n" +
+		"n=${spec%@*}; cp \"TARBALLS/${n//\\//_}.tgz\" \"$dest/p.tgz\"\n"
+	// The fake node digests (node -e script encoding files…), or, run as
+	// yarn (node yarn.js install), copies TARBALLS/zips into ./cache; with
+	// an empty yarn.lock, writes its own lockfile version, 8.
+	fakeNode := "#!/bin/bash\n" +
+		"if [ \"$1\" != -e ] && [ ! -s yarn.lock ]; then echo \"yarn probe $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; printf '__metadata:\\n  version: 8\\n' > yarn.lock; exit 0; fi\n" +
+		"if [ \"$1\" != -e ]; then echo \"yarn $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; cp yarn.lock TARBALLS/given.lock; mkdir -p cache; cp TARBALLS/zips/*.zip cache/; exit 0; fi\n" +
+		// node -e script size name version: the size in TARBALLS/sizes.
+		"if [ \"$3\" = size ]; then awk -v p=\"$4@$5\" '$1 == p { printf \"%s\", $2 }' TARBALLS/sizes 2>/dev/null; exit 0; fi\n" +
+		"enc=$3; shift 3; for f in \"$@\"; do if [ \"$enc\" = hex ]; then d=$(openssl dgst -sha512 -r \"$f\" | cut -d' ' -f1); " +
+		"else d=$(openssl dgst -sha512 -binary \"$f\" | base64 | tr -d '\\n'); fi; echo \"$d $f\"; done\n"
+	// The fake python3 makes a venv with fakeVenvPython as its python.
+	fakePython := "#!/bin/bash\n" +
+		// python3 -I -c script unpacked limit wheel: the bytes in
+		// TARBALLS/unpacked for the wheel's name, else 1.
+		"if [ \"$4\" = unpacked ]; then n=$(awk -v w=\"$(basename \"$6\")\" '$1 == w { print $2 }' TARBALLS/unpacked 2>/dev/null); echo \"${n:-1}\"; exit 0; fi\n" +
+		// python3 -I -c script size name version hash…: the size in
+		// TARBALLS/sizes, the query logged in TARBALLS/size.log.
+		"if [ \"$2\" = -c ]; then echo \"$5==$6 ${*:7}\" >> TARBALLS/size.log; awk -v p=\"$5==$6\" '$1 == p { print $2 }' TARBALLS/sizes 2>/dev/null; exit 0; fi\n" +
+		"venv=${@: -1}; mkdir -p \"$venv/bin\"; cp TARBALLS/../venvpython \"$venv/bin/python\"; chmod +x \"$venv/bin/python\"\n"
+	// fakeVenvPython, as pip (python -I -m pip download|install … -r
+	// file), logs the requirements and arguments. Download writes a wheel
+	// per requirement to --dest, but none for nowheel; install fails when
+	// one has no wheel in --find-links.
+	fakeVenvPython := "#!/bin/bash\n" +
+		"reqs=${@: -1}; dest=''; links=''; a=(\"$@\"); for i in \"${!a[@]}\"; do\n" +
+		"  [ \"${a[$i]}\" = --dest ] && dest=${a[$((i+1))]}; [ \"${a[$i]}\" = --find-links ] && links=${a[$((i+1))]}; done\n" +
+		"echo \"pip $4 $(tr '\\n' ' ' < \"$reqs\")| flags=$* | python=$0 | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
+		"for r in $(grep -o '^[a-z0-9-]*==[^ ]*' \"$reqs\"); do n=${r%%==*}; v=${r#*==}\n" +
+		"  if [ \"$4\" = download ]; then [ \"$n\" = nowheel ] && exit 1; touch \"$dest/$n-$v-py3-none-any.whl\"\n" +
+		"  elif [ ! -f \"$links/$n-$v-py3-none-any.whl\" ]; then exit 1; fi\n" +
+		"done\n"
+
+	// packTarball packs a package.json naming name, and a link, with what
+	// extra adds to the package directory, and returns the tarball's
+	// integrity; tarball, without extra.
+	packTarball := func(t *testing.T, dir, name string, extra func(pkg string)) string {
+		t.Helper()
+		src := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(src, "package"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(src, "package/package.json"), []byte(`{"name": "`+name+`"}`), 0o644))
+		require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(src, "package/link")))
+		if extra != nil {
+			extra(filepath.Join(src, "package"))
+		}
+		tgz := filepath.Join(dir, strings.ReplaceAll(name, "/", "_")+".tgz")
+		out, err := exec.Command("tar", "-czf", tgz, "-C", src, "package").CombinedOutput()
+		require.NoError(t, err, string(out))
+		data, err := os.ReadFile(tgz)
+		require.NoError(t, err)
+		sum := sha512.Sum512(data)
+		return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+	}
+	tarball := func(t *testing.T, dir, name string) string { return packTarball(t, dir, name, nil) }
+
+	// packYarnZip writes a zip as yarn's cache has, node_modules/<name>/,
+	// with pad zero bytes in a file of its own, to TARBALLS/zips, and
+	// returns its checksum; yarnZip, with none.
+	packYarnZip := func(t *testing.T, dir, name string, pad int) string {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "zips"), 0o755))
+		f, err := os.Create(filepath.Join(dir, "zips", strings.ReplaceAll(name, "/", "-")+".zip"))
+		require.NoError(t, err)
+		zw := zip.NewWriter(f)
+		w, err := zw.Create("node_modules/" + name + "/package.json")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(`{"name": "` + name + `"}`))
+		require.NoError(t, err)
+		if pad > 0 {
+			w, err = zw.Create("node_modules/" + name + "/pad")
+			require.NoError(t, err)
+			_, err = w.Write(make([]byte, pad))
+			require.NoError(t, err)
+		}
+		require.NoError(t, zw.Close())
+		require.NoError(t, f.Close())
+		data, err := os.ReadFile(f.Name())
+		require.NoError(t, err)
+		sum := sha512.Sum512(data)
+		return hex.EncodeToString(sum[:])
+	}
+	yarnZip := func(t *testing.T, dir, name string) string { return packYarnZip(t, dir, name, 0) }
+	// yarnDist is the yarn release npm pack fetches.
+	yarnDist := func(t *testing.T, dir string) {
+		t.Helper()
+		src := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(src, "package/bin"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(src, "package/bin/yarn.js"), nil, 0o644))
+		out, err := exec.Command("tar", "-czf", filepath.Join(dir, "@yarnpkg_cli-dist.tgz"), "-C", src, "package").CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+
+	type result struct {
+		calls      []string
+		checkout   string
+		barkPasses int
+	}
+	run := func(t *testing.T, tarballs, bark string, env []string, setup func(checkout string)) result {
+		t.Helper()
+		dir := t.TempDir()
+		bin, checkout := filepath.Join(dir, "bin"), filepath.Join(dir, "checkout")
+		require.NoError(t, os.MkdirAll(bin, 0o755))
+		require.NoError(t, os.MkdirAll(checkout, 0o755))
+		if setup != nil {
+			setup(checkout)
+		}
+		log := filepath.Join(dir, "calls.log")
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "bark"), []byte("#!/bin/bash\n"+
+			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
+		// The script runs npm, node and pip with no environment: paths are
+		// written into the fakes.
+		fill := func(s string) []byte {
+			return []byte(strings.NewReplacer("LOGFILE", log, "TARBALLS", tarballs).Replace(s))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), fill(fakeNpm), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "node"), fill(fakeNode), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "python3"), fill(fakePython), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "../venvpython"), fill(fakeVenvPython), 0o755))
+
+		cmd := exec.Command("bash", script)
+		cmd.Dir = checkout
+		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "GH_TOKEN=secret", "PR_NUMBER=7", "RUNNER_TEMP=" + dir}, env...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+
+		var res result
+		data, _ := os.ReadFile(log)
+		for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if l != "" {
+				res.calls = append(res.calls, l)
+			}
+		}
+		n, _ := os.ReadFile(filepath.Join(dir, "n"))
+		res.barkPasses, _ = strconv.Atoi(strings.TrimSpace(string(n)))
+		res.checkout = checkout
+		return res
+	}
+
+	t.Run("packages, then those reached through them", func(t *testing.T) {
+		tarballs := t.TempDir()
+		zod, runner := tarball(t, tarballs, "zod"), tarball(t, tarballs, "@vitest/runner")
+		tarball(t, tarballs, "evil")
+		h1, h2 := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64)
+		other := "sha512-" + strings.Repeat("Q", 86) + "=="
+		bark := "case $n in\n" +
+			"1) printf '%s\\n' 'k8s.io/klog/v2@v2.120.1' 'npm zod@3.22.4 " + other + " " + zod + "' 'npm evil@1.0.0 " + other + "' 'npm unhashed@1.0.0'" +
+			" 'npm ../x@1.0.0 " + zod + "' 'pypi requests==2.31.0 " + h1 + " " + h2 + "' 'pypi nowheel==1.0 " + h1 + "' 'pypi unhashed==1.0' 'pypi a;b==1 " + h1 + "' ;;\n" +
+			"*) printf '%s\\n' 'npm zod@3.22.4 " + zod + "' 'npm @vitest/runner@2.1.1 " + runner + "' ;;\nesac\n"
+
+		res := run(t, tarballs, bark, nil, nil)
+
+		assert.Equal(t, 3, res.barkPasses, "the third pass lists nothing new")
+		var npm, pip []string
+		for _, c := range res.calls {
+			assert.Contains(t, c, "| token= |", "no token: %s", c)
+			assert.NotContains(t, c, "pwd="+res.checkout, "outside the checkout: %s", c)
+			if strings.HasPrefix(c, "pack ") {
+				npm = append(npm, strings.Fields(c)[1])
+			} else {
+				pip = append(pip, c)
+			}
+		}
+		assert.Equal(t, []string{"evil@1.0.0", "zod@3.22.4", "@vitest/runner@2.1.1"}, npm)
+		require.Len(t, pip, 4, "downloads all at once, then one by one; installs what came")
+		assert.True(t, strings.HasPrefix(pip[0], "pip download nowheel==1.0 --hash="+h1+" requests==2.31.0 --hash="+h1+" --hash="+h2+" |"), pip[0])
+		assert.True(t, strings.HasPrefix(pip[1], "pip download nowheel==1.0 --hash="+h1+" |"), pip[1])
+		assert.True(t, strings.HasPrefix(pip[2], "pip download requests==2.31.0 --hash="+h1+" --hash="+h2+" |"), pip[2])
+		assert.True(t, strings.HasPrefix(pip[3], "pip install requests==2.31.0 --hash="+h1+" --hash="+h2+" |"), pip[3])
+		for _, c := range pip {
+			assert.Contains(t, c, "--no-deps --only-binary=:all:")
+			assert.Contains(t, c, "--require-hashes")
+			assert.Regexp(t, `python=\S*/bark-packages\.[^/ ]+/pip/bin/python `, c, ".venv's python never starts")
+		}
+		assert.Regexp(t, `--no-index --find-links \S*/wheels\.\S+ .*--prefix \S*/checkout/\.venv `, pip[3], "into .venv, from the wheels downloaded")
+
+		for _, p := range []string{"zod", "@vitest/runner"} {
+			assert.FileExists(t, filepath.Join(res.checkout, "node_modules", p, "package.json"))
+			_, err := os.Lstat(filepath.Join(res.checkout, "node_modules", p, "link"))
+			assert.True(t, os.IsNotExist(err), "links are removed")
+		}
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/evil"), "not the lockfile's tarball")
+		assert.FileExists(t, filepath.Join(res.checkout, ".venv/bin/python"))
+	})
+
+	t.Run("yarn's checksums", func(t *testing.T) {
+		tarballs := t.TempDir()
+		yarnDist(t, tarballs)
+		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
+		yarnZip(t, tarballs, "evil")
+		bark := "printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' 'npm @vitest/runner@2.1.1 yarn:10c0/" + runner + "' 'npm evil@1.0.0 yarn:" + strings.Repeat("0", 128) + "'\n"
+
+		res := run(t, tarballs, bark, nil, func(checkout string) {
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1+sha224.abc"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("# yarn\n\n__metadata:\n  version: 4\n  cacheKey: 8\n\n\"a@npm:^1.0.0\":\n  version: 1.0.0\n"), 0o644))
+		})
+
+		// Yarn's lockfile holds the packages alone, with their checksums
+		// and no dependencies: it fetches nothing else. Its version is
+		// yarn's own, not the checkout's older one, which yarn would
+		// migrate by resolving again; the cacheKey is the checkout's.
+		given, err := os.ReadFile(filepath.Join(tarballs, "given.lock"))
+		require.NoError(t, err)
+		assert.Equal(t, "__metadata:\n  version: 8\n  cacheKey: 8\n"+
+			"\n\"@vitest/runner@npm:2.1.1\":\n  version: 2.1.1\n  resolution: \"@vitest/runner@npm:2.1.1\"\n  checksum: 10c0/"+runner+"\n  languageName: node\n  linkType: hard\n"+
+			"\n\"evil@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"evil@npm:1.0.0\"\n  checksum: "+strings.Repeat("0", 128)+"\n  languageName: node\n  linkType: hard\n"+
+			"\n\"zod@npm:3.22.2\":\n  version: 3.22.2\n  resolution: \"zod@npm:3.22.2\"\n  checksum: "+zod+"\n  languageName: node\n  linkType: hard\n",
+			string(given))
+
+		var calls []string
+		for _, c := range res.calls {
+			assert.Contains(t, c, "| token= |", "no token: %s", c)
+			assert.NotContains(t, c, "pwd="+res.checkout, "outside the checkout: %s", c)
+			calls = append(calls, c[:strings.Index(c, " |")])
+		}
+		require.Len(t, calls, 3)
+		assert.True(t, strings.HasPrefix(calls[0], "pack @yarnpkg/cli-dist@3.4.1 "), calls[0])
+		assert.True(t, strings.HasPrefix(calls[1], "yarn probe "), calls[1])
+		assert.True(t, strings.HasSuffix(calls[2], "/bin/yarn.js install --mode=skip-build"), calls[2])
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/@vitest/runner/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/evil"), "no zip matches its checksum")
+	})
+
+	t.Run("yarn's release, fetched once for every pass", func(t *testing.T) {
+		tarballs := t.TempDir()
+		yarnDist(t, tarballs)
+		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
+		bark := "case $n in\n" +
+			"1) printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' ;;\n" +
+			"*) printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' 'npm @vitest/runner@2.1.1 yarn:" + runner + "' ;;\nesac\n"
+
+		res := run(t, tarballs, bark, nil, func(checkout string) {
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("__metadata:\n  version: 6\n  cacheKey: 8\n"), 0o644))
+		})
+
+		packs := 0
+		for _, c := range res.calls {
+			if strings.HasPrefix(c, "pack @yarnpkg/cli-dist@3.4.1 ") {
+				packs++
+			}
+		}
+		assert.Equal(t, 1, packs)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/@vitest/runner/package.json"))
+	})
+
+	t.Run("without hashes", func(t *testing.T) {
+		tarballs := t.TempDir()
+		tarball(t, tarballs, "zod")
+		bark := "printf '%s\\n' 'npm zod@3.22.4' 'pypi requests==2.31.0'\n"
+
+		res := run(t, tarballs, bark, nil, nil)
+		assert.Empty(t, res.calls, "left out unless told")
+
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_WITHOUT_HASHES=true"}, nil)
+		require.Len(t, res.calls, 3)
+		assert.True(t, strings.HasPrefix(res.calls[0], "pack zod@3.22.4 "), res.calls[0])
+		assert.True(t, strings.HasPrefix(res.calls[1], "pip download requests==2.31.0 |"), res.calls[1])
+		assert.True(t, strings.HasPrefix(res.calls[2], "pip install requests==2.31.0 |"), res.calls[2])
+		assert.NotContains(t, res.calls[1]+res.calls[2], "--require-hashes")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+	})
+
+	t.Run("over library-code-max-size", func(t *testing.T) {
+		tarballs := t.TempDir()
+		zod, big := tarball(t, tarballs, "zod"), tarball(t, tarballs, "big")
+		h := "sha256:" + strings.Repeat("1", 64)
+		mb := 1048576
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "sizes"), fmt.Appendf(nil,
+			"zod@3.22.4 %d\nbig@1.0.0 %d\ntorch==2.3.0 %d\nrequests==2.31.0 %d\n", mb, 300*mb, 800*mb, mb), 0o644))
+		bark := "printf '%s\\n' 'npm zod@3.22.4 " + zod + "' 'npm big@1.0.0 " + big + "' 'pypi torch==2.3.0 " + h + "' 'pypi requests==2.31.0 " + h + "'\n"
+		installed := func(res result) (npm, pip []string) {
+			for _, c := range res.calls {
+				f := strings.Fields(c)
+				if f[0] == "pack" {
+					npm = append(npm, f[1])
+					continue
+				}
+				if f[1] != "install" {
+					continue
+				}
+				for _, w := range f[2:] {
+					if w == "|" {
+						break
+					}
+					if strings.Contains(w, "==") {
+						pip = append(pip, w)
+					}
+				}
+			}
+			return npm, pip
+		}
+
+		npm, pip := installed(run(t, tarballs, bark, nil, nil))
+		assert.Equal(t, []string{"zod@3.22.4"}, npm, "big's 300 MB is over the 200 MB default")
+		assert.Equal(t, []string{"requests==2.31.0"}, pip)
+		queries, err := os.ReadFile(filepath.Join(tarballs, "size.log"))
+		require.NoError(t, err)
+		assert.Contains(t, string(queries), "torch==2.3.0 "+h, "the wheel's size among those the hashes allow")
+
+		npm, pip = installed(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil))
+		assert.Equal(t, []string{"big@1.0.0", "zod@3.22.4"}, npm, "0: no cap")
+		assert.Equal(t, []string{"requests==2.31.0", "torch==2.3.0"}, pip)
+
+		npm, _ = installed(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=500"}, nil))
+		assert.Equal(t, []string{"big@1.0.0", "zod@3.22.4"}, npm)
+	})
+
+	t.Run("unpacking: links in a read-only directory, and over ten times the cap", func(t *testing.T) {
+		tarballs := t.TempDir()
+		yarnDist(t, tarballs)
+		const mb = 1 << 20
+		pad := func(n int) func(string) {
+			return func(pkg string) { require.NoError(t, os.WriteFile(filepath.Join(pkg, "pad"), make([]byte, n), 0o644)) }
+		}
+		readOnly := packTarball(t, tarballs, "ro", func(pkg string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(pkg, "dir"), 0o755))
+			require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(pkg, "dir/link")))
+			require.NoError(t, os.Chmod(filepath.Join(pkg, "dir"), 0o555))
+			t.Cleanup(func() { _ = os.Chmod(filepath.Join(pkg, "dir"), 0o755) })
+		})
+		under, over := packTarball(t, tarballs, "under", pad(9*mb)), packTarball(t, tarballs, "over", pad(11*mb))
+		zipUnder, zipOver := packYarnZip(t, tarballs, "zipunder", 9*mb), packYarnZip(t, tarballs, "zipover", 11*mb)
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "unpacked"), []byte("torch-2.3.0-py3-none-any.whl 10485761\n"), 0o644))
+		h := "sha256:" + strings.Repeat("1", 64)
+		bark := "printf '%s\\n' 'npm ro@1.0.0 " + readOnly + "' 'npm under@1.0.0 " + under + "' 'npm over@1.0.0 " + over + "'" +
+			" 'pypi requests==2.31.0 " + h + "' 'pypi torch==2.3.0 " + h + "'\n"
+		yarnBark := "printf '%s\\n' 'npm zipunder@1.0.0 yarn:" + zipUnder + "' 'npm zipover@1.0.0 yarn:" + zipOver + "'\n"
+		yarnSetup := func(checkout string) {
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("__metadata:\n  version: 6\n  cacheKey: 8\n"), 0o644))
+		}
+
+		// A cap of 1 MB: up to 10 MB unpacked.
+		res := run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/ro/package.json"))
+		_, err := os.Lstat(filepath.Join(res.checkout, "node_modules/ro/dir/link"))
+		assert.True(t, os.IsNotExist(err), "the link in the read-only directory is removed")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/under/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/over"))
+		var installs []string
+		for _, c := range res.calls {
+			if strings.HasPrefix(c, "pip install ") {
+				installs = append(installs, c[:strings.Index(c, " |")])
+			}
+		}
+		assert.Equal(t, []string{"pip install requests==2.31.0 --hash=" + h + " torch==2.3.0 --hash=" + h, "pip install requests==2.31.0 --hash=" + h, "pip install torch==2.3.0 --hash=" + h},
+			installs, "torch's wheel is removed, so installing it alone fails")
+
+		res = run(t, tarballs, yarnBark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, yarnSetup)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zipunder/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/zipover"))
+
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/over/package.json"), "0: no bound")
+		res = run(t, tarballs, yarnBark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, yarnSetup)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zipover/package.json"), "0: no bound")
+	})
+
+	t.Run("a .venv and a node_modules link already there", func(t *testing.T) {
+		tarballs := t.TempDir()
+		zod := tarball(t, tarballs, "zod")
+		elsewhere := t.TempDir()
+		res := run(t, tarballs, "printf '%s\\n' 'npm zod@3.22.4 "+zod+"' 'pypi requests==2.31.0 sha256:"+strings.Repeat("1", 64)+"'\n", nil, func(checkout string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, ".venv/bin"), 0o755))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(checkout, "node_modules")))
+		})
+
+		assert.Empty(t, res.calls)
+		entries, _ := os.ReadDir(elsewhere)
+		assert.Empty(t, entries)
+	})
+
+	t.Run("bark fails", func(t *testing.T) {
+		res := run(t, t.TempDir(), "exit 1\n", nil, nil)
+
+		assert.Empty(t, res.calls)
 	})
 }

@@ -586,29 +586,30 @@ func GetBranchInfo(ctx context.Context, baseBranch string, limit DiffLimit) (*Br
 
 // GetPRDiff returns the diff for a GitHub pull request.
 func GetPRDiff(ctx context.Context, prNumber string) (string, error) {
-	diff, _, err := prDiff(ctx, prNumber, loadIgnore(ctx))
+	diff, _, _, err := prDiff(ctx, prNumber, loadIgnore(ctx))
 	return diff, err
 }
 
 // prDiff is GetPRDiff with the files rules ignore left out, that also
-// returns the paths it left out.
-func prDiff(ctx context.Context, prNumber string, rules ignoreRules) (diff string, ignored []string, err error) {
+// returns the paths it left out and their sections of the diff.
+func prDiff(ctx context.Context, prNumber string, rules ignoreRules) (diff string, ignored []string, removed string, err error) {
 	raw, err := github.New().PullRequestDiff(ctx, prNumber)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
-	diff, ignored = filterDiff(raw, rules)
-	return diff, ignored, nil
+	diff, ignored, removed = filterDiff(raw, rules)
+	return diff, ignored, removed, nil
 }
 
 var diffFileHeaderRe = regexp.MustCompile(`^diff --git a/.+ b/(.+)$`)
 
 // filterDiff removes the file sections of a unified git diff whose path the
-// rules ignore, and returns what's left and the paths it removed.
-func filterDiff(diff string, rules ignoreRules) (string, []string) {
+// rules ignore, and returns what's left, the paths it removed and their
+// sections.
+func filterDiff(diff string, rules ignoreRules) (string, []string, string) {
 	lines := strings.Split(diff, "\n")
 	out := make([]string, 0, len(lines))
-	var ignored []string
+	var ignored, removed []string
 	skip := false
 
 	for _, line := range lines {
@@ -618,12 +619,14 @@ func filterDiff(diff string, rules ignoreRules) (string, []string) {
 				ignored = append(ignored, m[1])
 			}
 		}
-		if !skip {
+		if skip {
+			removed = append(removed, line)
+		} else {
 			out = append(out, line)
 		}
 	}
 
-	return strings.Join(out, "\n"), ignored
+	return strings.Join(out, "\n"), ignored, strings.Join(removed, "\n")
 }
 
 // changedPaths runs cmd, a git command that lists paths with --name-only
@@ -969,6 +972,14 @@ type ReviewDiff struct {
 	// prDiff is the whole pull request's diff when Diff holds only what
 	// changed since an earlier review.
 	prDiff string
+	// pathsArgs is the git command, pathspecs left out, that diffs the
+	// change as Diff does, for PathsDiff; pathsUntracked says it needs new
+	// files in the index (the working tree's diff). prIgnoredDiff is a
+	// pull request diff's sections the ignore rules left out, when its
+	// commits aren't local.
+	pathsArgs      []string
+	pathsUntracked bool
+	prIgnoredDiff  string
 	// files reads the repository's files; shared by r's copies. nil for a
 	// ReviewDiff not made by GetReviewDiff, which reads with GetFileContent.
 	files *fileSource
@@ -1166,6 +1177,67 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 	return nil, errors.New("no source for the new side of the diff")
 }
 
+// InstallRoot returns the working tree's directory, where the
+// repository's packages are installed (node_modules, a .venv), for
+// library code: "" for a diff without a source, a pull request of another
+// repository, or no repository. What is installed may be another
+// commit's: library code checks versions against the head's lockfiles.
+func (r ReviewDiff) InstallRoot(ctx context.Context) string {
+	if r.source == "" && r.prHead == "" || r.elsewhere {
+		return ""
+	}
+	root, err := RepoRoot(ctx)
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+// maxPathsDiff caps PathsDiff's output: a lockfile's diff can be large.
+const maxPathsDiff = 32 << 20
+
+// PathsDiff returns the change's diff of the files pathspecs name (git
+// pathspecs, such as ":(top,glob)**/yarn.lock"), ignore rules aside: the
+// part of the change Diff may leave out, such as lockfiles, for code that
+// reads which dependencies it changes. keep picks those files from a pull
+// request diff GitHub gave, when its commits aren't local. It is the
+// whole pull request's when Diff holds only what changed since an
+// earlier review, and "" when it can't be read.
+func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) string {
+	if len(r.pathsArgs) == 0 {
+		var out []string
+		take := false
+		for line := range strings.SplitSeq(r.prIgnoredDiff, "\n") {
+			if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
+				take = keep(m[1])
+			}
+			if take {
+				out = append(out, line)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+
+	root, err := RepoRoot(ctx)
+	if err != nil {
+		return ""
+	}
+	cmd := exec.CommandContext(ctx, "git", append(append(slices.Clone(r.pathsArgs), "--"), pathspecs...)...)
+	cmd.Dir = root
+	if r.pathsUntracked {
+		cleanup, err := withUntrackedIndex(ctx, cmd)
+		if err != nil {
+			return ""
+		}
+		defer cleanup()
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return string(out[:min(len(out), maxPathsDiff)])
+}
+
 // searchSource returns where Grep and RepoFile look: a revision, ":" for the
 // index, or "" for the working tree. A pull request whose head isn't in
 // the local repository is searched in the working tree, which in CI is
@@ -1192,6 +1264,15 @@ func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 // as a whole word, at the version of the repository the diff's new side
 // belongs to, among the files matching the glob patterns (e.g. "*.go").
 func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]string, error) {
+	return r.grep(ctx, false, word, globs)
+}
+
+// GrepFold is Grep ignoring case.
+func (r ReviewDiff) GrepFold(ctx context.Context, word string, globs ...string) ([]string, error) {
+	return r.grep(ctx, true, word, globs)
+}
+
+func (r ReviewDiff) grep(ctx context.Context, fold bool, word string, globs []string) ([]string, error) {
 	src, err := r.searchSource(ctx)
 	if err != nil {
 		return nil, err
@@ -1201,7 +1282,11 @@ func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]s
 		return nil, err
 	}
 
-	args := []string{"grep", "-l", "-w", "-F", "--full-name", "-e", word}
+	args := []string{"grep", "-l", "-w", "-F", "--full-name"}
+	if fold {
+		args = append(args, "-i")
+	}
+	args = append(args, "-e", word)
 	switch src {
 	case "":
 		args = append(args, "--untracked")
@@ -1360,6 +1445,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.Stat = GetBranchDiffStat(ctx, params.branch)
 		// The diff is <branch>...HEAD, so uncommitted changes aren't in it.
 		r.source = "HEAD"
+		r.pathsArgs = []string{"diff", "--no-ext-diff", branchRange(params.branch)}
 		r.Commits, _ = GetBranchCommits(ctx, params.branch)
 		if r.Diff == "" {
 			r.Ignored = changedPaths(exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", branchRange(params.branch)))
@@ -1367,6 +1453,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 
 	case params.commitHash != "":
 		r.source = params.commitHash
+		r.pathsArgs = []string{"show", "--format=", "--no-ext-diff", params.commitHash}
 		var err error
 		r.Diff, err = GetDiff(ctx, params.commitHash)
 		if err != nil {
@@ -1381,8 +1468,10 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 	default:
 		all := !params.stagedOnly
 		r.source = sourceWorkingTree
+		r.pathsArgs, r.pathsUntracked = []string{"diff", "--no-ext-diff", workingTreeBase(ctx)}, true
 		if params.stagedOnly {
 			r.source = ":"
+			r.pathsArgs, r.pathsUntracked = []string{"diff", "--no-ext-diff", "--staged"}, false
 		}
 		var err error
 		r.Diff, err = GetWorkingTreeDiff(ctx, all)
@@ -1439,6 +1528,8 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	if meta != nil && hasCommit(ctx, meta.BaseSHA) && hasCommit(ctx, meta.HeadSHA) {
 		local = meta.BaseSHA + "..." + meta.HeadSHA
 		r.prMergeBase = mergeBase(ctx, meta.BaseSHA, meta.HeadSHA)
+		// The whole pull request's, a diff since an earlier review too.
+		r.pathsArgs = []string{"diff", "--no-ext-diff", local}
 	}
 
 	if params.since != "" {
@@ -1448,7 +1539,10 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		}
 	}
 
-	diff, ignored, err := prDiff(ctx, params.pr, r.ignoreRules(ctx))
+	diff, ignored, removed, err := prDiff(ctx, params.pr, r.ignoreRules(ctx))
+	if local == "" {
+		r.prIgnoredDiff = removed
+	}
 	switch {
 	case err == nil:
 		r.Diff, r.Cut = truncateDiff(diff, params.limit)

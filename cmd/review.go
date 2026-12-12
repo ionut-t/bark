@@ -58,7 +58,7 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().Bool("full", false, "Review the whole pull request, not only the changes since Bark's last posted review of it (requires --pr; matters with --comment)")
 	cmd.Flags().String("format", formatText, "Output format of a plain review: text (Markdown), or json, one object with every finding and what Bark's check made of it, for scripts and agents (json implies --structured and plain output; not with --stream or --dry-run)")
 	cmd.Flags().Bool("dry-run", false, "Print the system prompt and prompt the review would send (diff, related code, house rules, secrets masked) with an estimate of their tokens and cost, then exit without calling the model or posting (implies plain output)")
-	cmd.Flags().Bool("library-modules", false, "Print the Go modules, as module@version, the review would read library code from, then exit without calling the model or posting (implies plain output; for the review action, which downloads them)")
+	cmd.Flags().Bool("library-modules", false, "Print the Go modules (module@version) and the npm and Python packages not installed (npm name@version, pypi name==version) the review would read library code from, then exit without calling the model or posting (implies plain output; for the review action, which fetches them)")
 	_ = cmd.Flags().MarkHidden("library-modules")
 	addPlainFlag(cmd)
 
