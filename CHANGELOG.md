@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.45.0](https://github.com/ionut-t/bark/compare/v2.44.2...v2.45.0) (2026-12-12)
+
+
+### Features
+
+* **enclosing:** show Go library code from the module cache ([#265](https://github.com/ionut-t/bark/issues/265)) ([689810c](https://github.com/ionut-t/bark/commit/689810c6c9b82b855864b97a58067ac3515fb63e))
+* **enclosing:** show TypeScript and Python library code ([#268](https://github.com/ionut-t/bark/issues/268)) ([306e5c7](https://github.com/ionut-t/bark/commit/306e5c7049442cde9f71d7e154df6f0dc8f27eba))
+* **review:** loosen reporting guidance when check is enabled ([#269](https://github.com/ionut-t/bark/issues/269)) ([90990cf](https://github.com/ionut-t/bark/commit/90990cfe18ca3f6fad078faa66daa1b68130e608))
+
+
+### Bug Fixes
+
+* **check:** parse verdicts returned as JSON arrays ([#267](https://github.com/ionut-t/bark/issues/267)) ([8ce66ec](https://github.com/ionut-t/bark/commit/8ce66eca133ac9d7754d093b569af68e76a64fdd))
+
 ## [2.44.2](https://github.com/ionut-t/bark/compare/v2.44.1...v2.44.2) (2026-12-11)
 
 
