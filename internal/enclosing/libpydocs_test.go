@@ -641,7 +641,7 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 	})
 
-	t.Run("free-threaded python3.13t refined by chained local bin/python3 symlink", func(t *testing.T) {
+	t.Run("free-threaded python3.13t refined by absolute in-directory bin/python3 symlink chain", func(t *testing.T) {
 		root, site, repo := pyLibrary(t)
 		venv := filepath.Join(root, ".venv")
 		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13t"), 0o755))
@@ -650,7 +650,7 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.12")))
 		addStale(t, venv, "3.13")
 		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.13.0\n"})
-		require.NoError(t, os.Symlink("python3.13", filepath.Join(venv, "bin/python3")))
+		require.NoError(t, os.Symlink(filepath.Join(venv, "bin/python3.13"), filepath.Join(venv, "bin/python3")))
 		require.NoError(t, os.Symlink("python3.13t", filepath.Join(venv, "bin/python3.13")))
 		require.NoError(t, os.Symlink("/usr/bin/python3.13t", filepath.Join(venv, "bin/python3.13t")))
 
@@ -660,7 +660,7 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 	})
 
-	t.Run("minor-only pyvenv.cfg cannot disambiguate python3.13 vs python3.13t", func(t *testing.T) {
+	t.Run("minor-only pyvenv.cfg cannot disambiguate python3.13 vs python3.13t or dangling other ABI", func(t *testing.T) {
 		root, site, repo := pyLibrary(t)
 		venv := filepath.Join(root, ".venv")
 		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13"), 0o755))
@@ -669,6 +669,26 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		addStale(t, venv, "3.13t")
 		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.13.0\n"})
 
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+
+		// Replacing python3.13t/site-packages with a dangling symlink must
+		// still reject selecting the stale standard ABI directory.
+		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.13t/site-packages")))
+		require.NoError(t, os.Symlink("/nonexistent/site-packages", filepath.Join(venv, "lib/python3.13t/site-packages")))
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+	})
+
+	t.Run("dangling parent python3.* link is ambiguous, while empty sibling dir is ignored", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		// Real empty lib/python3.11 without site-packages does not block 3.12.
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.11"), 0o755))
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+
+		// Dangling lib/python3.13 parent symlink makes the environment ambiguous.
+		require.NoError(t, os.Symlink("/nonexistent/python3.13", filepath.Join(venv, "lib/python3.13")))
 		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
 	})
 

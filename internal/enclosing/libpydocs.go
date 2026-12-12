@@ -78,6 +78,19 @@ type pyLibFile struct {
 	// defs are its top-level functions and classes by name: the
 	// statement (a decorated_definition, or the definition itself).
 	defs map[string][]*node
+	// bindings are names bound by top-level assignments (e.g.
+	// storage = make_storage()), which pyExport doesn't render.
+	bindings map[string]bool
+}
+
+// hasBinding reports whether f binds name at module scope (as a
+// definition, import, or top-level assignment).
+func (f *pyLibFile) hasBinding(name string) bool {
+	if len(f.defs[name]) > 0 || f.bindings[name] || f.mod.rebound[name] {
+		return true
+	}
+	_, imported := f.mod.imported(name)
+	return imported
 }
 
 // pyTarget is what a name in a module refers to: definitions, or a
@@ -156,7 +169,7 @@ func (l *libraryLookup) pyQualified(from string, f *parsedFile, parts []string, 
 			if m := l.pyProbe(from, sub); m != nil {
 				return l.pyExport(from, m, name, 0)
 			}
-			if parent := l.pyProbe(from, imp.module); parent == nil || parent.nsInit {
+			if parent := l.pyProbe(from, imp.module); parent == nil || (parent.nsInit && !parent.hasBinding(middle[0])) {
 				l.wantPy(from, sub)
 			}
 			return pyTarget{}
@@ -177,15 +190,15 @@ func (l *libraryLookup) pyQualified(from string, f *parsedFile, parts []string, 
 				return pyTarget{}
 			}
 			exp := l.pyExport(from, parent, imp.name, 0)
-			if len(exp.defs) == 0 && exp.module == nil && parent.nsInit {
+			if len(exp.defs) == 0 && exp.module == nil && parent.nsInit && !parent.hasBinding(imp.name) {
 				// pkgutil/pkg_resources namespace initializer: an
-				// unresolved child may live in a split distribution.
+				// unbound child may live in a split distribution.
 				l.wantPy(from, sub)
 				return pyTarget{}
 			}
 			return l.pyMember(exp, name)
 		}
-		if parent := l.pyProbe(from, imp.module); parent == nil || parent.nsInit {
+		if parent := l.pyProbe(from, imp.module); parent == nil || (parent.nsInit && !parent.hasBinding(imp.name)) {
 			l.wantPy(from, sub)
 		}
 		return pyTarget{}
@@ -246,7 +259,7 @@ func (l *libraryLookup) pyExportCollect(from string, f *pyLibFile, name string, 
 			return pyTarget{}
 		}
 		t := l.pyExportCollect(from, parent, imp.name, depth+1, wants)
-		if len(t.defs) == 0 && t.module == nil && parent.nsInit {
+		if len(t.defs) == 0 && t.module == nil && parent.nsInit && !parent.hasBinding(imp.name) {
 			*wants = append(*wants, module+"."+imp.name)
 		}
 		return t
@@ -462,8 +475,13 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 
 	root := tree.RootNode()
 	pkg := strings.HasSuffix(rel, "/__init__.pyi") || strings.HasSuffix(rel, "/__init__.py")
-	f := &pyLibFile{dist: dist, module: module, rel: rel, pkg: pkg, nsInit: pkg && pyNamespaceInit(root, src),
-		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src)}
+	nsInit := pkg && pyNamespaceInit(root, src)
+	var bindings map[string]bool
+	if nsInit {
+		bindings = pyTopBindings(root, src)
+	}
+	f := &pyLibFile{dist: dist, module: module, rel: rel, pkg: pkg, nsInit: nsInit,
+		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src), bindings: bindings}
 	for i := 0; i < root.NamedChildCount(); i++ {
 		readPyImport(f.mod, root.NamedChild(i), lang, src)
 	}
@@ -472,30 +490,143 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 	return f
 }
 
-// pyNamespaceInit reports whether root (a package's __init__) calls
-// pkgutil.extend_path or pkg_resources.declare_namespace to extend a
-// namespace package across distributions.
+// pyNamespaceInit reports whether root (a package's __init__) executes a
+// top-level pkgutil.extend_path(__path__, ...) or
+// pkg_resources.declare_namespace(__name__) call (including aliases,
+// __import__ and try/if blocks, never inside functions or classes).
 func pyNamespaceInit(root *node, src []byte) bool {
 	lang := pyLanguage()
-	for _, c := range descendants(root, lang, "call") {
-		fn := c.ChildByFieldName("function", lang)
-		if fn == nil {
-			continue
+	imports := newPyModule()
+	var calls []*node
+	var walk func(n *node)
+	walk = func(n *node) {
+		if n == nil {
+			return
 		}
-		var name string
-		switch fn.Type(lang) {
-		case "identifier":
-			name = fn.Text(src)
-		case "attribute":
-			if a := fn.ChildByFieldName("attribute", lang); a != nil {
-				name = a.Text(src)
-			}
+		switch n.Type(lang) {
+		case "function_definition", "class_definition", "lambda":
+			return
+		case "import_statement", "import_from_statement":
+			readPyImport(imports, n, lang, src)
+			return
+		case "call":
+			calls = append(calls, n)
 		}
-		if name == "extend_path" || name == "declare_namespace" {
+		for i := 0; i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	walk(root)
+
+	for _, c := range calls {
+		if isNamespaceCall(c, imports, lang, src) {
 			return true
 		}
 	}
 	return false
+}
+
+func isNamespaceCall(c *node, imports *pyModule, lang *gotreesitter.Language, src []byte) bool {
+	fn := c.ChildByFieldName("function", lang)
+	args := c.ChildByFieldName("arguments", lang)
+	if fn == nil || args == nil {
+		return false
+	}
+	var targetMod, targetAttr string
+	switch fn.Type(lang) {
+	case "identifier":
+		if imp, ok := imports.imported(fn.Text(src)); ok && imp.name != "" {
+			targetMod, targetAttr = imp.module, imp.name
+		}
+	case "attribute":
+		obj := fn.ChildByFieldName("object", lang)
+		attr := fn.ChildByFieldName("attribute", lang)
+		if obj == nil || attr == nil {
+			return false
+		}
+		targetAttr = attr.Text(src)
+		switch obj.Type(lang) {
+		case "identifier":
+			if imp, ok := imports.imported(obj.Text(src)); ok && imp.name == "" {
+				targetMod = imp.module
+			}
+		case "call":
+			targetMod = dunderImportModule(obj, lang, src)
+		}
+	}
+
+	switch {
+	case targetMod == "pkgutil" && targetAttr == "extend_path":
+		return args.NamedChildCount() >= 2 && args.NamedChild(0).Text(src) == "__path__"
+	case targetMod == "pkg_resources" && targetAttr == "declare_namespace":
+		return args.NamedChildCount() >= 1 && args.NamedChild(0).Text(src) == "__name__"
+	}
+	return false
+}
+
+// dunderImportModule returns the string argument of __import__("mod").
+func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string {
+	fn := c.ChildByFieldName("function", lang)
+	args := c.ChildByFieldName("arguments", lang)
+	if fn == nil || args == nil || fn.Type(lang) != "identifier" || fn.Text(src) != "__import__" || args.NamedChildCount() < 1 {
+		return ""
+	}
+	arg := args.NamedChild(0)
+	if arg.Type(lang) != "string" {
+		return ""
+	}
+	s := arg.Text(src)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	return ""
+}
+
+// pyTopBindings returns names bound by top-level assignments (including
+// inside top-level if/try blocks, never inside functions or classes).
+func pyTopBindings(root *node, src []byte) map[string]bool {
+	lang := pyLanguage()
+	out := map[string]bool{}
+	var addTarget func(n *node)
+	addTarget = func(n *node) {
+		if n == nil {
+			return
+		}
+		switch n.Type(lang) {
+		case "identifier":
+			out[n.Text(src)] = true
+		case "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern":
+			for i := 0; i < n.NamedChildCount(); i++ {
+				addTarget(n.NamedChild(i))
+			}
+		}
+	}
+	var walk func(n *node)
+	walk = func(n *node) {
+		if n == nil {
+			return
+		}
+		switch n.Type(lang) {
+		case "function_definition", "class_definition", "lambda":
+			return
+		case "assignment", "augmented_assignment":
+			addTarget(n.ChildByFieldName("left", lang))
+			if r := n.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "assignment" {
+				walk(r)
+			}
+			return
+		case "type_alias_statement":
+			if n.NamedChildCount() > 0 {
+				addTarget(n.NamedChild(0))
+			}
+			return
+		}
+		for i := 0; i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	walk(root)
+	return out
 }
 
 // pyBodyDefs returns the functions and classes directly in block (a
@@ -780,15 +911,16 @@ func pySitePackages(v string, confined bool) string {
 		pyDirs     []string
 	}
 	var cands []cand
-	unresolved := 0
+	var unresolved []string
+	sawUnix := false
 	add := func(m, pyDir string) {
 		real, err := filepath.EvalSymlinks(m)
 		if err != nil {
-			unresolved++
+			unresolved = append(unresolved, pyDir)
 			return
 		}
 		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
-			unresolved++
+			unresolved = append(unresolved, pyDir)
 			return
 		}
 		for i := range cands {
@@ -806,13 +938,44 @@ func pySitePackages(v string, confined bool) string {
 		cands = append(cands, cand{path: m, real: real, pyDirs: dirs})
 	}
 
-	unixMatches, _ := filepath.Glob(filepath.Join(v, "lib", "python3.*", "site-packages"))
-	for _, m := range unixMatches {
-		add(m, filepath.Base(filepath.Dir(m)))
+	// Enumerate lib/python3.* before descending into site-packages so a
+	// dangling python3.* directory link is still recorded as unresolved,
+	// while a real directory without site-packages is ignored.
+	libDir := filepath.Join(v, "lib")
+	if entries, err := os.ReadDir(libDir); err == nil {
+		for _, e := range entries {
+			pyDir := e.Name()
+			if !strings.HasPrefix(pyDir, "python3.") {
+				continue
+			}
+			pyPath := filepath.Join(libDir, pyDir)
+			fi, err := os.Stat(pyPath)
+			if err != nil {
+				sawUnix = true
+				unresolved = append(unresolved, pyDir)
+				continue
+			}
+			if !fi.IsDir() {
+				continue
+			}
+			site := filepath.Join(pyPath, "site-packages")
+			if _, err := os.Lstat(site); err == nil {
+				sawUnix = true
+				add(site, pyDir)
+			}
+		}
+	} else if _, lerr := os.Lstat(libDir); lerr == nil {
+		unresolved = append(unresolved, "")
 	}
-	winMatches, _ := filepath.Glob(filepath.Join(v, "Lib", "site-packages"))
-	for _, m := range winMatches {
-		add(m, "")
+
+	winLib := filepath.Join(v, "Lib")
+	if fi, err := os.Stat(winLib); err == nil && fi.IsDir() {
+		site := filepath.Join(winLib, "site-packages")
+		if _, err := os.Lstat(site); err == nil {
+			add(site, "")
+		}
+	} else if _, lerr := os.Lstat(winLib); lerr == nil {
+		unresolved = append(unresolved, "")
 	}
 
 	if len(cands) == 0 {
@@ -829,10 +992,16 @@ func pySitePackages(v string, confined bool) string {
 	var chosen cand
 	switch {
 	case tag.minor != "":
-		if len(cands) == 1 && len(cands[0].pyDirs) == 0 && len(unixMatches) == 0 {
+		if len(cands) == 1 && len(cands[0].pyDirs) == 0 && !sawUnix {
 			// Windows-only Lib/site-packages layout (versionless path).
+			if len(unresolved) > 0 {
+				return ""
+			}
 			chosen = cands[0]
 		} else {
+			if slices.ContainsFunc(unresolved, tag.matches) {
+				return ""
+			}
 			var picked []cand
 			for _, c := range cands {
 				if slices.ContainsFunc(c.pyDirs, tag.matches) {
@@ -844,7 +1013,7 @@ func pySitePackages(v string, confined bool) string {
 			}
 			chosen = picked[0]
 		}
-	case len(cands) == 1 && unresolved == 0:
+	case len(cands) == 1 && len(unresolved) == 0:
 		chosen = cands[0]
 	default:
 		return ""
@@ -1006,19 +1175,34 @@ func pyvenvCfgTag(v string) (pyTag, bool) {
 
 // pyBinSymlinkTag inspects v/bin/python3 and v/bin/python symlink chains
 // via Readlink (never executing them or reading outside v/bin), following
-// all local in-directory links so chains like python3 -> python3.13 ->
-// python3.13t keep the final ABI.
+// all local in-directory links (relative or absolute) so chains like
+// python3 -> python3.13 -> python3.13t keep the final ABI.
 func pyBinSymlinkTag(v string, confined bool) (pyTag, bool) {
-	binDir := filepath.Join(v, "bin")
+	binDir := filepath.Clean(filepath.Join(v, "bin"))
+	var realBin string
 	if confined {
-		if _, ok := insideDir(v, binDir); !ok {
+		var ok bool
+		realBin, ok = insideDir(v, binDir)
+		if !ok {
 			return pyTag{}, true
 		}
+	} else {
+		realBin, _ = filepath.EvalSymlinks(binDir)
+	}
+	inBin := func(p string) bool {
+		dir := filepath.Dir(p)
+		if dir == binDir || (realBin != "" && dir == realBin) {
+			return true
+		}
+		if r, err := filepath.EvalSymlinks(dir); err == nil && realBin != "" && r == realBin {
+			return true
+		}
+		return false
 	}
 	var tag pyTag
 	for _, name := range []string{"python3", "python"} {
 		cur := filepath.Join(binDir, name)
-		seen := map[string]bool{cur: true}
+		seen := map[string]bool{filepath.Base(cur): true}
 		var chainTag pyTag
 		for range 8 {
 			target, err := os.Readlink(cur)
@@ -1032,15 +1216,21 @@ func pyBinSymlinkTag(v string, confined bool) (pyTag, bool) {
 					return pyTag{}, false
 				}
 			}
+			var next string
 			if filepath.IsAbs(target) {
+				next = filepath.Clean(target)
+			} else {
+				next = filepath.Clean(filepath.Join(filepath.Dir(cur), target))
+			}
+			if !inBin(next) {
 				break
 			}
-			next := filepath.Clean(filepath.Join(filepath.Dir(cur), target))
-			if filepath.Dir(next) != binDir || seen[next] {
+			base := filepath.Base(next)
+			if seen[base] {
 				break
 			}
-			seen[next] = true
-			cur = next
+			seen[base] = true
+			cur = filepath.Join(binDir, base)
 		}
 		var merged bool
 		tag, merged = mergePyTags(tag, chainTag)

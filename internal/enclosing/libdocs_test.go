@@ -818,8 +818,10 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 		"starlib/nested.py":                 "from .missing_deep import *\n",
 		"starlib/real.py":                   "def go():\n    return 1\n",
 		"starlib-1.0.0.dist-info/RECORD":    "starlib/__init__.py,,\nstarlib/nested.py,,\nstarlib/real.py,,\n",
-		"acme/cloud/__init__.py":            "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+		"acme/cloud/__init__.py":            "from pkgutil import extend_path as ep\n__path__ = ep(__path__, __name__)\nbound = object()\n",
 		"acme_cloud-1.0.0.dist-info/RECORD": "acme/cloud/__init__.py,,\n",
+		"notns/__init__.py":                 "import pkgutil\ndef helper():\n    pkgutil.extend_path(__path__, __name__)\nrouter = object()\nrouter.extend_path(__path__, __name__)\n",
+		"notns-1.0.0.dist-info/RECORD":      "notns/__init__.py,,\n",
 	})
 	repo["uv.lock"] += "\n[[package]]\nname = \"flask\"\nversion = \"3.0.0\"\n" +
 		"\n[[package]]\nname = \"flask-session\"\nversion = \"0.8.0\"\n" +
@@ -831,6 +833,9 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 		"\n[[package]]\nname = \"starlib-missing-deep\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"acme-cloud\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"acme-cloud-storage\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"acme-cloud-bound\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"notns\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"notns-missing\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"google-cloud-storage\"\nversion = \"2.14.0\"\n"
 
 	t.Run("installed package attributes and recursive star-import branches record no false wants", func(t *testing.T) {
@@ -854,14 +859,24 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 		assert.Equal(t, []string{"pypi google-cloud-storage==2.14.0"}, got)
 	})
 
-	t.Run("installed pkgutil namespace initializer still wants missing split distribution", func(t *testing.T) {
-		code := "from acme.cloud import storage\n\n\ndef run():\n    storage.Client()\n"
+	t.Run("installed pkgutil namespace initializer wants unbound split distribution but not bound attributes", func(t *testing.T) {
+		code := "from acme.cloud import storage, bound\n\n\ndef run():\n    storage.Client()\n    bound.run()\n"
 		repo["app/run.py"] = code
-		n := lineOf(t, code, "storage.Client")
+		first, last := lineOf(t, code, "storage.Client"), lineOf(t, code, "bound.run")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", first, last), installedRepo{repo, root})
+
+		assert.Equal(t, []string{"pypi acme-cloud-storage==1.0.0"}, got)
+	})
+
+	t.Run("unrelated extend_path calls do not classify a regular package as a namespace", func(t *testing.T) {
+		code := "from notns import missing\n\n\ndef run():\n    missing.run()\n"
+		repo["app/run.py"] = code
+		n := lineOf(t, code, "missing.run")
 
 		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
 
-		assert.Equal(t, []string{"pypi acme-cloud-storage==1.0.0"}, got)
+		assert.Empty(t, got)
 	})
 }
 
