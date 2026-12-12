@@ -462,11 +462,13 @@ func TestLibraryPieces_GoModCopiedAside(t *testing.T) {
 	copies := map[string]string{
 		"as is":  "diff --git a/go.mod b/go.mod.example\nsimilarity index 100%\ncopy from go.mod\ncopy to go.mod.example\n",
 		"edited": "diff --git a/go.mod b/go.mod.example\nsimilarity index 90%\ncopy from go.mod\ncopy to go.mod.example\n--- a/go.mod\n+++ b/go.mod.example\n@@ -7,1 +7,1 @@\n-\tk8s.io/klog/v2 v2.120.1\n+\tk8s.io/klog/v2 v2.130.0\n",
+		// The copy governs tools/, not app/, and the source still pins klog.
+		"to another go.mod, without a requirement": "diff --git a/go.mod b/tools/go.mod\nsimilarity index 90%\ncopy from go.mod\ncopy to tools/go.mod\n--- a/go.mod\n+++ b/tools/go.mod\n@@ -7,1 +6,0 @@\n-\tk8s.io/klog/v2 v2.120.1\n",
 	}
 	for name, copied := range copies {
 		t.Run(name, func(t *testing.T) {
 			libCache(t)
-			repo := fakeRepo{"go.mod": libGoMod, "go.mod.example": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
+			repo := fakeRepo{"go.mod": libGoMod, "go.mod.example": libGoMod, "tools/go.mod": strings.Replace(libGoMod, "\tk8s.io/klog/v2 v2.120.1\n", "", 1), "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
 
 			got := libraryPieces(t, repo, copied)
 

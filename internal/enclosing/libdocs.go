@@ -982,7 +982,8 @@ func (l *libraryLookup) isPrivate(module string) bool {
 // goModChangedPaths returns the module paths on the lines the diff adds
 // to or deletes from a go.mod: modules the change adds, re-pins or
 // replaces, and those a deleted go.mod required (its directory falls back
-// to a parent's). A copy's source, which stays, doesn't count.
+// to a parent's). A copy's source, which stays, doesn't count, nor do the
+// lines a copy leaves out of it.
 func goModChangedPaths(diff string) map[string]bool {
 	out := map[string]bool{}
 	inGoMod, inHunk, copied := false, false, false
@@ -999,7 +1000,7 @@ func goModChangedPaths(diff string) map[string]bool {
 			inGoMod = inGoMod || path.Base(NewFilePath(l)) == "go.mod"
 		case strings.HasPrefix(l, "@@ "):
 			inHunk = true
-		case inHunk && inGoMod && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-")):
+		case inHunk && inGoMod && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-") && !copied):
 			addModulePaths(out, l[1:])
 		}
 	}
