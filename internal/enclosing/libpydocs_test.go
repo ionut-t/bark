@@ -319,17 +319,29 @@ type pathsRepo struct {
 // as local git picks them, and keep picks, as a pull request's diff
 // from GitHub is picked.
 func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, keep func(string) bool) (string, bool) {
-	var out []string
+	picked := func(p string) bool {
+		return keep(p) && slices.ContainsFunc(pathspecs, func(spec string) bool { return pathspecMatches(spec, p) })
+	}
+	var out, section []string
 	take := false
+	flush := func() {
+		if take {
+			out = append(out, section...)
+		}
+		section, take = nil, false
+	}
 	for line := range strings.SplitSeq(r.deps, "\n") {
 		if h, ok := strings.CutPrefix(line, "diff --git "); ok {
-			p := h[strings.LastIndex(h, " b/")+3:]
-			take = keep(p) && slices.ContainsFunc(pathspecs, func(spec string) bool { return pathspecMatches(spec, p) })
+			flush()
+			take = picked(h[strings.LastIndex(h, " b/")+3:])
 		}
-		if take {
-			out = append(out, line)
+		// A move, by either path.
+		if from, ok := strings.CutPrefix(line, "rename from "); ok && picked(from) {
+			take = true
 		}
+		section = append(section, line)
 	}
+	flush()
 	if slices.Equal(pathspecs, installedPathspecs) {
 		return strings.Join(out, "\n"), !r.installedCut
 	}
@@ -380,6 +392,24 @@ func TestLibraryPieces_PythonRepinnedInAnIgnoredLockfile(t *testing.T) {
 		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
 		"def get(url):",
 	}, pieceText(got))
+}
+
+// A lockfile the change moves to a name no tool reads, outside the review
+// diff, re-pins its packages: the directory falls back to other pins.
+func TestLibraryPieces_PythonLockfileMovedAside(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
+	repo["uv.lock.bak"] = repo["uv.lock"]
+	code := "import requests\n\nrequests.get(\"u\")\n"
+	repo["app/run.py"] = code
+	line := lineOf(t, code, "requests.get")
+	moved := "diff --git a/uv.lock b/uv.lock.bak\nsimilarity index 100%\nrename from uv.lock\nrename to uv.lock.bak\n"
+
+	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
+		pathsRepo{installedRepo: installedRepo{repo, root}, deps: moved})
+
+	require.NotEmpty(t, got)
+	assert.Contains(t, got[0].Label, "docstring left out")
 }
 
 // The ignored lockfile's added lines are read on the change's new side,

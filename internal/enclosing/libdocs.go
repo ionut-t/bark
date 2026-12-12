@@ -1002,23 +1002,37 @@ func goModChangedPaths(diff string) map[string]bool {
 	return out
 }
 
-// addModulePaths adds to out the module paths on a go.mod line.
+// addModulePaths adds to out the module paths on a go.mod line, quoted
+// ones too.
 func addModulePaths(out map[string]bool, line string) {
 	line, _, _ = strings.Cut(line, "//")
 	for _, f := range strings.Fields(line) {
-		if validModulePath(f) {
+		if f = strings.Trim(f, "\"`"); validModulePath(f) {
 			out[f] = true
 		}
 	}
 }
 
 // markMovedGoMods adds to l.changed every module path of each go.mod the
-// diff moves or copies (it now governs other directories), and reports
-// false when one can't be read on the new side.
+// diff moves or copies to a go.mod (it now governs other directories),
+// and of the go.mod above each it deletes or moves away (the directory
+// falls back to that one). It reports false when a moved one can't be
+// read on the new side.
 func (l *libraryLookup) markMovedGoMods(diff string) bool {
+	isGoMod := func(p string) bool { return path.Base(p) == "go.mod" }
+	addFile := func(src []byte) {
+		for line := range strings.SplitSeq(string(src), "\n") {
+			addModulePaths(l.changed, line)
+		}
+	}
+
 	known := true
+	removed := slices.DeleteFunc(deletedFiles(diff), func(p string) bool { return !isGoMod(p) })
 	for _, mv := range movedFiles(diff) {
-		if path.Base(mv.from) != "go.mod" && path.Base(mv.to) != "go.mod" {
+		if !mv.copy && isGoMod(mv.from) {
+			removed = append(removed, mv.from)
+		}
+		if !isGoMod(mv.to) && (mv.copy || !isGoMod(mv.from)) {
 			continue
 		}
 		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
@@ -1026,8 +1040,16 @@ func (l *libraryLookup) markMovedGoMods(diff string) bool {
 			known = false
 			continue
 		}
-		for line := range strings.SplitSeq(string(src), "\n") {
-			addModulePaths(l.changed, line)
+		addFile(src)
+	}
+
+	for _, p := range removed {
+		for d := path.Dir(p); d != "." && d != "/"; {
+			d = path.Dir(d)
+			if src, err := l.r.read(path.Join(d, "go.mod")); err == nil {
+				addFile(src)
+				break
+			}
 		}
 	}
 	return known
@@ -1071,10 +1093,14 @@ func goModRequirement(src []byte, imp string) (goRequire, bool) {
 		if kind == "" {
 			kind, f = f[0], f[1:]
 		}
+		// Paths may be quoted.
+		for i := range f {
+			f[i] = strings.Trim(f[i], "\"`")
+		}
 
 		switch {
 		case kind == "require" && len(f) >= 2:
-			requires[strings.Trim(f[0], "\"")] = f[1]
+			requires[f[0]] = f[1]
 		case kind == "replace":
 			if i := slices.Index(f, "=>"); i == 1 || i == 2 {
 				replaces[strings.Join(f[:i], " ")] = strings.Join(f[i+1:], " ")

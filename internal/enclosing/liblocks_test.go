@@ -156,6 +156,7 @@ func TestChangedPackages(t *testing.T) {
 		{name: "package.json's version on the line after its key", file: "package.json", src: "{\n  \"dependencies\": {\n    \"dayjs\": \"^1.0.0\",\n    \"zod\":\n      \"^3.22.0\"\n  }\n}\n", line: "^3.22.0", want: []string{"zod"}, notWant: []string{"dayjs"}},
 		{name: "package-lock.json's escaped key", file: "package-lock.json", src: "{\n  \"packages\": {\n    \"node_modules/\\u007aod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n", line: "3.22.4", want: []string{"zod"}},
 		{name: "bun.lock's comment with a bracket", file: "bun.lock", src: "{\n  \"packages\": {\n    \"zod\": [\n      \"zod@3.23.0\",\n      // ] /* [\n      /* \"x\": [ */ {},\n      \"sha512-x\"\n    ],\n  },\n}\n", line: "sha512-x", want: []string{"zod"}},
+		{name: "package.json's colon on the value's line", file: "package.json", src: "{\n  \"dependencies\": {\n    \"zod\"\n      : \"^3.22.0\",\n    \"dayjs\": \"^1.0.0\"\n  }\n}\n", line: "^3.22.0", want: []string{"zod"}, notWant: []string{"dayjs"}},
 		{name: "a file that isn't a dependency file", file: "src/zod.ts", src: "export const zod = 1;\n", line: "zod", notWant: []string{"zod"}},
 	}
 	for _, tt := range tests {
@@ -204,6 +205,18 @@ func TestChangedPackages_RenamedLockfile(t *testing.T) {
 
 	assert.True(t, ok)
 	assert.True(t, got["zod"], "zod not changed: %v", got)
+}
+
+// A lockfile copied to a name no tool reads pins nothing more.
+func TestChangedPackages_LockfileCopiedAside(t *testing.T) {
+	repo := fakeRepo{"package-lock.json.bak": "{\n  \"packages\": {\n    \"node_modules/zod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n"}
+	diff := "diff --git a/package-lock.json b/package-lock.json.bak\nsimilarity index 100%\ncopy from package-lock.json\ncopy to package-lock.json.bak\n"
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+
+	got, ok := l.changedPackages(diff)
+
+	assert.True(t, ok)
+	assert.False(t, got["zod"])
 }
 
 // A dependency file whose new side can't be read may re-pin anything.

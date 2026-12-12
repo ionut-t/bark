@@ -368,6 +368,8 @@ func TestGoModRequirement(t *testing.T) {
 		{name: "a replace", goMod: libGoMod + "replace k8s.io/klog/v2 => github.com/fork/klog/v2 v2.0.0-fork\n", imp: "k8s.io/klog/v2", want: goRequire{"k8s.io/klog/v2", "github.com/fork/klog/v2", "v2.0.0-fork"}, ok: true},
 		{name: "a replace of one version", goMod: libGoMod + "replace (\n\tk8s.io/klog/v2 v2.120.1 => github.com/fork/klog/v2 v2.0.1\n)\n", imp: "k8s.io/klog/v2", want: goRequire{"k8s.io/klog/v2", "github.com/fork/klog/v2", "v2.0.1"}, ok: true},
 		{name: "a replace of another version", goMod: libGoMod + "replace k8s.io/klog/v2 v2.0.0 => github.com/fork/klog/v2 v2.0.1\n", imp: "k8s.io/klog/v2", want: goRequire{"k8s.io/klog/v2", "k8s.io/klog/v2", "v2.120.1"}, ok: true},
+		{name: "a quoted replace", goMod: libGoMod + "replace \"k8s.io/klog/v2\" => \"github.com/fork/klog/v2\" v2.0.0-fork\n", imp: "k8s.io/klog/v2", want: goRequire{"k8s.io/klog/v2", "github.com/fork/klog/v2", "v2.0.0-fork"}, ok: true},
+		{name: "a quoted local replace", goMod: libGoMod + "replace \"k8s.io/klog/v2\" => \"./klog\"\n", imp: "k8s.io/klog/v2"},
 		{name: "a local replace", goMod: libGoMod + "replace k8s.io/klog/v2 => ./klog\n", imp: "k8s.io/klog/v2"},
 		{name: "not required", goMod: libGoMod, imp: "example.org/x"},
 	}
@@ -423,6 +425,45 @@ func TestGoModChangedPaths_DeletedGoMod(t *testing.T) {
 	got := goModChangedPaths(diff)
 
 	assert.Equal(t, map[string]bool{"example.com/tools": true, "k8s.io/klog/v2": true}, got)
+}
+
+// Quoted module paths are recorded as Go reads them.
+func TestGoModChangedPaths_Quoted(t *testing.T) {
+	diff := "diff --git a/go.mod b/go.mod\n--- a/go.mod\n+++ b/go.mod\n@@ -1,1 +1,1 @@\n-require \"k8s.io/klog/v2\" v2.110.0\n+require \"k8s.io/klog/v2\" v2.120.1\n"
+
+	assert.Equal(t, map[string]bool{"k8s.io/klog/v2": true}, goModChangedPaths(diff))
+}
+
+// A directory whose go.mod the change deletes or moves away falls back to
+// the go.mod above it: its modules may now resolve the directory's imports.
+func TestLibraryPieces_GoModRemovedFallsBackToTheParent(t *testing.T) {
+	removed := map[string]string{
+		"deleted": "diff --git a/app/go.mod b/app/go.mod\ndeleted file mode 100644\n--- a/app/go.mod\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-module example.com/app\n-\n-require example.com/other v1.0.0\n",
+		"moved":   "diff --git a/app/go.mod b/tools/go.mod\nsimilarity index 100%\nrename from app/go.mod\nrename to tools/go.mod\n",
+	}
+	for name, diff := range removed {
+		t.Run(name, func(t *testing.T) {
+			libCache(t)
+			repo := fakeRepo{"go.mod": libGoMod, "tools/go.mod": "module example.com/app\n\nrequire example.com/other v1.0.0\n", "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
+
+			got := libraryPieces(t, repo, diff)
+
+			require.Len(t, got, 1)
+			assert.Equal(t, "declaration of Options in k8s.io/klog/v2 v2.120.1; doc comment left out: this change adds or re-pins the module", got[0].Label)
+		})
+	}
+}
+
+// A go.mod copied to a name Go doesn't read governs nothing.
+func TestLibraryPieces_GoModCopiedAside(t *testing.T) {
+	libCache(t)
+	repo := fakeRepo{"go.mod": libGoMod, "go.mod.example": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
+	copied := "diff --git a/go.mod b/go.mod.example\nsimilarity index 100%\ncopy from go.mod\ncopy to go.mod.example\n"
+
+	got := libraryPieces(t, repo, copied)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "declaration of Options in k8s.io/klog/v2 v2.120.1", got[0].Label)
 }
 
 // A go.mod the change moves governs other directories: the modules it

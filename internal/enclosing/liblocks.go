@@ -600,7 +600,8 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 	}
 
 	for _, mv := range movedFiles(diff) {
-		if !isDependencyFile(mv.from) && !isDependencyFile(mv.to) {
+		// A copy leaves its source in place.
+		if !isDependencyFile(mv.to) && (mv.copy || !isDependencyFile(mv.from)) {
 			continue
 		}
 		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
@@ -638,8 +639,31 @@ func deletedLines(diff string) map[string][]string {
 	return out
 }
 
+// deletedFiles returns the files the diff deletes.
+func deletedFiles(diff string) []string {
+	var out []string
+	deleted := false
+	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			deleted = false
+		case strings.HasPrefix(l, "deleted file mode "):
+			deleted = true
+		case deleted && strings.HasPrefix(l, "--- "):
+			if p := strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/"); p != "" {
+				out = append(out, p)
+			}
+			deleted = false
+		}
+	}
+	return out
+}
+
 // move is a file the diff renames or copies.
-type move struct{ from, to string }
+type move struct {
+	from, to string
+	copy     bool
+}
 
 // movedFiles returns the files the diff renames or copies, from git's
 // extended headers ("rename from <path>", "copy to <path>"), whose paths
@@ -647,7 +671,7 @@ type move struct{ from, to string }
 func movedFiles(diff string) []move {
 	var out []move
 	var from string
-	inHunk := false
+	inHunk, copied := false, false
 	unquote := func(p string) string {
 		if strings.HasPrefix(p, "\"") {
 			u, err := strconv.Unquote(p)
@@ -666,13 +690,13 @@ func movedFiles(diff string) []move {
 		case strings.HasPrefix(l, "@@ "):
 			inHunk = true
 		case strings.HasPrefix(l, "rename from "):
-			from = unquote(strings.TrimPrefix(l, "rename from "))
+			from, copied = unquote(strings.TrimPrefix(l, "rename from ")), false
 		case strings.HasPrefix(l, "copy from "):
-			from = unquote(strings.TrimPrefix(l, "copy from "))
+			from, copied = unquote(strings.TrimPrefix(l, "copy from ")), true
 		case strings.HasPrefix(l, "rename to "), strings.HasPrefix(l, "copy to "):
 			_, to, _ := strings.Cut(l, " to ")
 			if to = unquote(to); from != "" && to != "" {
-				out = append(out, move{from, to})
+				out = append(out, move{from, to, copied})
 			}
 		}
 	}
@@ -800,6 +824,8 @@ func jsonChains(lines []string) []*entry {
 				str.Reset()
 			case c == ':':
 				key, last = last, ""
+				// The key's own line, wherever the key was.
+				out[i] = named(key, top())
 			case c == '{' || c == '[':
 				stack = append(stack, named(key, top()))
 				key, last = "", ""
