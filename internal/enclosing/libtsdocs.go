@@ -394,10 +394,11 @@ func (l *libraryLookup) npmInstalled(from, name string) *npmPackage {
 	}
 
 	for d := path.Dir(from); ; d = path.Dir(d) {
-		cand := filepath.Join(l.root, filepath.FromSlash(d), "node_modules", filepath.FromSlash(name))
+		installRel := path.Join(d, "node_modules", name)
+		cand := filepath.Join(l.root, filepath.FromSlash(installRel))
 		if _, err := os.Lstat(cand); err == nil {
 			pkg := l.npmPackageAt(cand, name)
-			if pkg == nil || !l.pinned(from, name, pkg.version, false) {
+			if pkg == nil || !l.npmPinned(from, path.Dir(from), installRel, name, pkg.version) {
 				return nil
 			}
 			return pkg
@@ -765,6 +766,11 @@ func (l *libraryLookup) npmFromPackage(from *npmPackage, name string) *npmPackag
 	if err != nil {
 		return nil
 	}
+	fromRel, err := filepath.Rel(realRoot, from.dir)
+	if err != nil {
+		return nil
+	}
+	startDir := filepath.ToSlash(fromRel)
 
 	for d := from.dir; d == realRoot || strings.HasPrefix(d, realRoot+string(filepath.Separator)); d = filepath.Dir(d) {
 		if filepath.Base(d) == "node_modules" {
@@ -775,7 +781,11 @@ func (l *libraryLookup) npmFromPackage(from *npmPackage, name string) *npmPackag
 			continue
 		}
 		pkg := l.npmPackageAt(cand, name)
-		if pkg == nil || !l.pinned(l.npmFrom, name, pkg.version, false) {
+		if pkg == nil {
+			return nil
+		}
+		candRel, err := filepath.Rel(realRoot, cand)
+		if err != nil || !l.npmPinned(l.npmFrom, startDir, filepath.ToSlash(candRel), name, pkg.version) {
 			return nil
 		}
 		return pkg

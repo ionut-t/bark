@@ -336,7 +336,7 @@ func touchesInstalled(diff string) bool {
 func newLibrary(r *related, diff, root string) *libraryLookup {
 	l := &libraryLookup{
 		r: r, cache: goModCache(), changed: goModChangedPaths(diff), private: goPrivatePatterns(), pkgs: map[string]*libraryPackage{},
-		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
+		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, lockPaths: map[string]lockPathPins{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
 	}
 
 	var known bool
@@ -454,6 +454,8 @@ type libraryLookup struct {
 	locks map[string]pins
 	// lockHashes are the lockfiles' integrity hashes, by path.
 	lockHashes map[string]hashes
+	// lockPaths are the npm lockfiles' install-path pins, by path.
+	lockPaths map[string]lockPathPins
 	// npmPkgs caches installed npm packages by directory, and dtsFiles
 	// their parsed declaration files; nil: none to read.
 	npmPkgs  map[string]*npmPackage
@@ -1011,7 +1013,7 @@ func goModChangedPaths(diff string) map[string]bool {
 // ones too.
 func addModulePaths(out map[string]bool, line string) {
 	line, _, _ = strings.Cut(line, "//")
-	for _, f := range strings.Fields(line) {
+	for f := range strings.FieldsSeq(line) {
 		if f = goModToken(f); validModulePath(f) {
 			out[f] = true
 		}

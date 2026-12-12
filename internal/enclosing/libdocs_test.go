@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -246,8 +247,10 @@ func TestLibraryPieces_ModuleChangedByTheDiffLosesDocComments(t *testing.T) {
 func TestLibraryPieces_GoModuleRepinnedOutsideTheReviewDiff(t *testing.T) {
 	goModDiff := "diff --git a/go.mod b/go.mod\n--- a/go.mod\n+++ b/go.mod\n@@ -7,1 +7,1 @@\n-\tk8s.io/klog/v2 v2.110.0\n+\tk8s.io/klog/v2 v2.120.1 // bump\n"
 	for name, repo := range map[string]func(fakeRepo) pathsRepo{
-		"in the dependency diff": func(r fakeRepo) pathsRepo { return pathsRepo{installedRepo: installedRepo{fakeRepo: r}, deps: goModDiff} },
-		"the dependency diff cut": func(r fakeRepo) pathsRepo { return pathsRepo{installedRepo: installedRepo{fakeRepo: r}, depsCut: true} },
+		"in the dependency diff": func(r fakeRepo) pathsRepo {
+			return pathsRepo{fakeRepo: r, deps: goModDiff}
+		},
+		"the dependency diff cut": func(r fakeRepo) pathsRepo { return pathsRepo{fakeRepo: r, depsCut: true} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			libCache(t)
@@ -759,9 +762,7 @@ func TestLibraryPackages(t *testing.T) {
 			t.Setenv("VIRTUAL_ENV", "")
 			t.Setenv("CONDA_PREFIX", "")
 			repo := fakeRepo{tt.path: tt.code}
-			for p, c := range tt.files {
-				repo[p] = c
-			}
+			maps.Copy(repo, tt.files)
 			first, last := lineOf(t, tt.code, tt.line), strings.Count(strings.TrimRight(tt.code, "\n"), "\n")+1
 
 			got := LibraryPackages(t.Context(), addDiff(repo, tt.path, first, last), installedRepo{repo, t.TempDir()})
@@ -798,6 +799,52 @@ func TestLibraryPackages_InstalledLeftOut(t *testing.T) {
 	got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
 
 	assert.Empty(t, got)
+}
+
+// Speculative submodule probes (from flask import session; session.get(),
+// from .api import get inside requests/__init__.py, import flask;
+// flask.session.get()) must not record false wants for uninstalled
+// packages, while uninstalled namespace packages (from google.cloud import
+// storage) are still wanted even when a .venv exists.
+func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{
+		"flask/__init__.py":              "from .globals import session\n",
+		"flask/globals.py":               "session = object()\n",
+		"flask-3.0.0.dist-info/RECORD":   "flask/__init__.py,,\nflask/globals.py,,\n",
+		"starlib/__init__.py":            "from .missing_opt import *\nfrom .real import *\n",
+		"starlib/real.py":                "def go():\n    return 1\n",
+		"starlib-1.0.0.dist-info/RECORD": "starlib/__init__.py,,\nstarlib/real.py,,\n",
+	})
+	repo["uv.lock"] += "\n[[package]]\nname = \"flask\"\nversion = \"3.0.0\"\n" +
+		"\n[[package]]\nname = \"flask-session\"\nversion = \"0.8.0\"\n" +
+		"\n[[package]]\nname = \"flask-globals-session\"\nversion = \"0.1.0\"\n" +
+		"\n[[package]]\nname = \"requests-api-get\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"confluent-kafka-consumer\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"starlib\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"starlib-missing-opt\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"google-cloud-storage\"\nversion = \"2.14.0\"\n"
+
+	t.Run("installed package attributes and re-exports record no false wants", func(t *testing.T) {
+		code := "import requests\nimport flask\nfrom flask import session\nfrom confluent_kafka import Consumer\nimport starlib\n\n\ndef run():\n" +
+			"    requests.get(\"u\")\n    session.get(\"k\")\n    flask.session.get(\"k\")\n    Consumer.poll(None)\n    starlib.go()\n"
+		repo["app/run.py"] = code
+		first, last := lineOf(t, code, "requests.get"), lineOf(t, code, "starlib.go")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", first, last), installedRepo{repo, root})
+
+		assert.Empty(t, got)
+	})
+
+	t.Run("uninstalled namespace package is still wanted when .venv exists", func(t *testing.T) {
+		code := "from google.cloud import storage\n\n\ndef run():\n    storage.Client()\n"
+		repo["app/run.py"] = code
+		n := lineOf(t, code, "storage.Client")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
+
+		assert.Equal(t, []string{"pypi google-cloud-storage==2.14.0"}, got)
+	})
 }
 
 func TestTouchesInstalled(t *testing.T) {

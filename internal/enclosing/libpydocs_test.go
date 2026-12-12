@@ -567,6 +567,140 @@ func TestLibraryPieces_PythonConda(t *testing.T) {
 	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 }
 
+// When an environment holds a stale site-packages directory from an
+// earlier Python minor version, pyvenv.cfg, bin/python* symlinks or
+// conda-meta pick the active one; when Bark can't tell, it skips the
+// environment rather than guessing.
+func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
+	const call = "import requests\n\nrequests.get(\"u\")\n"
+
+	addStale := func(t *testing.T, venv, staleVer string) {
+		t.Helper()
+		stale := filepath.Join(venv, "lib", "python"+staleVer, "site-packages")
+		writeFiles(t, stale, map[string]string{
+			"requests/__init__.py":             "def get(url):\n    \"\"\"Stale.\"\"\"\n",
+			"requests-2.31.0.dist-info/RECORD": "requests/__init__.py,,\n",
+		})
+	}
+
+	t.Run("pyvenv.cfg version picks active site-packages over stale", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		addStale(t, venv, "3.11")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "# version = 3.11.0\nversion = 3.12.4\n"})
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("pyvenv.cfg version_info (uv/virtualenv) handles tabs, CRLF and 3.10 vs 3.1", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.10"), 0o755))
+		require.NoError(t, os.Rename(site, filepath.Join(venv, "lib/python3.10/site-packages")))
+		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.12")))
+		addStale(t, venv, "3.1")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version_info\t=\t3.10.12.final.0\r\n"})
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("bin/python3 symlink disambiguates VIRTUAL_ENV without pyvenv.cfg", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.12"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "bin"), 0o755))
+		require.NoError(t, os.Rename(site, filepath.Join(venv, "lib/python3.12/site-packages")))
+		addStale(t, venv, "3.11")
+		require.NoError(t, os.Symlink("/usr/bin/python3.12", filepath.Join(venv, "bin/python3")))
+		t.Setenv("VIRTUAL_ENV", venv)
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("conda-meta disambiguates CONDA_PREFIX", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		conda := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(conda, "lib/python3.12"), 0o755))
+		require.NoError(t, os.Rename(site, filepath.Join(conda, "lib/python3.12/site-packages")))
+		addStale(t, conda, "3.11")
+		writeFiles(t, conda, map[string]string{"conda-meta/python-3.12.4-h1234_0.json": "{}"})
+		t.Setenv("CONDA_PREFIX", conda)
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("free-threaded python3.13t refined by bin/python3 symlink", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13t"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "bin"), 0o755))
+		require.NoError(t, os.Rename(site, filepath.Join(venv, "lib/python3.13t/site-packages")))
+		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.12")))
+		addStale(t, venv, "3.13")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.13.0\n"})
+		require.NoError(t, os.Symlink("/usr/bin/python3.13t", filepath.Join(venv, "bin/python3")))
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("two paths resolving to the same real directory deduplicate", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.12t"), 0o755))
+		require.NoError(t, os.Symlink("../python3.12/site-packages", filepath.Join(venv, "lib/python3.12t/site-packages")))
+
+		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("ambiguous without version clues skips the environment", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		addStale(t, filepath.Join(root, ".venv"), "3.11")
+
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+	})
+
+	t.Run("conflicting pyvenv.cfg and bin/python3 skips the environment", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		addStale(t, venv, "3.11")
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "bin"), 0o755))
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.12.4\n"})
+		require.NoError(t, os.Symlink("/usr/bin/python3.11", filepath.Join(venv, "bin/python3")))
+
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+	})
+
+	t.Run("active site-packages symlink outside .venv does not fall back to stale", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		outside := filepath.Join(t.TempDir(), "site-packages")
+		require.NoError(t, os.Rename(site, outside))
+		require.NoError(t, os.Symlink(outside, site))
+		addStale(t, venv, "3.11")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.12.4\n"})
+
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+	})
+}
+
 func TestPyLibFileAbsolute(t *testing.T) {
 	mod := &pyLibFile{module: "a.b.c"}
 	pkg := &pyLibFile{module: "a.b", pkg: true}

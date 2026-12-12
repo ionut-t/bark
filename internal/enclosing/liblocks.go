@@ -19,7 +19,7 @@ import (
 // each directory from a file's up to the repository's root. Python's
 // requirements files come after them (see requirementsPinned).
 var (
-	npmLockfiles = []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"}
+	npmLockfiles = []string{"npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"}
 	pyLockfiles  = []string{"uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock"}
 )
 
@@ -54,6 +54,30 @@ type pins map[string][]string
 // (sha512-…), a Python distribution's files' sha256:….
 type hashes map[string][]string
 
+// lockPathPins holds the install-path pins an npm lockfile records:
+// paths maps a node_modules install path relative to the lockfile's
+// directory ("node_modules/zod", "node_modules/a/node_modules/zod",
+// "apps/web/node_modules/zod") to its pinned version ("" when the entry
+// is an alias, link, or conflicting). exact is true when the lockfile
+// lists every installed node_modules path (package-lock.json,
+// npm-shrinkwrap.json, bun.lock).
+type lockPathPins struct {
+	paths map[string]string
+	exact bool
+}
+
+func (lp *lockPathPins) set(installPath, version string) {
+	if lp.paths == nil {
+		lp.paths = map[string]string{}
+	}
+	version = strings.Trim(strings.TrimSpace(version), "\"'")
+	if prev, seen := lp.paths[installPath]; seen && prev != version {
+		lp.paths[installPath] = ""
+		return
+	}
+	lp.paths[installPath] = version
+}
+
 func (h hashes) add(key, hash string) {
 	for f := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(hash), "\"'")) {
 		if !slices.Contains(h[key], f) {
@@ -82,6 +106,92 @@ func (l *libraryLookup) pinned(from, name, version string, python bool) bool {
 	}
 	// Semver build metadata (1.0.0+abc) isn't part of the version.
 	return slices.ContainsFunc(vs, func(v string) bool { return npmVersion(v) == npmVersion(version) })
+}
+
+// npmPinned reports whether the npm lockfile nearest above from pins the
+// package name, resolved from startDir to the repository-relative install
+// path installRel, at version. For path-keyed lockfiles
+// (package-lock.json, npm-shrinkwrap.json, bun.lock) the entry resolved
+// for startDir must match installRel and version; for pnpm-lock.yaml its
+// importer entry must match when present; otherwise (yarn.lock, or a
+// pnpm store lookup with no importer entry) only a uniquely pinned
+// version passes — when several versions exist and the install path
+// can't be told, the answer is unknown (false).
+func (l *libraryLookup) npmPinned(from, startDir, installRel, name, version string) bool {
+	matched := false
+	l.nearestPins(from, false, []string{name}, func(lockPath string, ps pins) bool {
+		lockDir := path.Dir(lockPath)
+		lp := l.lockPaths[lockPath]
+		usePaths := lp.exact || (len(lp.paths) > 0 && !strings.Contains("/"+installRel, "/.pnpm/"))
+		if usePaths {
+			relStart, startInLock := relUnder(lockDir, startDir)
+			rootCI := false
+			if !startInLock && lockDir != "." && (startDir == "node_modules" || strings.HasPrefix(startDir, "node_modules/")) {
+				// A package placed at repo-root node_modules (e.g. by the CI
+				// install script) for a subproject's lockfile.
+				relStart, startInLock, rootCI = startDir, true, true
+			}
+			if startInLock {
+				for d := relStart; ; d = path.Dir(d) {
+					if path.Base(d) != "node_modules" {
+						candKey := path.Join(d, "node_modules", name)
+						if v, ok := lp.paths[candKey]; ok {
+							if v == "" {
+								return true
+							}
+							expected := path.Join(lockDir, candKey)
+							okPath := installRel == expected
+							if !okPath && lockDir != "." && (rootCI || candKey == path.Join("node_modules", name)) {
+								okPath = installRel == candKey
+							}
+							matched = okPath && npmVersion(v) == npmVersion(version)
+							return true
+						}
+					}
+					if d == "." || d == "/" {
+						break
+					}
+				}
+			}
+			if lp.exact {
+				return true
+			}
+		}
+
+		// Lockfile without an exact path match (yarn.lock, or pnpm without
+		// a matching importer entry): accept only when one version of name
+		// is pinned anywhere in the lockfile.
+		var unique string
+		for _, v := range ps[name] {
+			nv := npmVersion(v)
+			if unique == "" {
+				unique = nv
+			} else if unique != nv {
+				return true // ambiguous
+			}
+		}
+		matched = unique != "" && unique == npmVersion(version)
+		return true
+	})
+	return matched
+}
+
+// relUnder returns p relative to base when p is base or inside it.
+func relUnder(base, p string) (string, bool) {
+	base, p = path.Clean(base), path.Clean(p)
+	if base == "." {
+		if p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+			return "", false
+		}
+		return p, true
+	}
+	if p == base {
+		return ".", true
+	}
+	if rest, ok := strings.CutPrefix(p, base+"/"); ok {
+		return rest, true
+	}
+	return "", false
 }
 
 // pinVersions returns the versions the lockfile nearest above the file
@@ -205,17 +315,18 @@ func (l *libraryLookup) lockPins(p string) (pins, bool) {
 	}
 
 	ps, hs := pins{}, hashes{}
+	var lp lockPathPins
 	switch base := path.Base(p); {
 	case isRequirements(p):
 		requirementsPins(src, ps, hs)
 	case base == "package-lock.json", base == "npm-shrinkwrap.json":
-		npmLockPins(src, ps, hs)
+		npmLockPins(src, ps, hs, &lp)
 	case base == "pnpm-lock.yaml":
-		pnpmLockPins(src, ps, hs)
+		pnpmLockPins(src, ps, hs, &lp)
 	case base == "yarn.lock":
 		yarnLockPins(src, ps, hs)
 	case base == "bun.lock":
-		bunLockPins(src, ps, hs)
+		bunLockPins(src, ps, hs, &lp)
 	case base == "uv.lock", base == "poetry.lock", base == "pdm.lock":
 		tomlLockPins(src, ps, hs)
 	case base == "Pipfile.lock":
@@ -230,6 +341,10 @@ func (l *libraryLookup) lockPins(p string) (pins, bool) {
 		l.lockHashes = map[string]hashes{}
 	}
 	l.lockHashes[p] = hs
+	if l.lockPaths == nil {
+		l.lockPaths = map[string]lockPathPins{}
+	}
+	l.lockPaths[p] = lp
 	return ps, true
 }
 
@@ -244,29 +359,47 @@ func pinName(name string, python bool) string {
 
 var pySeparators = regexp.MustCompile(`[-_.]+`)
 
-// npmLockPins reads package-lock.json: "packages" keyed by install path
-// (lockfile versions 2 and 3), or nested "dependencies" (version 1), with
-// their integrity.
-func npmLockPins(src []byte, ps pins, hs hashes) {
+// npmLockPins reads package-lock.json / npm-shrinkwrap.json: "packages"
+// keyed by install path (lockfile versions 2 and 3), or nested
+// "dependencies" (version 1), with their integrity and install paths.
+func npmLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
+	lp.exact = true
 	var lock struct {
-		Packages     map[string]struct{ Version, Integrity string }
+		Packages map[string]struct {
+			Name, Version, Integrity string
+			Link                     bool
+		}
 		Dependencies map[string]json.RawMessage
 	}
 	if json.Unmarshal(src, &lock) != nil {
 		return
 	}
 
+	hasPkg := false
 	for key, p := range lock.Packages {
 		i := strings.LastIndex(key, "node_modules/")
-		if i < 0 {
+		if i < 0 || (i > 0 && key[i-1] != '/') {
 			continue // the root, or a workspace member
 		}
-		ps.add(key[i+len("node_modules/"):], p.Version)
-		hs.add(key[i+len("node_modules/"):]+"@"+p.Version, p.Integrity)
+		hasPkg = true
+		pkgName := key[i+len("node_modules/"):]
+		cleanKey := path.Clean(key)
+		if p.Link || p.Version == "" || (p.Name != "" && p.Name != pkgName) {
+			// Workspace link or npm alias: block fallthrough to a parent
+			// directory's entry and never match an unaliased install.
+			lp.set(cleanKey, "")
+			continue
+		}
+		lp.set(cleanKey, p.Version)
+		ps.add(pkgName, p.Version)
+		hs.add(pkgName+"@"+p.Version, p.Integrity)
+	}
+	if hasPkg {
+		return
 	}
 
-	var deps func(m map[string]json.RawMessage, depth int)
-	deps = func(m map[string]json.RawMessage, depth int) {
+	var deps func(m map[string]json.RawMessage, prefix string, depth int)
+	deps = func(m map[string]json.RawMessage, prefix string, depth int) {
 		if depth > 50 {
 			return
 		}
@@ -276,49 +409,216 @@ func npmLockPins(src []byte, ps pins, hs hashes) {
 				Dependencies       map[string]json.RawMessage
 			}
 			if json.Unmarshal(raw, &d) == nil {
-				ps.add(name, d.Version)
-				hs.add(name+"@"+d.Version, d.Integrity)
-				deps(d.Dependencies, depth+1)
+				installPath := path.Join(prefix, "node_modules", name)
+				if d.Version == "" || strings.HasPrefix(d.Version, "npm:") || strings.HasPrefix(d.Version, "file:") {
+					lp.set(installPath, "")
+				} else {
+					lp.set(installPath, d.Version)
+					ps.add(name, d.Version)
+					hs.add(name+"@"+d.Version, d.Integrity)
+				}
+				deps(d.Dependencies, installPath, depth+1)
 			}
 		}
 	}
-	deps(lock.Dependencies, 0)
+	deps(lock.Dependencies, "", 0)
 }
 
-// pnpmLockPins reads pnpm-lock.yaml's packages and snapshots: keys
-// /name@version (version 6), name@version (9) or /name/version (5), with
-// any peer suffix after ( or _; a package's resolution line has its
-// integrity.
-func pnpmLockPins(src []byte, ps pins, hs hashes) {
+// pnpmLockPins reads pnpm-lock.yaml's packages, snapshots and importers:
+// keys /name@version (version 6), name@version (9) or /name/version (5),
+// with any peer suffix after ( or _; a package's resolution line has its
+// integrity, and importers (or v5/v6 root dependencies) map each
+// importer's direct node_modules path to its pinned version.
+func pnpmLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
 	section, key := "", ""
+	importer, depGroup, depPkg := "", "", ""
+	pkgIndent, importerIndent, depGroupIndent, depPkgIndent := 0, 0, 0, 0
 	for line := range strings.SplitSeq(string(src), "\n") {
 		line = strings.TrimRight(line, "\r")
-		if line != "" && line[0] != ' ' {
-			section, key = strings.TrimSuffix(line, ":"), ""
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if section != "packages" && section != "snapshots" {
-			continue
-		}
-		if strings.HasPrefix(line, "   ") {
-			if m := pnpmIntegrity.FindStringSubmatch(line); m != nil && key != "" {
-				hs.add(key, m[1])
+		in := len(line) - len(strings.TrimLeft(line, " \t"))
+		if in == 0 {
+			k, _, ok := splitYAMLMapping(trimmed)
+			if ok {
+				section = unquoteYAMLKey(k)
+			} else {
+				section = unquoteYAMLKey(strings.TrimSuffix(trimmed, ":"))
+			}
+			key, importer, depGroup, depPkg = "", "", "", ""
+			pkgIndent, importerIndent, depGroupIndent, depPkgIndent = 0, 0, 0, 0
+			if isPnpmDepGroup(section) {
+				importer, depGroup, depGroupIndent = ".", section, 0
 			}
 			continue
 		}
-		key = ""
-		if !strings.HasPrefix(line, "  ") || !strings.HasSuffix(line, ":") {
-			continue
-		}
-		if name, version, ok := pnpmKey(strings.TrimSuffix(strings.TrimSpace(line), ":")); ok {
-			ps.add(name, version)
-			key = name + "@" + version
+
+		switch section {
+		case "packages", "snapshots":
+			if pkgIndent == 0 {
+				pkgIndent = in
+			}
+			if in > pkgIndent {
+				if section == "packages" && key != "" {
+					if m := pnpmIntegrity.FindStringSubmatch(line); m != nil {
+						val := m[1]
+						if val == "" {
+							val = m[2]
+						}
+						if val == "" {
+							val = m[3]
+						}
+						hs.add(key, val)
+					}
+				}
+				continue
+			}
+			key = ""
+			if in != pkgIndent {
+				continue
+			}
+			k, _, ok := splitYAMLMapping(trimmed)
+			if !ok {
+				continue
+			}
+			if name, version, ok := pnpmKey(k); ok {
+				ps.add(name, version)
+				key = name + "@" + version
+			}
+
+		case "importers":
+			if importerIndent == 0 {
+				importerIndent = in
+			}
+			if in == importerIndent {
+				k, _, ok := splitYAMLMapping(trimmed)
+				if ok {
+					importer = path.Clean(unquoteYAMLKey(k))
+				} else {
+					importer = ""
+				}
+				depGroup, depPkg = "", ""
+				depGroupIndent, depPkgIndent = 0, 0
+				continue
+			}
+			if importer == "" {
+				continue
+			}
+			if depGroupIndent == 0 || in <= depGroupIndent {
+				k, _, ok := splitYAMLMapping(trimmed)
+				if ok && isPnpmDepGroup(unquoteYAMLKey(k)) {
+					depGroup, depGroupIndent = unquoteYAMLKey(k), in
+				} else {
+					depGroup, depGroupIndent = "", in
+				}
+				depPkg, depPkgIndent = "", 0
+				continue
+			}
+			fallthrough
+
+		case "dependencies", "devDependencies", "optionalDependencies":
+			if depGroup == "" {
+				continue
+			}
+			if depPkgIndent == 0 || in <= depPkgIndent {
+				k, v, ok := splitYAMLMapping(trimmed)
+				if !ok {
+					continue
+				}
+				depPkg, depPkgIndent = unquoteYAMLKey(k), in
+				if v = unquoteYarn(v); v != "" {
+					// pnpm v5: version directly on the dependency's line.
+					lp.set(path.Join(importer, "node_modules", depPkg), cleanPnpmImporterVersion(v))
+					depPkg = ""
+				}
+				continue
+			}
+			if depPkg == "" {
+				continue
+			}
+			k, v, ok := splitYAMLMapping(trimmed)
+			if ok && unquoteYAMLKey(k) == "version" {
+				if v = unquoteYarn(v); v != "" {
+					lp.set(path.Join(importer, "node_modules", depPkg), cleanPnpmImporterVersion(v))
+				}
+			}
 		}
 	}
+}
+
+func isPnpmDepGroup(s string) bool {
+	return s == "dependencies" || s == "devDependencies" || s == "optionalDependencies"
+}
+
+// cleanPnpmImporterVersion extracts a plain registry version from a pnpm
+// importer's version field, stripping peer suffixes; returns "" for
+// aliases, links, or workspace/file/URL references.
+func cleanPnpmImporterVersion(raw string) string {
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, ":") {
+		return ""
+	}
+	v, _, _ := strings.Cut(raw, "(")
+	v, _, _ = strings.Cut(v, "_")
+	if strings.Contains(v, "@") {
+		return ""
+	}
+	return v
+}
+
+// splitYAMLMapping splits a YAML mapping line "key: val" (or "key:")
+// respecting single- and double-quoted keys.
+func splitYAMLMapping(s string) (key, val string, ok bool) {
+	if s == "" {
+		return "", "", false
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		q := s[0]
+		for i := 1; i < len(s); i++ {
+			if q == '"' && s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == q {
+				if q == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				rest := strings.TrimLeft(s[i+1:], " \t")
+				if strings.HasPrefix(rest, ":") && (len(rest) == 1 || rest[1] == ' ' || rest[1] == '\t') {
+					return s[:i+1], strings.TrimSpace(rest[1:]), true
+				}
+				return "", "", false
+			}
+		}
+		return "", "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == ':' && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t') {
+			return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:]), true
+		}
+	}
+	return "", "", false
+}
+
+// unquoteYAMLKey unquotes a single- or double-quoted YAML key.
+func unquoteYAMLKey(k string) string {
+	k = strings.TrimSpace(k)
+	if len(k) >= 2 && k[0] == '"' && k[len(k)-1] == '"' {
+		if u, err := strconv.Unquote(k); err == nil {
+			return u
+		}
+		return k[1 : len(k)-1]
+	}
+	if len(k) >= 2 && k[0] == '\'' && k[len(k)-1] == '\'' {
+		return strings.ReplaceAll(k[1:len(k)-1], "''", "'")
+	}
+	return k
 }
 
 // pnpmIntegrity is a pnpm-lock.yaml resolution's integrity.
-var pnpmIntegrity = regexp.MustCompile(`\bintegrity:\s*([^,}\s]+)`)
+var pnpmIntegrity = regexp.MustCompile(`\bintegrity:\s*(?:"([^"]+)"|'([^']+)'|([^,}\s]+))`)
 
 // pnpmKey splits a pnpm-lock.yaml package key into name and version.
 func pnpmKey(key string) (string, string, bool) {
@@ -353,70 +653,241 @@ func pnpmKey(key string) (string, string, bool) {
 // the package, kept as yarn:<checksum>.
 func yarnLockPins(src []byte, ps pins, hs hashes) {
 	var names []string
-	version := ""
-	for line := range strings.SplitSeq(string(src), "\n") {
-		line = strings.TrimRight(line, "\r")
-		switch {
-		case line == "" || strings.HasPrefix(line, "#"):
-		case line[0] != ' ':
-			names, version = yarnHeaderNames(line), ""
-		case strings.HasPrefix(line, "   "):
-			// A field's own entries, such as dependencies': one named
-			// version or integrity isn't the package's.
-		default:
-			f := strings.Fields(strings.TrimSpace(line))
-			switch {
-			case len(f) == 2 && (f[0] == "version" || f[0] == "version:"):
-				version = strings.Trim(f[1], "\"")
-				for _, n := range names {
-					ps.add(n, f[1])
-				}
-			case len(f) == 2 && f[0] == "integrity" && version != "":
-				for _, n := range names {
-					hs.add(n+"@"+version, f[1])
-				}
-			case len(f) == 2 && f[0] == "checksum:" && version != "":
-				for _, n := range names {
-					hs.add(n+"@"+version, "yarn:"+strings.Trim(f[1], "\""))
-				}
+	version, pendingKey := "", ""
+	fieldIndent := 0
+	var entryHashes []string
+	apply := func(key, val string) {
+		switch key {
+		case "version", "version:":
+			version = val
+		case "integrity", "integrity:":
+			if val != "" {
+				entryHashes = append(entryHashes, val)
+			}
+		case "checksum:":
+			if val != "" {
+				entryHashes = append(entryHashes, "yarn:"+val)
 			}
 		}
 	}
+	flush := func() {
+		if version != "" {
+			for _, n := range names {
+				ps.add(n, version)
+				for _, h := range entryHashes {
+					hs.add(n+"@"+version, h)
+				}
+			}
+		}
+		names, version, pendingKey, fieldIndent, entryHashes = nil, "", "", 0, nil
+	}
+	for line := range strings.SplitSeq(string(src), "\n") {
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		in := len(line) - len(strings.TrimLeft(line, " \t"))
+		if in == 0 {
+			flush()
+			names = yarnHeaderNames(line)
+			continue
+		}
+		if fieldIndent == 0 {
+			fieldIndent = in
+		}
+		if in > fieldIndent {
+			if pendingKey != "" {
+				apply(pendingKey, unquoteYarn(trimmed))
+				pendingKey = ""
+			}
+			// A field's own entries, such as dependencies': one named
+			// version or integrity isn't the package's.
+			continue
+		}
+		pendingKey = ""
+		if in != fieldIndent {
+			continue
+		}
+		var key, val string
+		if i := strings.IndexAny(trimmed, " \t"); i < 0 {
+			key = trimmed
+		} else {
+			key, val = trimmed[:i], unquoteYarn(trimmed[i+1:])
+		}
+		if val == "" {
+			if key == "version:" || key == "integrity:" || key == "checksum:" {
+				pendingKey = key
+			}
+			continue
+		}
+		apply(key, val)
+	}
+	flush()
+}
+
+// unquoteYarn unquotes a yarn.lock / YAML scalar value (double-quoted,
+// single-quoted, or unquoted with an optional trailing # comment).
+func unquoteYarn(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' {
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				if u, err := strconv.Unquote(s[:i+1]); err == nil {
+					return u
+				}
+				return s[1:i]
+			}
+		}
+		return strings.Trim(s, "\"")
+	}
+	if s[0] == '\'' {
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				return strings.ReplaceAll(s[1:i], "''", "'")
+			}
+		}
+		return strings.Trim(s, "'")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return s
 }
 
 // yarnHeaderNames returns the package names of a yarn.lock entry's header.
 func yarnHeaderNames(header string) []string {
+	header = stripUnquotedComment(strings.TrimSpace(header))
 	var out []string
 	for spec := range strings.SplitSeq(strings.TrimSuffix(header, ":"), ",") {
-		spec = strings.Trim(strings.TrimSpace(spec), "\"")
-		if i := strings.LastIndex(spec, "@"); i > 0 && !slices.Contains(out, spec[:i]) {
+		spec = strings.Trim(strings.TrimSpace(spec), "\"'")
+		if spec == "" {
+			continue
+		}
+		i := strings.Index(spec, "@")
+		if strings.HasPrefix(spec, "@") {
+			if j := strings.Index(spec[1:], "@"); j > 0 {
+				i = j + 1
+			} else {
+				i = -1
+			}
+		}
+		if i > 0 && !slices.Contains(out, spec[:i]) {
 			out = append(out, spec[:i])
 		}
 	}
 	return out
 }
 
+// stripUnquotedComment removes a trailing YAML # comment outside quotes.
+func stripUnquotedComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote == '\'' && c == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return s
+}
+
 // bunLockPins reads bun.lock (JSON with trailing commas): "packages",
 // each an array whose first element is name@version and whose last, for
-// a registry package, its integrity.
-func bunLockPins(src []byte, ps pins, hs hashes) {
-	var lock struct{ Packages map[string][]json.RawMessage }
+// a registry package, its integrity, and maps each key to its install
+// path.
+func bunLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
+	lp.exact = true
+	var lock struct {
+		Workspaces map[string]json.RawMessage
+		Packages   map[string][]json.RawMessage
+	}
 	if json.Unmarshal(stripJSONC(src), &lock) != nil {
 		return
 	}
-	for _, p := range lock.Packages {
+	var workspaces []string
+	for ws := range lock.Workspaces {
+		if ws = path.Clean(ws); ws != "" && ws != "." {
+			workspaces = append(workspaces, ws)
+		}
+	}
+	// Longest workspace prefix first so nested workspaces win.
+	slices.SortFunc(workspaces, func(a, b string) int { return len(b) - len(a) })
+
+	for key, p := range lock.Packages {
 		var id string
 		if len(p) == 0 || json.Unmarshal(p[0], &id) != nil {
 			continue
 		}
+		installPath, lastSeg := bunInstallPath(key, workspaces)
 		if i := strings.LastIndex(id, "@"); i > 0 {
-			ps.add(id[:i], id[i+1:])
+			name, version := id[:i], id[i+1:]
+			ps.add(name, version)
 			var integrity string
 			if len(p) > 1 && json.Unmarshal(p[len(p)-1], &integrity) == nil && strings.HasPrefix(integrity, "sha") {
 				hs.add(id, integrity)
 			}
+			if installPath != "" {
+				if lastSeg != name || strings.Contains(version, ":") {
+					lp.set(installPath, "")
+				} else {
+					lp.set(installPath, version)
+				}
+			}
 		}
 	}
+}
+
+// bunInstallPath converts a bun.lock packages key ("zod", "@scope/a/zod",
+// "apps/web/zod") to its node_modules install path relative to the
+// lockfile, and returns the final package segment.
+func bunInstallPath(key string, workspaces []string) (string, string) {
+	prefix, rest := "", key
+	for _, ws := range workspaces {
+		if r, ok := strings.CutPrefix(key, ws+"/"); ok {
+			prefix, rest = ws, r
+			break
+		}
+	}
+	parts := strings.Split(rest, "/")
+	var segs []string
+	for i := 0; i < len(parts); i++ {
+		if strings.HasPrefix(parts[i], "@") && i+1 < len(parts) {
+			segs = append(segs, parts[i]+"/"+parts[i+1])
+			i++
+		} else if parts[i] != "" {
+			segs = append(segs, parts[i])
+		}
+	}
+	if len(segs) == 0 {
+		return "", ""
+	}
+	install := "node_modules/" + strings.Join(segs, "/node_modules/")
+	if prefix != "" {
+		install = prefix + "/" + install
+	}
+	return path.Clean(install), segs[len(segs)-1]
 }
 
 // tomlLockPins reads uv.lock, poetry.lock and pdm.lock: [[package]]
@@ -493,30 +964,59 @@ func pipfileLockPins(src []byte, ps pins, hs hashes) {
 }
 
 // requirement is a requirements line pinned with == or ===: name, any
-// extras, the version.
-var requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9.+!_-]+)\s*(?:[;#\\].*)?$`)
+// extras, the version, and an optional environment marker.
+var (
+	requirement        = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9.+!_-]+)\s*(?:;.*)?$`)
+	requirementComment = regexp.MustCompile(`(?:^|\s+)#.*$`)
+	requirementOption  = regexp.MustCompile(`\s+(?:--|-C(?:\s|=|$))`)
+)
 
 // requirementsPins reads a requirements.txt's == pins, and their
 // --hash options (pip-compile --generate-hashes), on continued lines too.
 func requirementsPins(src []byte, ps pins, hs hashes) {
-	joined := strings.ReplaceAll(strings.ReplaceAll(string(src), "\r\n", "\n"), "\\\n", " ")
+	joined := strings.ReplaceAll(strings.ReplaceAll(string(src), "\r\n", "\n"), "\\\n", "")
 	for line := range strings.SplitSeq(joined, "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(requirementComment.ReplaceAllString(line, ""))
+		if line == "" {
+			continue
+		}
 		spec := line
-		if i := strings.Index(spec, " --"); i >= 0 {
-			spec = spec[:i]
+		if loc := requirementOption.FindStringIndex(spec); loc != nil {
+			spec = spec[:loc[0]]
 		}
 		if m := requirement.FindStringSubmatch(strings.TrimSpace(spec)); m != nil {
 			ps.add(pinName(m[1], true), m[2])
-			for _, h := range requirementHash.FindAllStringSubmatch(line, -1) {
-				hs.add(pinName(m[1], true)+"=="+m[2], h[1])
+			for _, h := range requirementHashes(line) {
+				hs.add(pinName(m[1], true)+"=="+m[2], h)
 			}
 		}
 	}
 }
 
-// requirementHash is a requirements line's --hash option.
-var requirementHash = regexp.MustCompile(`--hash[=\s]+(sha256:[0-9a-f]{64})`)
+// requirementHashes returns the sha256 hashes from --hash options in line.
+func requirementHashes(line string) []string {
+	fields := strings.Fields(line)
+	var out []string
+	for i := 0; i < len(fields); i++ {
+		var val string
+		switch {
+		case strings.HasPrefix(fields[i], "--hash="):
+			val = strings.TrimPrefix(fields[i], "--hash=")
+		case fields[i] == "--hash" && i+1 < len(fields):
+			i++
+			val = fields[i]
+		default:
+			continue
+		}
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		if pyHash.MatchString(val) {
+			out = append(out, val)
+		}
+	}
+	return out
+}
 
 // dependencyWord is a word of a dependency file's line that may name a
 // package: zod, @scope/name, node_modules/zod, zod@^3.22.0, confluent-kafka.

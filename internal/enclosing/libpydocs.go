@@ -147,15 +147,37 @@ func (l *libraryLookup) pyQualified(from string, f *parsedFile, parts []string, 
 
 		middle := parts[k : len(parts)-1]
 		if imp.name == "" { // import a.b as q: q.f, q.sub.f
-			return l.pyExport(from, l.pyLoad(from, strings.Join(append([]string{imp.module}, middle...), ".")), name, 0)
+			if len(middle) == 0 {
+				return l.pyExport(from, l.pyLoad(from, imp.module), name, 0)
+			}
+			sub := strings.Join(append([]string{imp.module}, middle...), ".")
+			if m := l.pyProbe(from, sub); m != nil {
+				return l.pyExport(from, m, name, 0)
+			}
+			if l.pyProbe(from, imp.module) == nil {
+				l.wantPy(from, sub)
+			}
+			return pyTarget{}
 		}
 
 		// from a import b: b a submodule (b.f), or a class (b.create).
-		if m := l.pyLoad(from, strings.Join(append([]string{imp.module, imp.name}, middle...), ".")); m != nil {
+		sub := strings.Join(append([]string{imp.module, imp.name}, middle...), ".")
+		if m := l.pyProbe(from, sub); m != nil {
 			return l.pyExport(from, m, name, 0)
 		}
 		if len(middle) == 0 {
-			return l.pyMember(l.pyExport(from, l.pyLoad(from, imp.module), imp.name, 0), name)
+			parent := l.pyLoad(from, imp.module)
+			if parent == nil {
+				// imp.module isn't installed (or is a namespace package
+				// like google.cloud): imp.module.imp.name may be its own
+				// distribution.
+				l.wantPy(from, sub)
+				return pyTarget{}
+			}
+			return l.pyMember(l.pyExport(from, parent, imp.name, 0), name)
+		}
+		if l.pyProbe(from, imp.module) == nil {
+			l.wantPy(from, sub)
 		}
 		return pyTarget{}
 	}
@@ -190,19 +212,40 @@ func (l *libraryLookup) pyExport(from string, f *pyLibFile, name string, depth i
 			}
 			return pyTarget{}
 		}
-		if m := l.pyLoad(from, module+"."+imp.name); m != nil {
+		if m := l.pyProbe(from, module+"."+imp.name); m != nil {
 			return pyTarget{module: m}
 		}
-		return l.pyExport(from, l.pyLoad(from, module), imp.name, depth+1)
+		parent := l.pyLoad(from, module)
+		if parent == nil {
+			l.wantPy(from, module+"."+imp.name)
+			return pyTarget{}
+		}
+		if parent == f {
+			return pyTarget{}
+		}
+		return l.pyExport(from, parent, imp.name, depth+1)
 	}
 
 	if strings.HasPrefix(name, "_") {
 		return pyTarget{}
 	}
+	var missing []string
 	for _, s := range f.mod.starImports {
-		if t := l.pyExport(from, l.pyLoad(from, f.absolute(s)), name, depth+1); len(t.defs) > 0 || t.module != nil {
+		mod := f.absolute(s)
+		if mod == "" {
+			continue
+		}
+		m := l.pyProbe(from, mod)
+		if m == nil {
+			missing = append(missing, mod)
+			continue
+		}
+		if t := l.pyExport(from, m, name, depth+1); len(t.defs) > 0 || t.module != nil {
 			return t
 		}
+	}
+	for _, mod := range missing {
+		l.wantPy(from, mod)
 	}
 
 	return pyTarget{}
@@ -247,16 +290,16 @@ func (f *pyLibFile) absolute(module string) string {
 	return strings.Join(pkg, ".")
 }
 
-// pyLoad returns the module of the environment: its stub package's .pyi,
+// pyProbe returns the module of the environment: its stub package's .pyi,
 // its own .pyi, or its .py, the first whose distribution the lockfile
-// nearest from pins at the installed version; nil if none.
-func (l *libraryLookup) pyLoad(from, module string) *pyLibFile {
+// nearest from pins at the installed version; nil if none. Unlike pyLoad,
+// it records no want when the module isn't found (for speculative
+// submodule checks).
+func (l *libraryLookup) pyProbe(from, module string) *pyLibFile {
 	env := l.python()
-	parts := strings.Split(module, ".")
-	for _, p := range parts {
-		if !pyIdent.MatchString(p) {
-			return nil
-		}
+	parts, ok := validPyModule(module)
+	if !ok {
+		return nil
 	}
 
 	rel := strings.Join(parts, "/")
@@ -267,9 +310,38 @@ func (l *libraryLookup) pyLoad(from, module string) *pyLibFile {
 			return f
 		}
 	}
-
-	l.want(from, module, true)
 	return nil
+}
+
+// pyLoad loads module like pyProbe and records a want for it when not
+// found.
+func (l *libraryLookup) pyLoad(from, module string) *pyLibFile {
+	if f := l.pyProbe(from, module); f != nil {
+		return f
+	}
+	l.wantPy(from, module)
+	return nil
+}
+
+// wantPy records a want for module when it is a valid dotted Python
+// module name.
+func (l *libraryLookup) wantPy(from, module string) {
+	if _, ok := validPyModule(module); ok {
+		l.want(from, module, true)
+	}
+}
+
+func validPyModule(module string) ([]string, bool) {
+	if module == "" {
+		return nil, false
+	}
+	parts := strings.Split(module, ".")
+	for _, p := range parts {
+		if !pyIdent.MatchString(p) {
+			return nil, false
+		}
+	}
+	return parts, true
 }
 
 // pyDistributions returns, as "name==version hash…", the distributions pinned
@@ -635,30 +707,251 @@ func (l *libraryLookup) python() *pyEnv {
 	}
 
 	for i, v := range venvs {
-		matches, _ := filepath.Glob(filepath.Join(v, "lib", "python3.*", "site-packages"))
-		matches2, _ := filepath.Glob(filepath.Join(v, "Lib", "site-packages"))
-		matches = append(matches, matches2...)
-		if len(matches) != 1 {
-			continue
-		}
-		if i == repoVenv {
-			if real, ok := insideDir(filepath.Join(l.root, ".venv"), matches[0]); ok && !isLink(filepath.Join(l.root, ".venv")) {
-				l.py.site = real
-				return l.py
-			}
-			continue
-		}
-		real, err := filepath.EvalSymlinks(matches[0])
-		if err != nil {
-			continue
-		}
-		if fi, err := os.Stat(real); err == nil && fi.IsDir() {
-			l.py.site = real
+		if site := pySitePackages(v, i == repoVenv); site != "" {
+			l.py.site = site
 			return l.py
 		}
 	}
 
 	return l.py
+}
+
+// pySitePackages returns the resolved site-packages directory of the
+// Python environment v, or "" when none exists or multiple exist and the
+// active Python version can't be told with certainty. When confined is
+// true (the repository's .venv), v must not be a symlink and the chosen
+// site-packages must resolve inside v.
+func pySitePackages(v string, confined bool) string {
+	if confined && isLink(v) {
+		return ""
+	}
+	type cand struct {
+		path, real string
+		pyDirs     []string
+	}
+	var cands []cand
+	add := func(m, pyDir string) {
+		real, err := filepath.EvalSymlinks(m)
+		if err != nil {
+			return
+		}
+		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+			return
+		}
+		for i := range cands {
+			if cands[i].real == real {
+				if pyDir != "" && !slices.Contains(cands[i].pyDirs, pyDir) {
+					cands[i].pyDirs = append(cands[i].pyDirs, pyDir)
+				}
+				return
+			}
+		}
+		var dirs []string
+		if pyDir != "" {
+			dirs = []string{pyDir}
+		}
+		cands = append(cands, cand{path: m, real: real, pyDirs: dirs})
+	}
+
+	unixMatches, _ := filepath.Glob(filepath.Join(v, "lib", "python3.*", "site-packages"))
+	for _, m := range unixMatches {
+		add(m, filepath.Base(filepath.Dir(m)))
+	}
+	winMatches, _ := filepath.Glob(filepath.Join(v, "Lib", "site-packages"))
+	for _, m := range winMatches {
+		add(m, "")
+	}
+
+	if len(cands) == 0 {
+		return ""
+	}
+	chosen := cands[0]
+	if len(cands) > 1 {
+		tag, ok := pyEnvTag(v, confined)
+		if !ok || tag == "" {
+			return ""
+		}
+		var picked []cand
+		for _, c := range cands {
+			if slices.Contains(c.pyDirs, tag) {
+				picked = append(picked, c)
+			}
+		}
+		if len(picked) == 0 && !strings.HasSuffix(tag, "t") {
+			for _, c := range cands {
+				if slices.Contains(c.pyDirs, tag+"t") {
+					picked = append(picked, c)
+				}
+			}
+		}
+		if len(picked) != 1 {
+			return ""
+		}
+		chosen = picked[0]
+	}
+
+	if confined {
+		real, ok := insideDir(v, chosen.path)
+		if !ok {
+			return ""
+		}
+		return real
+	}
+	return chosen.real
+}
+
+var (
+	pyMinorVersion = regexp.MustCompile(`^(3\.[0-9]+)(?:\.|a|b|rc|$)`)
+	pyBinName      = regexp.MustCompile(`^python(3\.[0-9]+t?)$`)
+	pyCondaMeta    = regexp.MustCompile(`^python-(3\.[0-9]+)\..*\.json$`)
+)
+
+// pyEnvTag returns the active interpreter's lib directory name (such as
+// "python3.12" or "python3.13t") from non-executed environment metadata
+// (pyvenv.cfg, bin/python* symlinks, conda-meta); ok is false when clues
+// disagree.
+func pyEnvTag(v string, confined bool) (string, bool) {
+	cfgTag, ok := pyvenvCfgTag(v)
+	if !ok {
+		return "", false
+	}
+	binTag, ok := pyBinSymlinkTag(v, confined)
+	if !ok {
+		return "", false
+	}
+	condaTag, ok := pyCondaMetaTag(v, confined)
+	if !ok {
+		return "", false
+	}
+	tag, ok := mergePyTags(cfgTag, binTag)
+	if !ok {
+		return "", false
+	}
+	return mergePyTags(tag, condaTag)
+}
+
+func mergePyTags(a, b string) (string, bool) {
+	switch {
+	case a == "":
+		return b, true
+	case b == "":
+		return a, true
+	case a == b:
+		return a, true
+	case a == b+"t":
+		return a, true
+	case b == a+"t":
+		return b, true
+	default:
+		return "", false
+	}
+}
+
+// pyvenvCfgTag reads version or version_info from v/pyvenv.cfg.
+func pyvenvCfgTag(v string) (string, bool) {
+	src, ok := readInside(v, filepath.Join(v, "pyvenv.cfg"))
+	if !ok {
+		return "", true
+	}
+	tag := ""
+	for line := range strings.SplitSeq(string(src), "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "version", "version_info":
+			m := pyMinorVersion.FindStringSubmatch(strings.TrimSpace(val))
+			if m == nil {
+				continue
+			}
+			var merged bool
+			tag, merged = mergePyTags(tag, "python"+m[1])
+			if !merged {
+				return "", false
+			}
+		case "executable":
+			m := pyBinName.FindStringSubmatch(filepath.Base(strings.TrimSpace(val)))
+			if m == nil {
+				continue
+			}
+			var merged bool
+			tag, merged = mergePyTags(tag, "python"+m[1])
+			if !merged {
+				return "", false
+			}
+		}
+	}
+	return tag, true
+}
+
+// pyBinSymlinkTag inspects v/bin/python3 and v/bin/python symlinks via
+// Readlink (never executing them or reading outside v/bin).
+func pyBinSymlinkTag(v string, confined bool) (string, bool) {
+	binDir := filepath.Join(v, "bin")
+	if confined {
+		if _, ok := insideDir(v, binDir); !ok {
+			return "", true
+		}
+	}
+	tag := ""
+	for _, name := range []string{"python3", "python"} {
+		cur := filepath.Join(binDir, name)
+		found := ""
+		for range 4 {
+			target, err := os.Readlink(cur)
+			if err != nil {
+				break
+			}
+			if m := pyBinName.FindStringSubmatch(filepath.Base(target)); m != nil {
+				found = "python" + m[1]
+				break
+			}
+			if filepath.IsAbs(target) {
+				break
+			}
+			next := filepath.Clean(filepath.Join(filepath.Dir(cur), target))
+			if filepath.Dir(next) != binDir {
+				break
+			}
+			cur = next
+		}
+		var merged bool
+		tag, merged = mergePyTags(tag, found)
+		if !merged {
+			return "", false
+		}
+	}
+	return tag, true
+}
+
+// pyCondaMetaTag reads v/conda-meta/python-3.*.json filenames.
+func pyCondaMetaTag(v string, confined bool) (string, bool) {
+	metaDir := filepath.Join(v, "conda-meta")
+	if confined {
+		if _, ok := insideDir(v, metaDir); !ok {
+			return "", true
+		}
+	}
+	entries, err := os.ReadDir(metaDir)
+	if err != nil {
+		return "", true
+	}
+	tag := ""
+	for _, e := range entries {
+		if m := pyCondaMeta.FindStringSubmatch(e.Name()); m != nil {
+			var merged bool
+			tag, merged = mergePyTags(tag, "python"+m[1])
+			if !merged {
+				return "", false
+			}
+		}
+	}
+	return tag, true
 }
 
 // pyOwner returns the distribution whose RECORD lists rel, a path in

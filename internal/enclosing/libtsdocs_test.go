@@ -410,6 +410,137 @@ func TestLibraryPieces_TypeScriptPnpmLink(t *testing.T) {
 	assert.Equal(t, "ics@3.7.2/index.d.ts", got[0].Path)
 }
 
+// Each installed npm package must match the lockfile entry for its own
+// resolved install path, not merely any version of the same name pinned
+// elsewhere (nested under another package, or in another workspace).
+func TestLibraryPieces_TypeScriptInstallPathPins(t *testing.T) {
+	const icsCall = "import { createEvent } from \"ics\";\n\ncreateEvent({});\n"
+	const vitestCall = "import { describe } from \"vitest\";\n\ndescribe(\"a\", () => {});\n"
+
+	t.Run("package-lock v3: stale top-level fails when only nested entry is pinned", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/bar/node_modules/ics": {"version": "3.7.2"}}}`
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("package-lock v3: stale top-level fails when top-level pins another version and nested pins installed", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"version": "3.8.0"}, "node_modules/bar/node_modules/ics": {"version": "3.7.2"}}}`
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("package-lock v3: nested re-export matches its nested entry and rejects fallthrough to top-level", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/vitest": {"version": "2.1.1"}, "node_modules/@vitest/runner": {"version": "2.1.1"}, "node_modules/vitest/node_modules/@vitest/runner": {"version": "2.0.0"}}}`
+
+		// Nested entry missing on disk: falling through to top-level 2.1.1
+		// must fail because vitest resolves to nested 2.0.0.
+		assert.Empty(t, tsLibraryPieces(t, root, repo, vitestCall, "describe(", ""))
+
+		// Installing nested 2.0.0 passes.
+		writeFiles(t, root, map[string]string{
+			"node_modules/vitest/node_modules/@vitest/runner/package.json": `{"name": "@vitest/runner", "version": "2.0.0", "types": "index.d.ts"}`,
+			"node_modules/vitest/node_modules/@vitest/runner/index.d.ts":   "export declare const describe: (name: string, fn: () => void) => void;\n",
+		})
+		got := tsLibraryPieces(t, root, repo, vitestCall, "describe(", "")
+		require.Len(t, got, 1)
+		assert.Equal(t, "@vitest/runner@2.0.0/index.d.ts", got[0].Path)
+	})
+
+	t.Run("package-lock v3: workspace pin rejects fallthrough to root and accepts workspace install", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"version": "3.7.2"}, "apps/web/node_modules/ics": {"version": "3.6.0"}}}`
+		repo["apps/web/src/run.ts"] = icsCall
+		n := lineOf(t, icsCall, "createEvent({})")
+
+		// apps/web/node_modules/ics missing: root's 3.7.2 must not pass.
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+
+		// Installing apps/web/node_modules/ics at 3.6.0 passes.
+		writeFiles(t, root, map[string]string{
+			"apps/web/node_modules/ics/package.json": `{"name": "ics", "version": "3.6.0", "types": "index.d.ts"}`,
+			"apps/web/node_modules/ics/index.d.ts":   icsTypes,
+		})
+		got := LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root})
+		require.Len(t, got, 1)
+		assert.Equal(t, "ics@3.6.0/index.d.ts", got[0].Path)
+	})
+
+	t.Run("package-lock v3: aliased package and workspace link reject stale install", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"name": "other-ics", "version": "3.7.2"}}}`
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+
+		repo["package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"version": "3.7.2"}, "apps/web/node_modules/ics": {"resolved": "packages/ics", "link": true}}}`
+		repo["apps/web/src/run.ts"] = icsCall
+		n := lineOf(t, icsCall, "createEvent({})")
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+	})
+
+	t.Run("package-lock v1: stale top-level fails when only nested dependency is pinned", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		repo["package-lock.json"] = `{"lockfileVersion": 1, "dependencies": {"bar": {"version": "1.0.0", "dependencies": {"ics": {"version": "3.7.2"}}}}}`
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("bun.lock: stale top-level fails when only nested entry is pinned", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["bun.lock"] = `{"lockfileVersion": 1, "workspaces": {"": {}}, "packages": {"@scope/a": ["@scope/a@1.0.0", "", {}, "sha512-x"], "@scope/a/ics": ["ics@3.7.2", "", {}, "sha512-y"]}}`
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("pnpm-lock.yaml: importer pin rejects stale top-level version pinned only for another package", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      ics:\n        specifier: ^3.8.0\n        version: 3.8.0\n  apps/web:\n    dependencies:\n      ics:\n        specifier: ^3.7.2\n        version: 3.7.2\n\npackages:\n  ics@3.7.2:\n    resolution: {}\n  ics@3.8.0:\n    resolution: {}\n"
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("pnpm-lock.yaml: .pnpm store sibling passes when uniquely pinned even with importer entry", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		store := filepath.Join(root, "node_modules/.pnpm/vitest@2.1.1/node_modules")
+		require.NoError(t, os.MkdirAll(filepath.Join(store, "@vitest"), 0o755))
+		require.NoError(t, os.Rename(filepath.Join(root, "node_modules/vitest"), filepath.Join(store, "vitest")))
+		require.NoError(t, os.Symlink(".pnpm/vitest@2.1.1/node_modules/vitest", filepath.Join(root, "node_modules/vitest")))
+		require.NoError(t, os.Rename(filepath.Join(root, "node_modules/@vitest/runner"), filepath.Join(store, "@vitest/runner")))
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: ^2.1.1\n        version: 2.1.1\n      '@vitest/runner':\n        specifier: ^2.1.1\n        version: 2.1.1\n\npackages:\n  vitest@2.1.1:\n    resolution: {}\n  '@vitest/runner@2.1.1':\n    resolution: {}\n"
+
+		got := tsLibraryPieces(t, root, repo, vitestCall, "describe(", "")
+		require.Len(t, got, 1)
+		assert.Equal(t, "@vitest/runner@2.1.1/index.d.ts", got[0].Path)
+	})
+
+	t.Run("yarn.lock: ambiguous multi-version pin is unknown", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["yarn.lock"] = "ics@^3.7.0:\n  version \"3.7.2\"\n\nics@^3.8.0:\n  version \"3.8.0\"\n"
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("subproject package-lock accepts root-placed install matching its top-level pin, rejects nested-only pin", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["apps/web/package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"version": "3.7.2"}}}`
+		repo["apps/web/src/run.ts"] = icsCall
+		n := lineOf(t, icsCall, "createEvent({})")
+
+		got := LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root})
+		require.Len(t, got, 1)
+		assert.Equal(t, "ics@3.7.2/index.d.ts", got[0].Path)
+
+		repo["apps/web/package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/bar/node_modules/ics": {"version": "3.7.2"}}}`
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+	})
+}
+
 // A package the change re-pins gets its declarations without any
 // comment, one before it on its line too: its doc comments are text a new
 // version's author wrote.

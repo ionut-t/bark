@@ -15,7 +15,7 @@ func TestLockPins(t *testing.T) {
 	}{
 		{
 			name: "package-lock.json, version 3", file: "package-lock.json",
-			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "packages/ui": {"version": "1.0.0"}}}`,
+			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "packages/ui": {"version": "1.0.0"}, "my_node_modules/fake": {"version": "9.0.0"}}}`,
 			want: pins{"zod": {"3.20.0", "3.22.4"}},
 		},
 		{
@@ -50,6 +50,16 @@ func TestLockPins(t *testing.T) {
 			want: pins{"a": {"1.0.0"}, "b": {"1.0.0"}},
 		},
 		{
+			name: "yarn.lock, single-quoted version and header", file: "yarn.lock",
+			src:  "__metadata:\n  version: 8\n\n'zod@npm:^3.22.0':\n  version: '3.22.4'\n  checksum: '10c0/abc'\n\n'@babel/core@npm:^7.0.0, @babel/core@npm:^7.1.0':\n  version: '7.22.5'\n",
+			want: pins{"zod": {"3.22.4"}, "@babel/core": {"7.22.5"}},
+		},
+		{
+			name: "yarn.lock, patch protocol and tab indentation", file: "yarn.lock",
+			src:  "\"zod@patch:zod@npm%3A3.22.4#./fix.patch\": # comment, fake@1.0.0\n\tversion: # next line\n\t\t'3.22.4'\n\tdependencies:\n\t\tversion: \"npm:^9.0.0\"\n\n\"@scope/a@patch:@scope/a@npm%3A1.0.0#./fix.patch\":\n\tversion: '1.0.0'\n",
+			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
+		},
+		{
 			name: "bun.lock", file: "bun.lock",
 			src:  "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": { \"\": { \"dependencies\": { \"zod\": \"^3.22.0\", }, }, },\n  \"packages\": {\n    \"zod\": [\"zod@3.22.4\", \"\", {}, \"sha512-x\"],\n    \"@scope/a\": [\"@scope/a@1.0.0\", \"\", {}, \"sha512-y\"],\n    \"@scope/a/zod\": [\"zod@3.20.0\", \"\", {}, \"sha512-z\"],\n  },\n}\n",
 			want: pins{"zod": {"3.20.0", "3.22.4"}, "@scope/a": {"1.0.0"}},
@@ -73,6 +83,11 @@ func TestLockPins(t *testing.T) {
 			name: "requirements.txt", file: "requirements.txt",
 			src:  "# pinned\nrequests==2.31.0 \\\n    --hash=sha256:x\nuvicorn[standard]==0.23.0 ; python_version >= \"3.8\"\nflask>=2\n-r other.txt\n",
 			want: pins{"requests": {"2.31.0"}, "uvicorn": {"0.23.0"}},
+		},
+		{
+			name: "requirements.txt, tab-indented options and split lines", file: "requirements.txt",
+			src:  "requests==2.31.0 \\\n\t--hash=sha256:x\nidna==3.6\t--hash=sha256:y\nclick==8.1.\\\n7\nhttpx==0.27.0 ; python_version >= \"3.9\"\t--hash=sha256:z\nattrs==23.2.0\t-C --build-option=foo\n",
+			want: pins{"requests": {"2.31.0"}, "idna": {"3.6"}, "click": {"8.1.7"}, "httpx": {"0.27.0"}, "attrs": {"23.2.0"}},
 		},
 	}
 	for _, tt := range tests {
@@ -105,6 +120,29 @@ func TestPinned_NearestLockfile(t *testing.T) {
 	assert.True(t, l.pinned("apps/web/src/x.ts", "zod", "3.20.0", false))
 	assert.True(t, l.pinned("services/api/app/x.py", "Requests", "2.31.0", true))
 	assert.False(t, l.pinned("services/worker/handler.py", "requests", "2.31.0", true))
+}
+
+// npm-shrinkwrap.json takes precedence over package-lock.json in the same
+// directory, as npm does; a closer directory's package-lock.json still
+// wins over a parent's shrinkwrap.
+func TestPinned_ShrinkwrapWinsOverPackageLock(t *testing.T) {
+	shaA := "sha512-" + strings.Repeat("A", 86) + "=="
+	shaB := "sha512-" + strings.Repeat("B", 86) + "=="
+	repo := fakeRepo{
+		"npm-shrinkwrap.json":        `{"packages": {"node_modules/zod": {"version": "3.20.0", "integrity": "` + shaA + `"}}}`,
+		"package-lock.json":          `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + shaB + `"}, "node_modules/only-lock": {"version": "1.0.0"}}}`,
+		"apps/web/package-lock.json": `{"packages": {"node_modules/zod": {"version": "3.21.0"}}}`,
+		"src/x.ts":                   "",
+		"apps/web/src/x.ts":          "",
+	}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+
+	assert.True(t, l.pinned("src/x.ts", "zod", "3.20.0", false))
+	assert.False(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
+	assert.False(t, l.pinned("src/x.ts", "only-lock", "1.0.0", false), "shrinkwrap supersedes package-lock.json")
+	assert.Equal(t, []string{shaA}, l.pinHashes("src/x.ts", "zod", "3.20.0", false))
+	assert.True(t, l.pinned("apps/web/src/x.ts", "zod", "3.21.0", false), "closer directory still wins")
+	assert.False(t, l.pinned("apps/web/src/x.ts", "zod", "3.20.0", false))
 }
 
 // Every requirements file of the nearest directory with any counts:
@@ -276,7 +314,7 @@ func TestLockHashes(t *testing.T) {
 		},
 		{
 			name: "pnpm-lock.yaml", file: "pnpm-lock.yaml",
-			src:  "packages:\n\n  zod@3.22.4:\n    resolution: {integrity: " + sha512 + "}\n    engines: {node: '>=16'}\n\n  '@scope/a@1.0.0':\n    resolution: {tarball: https://x/a.tgz}\n\nsnapshots:\n\n  zod@3.22.4: {}\n",
+			src:  "packages:\n# comment inside packages\n\n  zod@3.22.4:\n    resolution: {integrity: " + sha512 + "}\n    engines: {node: '>=16'}\n\n  '@scope/a@1.0.0':\n    resolution: {tarball: https://x/a.tgz}\n\nsnapshots:\n\n  zod@3.22.4:\n    dependencies:\n      integrity: 1.0.0\n",
 			want: hashes{"zod@3.22.4": {sha512}},
 		},
 		{
@@ -294,6 +332,11 @@ func TestLockHashes(t *testing.T) {
 			name: "yarn.lock, nested fields and a quoted checksum", file: "yarn.lock",
 			src:  "\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  checksum: \"abc\"\n  dependencies:\n    checksum: \"npm:^1.0.0\"\n    integrity: \"npm:^1.0.0\"\n",
 			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+		},
+		{
+			name: "yarn.lock, single-quoted version and checksum, reordered fields, multi-hash integrity", file: "yarn.lock",
+			src:  "'zod@npm:^3.22.0':\n  checksum: '10c0/abc'\n  version: '3.22.4'\n\na@^1.0.0:\n  integrity \"" + sha512 + " sha1-x\"\n  version '1.0.0'\n",
+			want: hashes{"zod@3.22.4": {"yarn:10c0/abc"}, "a@1.0.0": {sha512, "sha1-x"}},
 		},
 		{
 			name: "bun.lock", file: "bun.lock",
@@ -320,6 +363,13 @@ func TestLockHashes(t *testing.T) {
 			name: "requirements.txt with --generate-hashes", file: "requirements.txt",
 			src:  "requests==2.31.0 \\\n    --hash=" + sha256a + " \\\n    --hash=" + sha256b + "\n    # via -r requirements.in\nidna==3.6\n",
 			want: hashes{"requests==2.31.0": {sha256a, sha256b}},
+		},
+		{
+			name: "requirements.txt with tab-indented, quoted, commented, single-space and overlong hashes", file: "requirements.txt",
+			src: "requests==2.31.0 \\\n\t--hash=\"" + sha256a + "\" \\\n\t--hash\t'" + sha256b + "' # --hash=sha256:" + strings.Repeat("c", 64) + "\n" +
+				"httpx==0.27.0 --hash=" + sha256a + " --hash=" + sha256b + "\n" +
+				"idna==3.6\t--hash=" + sha256a + "f\n",
+			want: hashes{"requests==2.31.0": {sha256a, sha256b}, "httpx==0.27.0": {sha256a, sha256b}},
 		},
 	}
 	for _, tt := range tests {
