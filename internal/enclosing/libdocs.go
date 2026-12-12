@@ -212,19 +212,26 @@ type pathsDiffer interface {
 }
 
 // dependencyPathspecs are git pathspecs for the dependency files
-// (isDependencyFile), in any directory.
+// (isDependencyFile) and go.mod (isDiffedDependency), in any directory.
 var dependencyPathspecs = func() []string {
 	var specs []string
 	for _, name := range slices.Sorted(maps.Keys(dependencyFiles)) {
 		specs = append(specs, ":(top,glob)**/"+name)
 	}
-	return append(specs, ":(top,glob)**/*requirements*.txt", ":(top,glob)**/requirements/*.txt")
+	return append(specs, ":(top,glob)**/*requirements*.txt", ":(top,glob)**/requirements/*.txt", ":(top,glob)**/go.mod")
 }()
+
+// isDiffedDependency reports whether dependencyDiff takes p: a dependency
+// file or a go.mod (which goModChangedPaths reads).
+func isDiffedDependency(p string) bool {
+	return isDependencyFile(p) || path.Base(p) == "go.mod"
+}
 
 // dependencyDiff returns, after a newline, the change's diff of its
 // dependency files when repo can give it, for changedPackages: the review
 // diff leaves lockfiles out (Bark's default ignore rules), and a
-// lockfile-only change re-pins packages as much as a manifest's does.
+// lockfile-only change re-pins packages as much as a manifest's does, and
+// a review since an earlier one holds only the later commits' go.mod.
 // Sections also in the review diff come twice, which a set doesn't mind.
 // ok is false when repo can give it but couldn't read it whole: any
 // package may be re-pinned then.
@@ -234,7 +241,7 @@ func dependencyDiff(ctx context.Context, repo Repo) (diff string, ok bool) {
 		return "", true
 	}
 
-	d, ok := pd.PathsDiff(ctx, dependencyPathspecs, isDependencyFile)
+	d, ok := pd.PathsDiff(ctx, dependencyPathspecs, isDiffedDependency)
 	if !ok {
 		return "", false
 	}
@@ -253,7 +260,7 @@ func newPackageLookup(ctx context.Context, diff string, repo Repo) (*related, *l
 	deps, ok := dependencyDiff(ctx, repo)
 	r := newLibraryLookup(ctx, diff+deps, repo)
 	l := newLibrary(r, diff+deps, installRoot(ctx, diff, repo))
-	l.allChanged = !ok
+	l.allChanged = l.allChanged || !ok
 	return r, l
 }
 
@@ -331,7 +338,9 @@ func newLibrary(r *related, diff, root string) *libraryLookup {
 		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
 	}
 
-	l.changedPkgs = l.changedPackages(diff)
+	var known bool
+	l.changedPkgs, known = l.changedPackages(diff)
+	l.allChanged = !known
 	return l
 }
 
@@ -436,8 +445,8 @@ type libraryLookup struct {
 	// .venv are: "" when there is none to read.
 	root string
 	// changedPkgs are the npm and Python packages the change adds or
-	// re-pins (see changedPackages); allChanged says any may be, the
-	// dependency files' diff unknown (see pkgChanged).
+	// re-pins (see changedPackages); allChanged says any package or
+	// module may be, the dependency files' diff unknown (see pkgChanged).
 	changedPkgs map[string]bool
 	allChanged  bool
 	// locks caches lockfiles' pins by path; nil: no lockfile there.
@@ -548,7 +557,7 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req goRequire, imp string
 		return Piece{}, false
 	}
 
-	withDoc := !l.changed[req.module] && !l.changed[req.path]
+	withDoc := !l.allChanged && !l.changed[req.module] && !l.changed[req.path]
 	var lines []string
 	// Positions as in the file on disk: a //line directive doesn't move
 	// them.

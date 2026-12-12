@@ -305,7 +305,8 @@ func TestLibraryPieces_PythonRepinnedWithoutDocstrings(t *testing.T) {
 
 // pathsRepo is an installedRepo that gives the change's dependency files'
 // diff apart from the review diff, as a real review's, whose ignore rules
-// leave lockfiles out. depsCut and installedCut say the dependency
+// leave lockfiles out, picking deps' sections as the pathspecs would.
+// depsCut and installedCut say the dependency
 // files' diff, or the installed packages', couldn't be read whole.
 type pathsRepo struct {
 	installedRepo
@@ -313,11 +314,23 @@ type pathsRepo struct {
 	depsCut, installedCut bool
 }
 
-func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, _ func(string) bool) (string, bool) {
-	if slices.Equal(pathspecs, installedPathspecs) {
-		return r.deps, !r.installedCut
+// PathsDiff gives deps' sections of the files keep picks, as git gives
+// those the pathspecs name.
+func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, keep func(string) bool) (string, bool) {
+	var out []string
+	take := false
+	for line := range strings.SplitSeq(r.deps, "\n") {
+		if h, ok := strings.CutPrefix(line, "diff --git "); ok {
+			take = keep(h[strings.LastIndex(h, " b/")+3:])
+		}
+		if take {
+			out = append(out, line)
+		}
 	}
-	return r.deps, !r.depsCut
+	if slices.Equal(pathspecs, installedPathspecs) {
+		return strings.Join(out, "\n"), !r.installedCut
+	}
+	return strings.Join(out, "\n"), !r.depsCut
 }
 
 // oldSideRepo is a pathsRepo whose RepoFile reads old instead: files as

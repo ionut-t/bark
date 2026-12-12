@@ -152,6 +152,7 @@ func TestChangedPackages(t *testing.T) {
 		{name: "bun.lock's entry", file: "bun.lock", src: "{\n  \"packages\": {\n    \"zod\": [\"zod@3.23.0\", \"\", {}, \"sha512-x\"],\n  },\n}\n", line: "3.23.0", want: []string{"zod"}},
 		{name: "Pipfile.lock's hash line", file: "Pipfile.lock", src: "{\n    \"default\": {\n        \"requests\": {\n            \"hashes\": [\n                \"sha256:aaa\"\n            ],\n            \"version\": \"==2.31.0\"\n        },\n        \"idna\": {\n            \"version\": \"==3.6\"\n        }\n    }\n}\n", line: "sha256:aaa", want: []string{"requests"}, notWant: []string{"idna"}},
 		{name: "requirements.txt's unindented hash continuation", file: "requirements.txt", src: "idna==3.6\nrequests==2.31.0 \\\n--hash=sha256:aaa \\\n--hash=sha256:bbb\n", line: "sha256:bbb", want: []string{"requests"}, notWant: []string{"idna"}},
+		{name: "Pipfile.lock's hash line at column zero", file: "Pipfile.lock", src: "{\n\"default\": {\n\"requests\": {\n\"hashes\": [\n\"sha256:aaa\"\n],\n\"version\": \"==2.31.0\"\n},\n\"idna\": {\n\"version\": \"==3.6\"\n}\n}\n}\n", line: "sha256:aaa", want: []string{"requests"}, notWant: []string{"idna"}},
 		{name: "a file that isn't a dependency file", file: "src/zod.ts", src: "export const zod = 1;\n", line: "zod", notWant: []string{"zod"}},
 	}
 	for _, tt := range tests {
@@ -160,8 +161,9 @@ func TestChangedPackages(t *testing.T) {
 			n := lineOf(t, tt.src, tt.line)
 			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
 
-			got := l.changedPackages(addDiff(repo, tt.file, n, n))
+			got, ok := l.changedPackages(addDiff(repo, tt.file, n, n))
 
+			assert.True(t, ok)
 			for _, w := range tt.want {
 				assert.True(t, got[w], "%s not changed: %v", w, got)
 			}
@@ -181,10 +183,35 @@ func TestChangedPackages_DeletedLockfile(t *testing.T) {
 		"diff --git a/src/zod.ts b/src/zod.ts\n--- a/src/zod.ts\n+++ b/src/zod.ts\n@@ -1,1 +1,0 @@\n-export const dayjs = 1;\n"
 	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
 
-	got := l.changedPackages(diff)
+	got, ok := l.changedPackages(diff)
 
+	assert.True(t, ok)
 	assert.True(t, got["zod"], "zod not changed: %v", got)
 	assert.False(t, got["dayjs"], "not a dependency file")
+}
+
+// A lockfile the change moves re-pins all it pins: the old directory falls
+// back to another lockfile, the new one takes its pins.
+func TestChangedPackages_RenamedLockfile(t *testing.T) {
+	repo := fakeRepo{"apps/other/package-lock.json": "{\n  \"packages\": {\n    \"node_modules/zod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n"}
+	diff := "diff --git a/apps/web/package-lock.json b/apps/other/package-lock.json\nsimilarity index 100%\nrename from apps/web/package-lock.json\nrename to apps/other/package-lock.json\n"
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+
+	got, ok := l.changedPackages(diff)
+
+	assert.True(t, ok)
+	assert.True(t, got["zod"], "zod not changed: %v", got)
+}
+
+// A dependency file whose new side can't be read may re-pin anything.
+func TestChangedPackages_UnreadableFile(t *testing.T) {
+	repo := fakeRepo{}
+	diff := "diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,0 +2,1 @@\n+      \"integrity\": \"sha512-x\"\n"
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+
+	_, ok := l.changedPackages(diff)
+
+	assert.False(t, ok)
 }
 
 func TestPnpmKey(t *testing.T) {

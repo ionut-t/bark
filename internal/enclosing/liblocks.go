@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -531,11 +532,16 @@ func (l *libraryLookup) pkgChanged(name string) bool {
 // re-pins or replaces, normalized for both ecosystems (see pinName):
 // every word on a line the diff adds to a lockfile or manifest, and the
 // names of the entries the line is in (a lockfile's version or hash line
-// names no package), and every word on a line it deletes from one (a
-// deleted lockfile's packages fall back to another's pins). It errs
-// towards more: a package wrongly in it only loses its doc comments.
-func (l *libraryLookup) changedPackages(diff string) map[string]bool {
+// names no package); every word on a line it deletes from one (a deleted
+// lockfile's packages fall back to another's pins); and every word of one
+// it moves or copies (the pins now govern other files). It errs towards
+// more: a package wrongly in it only loses its doc comments. known is
+// false when a dependency file the diff changes can't be read on its new
+// side, or doesn't hold the lines the diff adds: any package may be
+// re-pinned then.
+func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, known bool) {
 	out := map[string]bool{}
+	known = true
 	mark := func(s string) {
 		s = strings.Trim(s, "\"'/")
 		if i := strings.LastIndex(s, "node_modules/"); i >= 0 {
@@ -552,6 +558,11 @@ func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 			}
 		}
 	}
+	markWords := func(line string) {
+		for _, w := range dependencyWord.FindAllString(line, -1) {
+			mark(w)
+		}
+	}
 
 	for p, lines := range addedLines(diff) {
 		if !isDependencyFile(p) {
@@ -560,18 +571,21 @@ func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 
 		src, err := l.r.read(p)
 		if err != nil {
+			known = false
 			continue
 		}
 		all := strings.Split(string(src), "\n")
+		entries := entryChains(p, all)
 		for n := range lines {
 			if n < 1 || n > len(all) {
+				known = false
 				continue
 			}
-			for _, w := range dependencyWord.FindAllString(all[n-1], -1) {
-				mark(w)
-			}
-			for _, w := range entryNames(p, all, n-1) {
-				mark(w)
+			markWords(all[n-1])
+			for e := entries[n-1]; e != nil; e = e.parent {
+				for _, w := range e.names {
+					mark(w)
+				}
 			}
 		}
 	}
@@ -581,13 +595,25 @@ func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 			continue
 		}
 		for _, line := range lines {
-			for _, w := range dependencyWord.FindAllString(line, -1) {
-				mark(w)
-			}
+			markWords(line)
 		}
 	}
 
-	return out
+	for _, mv := range movedFiles(diff) {
+		if !isDependencyFile(mv.from) && !isDependencyFile(mv.to) {
+			continue
+		}
+		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
+		if err != nil {
+			known = false
+			continue
+		}
+		for line := range strings.SplitSeq(string(src), "\n") {
+			markWords(line)
+		}
+	}
+
+	return out, known
 }
 
 // deletedLines returns, per file on the diff's old side, the text of the
@@ -612,55 +638,196 @@ func deletedLines(diff string) map[string][]string {
 	return out
 }
 
-// entryNames returns the package names of the lockfile entry line i of
-// lines (of the dependency file p) is in: a TOML lockfile's [[package]]
-// name; a requirements file's first line of the requirement a continued
-// line is part of; else the keys of the lines it is nested in, each above
-// and indented less than the one before (a Pipfile.lock hash is in
-// "hashes", in its package's key).
-func entryNames(p string, lines []string, i int) []string {
-	base := path.Base(p)
-	if isRequirements(p) {
-		j := i
-		for j > 0 && strings.HasSuffix(strings.TrimRight(lines[j-1], " \t\r"), "\\") {
-			j--
-		}
-		if j == i {
-			return nil
-		}
-		return dependencyWord.FindAllString(lines[j], -1)
-	}
-	if base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock" {
-		for j := i; j >= 0; j-- {
-			if strings.TrimSpace(lines[j]) != "[[package]]" {
-				continue
-			}
-			for _, l := range lines[j+1 : i+1] {
-				if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "name" {
-					return []string{strings.Trim(strings.TrimSpace(v), "\"'")}
-				}
-			}
-			return nil
-		}
-		return nil
-	}
+// move is a file the diff renames or copies.
+type move struct{ from, to string }
 
-	indent := func(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
-	var out []string
-	own := indent(lines[i])
-	for j := i - 1; j >= 0 && own > 0; j-- {
-		if strings.TrimSpace(lines[j]) == "" || indent(lines[j]) >= own {
+// movedFiles returns the files the diff renames or copies, from git's
+// extended headers ("rename from <path>", "copy to <path>"), whose paths
+// git may quote.
+func movedFiles(diff string) []move {
+	var out []move
+	var from string
+	inHunk := false
+	unquote := func(p string) string {
+		if strings.HasPrefix(p, "\"") {
+			u, err := strconv.Unquote(p)
+			if err != nil {
+				return ""
+			}
+			return u
+		}
+		return p
+	}
+	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			from, inHunk = "", false
+		case inHunk:
+		case strings.HasPrefix(l, "@@ "):
+			inHunk = true
+		case strings.HasPrefix(l, "rename from "):
+			from = unquote(strings.TrimPrefix(l, "rename from "))
+		case strings.HasPrefix(l, "copy from "):
+			from = unquote(strings.TrimPrefix(l, "copy from "))
+		case strings.HasPrefix(l, "rename to "), strings.HasPrefix(l, "copy to "):
+			_, to, _ := strings.Cut(l, " to ")
+			if to = unquote(to); from != "" && to != "" {
+				out = append(out, move{from, to})
+			}
+		}
+	}
+	return out
+}
+
+// entry is a lockfile entry a line is in: the package names its key
+// gives, and the entry it is in.
+type entry struct {
+	names  []string
+	parent *entry
+}
+
+// entryChains returns, for each of lines (of the dependency file p), the
+// innermost lockfile entry it is in, nil for none, in one pass: a TOML
+// lockfile's [[package]] by its name; a requirements file's requirement a
+// continued line is part of; a JSON file's enclosing keys, by its
+// brackets (a Pipfile.lock hash is in "hashes", in its package's key);
+// else the lines a line is nested in by indentation, each above and
+// indented less than the one before.
+func entryChains(p string, lines []string) []*entry {
+	switch base := path.Base(p); {
+	case isRequirements(p):
+		return requirementChains(lines)
+	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock":
+		return tomlChains(lines)
+	case jsonDependencyFiles[base]:
+		return jsonChains(lines)
+	default:
+		return indentChains(lines, base == "yarn.lock")
+	}
+}
+
+// jsonDependencyFiles are the dependency files that are JSON (bun.lock's
+// with trailing commas).
+var jsonDependencyFiles = set("package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "Pipfile.lock")
+
+// requirementChains gives each line of a requirement continued with \ the
+// requirement's first line.
+func requirementChains(lines []string) []*entry {
+	out := make([]*entry, len(lines))
+	var cur *entry
+	for i, line := range lines {
+		if i > 0 && strings.HasSuffix(strings.TrimRight(lines[i-1], " \t\r"), "\\") && cur != nil {
+			out[i] = cur
 			continue
 		}
-		own = indent(lines[j])
-		key := strings.TrimSpace(lines[j])
+		cur = &entry{names: dependencyWord.FindAllString(line, -1)}
+	}
+	return out
+}
+
+// tomlChains gives each line from a [[package]] table to the next the
+// table's name.
+func tomlChains(lines []string) []*entry {
+	out := make([]*entry, len(lines))
+	var cur *entry
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "[[package]]" {
+			cur = &entry{}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil && strings.TrimSpace(k) == "name" {
+			cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
+		}
+		out[i] = cur
+	}
+	return out
+}
+
+// jsonChains gives each line the objects and arrays open at its start,
+// named by their keys, whatever the layout.
+func jsonChains(lines []string) []*entry {
+	out := make([]*entry, len(lines))
+	var stack []*entry
+	var str strings.Builder
+	inString, escaped := false, false
+	last, key := "", ""
+	for i, line := range lines {
+		if len(stack) > 0 {
+			out[i] = stack[len(stack)-1]
+		}
+		for _, c := range line {
+			switch {
+			case inString && escaped:
+				escaped = false
+				str.WriteRune(c)
+			case inString && c == '\\':
+				escaped = true
+			case inString && c == '"':
+				inString, last = false, str.String()
+			case inString:
+				str.WriteRune(c)
+			case c == '"':
+				inString = true
+				str.Reset()
+			case c == ':':
+				key, last = last, ""
+			case c == '{' || c == '[':
+				var parent *entry
+				if len(stack) > 0 {
+					parent = stack[len(stack)-1]
+				}
+				stack = append(stack, &entry{names: dependencyWord.FindAllString(key, -1), parent: parent})
+				key, last = "", ""
+			case c == '}' || c == ']':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				key, last = "", ""
+			case c == ',':
+				key, last = "", ""
+			}
+		}
+	}
+	return out
+}
+
+// indentChains gives each line the nearest line above indented less, and
+// so on outwards: the keys of YAML and yarn.lock entries (yarn's headers
+// read by yarnHeaderNames).
+func indentChains(lines []string, yarn bool) []*entry {
+	indent := func(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
+	out := make([]*entry, len(lines))
+	type open struct {
+		indent int
+		e      *entry
+	}
+	var stack []open
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		in := indent(line)
+		for len(stack) > 0 && stack[len(stack)-1].indent >= in {
+			stack = stack[:len(stack)-1]
+		}
+		var parent *entry
+		if len(stack) > 0 {
+			parent = stack[len(stack)-1].e
+		}
+		out[i] = parent
+
+		key := strings.TrimSpace(line)
 		key = strings.TrimSuffix(strings.TrimSuffix(key, "{"), " ")
 		key = strings.TrimSuffix(key, ":")
-		if base == "yarn.lock" {
-			out = append(out, yarnHeaderNames(key)...)
-			continue
+		names := dependencyWord.FindAllString(key, -1)
+		if yarn {
+			names = yarnHeaderNames(key)
 		}
-		out = append(out, dependencyWord.FindAllString(key, -1)...)
+		stack = append(stack, open{in, &entry{names: names, parent: parent}})
 	}
 	return out
 }

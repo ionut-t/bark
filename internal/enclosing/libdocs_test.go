@@ -240,6 +240,28 @@ func TestLibraryPieces_ModuleChangedByTheDiffLosesDocComments(t *testing.T) {
 	assert.Equal(t, []string{"type Options struct {", "\tVerbosity int", "}"}, got[0].Lines)
 }
 
+// A go.mod change outside the review diff (a review since an earlier one
+// holds only the later commits) still re-pins the module, and a dependency
+// diff that couldn't be read whole may re-pin any.
+func TestLibraryPieces_GoModuleRepinnedOutsideTheReviewDiff(t *testing.T) {
+	goModDiff := "diff --git a/go.mod b/go.mod\n--- a/go.mod\n+++ b/go.mod\n@@ -7,1 +7,1 @@\n-\tk8s.io/klog/v2 v2.110.0\n+\tk8s.io/klog/v2 v2.120.1 // bump\n"
+	for name, repo := range map[string]func(fakeRepo) pathsRepo{
+		"in the dependency diff": func(r fakeRepo) pathsRepo { return pathsRepo{installedRepo: installedRepo{fakeRepo: r}, deps: goModDiff} },
+		"the dependency diff cut": func(r fakeRepo) pathsRepo { return pathsRepo{installedRepo: installedRepo{fakeRepo: r}, depsCut: true} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			libCache(t)
+			files := fakeRepo{"go.mod": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
+			n := lineOf(t, files["app/app.go"], "func (s *Server) Run") + 1
+
+			got := LibraryPieces(t.Context(), addDiff(files, "app/app.go", n, n), repo(files))
+
+			require.Len(t, got, 1)
+			assert.Equal(t, "declaration of Options in k8s.io/klog/v2 v2.120.1; doc comment left out: this change adds or re-pins the module", got[0].Label)
+		})
+	}
+}
+
 func TestLibraryPieces_NeverReadsOutsideTheCache(t *testing.T) {
 	// go.mod is the change's own: a path it names that leaves the cache,
 	// directly or through a symlink, is never read. Each case plants a
