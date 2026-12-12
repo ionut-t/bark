@@ -236,20 +236,12 @@ func (l *libraryLookup) npmInstallDir(w libraryWant) (npmTarget, bool) {
 	l.nearestPins(w.from, false, []string{w.name}, func(lockPath string, ps pins) bool {
 		lockDir := path.Dir(lockPath)
 		lp := l.lockPaths[lockPath]
-		// versionHashes are the hashes the lockfile records for name at
-		// v, by version: for entries without their own.
+		// versionHashes are the hashes the lockfile records for name at v,
+		// exactly as pinned: for entries without their own. Build metadata
+		// (1.2.3+a, 1.2.3+b) tells artifacts apart, though the request
+		// leaves it out.
 		versionHashes := func(v string) []string {
-			var hs []string
-			for _, pv := range ps[w.name] {
-				if npmVersion(pv) == npmVersion(v) {
-					for _, h := range l.lockHashes[lockPath][w.name+"@"+pv] {
-						if !slices.Contains(hs, h) {
-							hs = append(hs, h)
-						}
-					}
-				}
-			}
-			return hs
+			return slices.Clone(l.lockHashes[lockPath][w.name+"@"+v])
 		}
 
 		if !lp.exact && w.fromPkg != "" && len(lp.pkgDeps) > 0 {
@@ -285,15 +277,9 @@ func (l *libraryLookup) npmInstallDir(w libraryWant) (npmTarget, bool) {
 			return true
 		}
 
-		var unique string
-		for _, v := range ps[w.name] {
-			if unique != "" && npmVersion(v) != npmVersion(unique) {
-				return true // several versions: unknown
-			}
-			unique = v
-		}
-		if unique != "" {
-			t, ok = npmTarget{dir: lockDir, version: unique, hashes: versionHashes(unique)}, true
+		// Several pins (builds of a version too): unknown.
+		if vs := ps[w.name]; len(vs) == 1 {
+			t, ok = npmTarget{dir: lockDir, version: vs[0], hashes: versionHashes(vs[0])}, true
 		}
 		return true
 	})

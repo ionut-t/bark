@@ -740,6 +740,24 @@ func TestLibraryPackages(t *testing.T) {
 			},
 			want: []string{"npm zod@4.0.0 dir=apps/web " + testSHA512b},
 		},
+		// Build metadata tells two artifacts apart: only the hashes of the
+		// pin the importer names.
+		{
+			name: "a pnpm pin's hashes, not those of another build of its version", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"package.json": pkgJSON,
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      zod:\n        specifier: ^3.22.0\n        version: 3.22.4+a\n\npackages:\n\n" +
+					"  zod@3.22.4+a:\n    resolution: {integrity: " + testSHA512 + "}\n\n  zod@3.22.4+b:\n    resolution: {integrity: " + testSHA512b + "}\n",
+			},
+			want: []string{"npm zod@3.22.4 " + testSHA512},
+		},
+		{
+			name: "a yarn.lock pinning two builds of a version", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package.json": pkgJSON, "yarn.lock": "\"zod@^3.22.0\":\n  version \"3.22.4+a\"\n  integrity " + testSHA512 + "\n\n" +
+				"\"zod@^3.20.0\":\n  version \"3.22.4+b\"\n  integrity " + testSHA512b + "\n"},
+		},
 		// Without install paths the version is unknown when several are
 		// pinned.
 		{

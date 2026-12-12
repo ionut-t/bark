@@ -789,6 +789,15 @@ func TestPyNamespaceInit(t *testing.T) {
 		{name: "an alias reassigned", src: "from pkgutil import extend_path as ep\nep = lambda path, name: path\n__path__ = ep(__path__, __name__)\n"},
 		{name: "an alias redefined", src: "from pkgutil import extend_path as ep\nif True:\n    def ep(path, name):\n        return path\n__path__ = ep(__path__, __name__)\n"},
 		{name: "the module reassigned", src: "import pkgutil\npkgutil = object()\n__path__ = pkgutil.extend_path(__path__, __name__)\n"},
+		{name: "a chained assignment", src: "import pkgutil\n__path__ = saved = pkgutil.extend_path(__path__, __name__)\n", want: true},
+		{name: "a chained assignment, __path__ inner", src: "import pkgutil\nsaved = __path__ = pkgutil.extend_path(__path__, __name__)\n", want: true},
+		{name: "a comment among the arguments", src: "import pkgutil\n__path__ = pkgutil.extend_path(\n    __path__,  # this package's path\n    __name__,\n    # done\n)\n", want: true},
+		{name: "__import__ redefined", src: "def __import__(name):\n    return object()\n__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n"},
+		{name: "__import__ reassigned", src: "__import__ = lambda name: object()\n__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n"},
+		{name: "an alias rebound by a loop", src: "from pkgutil import extend_path as ep\nfor ep in [lambda path, name: path]:\n    pass\n__path__ = ep(__path__, __name__)\n"},
+		{name: "an alias rebound by with", src: "from pkgutil import extend_path as ep\nwith ctx() as ep:\n    pass\n__path__ = ep(__path__, __name__)\n"},
+		{name: "the module rebound by except", src: "import pkgutil\ntry:\n    pass\nexcept Exception as pkgutil:\n    pass\n__path__ = pkgutil.extend_path(__path__, __name__)\n"},
+		{name: "an alias rebound by :=", src: "from pkgutil import extend_path as ep\nif (ep := None):\n    pass\n__path__ = ep(__path__, __name__)\n"},
 		{name: "inside a function", src: "import pkgutil\ndef f():\n    global __path__\n    __path__ = pkgutil.extend_path(__path__, __name__)\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -798,13 +807,18 @@ func TestPyNamespaceInit(t *testing.T) {
 }
 
 func TestPyTopBindings(t *testing.T) {
-	src := "import a.b\nfrom x import y as z\nv = 1\nann: int = 2\nbare: object\n" +
+	src := "import a.b\nimport c.d as e\nfrom x import y as z\nv = 1\nann: int = 2\nbare: object\n" +
 		"if True:\n    class storage:\n        inner = 1\n    @dec\n    def helper():\n        local = 1\n" +
-		"try:\n    from .compat import shim\nexcept ImportError:\n    shim = None\n"
+		"try:\n    from .compat import shim\nexcept ImportError as err:\n    shim = None\n" +
+		"for i, (j, k) in pairs:\n    pass\nwith open('f') as fh, ctx() as (p, q):\n    pass\nif (w := 1):\n    pass\n" +
+		"squares = [n * n for n in range(3)]\nlast = [(seen := n) for n in range(3)]\n"
 	root := parsePy(t, src)
 
 	got := pyTopBindings(root, []byte(src), false, true)
-	assert.Equal(t, map[string]bool{"a.b": true, "z": true, "v": true, "ann": true, "storage": true, "helper": true, "shim": true}, got)
+	assert.Equal(t, map[string]bool{
+		"a": true, "e": true, "z": true, "v": true, "ann": true, "storage": true, "helper": true, "shim": true, "err": true,
+		"i": true, "j": true, "k": true, "fh": true, "p": true, "q": true, "w": true, "squares": true, "last": true, "seen": true,
+	}, got)
 
 	stub := pyTopBindings(root, []byte(src), true, false)
 	assert.True(t, stub["bare"], "a stub's annotation declares the name")

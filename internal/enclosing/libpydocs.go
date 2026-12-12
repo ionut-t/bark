@@ -517,9 +517,16 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 			readPyImport(imports, n, lang, src)
 			return
 		case "assignment":
-			left, right := n.ChildByFieldName("left", lang), n.ChildByFieldName("right", lang)
-			if left != nil && right != nil && left.Type(lang) == "identifier" && left.Text(src) == "__path__" && right.Type(lang) == "call" {
-				extends = append(extends, right)
+			// a = b = value: any target may be __path__.
+			toPath, value := false, n
+			for value != nil && value.Type(lang) == "assignment" {
+				if left := value.ChildByFieldName("left", lang); left != nil && left.Type(lang) == "identifier" && left.Text(src) == "__path__" {
+					toPath = true
+				}
+				value = value.ChildByFieldName("right", lang)
+			}
+			if toPath && value != nil && value.Type(lang) == "call" {
+				extends = append(extends, value)
 			}
 		case "call":
 			declares = append(declares, n)
@@ -546,7 +553,8 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 
 // namespaceCallee returns the module.attribute c, a call, calls through
 // imports (f, mod.f, __import__("mod").f): "" when its name isn't one
-// imported, or is one assigned, a set of names root also binds otherwise.
+// imported, or is one assigned, a set of names root also binds otherwise
+// (__import__ too, the builtin unless the module binds it).
 func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang *gotreesitter.Language, src []byte) string {
 	fn := c.ChildByFieldName("function", lang)
 	if fn == nil {
@@ -568,6 +576,9 @@ func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang 
 				return imp.module + "." + attr.Text(src)
 			}
 		case "call":
+			if _, imported := imports.imports["__import__"]; imported || assigned["__import__"] {
+				return ""
+			}
 			if mod := dunderImportModule(obj, lang, src); mod != "" {
 				return mod + "." + attr.Text(src)
 			}
@@ -577,18 +588,24 @@ func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang 
 }
 
 // pyArgs reports whether c, a call, has exactly the positional arguments
-// names, each a bare name.
+// names, each a bare name. Comments between them don't count.
 func pyArgs(c *node, lang *gotreesitter.Language, src []byte, names ...string) bool {
 	args := c.ChildByFieldName("arguments", lang)
-	if args == nil || args.NamedChildCount() != len(names) {
+	if args == nil {
 		return false
 	}
-	for i, name := range names {
-		if a := args.NamedChild(i); a.Type(lang) != "identifier" || a.Text(src) != name {
+	var got []string
+	for i := 0; i < args.NamedChildCount(); i++ {
+		a := args.NamedChild(i)
+		switch a.Type(lang) {
+		case "comment":
+		case "identifier":
+			got = append(got, a.Text(src))
+		default:
 			return false
 		}
 	}
-	return true
+	return slices.Equal(got, names)
 }
 
 // dunderImportModule returns the string argument of __import__("mod").
@@ -611,8 +628,10 @@ func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string
 
 // pyTopBindings returns the names root, a module, binds at top level,
 // try/if/with/for blocks included, never inside functions or classes:
-// assignment targets, function and class names (decorated ones too) and,
-// when imports, names imports bind. An annotation without a value
+// assignment, for, with/except … as and := targets (not a
+// comprehension's own variables),
+// function and class names (decorated ones too) and, when imports, names
+// imports bind (import a.b binds a). An annotation without a value
 // (name: T) binds nothing in a .py file; in a stub (stub, a .pyi file) it
 // declares the name.
 func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
@@ -626,7 +645,8 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 		switch n.Type(lang) {
 		case "identifier":
 			out[n.Text(src)] = true
-		case "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern":
+		case "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+			"as_pattern_target", "tuple", "list", "parenthesized_expression", "list_splat":
 			for i := 0; i < n.NamedChildCount(); i++ {
 				addTarget(n.NamedChild(i))
 			}
@@ -647,17 +667,26 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			return
 		case "import_statement", "import_from_statement":
 			if imports {
-				pyImports(n, lang, src, func(local string, _ pyImport) { out[local] = true }, func(string) {})
+				// import a.b binds a.
+				bind := func(local string, _ pyImport) {
+					first, _, _ := strings.Cut(local, ".")
+					out[first] = true
+				}
+				pyImports(n, lang, src, bind, func(string) {})
 			}
 			return
+		case "for_statement":
+			addTarget(n.ChildByFieldName("left", lang))
+		case "as_pattern": // with … as x, except … as x, case … as x
+			addTarget(n.ChildByFieldName("alias", lang))
+		case "named_expression": // in a comprehension too (PEP 572)
+			addTarget(n.ChildByFieldName("name", lang))
 		case "assignment", "augmented_assignment":
 			r := n.ChildByFieldName("right", lang)
 			if r != nil || stub {
 				addTarget(n.ChildByFieldName("left", lang))
 			}
-			if r != nil && r.Type(lang) == "assignment" {
-				walk(r)
-			}
+			walk(r) // a = b = c, a = (b := c)
 			return
 		case "type_alias_statement":
 			if n.NamedChildCount() > 0 {
