@@ -798,6 +798,9 @@ func TestPyNamespaceInit(t *testing.T) {
 		{name: "an alias rebound by with", src: "from pkgutil import extend_path as ep\nwith ctx() as ep:\n    pass\n__path__ = ep(__path__, __name__)\n"},
 		{name: "the module rebound by except", src: "import pkgutil\ntry:\n    pass\nexcept Exception as pkgutil:\n    pass\n__path__ = pkgutil.extend_path(__path__, __name__)\n"},
 		{name: "an alias rebound by :=", src: "from pkgutil import extend_path as ep\nif (ep := None):\n    pass\n__path__ = ep(__path__, __name__)\n"},
+		{name: "__import__ bound by a dotted import", src: "import __import__.helpers\n__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n"},
+		{name: "an alias rebound by a match capture", src: "from pkgutil import extend_path as ep\nmatch x:\n    case _ as ep:\n        pass\n__path__ = ep(__path__, __name__)\n"},
+		{name: "an alias rebound by := in a subscript target", src: "from pkgutil import extend_path as ep\nitems[(ep := None)] = 0\n__path__ = ep(__path__, __name__)\n"},
 		{name: "inside a function", src: "import pkgutil\ndef f():\n    global __path__\n    __path__ = pkgutil.extend_path(__path__, __name__)\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -811,13 +814,16 @@ func TestPyTopBindings(t *testing.T) {
 		"if True:\n    class storage:\n        inner = 1\n    @dec\n    def helper():\n        local = 1\n" +
 		"try:\n    from .compat import shim\nexcept ImportError as err:\n    shim = None\n" +
 		"for i, (j, k) in pairs:\n    pass\nwith open('f') as fh, ctx() as (p, q):\n    pass\nif (w := 1):\n    pass\n" +
-		"squares = [n * n for n in range(3)]\nlast = [(seen := n) for n in range(3)]\n"
+		"squares = [n * n for n in range(3)]\nlast = [(seen := n) for n in range(3)]\nitems[(idx := 0)] = 1\n" +
+		"match subject:\n    case _ as whole:\n        pass\n    case [first, *rest] | {\"k\": first, **rest}:\n        pass\n" +
+		"    case Point(x=px) as pt:\n        pass\n    case Color.RED | _:\n        pass\n"
 	root := parsePy(t, src)
 
 	got := pyTopBindings(root, []byte(src), false, true)
 	assert.Equal(t, map[string]bool{
 		"a": true, "e": true, "z": true, "v": true, "ann": true, "storage": true, "helper": true, "shim": true, "err": true,
 		"i": true, "j": true, "k": true, "fh": true, "p": true, "q": true, "w": true, "squares": true, "last": true, "seen": true,
+		"idx": true, "whole": true, "first": true, "rest": true, "px": true, "pt": true,
 	}, got)
 
 	stub := pyTopBindings(root, []byte(src), true, false)

@@ -576,8 +576,13 @@ func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang 
 				return imp.module + "." + attr.Text(src)
 			}
 		case "call":
-			if _, imported := imports.imports["__import__"]; imported || assigned["__import__"] {
+			if assigned["__import__"] {
 				return ""
+			}
+			for local := range imports.imports {
+				if first, _, _ := strings.Cut(local, "."); first == "__import__" { // import __import__.x too
+					return ""
+				}
 			}
 			if mod := dunderImportModule(obj, lang, src); mod != "" {
 				return mod + "." + attr.Text(src)
@@ -628,7 +633,7 @@ func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string
 
 // pyTopBindings returns the names root, a module, binds at top level,
 // try/if/with/for blocks included, never inside functions or classes:
-// assignment, for, with/except … as and := targets (not a
+// assignment, for, with/except … as, match capture and := targets (not a
 // comprehension's own variables),
 // function and class names (decorated ones too) and, when imports, names
 // imports bind (import a.b binds a). An annotation without a value
@@ -650,6 +655,33 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			for i := 0; i < n.NamedChildCount(); i++ {
 				addTarget(n.NamedChild(i))
 			}
+		}
+	}
+	// addCaptures records the names n, a match pattern, captures: a bare
+	// name (case x, Point(x=px)), *rest, **rest, and case … as x; not a
+	// class (Point(…)), a value (Color.RED), a keyword or _. parent is
+	// n's parent's type.
+	var addCaptures func(n *node, parent string)
+	addCaptures = func(n *node, parent string) {
+		capture := func(id *node) {
+			if id.Type(lang) == "identifier" && id.Text(src) != "_" {
+				out[id.Text(src)] = true
+			}
+		}
+		t := n.Type(lang)
+		switch t {
+		case "as_pattern", "splat_pattern":
+			for i := 0; i < n.NamedChildCount(); i++ {
+				capture(n.NamedChild(i))
+			}
+		case "dotted_name":
+			if n.NamedChildCount() == 1 && (parent == "case_pattern" || parent == "keyword_pattern") {
+				capture(n.NamedChild(0))
+			}
+			return
+		}
+		for i := 0; i < n.NamedChildCount(); i++ {
+			addCaptures(n.NamedChild(i), t)
 		}
 	}
 	var walk func(n *node)
@@ -677,8 +709,11 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			return
 		case "for_statement":
 			addTarget(n.ChildByFieldName("left", lang))
-		case "as_pattern": // with … as x, except … as x, case … as x
+		case "as_pattern": // with … as x, except … as x
 			addTarget(n.ChildByFieldName("alias", lang))
+		case "case_pattern":
+			addCaptures(n, "")
+			return
 		case "named_expression": // in a comprehension too (PEP 572)
 			addTarget(n.ChildByFieldName("name", lang))
 		case "assignment", "augmented_assignment":
@@ -686,7 +721,8 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			if r != nil || stub {
 				addTarget(n.ChildByFieldName("left", lang))
 			}
-			walk(r) // a = b = c, a = (b := c)
+			walk(n.ChildByFieldName("left", lang)) // a[(b := c)] = d
+			walk(r)                                // a = b = c, a = (b := c)
 			return
 		case "type_alias_statement":
 			if n.NamedChildCount() > 0 {
