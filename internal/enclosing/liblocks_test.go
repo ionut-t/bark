@@ -145,7 +145,9 @@ func TestPinned_ShrinkwrapWinsOverPackageLock(t *testing.T) {
 	assert.True(t, l.pinned("src/x.ts", "zod", "3.20.0", false))
 	assert.False(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
 	assert.False(t, l.pinned("src/x.ts", "only-lock", "1.0.0", false), "shrinkwrap supersedes package-lock.json")
-	assert.Equal(t, []string{shaA}, l.pinHashes("src/x.ts", "zod", "3.20.0", false))
+	got, ok := l.npmInstallDir(libraryWant{from: "src/x.ts", name: "zod"})
+	assert.True(t, ok)
+	assert.Equal(t, npmTarget{dir: ".", version: "3.20.0", hashes: []string{shaA}}, got)
 	assert.True(t, l.pinned("apps/web/src/x.ts", "zod", "3.21.0", false), "closer directory still wins")
 	assert.False(t, l.pinned("apps/web/src/x.ts", "zod", "3.20.0", false))
 }

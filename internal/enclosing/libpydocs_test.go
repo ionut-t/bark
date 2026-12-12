@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/odvcencio/gotreesitter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -761,6 +762,72 @@ func TestPyLibFileAbsolute(t *testing.T) {
 	assert.Equal(t, "a.b.d", pkg.absolute(".d"))
 	assert.Equal(t, "", mod.absolute("....x"))
 	assert.Equal(t, "os.path", mod.absolute("os.path"))
+}
+
+// parsePy parses src as Python.
+func parsePy(t *testing.T, src string) *node {
+	t.Helper()
+	tree, err := gotreesitter.NewParser(pyLanguage()).Parse([]byte(src))
+	require.NoError(t, err)
+	return tree.RootNode()
+}
+
+func TestPyNamespaceInit(t *testing.T) {
+	for _, tt := range []struct {
+		name, src  string
+		stub, want bool
+	}{
+		{name: "extend_path assigned to __path__", src: "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n", want: true},
+		{name: "through the module", src: "import pkgutil\n__path__ = pkgutil.extend_path(__path__, __name__)\n", want: true},
+		{name: "through __import__", src: "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n", want: true},
+		{name: "in a try block", src: "try:\n    __import__('pkg_resources').declare_namespace(__name__)\nexcept ImportError:\n    pass\n", want: true},
+		{name: "declare_namespace", src: "import pkg_resources\npkg_resources.declare_namespace(__name__)\n", want: true},
+		{name: "extend_path's result thrown away", src: "import pkgutil\npkgutil.extend_path(__path__, __name__)\n"},
+		{name: "extend_path assigned elsewhere", src: "import pkgutil\npaths = pkgutil.extend_path(__path__, __name__)\n"},
+		{name: "another package's name", src: "import pkgutil\n__path__ = pkgutil.extend_path(__path__, 'other_package')\n"},
+		{name: "declare_namespace of another name", src: "import pkg_resources\npkg_resources.declare_namespace('other')\n"},
+		{name: "an alias reassigned", src: "from pkgutil import extend_path as ep\nep = lambda path, name: path\n__path__ = ep(__path__, __name__)\n"},
+		{name: "an alias redefined", src: "from pkgutil import extend_path as ep\nif True:\n    def ep(path, name):\n        return path\n__path__ = ep(__path__, __name__)\n"},
+		{name: "the module reassigned", src: "import pkgutil\npkgutil = object()\n__path__ = pkgutil.extend_path(__path__, __name__)\n"},
+		{name: "inside a function", src: "import pkgutil\ndef f():\n    global __path__\n    __path__ = pkgutil.extend_path(__path__, __name__)\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, pyNamespaceInit(parsePy(t, tt.src), []byte(tt.src), tt.stub))
+		})
+	}
+}
+
+func TestPyTopBindings(t *testing.T) {
+	src := "import a.b\nfrom x import y as z\nv = 1\nann: int = 2\nbare: object\n" +
+		"if True:\n    class storage:\n        inner = 1\n    @dec\n    def helper():\n        local = 1\n" +
+		"try:\n    from .compat import shim\nexcept ImportError:\n    shim = None\n"
+	root := parsePy(t, src)
+
+	got := pyTopBindings(root, []byte(src), false, true)
+	assert.Equal(t, map[string]bool{"a.b": true, "z": true, "v": true, "ann": true, "storage": true, "helper": true, "shim": true}, got)
+
+	stub := pyTopBindings(root, []byte(src), true, false)
+	assert.True(t, stub["bare"], "a stub's annotation declares the name")
+	assert.False(t, stub["z"], "imports left out")
+}
+
+// A link's target is resolved as the filesystem does: bin/alias/.. is
+// alias's parent, not bin, so bin/python3 -> bin/alias/../python3.13
+// leaves bin, and bin's own python3.13 (-> python3.13t) isn't followed.
+func TestPyBinSymlinkTag_DotDotAfterALink(t *testing.T) {
+	venv := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(venv, "bin"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(venv, "other/deep"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(venv, "other/python3.13"), nil, 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(venv, "other/deep"), filepath.Join(venv, "bin/alias")))
+	require.NoError(t, os.Symlink(filepath.Join(venv, "bin")+"/alias/../python3.13", filepath.Join(venv, "bin/python3")))
+	require.NoError(t, os.Symlink("python3.13t", filepath.Join(venv, "bin/python3.13")))
+
+	got, ok := pyBinSymlinkTag(venv, false)
+
+	want, _ := parsePyBinName("python3.13")
+	assert.True(t, ok)
+	assert.Equal(t, want, got)
 }
 
 // Modules looked for and not installed, such as the standard library's,

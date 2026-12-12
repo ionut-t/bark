@@ -65,11 +65,16 @@ type hashes map[string][]string
 //   - hasImporters is true for pnpm-lock.yaml files that declare
 //     importers or root dependency groups: an importer path absent from
 //     paths is rejected rather than falling back to another importer.
+//   - pathHashes maps an install path to the integrity hashes recorded
+//     for that entry (package-lock.json, npm-shrinkwrap.json, bun.lock):
+//     the same version can come from another registry with another
+//     artifact, so a path's hashes, not its version's, say what to fetch.
 //   - pkgDeps maps "parent@version" to each direct dependency's pinned
 //     version ("" when snapshots disagree or it is an alias/link), for
 //     pnpm dependency-to-dependency lookups.
 type lockPathPins struct {
 	paths        map[string]string
+	pathHashes   hashes
 	pkgDeps      map[string]map[string]string
 	exact        bool
 	hasImporters bool
@@ -85,6 +90,14 @@ func (lp *lockPathPins) set(installPath, version string) {
 		return
 	}
 	lp.paths[installPath] = version
+}
+
+// setHash records integrity hashes for the entry at installPath.
+func (lp *lockPathPins) setHash(installPath, integrity string) {
+	if lp.pathHashes == nil {
+		lp.pathHashes = hashes{}
+	}
+	lp.pathHashes.add(installPath, integrity)
 }
 
 func (h hashes) add(key, hash string) {
@@ -195,26 +208,54 @@ func (l *libraryLookup) npmPinned(from, startDir, installRel, fromPkg, name, ver
 	return matched
 }
 
-// npmInstallDir returns the repository-relative directory whose
-// node_modules should hold w (so npmInstalled / npmPinned will validate
-// it against the nearest lockfile): "." for repository root, or a
-// subproject / workspace directory (e.g. "apps/web"). ok is false when
-// the lockfile doesn't pin w along its resolution path.
-func (l *libraryLookup) npmInstallDir(w libraryWant) (string, bool) {
-	var dir string
+// npmTarget is where and at what an npm package a want resolves to
+// should be installed: dir, the repository-relative directory whose
+// node_modules holds it ("." for the repository root, or a subproject /
+// workspace such as "apps/web"); version, the lockfile's pin for it; and
+// hashes, the integrity hashes recorded for that entry.
+type npmTarget struct {
+	dir, version string
+	hashes       []string
+}
+
+// npmInstallDir returns where the nearest lockfile installs w, at the
+// version and with the hashes of the entry its resolution path reaches
+// (so npmInstalled / npmPinned will validate it): for path-keyed
+// lockfiles the install path, for pnpm the importer or the importing
+// package's dependency edge. A lockfile without either (yarn.lock, a
+// minimal pnpm lockfile) installs at its own directory, only when it pins
+// one version of w's name. ok is false when the lockfile doesn't pin w
+// along its resolution path, or the version can't be told.
+func (l *libraryLookup) npmInstallDir(w libraryWant) (npmTarget, bool) {
+	var t npmTarget
 	ok := false
 	startDir := w.startDir
 	if startDir == "" {
 		startDir = path.Dir(w.from)
 	}
-	l.nearestPins(w.from, false, []string{w.name}, func(lockPath string, _ pins) bool {
+	l.nearestPins(w.from, false, []string{w.name}, func(lockPath string, ps pins) bool {
 		lockDir := path.Dir(lockPath)
 		lp := l.lockPaths[lockPath]
+		// versionHashes are the hashes the lockfile records for name at
+		// v, by version: for entries without their own.
+		versionHashes := func(v string) []string {
+			var hs []string
+			for _, pv := range ps[w.name] {
+				if npmVersion(pv) == npmVersion(v) {
+					for _, h := range l.lockHashes[lockPath][w.name+"@"+pv] {
+						if !slices.Contains(hs, h) {
+							hs = append(hs, h)
+						}
+					}
+				}
+			}
+			return hs
+		}
 
 		if !lp.exact && w.fromPkg != "" && len(lp.pkgDeps) > 0 {
 			if deps, has := lp.pkgDeps[w.fromPkg]; has {
 				if v, hasEdge := deps[w.name]; hasEdge && v != "" {
-					dir, ok = lockDir, true
+					t, ok = npmTarget{dir: lockDir, version: v, hashes: versionHashes(v)}, true
 				}
 			}
 			return true
@@ -227,7 +268,11 @@ func (l *libraryLookup) npmInstallDir(w libraryWant) (string, bool) {
 						candKey := path.Join(d, "node_modules", w.name)
 						if v, found := lp.paths[candKey]; found {
 							if v != "" {
-								dir, ok = path.Join(lockDir, d), true
+								hs := lp.pathHashes[candKey]
+								if !lp.exact {
+									hs = versionHashes(v)
+								}
+								t, ok = npmTarget{dir: path.Join(lockDir, d), version: v, hashes: hs}, true
 							}
 							return true
 						}
@@ -240,10 +285,19 @@ func (l *libraryLookup) npmInstallDir(w libraryWant) (string, bool) {
 			return true
 		}
 
-		dir, ok = lockDir, true
+		var unique string
+		for _, v := range ps[w.name] {
+			if unique != "" && npmVersion(v) != npmVersion(unique) {
+				return true // several versions: unknown
+			}
+			unique = v
+		}
+		if unique != "" {
+			t, ok = npmTarget{dir: lockDir, version: unique, hashes: versionHashes(unique)}, true
+		}
 		return true
 	})
-	return dir, ok
+	return t, ok
 }
 
 // relUnder returns p relative to base when p is base or inside it.
@@ -279,26 +333,6 @@ func (l *libraryLookup) pinVersions(from, name string, python bool) []string {
 	})
 	slices.Sort(vs)
 	return vs
-}
-
-// pinHashes returns the integrity hashes the lockfile nearest above the
-// file from records for name at version (see hashes): an npm package's,
-// or a Python distribution's when python.
-func (l *libraryLookup) pinHashes(from, name, version string, python bool) []string {
-	key := name + "@" + version
-	if python {
-		key = pinName(name, true) + "==" + version
-	}
-	var hs []string
-	l.nearestPins(from, python, []string{name}, func(p string, _ pins) bool {
-		for _, h := range l.lockHashes[p][key] {
-			if !slices.Contains(hs, h) {
-				hs = append(hs, h)
-			}
-		}
-		return false
-	})
-	return hs
 }
 
 // nearestPins calls f with the pins of the lockfile nearest above the file
@@ -461,6 +495,7 @@ func npmLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
 			continue
 		}
 		lp.set(cleanKey, p.Version)
+		lp.setHash(cleanKey, p.Integrity)
 		ps.add(pkgName, p.Version)
 		hs.add(pkgName+"@"+p.Version, p.Integrity)
 	}
@@ -484,6 +519,7 @@ func npmLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
 					lp.set(installPath, "")
 				} else {
 					lp.set(installPath, d.Version)
+					lp.setHash(installPath, d.Integrity)
 					ps.add(name, d.Version)
 					hs.add(name+"@"+d.Version, d.Integrity)
 				}
@@ -509,9 +545,10 @@ func pnpmLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
 	pkgSub := ""
 	flushPkg := func() {
 		if curPkgKey != "" && curDeps != nil {
-			if section == "snapshots" {
+			switch section {
+			case "snapshots":
 				mergePnpmDeps(snapDeps, curPkgKey, curDeps)
-			} else if section == "packages" {
+			case "packages":
 				mergePnpmDeps(pkgDeps, curPkgKey, curDeps)
 			}
 		}
@@ -1071,12 +1108,15 @@ func bunLockPins(src []byte, ps pins, hs hashes, lp *lockPathPins) {
 			var integrity string
 			if len(p) > 1 && json.Unmarshal(p[len(p)-1], &integrity) == nil && strings.HasPrefix(integrity, "sha") {
 				hs.add(id, integrity)
+			} else {
+				integrity = ""
 			}
 			if installPath != "" {
 				if lastSeg != name || strings.Contains(version, ":") {
 					lp.set(installPath, "")
 				} else {
 					lp.set(installPath, version)
+					lp.setHash(installPath, integrity)
 				}
 			}
 		}

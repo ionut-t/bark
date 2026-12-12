@@ -475,10 +475,11 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 
 	root := tree.RootNode()
 	pkg := strings.HasSuffix(rel, "/__init__.pyi") || strings.HasSuffix(rel, "/__init__.py")
-	nsInit := pkg && pyNamespaceInit(root, src)
+	stub := strings.HasSuffix(rel, ".pyi")
+	nsInit := pkg && pyNamespaceInit(root, src, stub)
 	var bindings map[string]bool
 	if nsInit {
-		bindings = pyTopBindings(root, src)
+		bindings = pyTopBindings(root, src, stub, true)
 	}
 	f := &pyLibFile{dist: dist, module: module, rel: rel, pkg: pkg, nsInit: nsInit,
 		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src), bindings: bindings}
@@ -490,14 +491,20 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 	return f
 }
 
-// pyNamespaceInit reports whether root (a package's __init__) executes a
-// top-level pkgutil.extend_path(__path__, ...) or
-// pkg_resources.declare_namespace(__name__) call (including aliases,
-// __import__ and try/if blocks, never inside functions or classes).
-func pyNamespaceInit(root *node, src []byte) bool {
+// pyNamespaceInit reports whether root (a package's __init__) executes,
+// at top level (try/if blocks included, never inside functions or
+// classes), __path__ = pkgutil.extend_path(__path__, __name__) or
+// pkg_resources.declare_namespace(__name__), through an import, an alias
+// of one or __import__("pkgutil"). extend_path changes nothing unless its
+// result is assigned to __path__, and extends another package with
+// another name. A name the module also binds otherwise (an assignment, a
+// definition, two different imports) can't be told to be the import at
+// the call, so a call through it doesn't count. stub is whether root is a
+// .pyi file (see pyTopBindings).
+func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 	lang := pyLanguage()
 	imports := newPyModule()
-	var calls []*node
+	var extends, declares []*node
 	var walk func(n *node)
 	walk = func(n *node) {
 		if n == nil {
@@ -509,8 +516,13 @@ func pyNamespaceInit(root *node, src []byte) bool {
 		case "import_statement", "import_from_statement":
 			readPyImport(imports, n, lang, src)
 			return
+		case "assignment":
+			left, right := n.ChildByFieldName("left", lang), n.ChildByFieldName("right", lang)
+			if left != nil && right != nil && left.Type(lang) == "identifier" && left.Text(src) == "__path__" && right.Type(lang) == "call" {
+				extends = append(extends, right)
+			}
 		case "call":
-			calls = append(calls, n)
+			declares = append(declares, n)
 		}
 		for i := 0; i < n.NamedChildCount(); i++ {
 			walk(n.NamedChild(i))
@@ -518,50 +530,65 @@ func pyNamespaceInit(root *node, src []byte) bool {
 	}
 	walk(root)
 
-	for _, c := range calls {
-		if isNamespaceCall(c, imports, lang, src) {
+	assigned := pyTopBindings(root, src, stub, false)
+	for _, c := range extends {
+		if namespaceCallee(c, imports, assigned, lang, src) == "pkgutil.extend_path" && pyArgs(c, lang, src, "__path__", "__name__") {
+			return true
+		}
+	}
+	for _, c := range declares {
+		if namespaceCallee(c, imports, assigned, lang, src) == "pkg_resources.declare_namespace" && pyArgs(c, lang, src, "__name__") {
 			return true
 		}
 	}
 	return false
 }
 
-func isNamespaceCall(c *node, imports *pyModule, lang *gotreesitter.Language, src []byte) bool {
+// namespaceCallee returns the module.attribute c, a call, calls through
+// imports (f, mod.f, __import__("mod").f): "" when its name isn't one
+// imported, or is one assigned, a set of names root also binds otherwise.
+func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang *gotreesitter.Language, src []byte) string {
 	fn := c.ChildByFieldName("function", lang)
-	args := c.ChildByFieldName("arguments", lang)
-	if fn == nil || args == nil {
-		return false
+	if fn == nil {
+		return ""
 	}
-	var targetMod, targetAttr string
 	switch fn.Type(lang) {
 	case "identifier":
-		if imp, ok := imports.imported(fn.Text(src)); ok && imp.name != "" {
-			targetMod, targetAttr = imp.module, imp.name
+		if imp, ok := imports.imported(fn.Text(src)); ok && imp.name != "" && !assigned[fn.Text(src)] {
+			return imp.module + "." + imp.name
 		}
 	case "attribute":
-		obj := fn.ChildByFieldName("object", lang)
-		attr := fn.ChildByFieldName("attribute", lang)
+		obj, attr := fn.ChildByFieldName("object", lang), fn.ChildByFieldName("attribute", lang)
 		if obj == nil || attr == nil {
-			return false
+			return ""
 		}
-		targetAttr = attr.Text(src)
 		switch obj.Type(lang) {
 		case "identifier":
-			if imp, ok := imports.imported(obj.Text(src)); ok && imp.name == "" {
-				targetMod = imp.module
+			if imp, ok := imports.imported(obj.Text(src)); ok && imp.name == "" && !assigned[obj.Text(src)] {
+				return imp.module + "." + attr.Text(src)
 			}
 		case "call":
-			targetMod = dunderImportModule(obj, lang, src)
+			if mod := dunderImportModule(obj, lang, src); mod != "" {
+				return mod + "." + attr.Text(src)
+			}
 		}
 	}
+	return ""
+}
 
-	switch {
-	case targetMod == "pkgutil" && targetAttr == "extend_path":
-		return args.NamedChildCount() >= 2 && args.NamedChild(0).Text(src) == "__path__"
-	case targetMod == "pkg_resources" && targetAttr == "declare_namespace":
-		return args.NamedChildCount() >= 1 && args.NamedChild(0).Text(src) == "__name__"
+// pyArgs reports whether c, a call, has exactly the positional arguments
+// names, each a bare name.
+func pyArgs(c *node, lang *gotreesitter.Language, src []byte, names ...string) bool {
+	args := c.ChildByFieldName("arguments", lang)
+	if args == nil || args.NamedChildCount() != len(names) {
+		return false
 	}
-	return false
+	for i, name := range names {
+		if a := args.NamedChild(i); a.Type(lang) != "identifier" || a.Text(src) != name {
+			return false
+		}
+	}
+	return true
 }
 
 // dunderImportModule returns the string argument of __import__("mod").
@@ -582,9 +609,13 @@ func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string
 	return ""
 }
 
-// pyTopBindings returns names bound by top-level assignments (including
-// inside top-level if/try blocks, never inside functions or classes).
-func pyTopBindings(root *node, src []byte) map[string]bool {
+// pyTopBindings returns the names root, a module, binds at top level,
+// try/if/with/for blocks included, never inside functions or classes:
+// assignment targets, function and class names (decorated ones too) and,
+// when imports, names imports bind. An annotation without a value
+// (name: T) binds nothing in a .py file; in a stub (stub, a .pyi file) it
+// declares the name.
+func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 	lang := pyLanguage()
 	out := map[string]bool{}
 	var addTarget func(n *node)
@@ -607,11 +638,24 @@ func pyTopBindings(root *node, src []byte) map[string]bool {
 			return
 		}
 		switch n.Type(lang) {
-		case "function_definition", "class_definition", "lambda":
+		case "function_definition", "class_definition":
+			if name := n.ChildByFieldName("name", lang); name != nil {
+				out[name.Text(src)] = true
+			}
+			return
+		case "lambda":
+			return
+		case "import_statement", "import_from_statement":
+			if imports {
+				pyImports(n, lang, src, func(local string, _ pyImport) { out[local] = true }, func(string) {})
+			}
 			return
 		case "assignment", "augmented_assignment":
-			addTarget(n.ChildByFieldName("left", lang))
-			if r := n.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "assignment" {
+			r := n.ChildByFieldName("right", lang)
+			if r != nil || stub {
+				addTarget(n.ChildByFieldName("left", lang))
+			}
+			if r != nil && r.Type(lang) == "assignment" {
 				walk(r)
 			}
 			return
@@ -1189,8 +1233,15 @@ func pyBinSymlinkTag(v string, confined bool) (pyTag, bool) {
 	} else {
 		realBin, _ = filepath.EvalSymlinks(binDir)
 	}
+	// inBin reports whether p, a link target not cleaned, is in bin. Its
+	// directory is resolved as the filesystem does, not cleaned: alias/..
+	// is alias's target's parent.
 	inBin := func(p string) bool {
-		dir := filepath.Dir(p)
+		i := strings.LastIndexByte(p, filepath.Separator)
+		if i < 0 {
+			return false
+		}
+		dir := p[:i]
 		if dir == binDir || (realBin != "" && dir == realBin) {
 			return true
 		}
@@ -1216,17 +1267,15 @@ func pyBinSymlinkTag(v string, confined bool) (pyTag, bool) {
 					return pyTag{}, false
 				}
 			}
-			var next string
-			if filepath.IsAbs(target) {
-				next = filepath.Clean(target)
-			} else {
-				next = filepath.Clean(filepath.Join(filepath.Dir(cur), target))
+			next := target
+			if !filepath.IsAbs(target) {
+				next = binDir + string(filepath.Separator) + target
 			}
 			if !inBin(next) {
 				break
 			}
 			base := filepath.Base(next)
-			if seen[base] {
+			if base == "." || base == ".." || seen[base] {
 				break
 			}
 			seen[base] = true

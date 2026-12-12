@@ -641,8 +641,9 @@ func TestLibraryModules_LeavesOutPrivateModules(t *testing.T) {
 
 // Package hashes for the fixtures: an npm integrity, Python sha256s.
 var (
-	testSHA512 = "sha512-" + strings.Repeat("Z", 86) + "=="
-	testSHA256 = "sha256:" + strings.Repeat("e", 64)
+	testSHA512  = "sha512-" + strings.Repeat("Z", 86) + "=="
+	testSHA512b = "sha512-" + strings.Repeat("Y", 86) + "=="
+	testSHA256  = "sha256:" + strings.Repeat("e", 64)
 )
 
 func TestLibraryPackages(t *testing.T) {
@@ -679,10 +680,73 @@ func TestLibraryPackages(t *testing.T) {
 			code: "import client from \"@sendgrid/client\";\n\nclient.request({});\n", line: "client.request",
 			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm @sendgrid/client@7.7.0 " + testSHA512},
 		},
+		// The install path decides the version, though another path pins
+		// another one (node_modules/a/node_modules/dayjs).
 		{
-			name: "an npm package pinned at two versions", path: "src/run.ts",
+			name: "an npm package pinned at two versions, one at the path resolved", path: "src/run.ts",
 			code: "import dayjs from \"dayjs\";\n\ndayjs();\n", line: "dayjs()",
-			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON},
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm dayjs@1.11.10 " + testSHA512},
+		},
+		{
+			name: "a workspace override of a root pin", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json": pkgJSON,
+				"package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"},` +
+					` "apps/web/node_modules/zod": {"version": "4.0.0", "integrity": "` + testSHA512b + `"}}}`,
+			},
+			want: []string{"npm zod@4.0.0 dir=apps/web " + testSHA512b},
+		},
+		{
+			name: "the root pin beside a workspace override", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"package.json": pkgJSON,
+				"package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"},` +
+					` "apps/web/node_modules/zod": {"version": "4.0.0", "integrity": "` + testSHA512b + `"}}}`,
+			},
+			want: []string{"npm zod@3.22.4 " + testSHA512},
+		},
+		// Only the hash of the entry at the path resolved: the same
+		// version from another registry has another artifact.
+		{
+			name: "the hash of the path resolved, not of the same version elsewhere", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json": pkgJSON,
+				"package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"},` +
+					` "apps/web/node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512b + `"}}}`,
+			},
+			want: []string{"npm zod@3.22.4 dir=apps/web " + testSHA512b},
+		},
+		{
+			name: "a version-1 lockfile's hash of the path resolved", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"package.json": pkgJSON,
+				"package-lock.json": `{"lockfileVersion": 1, "dependencies": {"zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"},` +
+					` "a": {"version": "1.0.0", "dependencies": {"zod": {"version": "3.22.4", "integrity": "` + testSHA512b + `"}}}}}`,
+			},
+			want: []string{"npm zod@3.22.4 " + testSHA512},
+		},
+		{
+			name: "a pnpm importer's own version and its hashes", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json": pkgJSON,
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      zod:\n        specifier: ^3.22.0\n        version: 3.22.4\n\n" +
+					"  apps/web:\n    dependencies:\n      zod:\n        specifier: ^4.0.0\n        version: 4.0.0\n\npackages:\n\n" +
+					"  zod@3.22.4:\n    resolution: {integrity: " + testSHA512 + "}\n\n  zod@4.0.0:\n    resolution: {integrity: " + testSHA512b + "}\n",
+			},
+			want: []string{"npm zod@4.0.0 dir=apps/web " + testSHA512b},
+		},
+		// Without install paths the version is unknown when several are
+		// pinned.
+		{
+			name: "a yarn.lock pinning two versions", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package.json": pkgJSON, "yarn.lock": "\"zod@^3.22.0\":\n  version \"3.22.4\"\n  integrity " + testSHA512 + "\n\n" +
+				"\"zod@^3.20.0\":\n  version \"3.20.0\"\n  integrity " + testSHA512b + "\n"},
 		},
 		{
 			name: "an npm package pinned at a path", path: "src/run.ts",
