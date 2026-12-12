@@ -15,8 +15,8 @@ func TestLockPins(t *testing.T) {
 	}{
 		{
 			name: "package-lock.json, version 3", file: "package-lock.json",
-			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "packages/ui": {"version": "1.0.0"}, "my_node_modules/fake": {"version": "9.0.0"}}}`,
-			want: pins{"zod": {"3.20.0", "3.22.4"}},
+			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "node_modules/@node_modules/tool": {"version": "1.2.3"}, "packages/ui": {"version": "1.0.0"}, "my_node_modules/fake": {"version": "9.0.0"}}}`,
+			want: pins{"zod": {"3.20.0", "3.22.4"}, "@node_modules/tool": {"1.2.3"}},
 		},
 		{
 			name: "package-lock.json, version 1", file: "package-lock.json",
@@ -58,6 +58,11 @@ func TestLockPins(t *testing.T) {
 			name: "yarn.lock, patch protocol and tab indentation", file: "yarn.lock",
 			src:  "\"zod@patch:zod@npm%3A3.22.4#./fix.patch\": # comment, fake@1.0.0\n\tversion: # next line\n\t\t'3.22.4'\n\tdependencies:\n\t\tversion: \"npm:^9.0.0\"\n\n\"@scope/a@patch:@scope/a@npm%3A1.0.0#./fix.patch\":\n\tversion: '1.0.0'\n",
 			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
+		},
+		{
+			name: "yarn.lock, aliases are not recorded as pins for the alias name", file: "yarn.lock",
+			src:  "\"my-zod@npm:zod@^3.22.0\":\n  version \"3.22.4\"\n\n\"my-scoped@npm:@scope/real@^1.0.0\":\n  version: 1.0.0\n  resolution: \"@scope/real@npm:1.0.0\"\n\n\"alias-and-real@npm:real@^2.0.0\", \"real@^2.0.0\":\n  version \"2.0.0\"\n\n\"other@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"different@npm:1.0.0\"\n",
+			want: pins{"real": {"2.0.0"}},
 		},
 		{
 			name: "bun.lock", file: "bun.lock",
@@ -304,8 +309,8 @@ func TestLockHashes(t *testing.T) {
 	}{
 		{
 			name: "package-lock.json, version 3", file: "package-lock.json",
-			src:  `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + sha512 + `"}, "node_modules/local": {"version": "1.0.0"}}}`,
-			want: hashes{"zod@3.22.4": {sha512}},
+			src:  `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + sha512 + `"}, "node_modules/@node_modules/tool": {"version": "1.2.3", "integrity": "` + sha512 + `"}, "node_modules/local": {"version": "1.0.0"}}}`,
+			want: hashes{"zod@3.22.4": {sha512}, "@node_modules/tool@1.2.3": {sha512}},
 		},
 		{
 			name: "package-lock.json, version 1", file: "package-lock.json",
@@ -335,7 +340,7 @@ func TestLockHashes(t *testing.T) {
 		},
 		{
 			name: "yarn.lock, single-quoted version and checksum, reordered fields, multi-hash integrity", file: "yarn.lock",
-			src:  "'zod@npm:^3.22.0':\n  checksum: '10c0/abc'\n  version: '3.22.4'\n\na@^1.0.0:\n  integrity \"" + sha512 + " sha1-x\"\n  version '1.0.0'\n",
+			src:  "'zod@npm:^3.22.0':\n  checksum: '10c0/abc'\n  version: '3.22.4'\n\na@^1.0.0:\n  integrity \"" + sha512 + " sha1-x\"\n  version '1.0.0'\n\n\"alias@npm:real@^1.0.0\":\n  version \"1.0.0\"\n  integrity " + sha512 + "\n",
 			want: hashes{"zod@3.22.4": {"yarn:10c0/abc"}, "a@1.0.0": {sha512, "sha1-x"}},
 		},
 		{

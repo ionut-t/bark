@@ -398,7 +398,7 @@ func (l *libraryLookup) npmInstalled(from, name string) *npmPackage {
 		cand := filepath.Join(l.root, filepath.FromSlash(installRel))
 		if _, err := os.Lstat(cand); err == nil {
 			pkg := l.npmPackageAt(cand, name)
-			if pkg == nil || !l.npmPinned(from, path.Dir(from), installRel, name, pkg.version) {
+			if pkg == nil || !l.npmPinned(from, path.Dir(from), installRel, "", name, pkg.version) {
 				return nil
 			}
 			return pkg
@@ -785,7 +785,7 @@ func (l *libraryLookup) npmFromPackage(from *npmPackage, name string) *npmPackag
 			return nil
 		}
 		candRel, err := filepath.Rel(realRoot, cand)
-		if err != nil || !l.npmPinned(l.npmFrom, startDir, filepath.ToSlash(candRel), name, pkg.version) {
+		if err != nil || !l.npmPinned(l.npmFrom, startDir, filepath.ToSlash(candRel), from.name+"@"+npmVersion(from.version), name, pkg.version) {
 			return nil
 		}
 		return pkg

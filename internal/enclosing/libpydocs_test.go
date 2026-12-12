@@ -641,7 +641,7 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 	})
 
-	t.Run("free-threaded python3.13t refined by bin/python3 symlink", func(t *testing.T) {
+	t.Run("free-threaded python3.13t refined by chained local bin/python3 symlink", func(t *testing.T) {
 		root, site, repo := pyLibrary(t)
 		venv := filepath.Join(root, ".venv")
 		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13t"), 0o755))
@@ -650,12 +650,42 @@ func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.12")))
 		addStale(t, venv, "3.13")
 		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.13.0\n"})
-		require.NoError(t, os.Symlink("/usr/bin/python3.13t", filepath.Join(venv, "bin/python3")))
+		require.NoError(t, os.Symlink("python3.13", filepath.Join(venv, "bin/python3")))
+		require.NoError(t, os.Symlink("python3.13t", filepath.Join(venv, "bin/python3.13")))
+		require.NoError(t, os.Symlink("/usr/bin/python3.13t", filepath.Join(venv, "bin/python3.13t")))
 
 		got := pyLibraryPieces(t, root, repo, call, "requests.get", "")
 
 		require.Len(t, got, 1)
 		assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+	})
+
+	t.Run("minor-only pyvenv.cfg cannot disambiguate python3.13 vs python3.13t", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13"), 0o755))
+		require.NoError(t, os.Rename(site, filepath.Join(venv, "lib/python3.13/site-packages")))
+		require.NoError(t, os.RemoveAll(filepath.Join(venv, "lib/python3.12")))
+		addStale(t, venv, "3.13t")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.13.0\n"})
+
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+	})
+
+	t.Run("dangling active site-packages symlink does not fall back to stale directory", func(t *testing.T) {
+		root, site, repo := pyLibrary(t)
+		venv := filepath.Join(root, ".venv")
+		require.NoError(t, os.RemoveAll(site))
+		require.NoError(t, os.Symlink("/nonexistent/site-packages", site))
+		addStale(t, venv, "3.11")
+		writeFiles(t, venv, map[string]string{"pyvenv.cfg": "version = 3.12.4\n"})
+
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
+
+		// Even without pyvenv.cfg, an unresolved sibling makes the stale
+		// directory ambiguous.
+		require.NoError(t, os.Remove(filepath.Join(venv, "pyvenv.cfg")))
+		assert.Empty(t, pyLibraryPieces(t, root, repo, call, "requests.get", ""))
 	})
 
 	t.Run("two paths resolving to the same real directory deduplicate", func(t *testing.T) {

@@ -250,7 +250,9 @@ func TestLibraryPieces_GoModuleRepinnedOutsideTheReviewDiff(t *testing.T) {
 		"in the dependency diff": func(r fakeRepo) pathsRepo {
 			return pathsRepo{fakeRepo: r, deps: goModDiff}
 		},
-		"the dependency diff cut": func(r fakeRepo) pathsRepo { return pathsRepo{fakeRepo: r, depsCut: true} },
+		"the dependency diff cut": func(r fakeRepo) pathsRepo {
+			return pathsRepo{fakeRepo: r, depsCut: true}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			libCache(t)
@@ -809,12 +811,15 @@ func TestLibraryPackages_InstalledLeftOut(t *testing.T) {
 func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 	root, site, repo := pyLibrary(t)
 	writeFiles(t, site, map[string]string{
-		"flask/__init__.py":              "from .globals import session\n",
-		"flask/globals.py":               "session = object()\n",
-		"flask-3.0.0.dist-info/RECORD":   "flask/__init__.py,,\nflask/globals.py,,\n",
-		"starlib/__init__.py":            "from .missing_opt import *\nfrom .real import *\n",
-		"starlib/real.py":                "def go():\n    return 1\n",
-		"starlib-1.0.0.dist-info/RECORD": "starlib/__init__.py,,\nstarlib/real.py,,\n",
+		"flask/__init__.py":                 "from .globals import session\n",
+		"flask/globals.py":                  "session = object()\n",
+		"flask-3.0.0.dist-info/RECORD":      "flask/__init__.py,,\nflask/globals.py,,\n",
+		"starlib/__init__.py":               "from .missing_opt import *\nfrom .nested import *\nfrom .real import *\n",
+		"starlib/nested.py":                 "from .missing_deep import *\n",
+		"starlib/real.py":                   "def go():\n    return 1\n",
+		"starlib-1.0.0.dist-info/RECORD":    "starlib/__init__.py,,\nstarlib/nested.py,,\nstarlib/real.py,,\n",
+		"acme/cloud/__init__.py":            "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+		"acme_cloud-1.0.0.dist-info/RECORD": "acme/cloud/__init__.py,,\n",
 	})
 	repo["uv.lock"] += "\n[[package]]\nname = \"flask\"\nversion = \"3.0.0\"\n" +
 		"\n[[package]]\nname = \"flask-session\"\nversion = \"0.8.0\"\n" +
@@ -823,9 +828,12 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 		"\n[[package]]\nname = \"confluent-kafka-consumer\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"starlib\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"starlib-missing-opt\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"starlib-missing-deep\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"acme-cloud\"\nversion = \"1.0.0\"\n" +
+		"\n[[package]]\nname = \"acme-cloud-storage\"\nversion = \"1.0.0\"\n" +
 		"\n[[package]]\nname = \"google-cloud-storage\"\nversion = \"2.14.0\"\n"
 
-	t.Run("installed package attributes and re-exports record no false wants", func(t *testing.T) {
+	t.Run("installed package attributes and recursive star-import branches record no false wants", func(t *testing.T) {
 		code := "import requests\nimport flask\nfrom flask import session\nfrom confluent_kafka import Consumer\nimport starlib\n\n\ndef run():\n" +
 			"    requests.get(\"u\")\n    session.get(\"k\")\n    flask.session.get(\"k\")\n    Consumer.poll(None)\n    starlib.go()\n"
 		repo["app/run.py"] = code
@@ -844,6 +852,16 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
 
 		assert.Equal(t, []string{"pypi google-cloud-storage==2.14.0"}, got)
+	})
+
+	t.Run("installed pkgutil namespace initializer still wants missing split distribution", func(t *testing.T) {
+		code := "from acme.cloud import storage\n\n\ndef run():\n    storage.Client()\n"
+		repo["app/run.py"] = code
+		n := lineOf(t, code, "storage.Client")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
+
+		assert.Equal(t, []string{"pypi acme-cloud-storage==1.0.0"}, got)
 	})
 }
 

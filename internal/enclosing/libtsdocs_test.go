@@ -494,6 +494,26 @@ func TestLibraryPieces_TypeScriptInstallPathPins(t *testing.T) {
 		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
 	})
 
+	t.Run("bun.lock: scoped workspace package name maps to workspace directory", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["bun.lock"] = `{"lockfileVersion": 1, "workspaces": {"": {"name": "root"}, "apps/web": {"name": "@acme/web"}}, "packages": {"ics": ["ics@3.7.2", "", {}, "sha512-x"], "@acme/web/ics": ["ics@3.6.0", "", {}, "sha512-y"]}}`
+		repo["apps/web/src/run.ts"] = icsCall
+		n := lineOf(t, icsCall, "createEvent({})")
+
+		// Workspace-local ics missing: hoisted root 3.7.2 must not pass.
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+
+		// Installing apps/web/node_modules/ics at 3.6.0 passes.
+		writeFiles(t, root, map[string]string{
+			"apps/web/node_modules/ics/package.json": `{"name": "ics", "version": "3.6.0", "types": "index.d.ts"}`,
+			"apps/web/node_modules/ics/index.d.ts":   icsTypes,
+		})
+		got := LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root})
+		require.Len(t, got, 1)
+		assert.Equal(t, "ics@3.6.0/index.d.ts", got[0].Path)
+	})
+
 	t.Run("pnpm-lock.yaml: importer pin rejects stale top-level version pinned only for another package", func(t *testing.T) {
 		root, repo := tsLibrary(t)
 		delete(repo, "package-lock.json")
@@ -502,7 +522,21 @@ func TestLibraryPieces_TypeScriptInstallPathPins(t *testing.T) {
 		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
 	})
 
-	t.Run("pnpm-lock.yaml: .pnpm store sibling passes when uniquely pinned even with importer entry", func(t *testing.T) {
+	t.Run("pnpm-lock.yaml: removed importer dependency does not validate against another importer's sole pin", func(t *testing.T) {
+		root, repo := tsLibrary(t)
+		delete(repo, "package-lock.json")
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies: {}\n  apps/web:\n    dependencies: {}\n  apps/admin:\n    dependencies:\n      ics:\n        specifier: ^3.7.2\n        version: 3.7.2\n\npackages:\n  ics@3.7.2:\n    resolution: {}\n"
+		writeFiles(t, root, map[string]string{
+			"apps/web/node_modules/ics/package.json": `{"name": "ics", "version": "3.7.2", "types": "index.d.ts"}`,
+			"apps/web/node_modules/ics/index.d.ts":   icsTypes,
+		})
+		repo["apps/web/src/run.ts"] = icsCall
+		n := lineOf(t, icsCall, "createEvent({})")
+
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+	})
+
+	t.Run("pnpm-lock.yaml: .pnpm store sibling checks importing package's snapshot edge", func(t *testing.T) {
 		root, repo := tsLibrary(t)
 		delete(repo, "package-lock.json")
 		store := filepath.Join(root, "node_modules/.pnpm/vitest@2.1.1/node_modules")
@@ -510,11 +544,21 @@ func TestLibraryPieces_TypeScriptInstallPathPins(t *testing.T) {
 		require.NoError(t, os.Rename(filepath.Join(root, "node_modules/vitest"), filepath.Join(store, "vitest")))
 		require.NoError(t, os.Symlink(".pnpm/vitest@2.1.1/node_modules/vitest", filepath.Join(root, "node_modules/vitest")))
 		require.NoError(t, os.Rename(filepath.Join(root, "node_modules/@vitest/runner"), filepath.Join(store, "@vitest/runner")))
-		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: ^2.1.1\n        version: 2.1.1\n      '@vitest/runner':\n        specifier: ^2.1.1\n        version: 2.1.1\n\npackages:\n  vitest@2.1.1:\n    resolution: {}\n  '@vitest/runner@2.1.1':\n    resolution: {}\n"
 
+		// Matching snapshot edge passes.
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: ^2.1.1\n        version: 2.1.1\n\npackages:\n  vitest@2.1.1:\n    resolution: {}\n  '@vitest/runner@2.1.1':\n    resolution: {}\n\nsnapshots:\n  vitest@2.1.1:\n    dependencies:\n      '@vitest/runner': 2.1.1\n  '@vitest/runner@2.1.1': {}\n"
 		got := tsLibraryPieces(t, root, repo, vitestCall, "describe(", "")
 		require.Len(t, got, 1)
 		assert.Equal(t, "@vitest/runner@2.1.1/index.d.ts", got[0].Path)
+
+		// Missing snapshot edge is rejected even when @vitest/runner@2.1.1
+		// is uniquely pinned elsewhere in packages.
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: ^2.1.1\n        version: 2.1.1\n\npackages:\n  vitest@2.1.1:\n    resolution: {}\n  '@vitest/runner@2.1.1':\n    resolution: {}\n\nsnapshots:\n  vitest@2.1.1: {}\n  '@vitest/runner@2.1.1': {}\n"
+		assert.Empty(t, tsLibraryPieces(t, root, repo, vitestCall, "describe(", ""))
+
+		// Conflicting peer snapshots for vitest@2.1.1 are treated as unknown.
+		repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: ^2.1.1\n        version: 2.1.1\n\npackages:\n  vitest@2.1.1:\n    resolution: {}\n  '@vitest/runner@2.1.1':\n    resolution: {}\n  '@vitest/runner@2.0.0':\n    resolution: {}\n\nsnapshots:\n  vitest@2.1.1(a@1.0.0):\n    dependencies:\n      '@vitest/runner': 2.1.1\n  vitest@2.1.1(a@2.0.0):\n    dependencies:\n      '@vitest/runner': 2.0.0\n"
+		assert.Empty(t, tsLibraryPieces(t, root, repo, vitestCall, "describe(", ""))
 	})
 
 	t.Run("yarn.lock: ambiguous multi-version pin is unknown", func(t *testing.T) {
@@ -525,19 +569,31 @@ func TestLibraryPieces_TypeScriptInstallPathPins(t *testing.T) {
 		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
 	})
 
-	t.Run("subproject package-lock accepts root-placed install matching its top-level pin, rejects nested-only pin", func(t *testing.T) {
+	t.Run("yarn.lock: alias pin does not validate stale install under alias name", func(t *testing.T) {
 		root, repo := tsLibrary(t)
 		delete(repo, "package-lock.json")
+		repo["yarn.lock"] = "\"ics@npm:real-ics@^3.7.0\":\n  version \"3.7.2\"\n"
+
+		assert.Empty(t, tsLibraryPieces(t, root, repo, icsCall, "createEvent({})", ""))
+	})
+
+	t.Run("subproject package-lock rejects unrelated root install and accepts its own install", func(t *testing.T) {
+		root, repo := tsLibrary(t)
 		repo["apps/web/package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/ics": {"version": "3.7.2"}}}`
 		repo["apps/web/src/run.ts"] = icsCall
 		n := lineOf(t, icsCall, "createEvent({})")
 
+		// Root owns node_modules/ics; apps/web/node_modules/ics is missing.
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
+
+		// Installing under apps/web/node_modules/ics matches the subproject lockfile.
+		writeFiles(t, root, map[string]string{
+			"apps/web/node_modules/ics/package.json": `{"name": "ics", "version": "3.7.2", "types": "index.d.ts"}`,
+			"apps/web/node_modules/ics/index.d.ts":   icsTypes,
+		})
 		got := LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root})
 		require.Len(t, got, 1)
 		assert.Equal(t, "ics@3.7.2/index.d.ts", got[0].Path)
-
-		repo["apps/web/package-lock.json"] = `{"lockfileVersion": 3, "packages": {"node_modules/bar/node_modules/ics": {"version": "3.7.2"}}}`
-		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "apps/web/src/run.ts", n, n), installedRepo{repo, root}))
 	})
 }
 
