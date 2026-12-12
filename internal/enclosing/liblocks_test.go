@@ -44,6 +44,12 @@ func TestLockPins(t *testing.T) {
 			want: pins{"zod": {"3.22.4"}},
 		},
 		{
+			// Dependencies named version: the package's own field only.
+			name: "yarn.lock, a dependency named version", file: "yarn.lock",
+			src:  "\"a@npm:^1.0.0\":\n  version: 1.0.0\n  dependencies:\n    version: \"npm:^2.0.0\"\n\nb@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    version \"^2.0.0\"\n",
+			want: pins{"a": {"1.0.0"}, "b": {"1.0.0"}},
+		},
+		{
 			name: "bun.lock", file: "bun.lock",
 			src:  "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": { \"\": { \"dependencies\": { \"zod\": \"^3.22.0\", }, }, },\n  \"packages\": {\n    \"zod\": [\"zod@3.22.4\", \"\", {}, \"sha512-x\"],\n    \"@scope/a\": [\"@scope/a@1.0.0\", \"\", {}, \"sha512-y\"],\n    \"@scope/a/zod\": [\"zod@3.20.0\", \"\", {}, \"sha512-z\"],\n  },\n}\n",
 			want: pins{"zod": {"3.20.0", "3.22.4"}, "@scope/a": {"1.0.0"}},
@@ -106,7 +112,7 @@ func TestPinned_NearestLockfile(t *testing.T) {
 func TestPinned_RequirementsFiles(t *testing.T) {
 	repo := fakeRepo{
 		"requirements.txt":             "requests==2.31.0\n",
-		"requirements-dev.txt":         "pytest==8.0.0\n",
+		"requirements-dev.txt":         "pytest==8.0.0\nSQLAlchemy==2.0.29\nzope.interface==6.0\n",
 		"requirements/kafka.txt":       "confluent-kafka==2.3.0\n",
 		"app/x.py":                     "",
 		"tools/requirements/build.txt": "build==1.0.0\nrequests==2.30.0\n",
@@ -119,6 +125,8 @@ func TestPinned_RequirementsFiles(t *testing.T) {
 
 	assert.True(t, l.pinned("app/x.py", "requests", "2.31.0", true))
 	assert.True(t, l.pinned("app/x.py", "pytest", "8.0.0", true))
+	assert.True(t, l.pinned("app/x.py", "sqlalchemy", "2.0.29", true), "pip ignores case")
+	assert.True(t, l.pinned("app/x.py", "zope-interface", "6.0", true), "and takes . for -")
 	assert.True(t, l.pinned("app/x.py", "confluent_kafka", "2.3.0", true))
 	assert.False(t, l.pinned("app/x.py", "pytest", "8.1.0", true))
 	assert.True(t, l.pinned("tools/lint/x.py", "build", "1.0.0", true))
@@ -207,6 +215,11 @@ func TestLockHashes(t *testing.T) {
 			// A checksum of yarn's own zip, not the tarball's.
 			name: "yarn.lock, version 2 on", file: "yarn.lock",
 			src:  "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  resolution: \"zod@npm:3.22.4\"\n  checksum: abc\n",
+			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+		},
+		{
+			name: "yarn.lock, nested fields and a quoted checksum", file: "yarn.lock",
+			src:  "\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  checksum: \"abc\"\n  dependencies:\n    checksum: \"npm:^1.0.0\"\n    integrity: \"npm:^1.0.0\"\n",
 			want: hashes{"zod@3.22.4": {"yarn:abc"}},
 		},
 		{

@@ -219,9 +219,10 @@ npm_install() {
   place "$name" "$top"
 }
 
-# yarn_release prints the path of yarn.js of the yarn release the
-# checkout's package.json names (packageManager), fetched from npm once;
-# nothing when it names none.
+# yarn_release sets yarn_js to the path of yarn.js of the yarn release the
+# checkout's package.json names (packageManager), fetched from npm once,
+# or to none. It runs in this shell, not $(…), so the fetch is kept for
+# the next pass.
 yarn_js=""
 yarn_release() {
   if [ -z "$yarn_js" ]; then
@@ -234,9 +235,6 @@ yarn_release() {
       tar -xzf "$dir"/*.tgz -C "$dir" --no-same-owner 2>/dev/null && [ -f "$dir/package/bin/yarn.js" ]; then
       yarn_js="$dir/package/bin/yarn.js"
     fi
-  fi
-  if [ "$yarn_js" != none ]; then
-    printf '%s\n' "$yarn_js"
   fi
 }
 
@@ -302,7 +300,9 @@ yarn_fetch() {
 yarn_install() {
   local yarn
   local metadata
-  yarn=$(yarn_release)
+  yarn_release
+  yarn=""
+  [ "$yarn_js" != none ] && yarn=$yarn_js
   if [ -n "$yarn" ]; then
     metadata=$(yarn_metadata "$yarn")
   fi

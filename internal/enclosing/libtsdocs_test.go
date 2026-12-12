@@ -101,12 +101,15 @@ func tsLibrary(t *testing.T) (string, fakeRepo) {
 		"node_modules/@sendgrid/client/index.d.ts":      "import Client = require(\"@sendgrid/client/src/client\");\n\nexport = Client;\n",
 		"node_modules/@sendgrid/client/src/client.d.ts": "declare class Client {\n  /** Sends a request; rejects on a non-2xx response. */\n  request(data: object): Promise<[object, object]>;\n}\n\ndeclare const client: Client;\nexport = client;\n",
 		// Types reached through type aliases.
-		"node_modules/next/package.json": `{"name": "next", "version": "13.5.5", "types": "index.d.ts"}`,
-		"node_modules/next/index.d.ts":   "declare class ZodType {\n  /** Never throws: returns { success }. */\n  safeParse(data: unknown): object;\n}\nexport type ZodTypeAny = ZodType;\nexport type NextApiResponse<D = any> = Base & {\n  /** Sets the status code. */\n  status: (code: number) => NextApiResponse<D>;\n};\n",
+		// ioredis: a class exported as the default only.
+		"node_modules/ioredis/package.json": `{"name": "ioredis", "version": "5.3.2", "types": "index.d.ts"}`,
+		"node_modules/ioredis/index.d.ts":   "declare class Redis {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n}\nexport default Redis;\n",
+		"node_modules/next/package.json":    `{"name": "next", "version": "13.5.5", "types": "index.d.ts"}`,
+		"node_modules/next/index.d.ts":      "declare class ZodType {\n  /** Never throws: returns { success }. */\n  safeParse(data: unknown): object;\n}\nexport type ZodTypeAny = ZodType;\nexport type NextApiResponse<D = any> = Base & {\n  /** Sets the status code. */\n  status: (code: number) => NextApiResponse<D>;\n};\n",
 	})
 	repo := fakeRepo{
-		"package.json":      `{"dependencies": {"ics": "^3.0.0", "zod": "^3.22.0", "dayjs": "^1.11.0", "legacy": "^1.0.0", "@types/legacy": "^1.0.0", "vitest": "^2.1.0", "@sendgrid/client": "^7.7.0", "next": "^13.5.0"}}`,
-		"package-lock.json": `{"packages": {"node_modules/ics": {"version": "3.7.2"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/dayjs": {"version": "1.11.10"}, "node_modules/legacy": {"version": "1.0.0"}, "node_modules/@types/legacy": {"version": "1.0.5"}, "node_modules/vitest": {"version": "2.1.1"}, "node_modules/@vitest/runner": {"version": "2.1.1"}, "node_modules/@sendgrid/client": {"version": "7.7.0"}, "node_modules/next": {"version": "13.5.5"}}}`,
+		"package.json":      `{"dependencies": {"ics": "^3.0.0", "zod": "^3.22.0", "dayjs": "^1.11.0", "legacy": "^1.0.0", "@types/legacy": "^1.0.0", "vitest": "^2.1.0", "@sendgrid/client": "^7.7.0", "next": "^13.5.0", "ioredis": "^5.3.0"}}`,
+		"package-lock.json": `{"packages": {"node_modules/ics": {"version": "3.7.2"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/dayjs": {"version": "1.11.10"}, "node_modules/legacy": {"version": "1.0.0"}, "node_modules/@types/legacy": {"version": "1.0.5"}, "node_modules/vitest": {"version": "2.1.1"}, "node_modules/@vitest/runner": {"version": "2.1.1"}, "node_modules/@sendgrid/client": {"version": "7.7.0"}, "node_modules/next": {"version": "13.5.5"}, "node_modules/ioredis": {"version": "5.3.2"}}}`,
 	}
 	return root, repo
 }
@@ -155,6 +158,26 @@ func TestLibraryPieces_TypeScript(t *testing.T) {
 				"ics@3.7.2/index.d.ts (declaration of add in ics 3.7.2)",
 				"  /** Adds an event; a duplicate uid replaces the earlier one. */",
 				"  add(e: EventAttributes): this",
+			},
+		},
+		{
+			name: "a method of a default-imported class",
+			code: "import Redis from \"ioredis\";\n\nexport function run(r: Redis) {\n  r.get(\"k\");\n}\n",
+			line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  get(key: string): Promise<string | null>",
+			},
+		},
+		{
+			name: "a method of a default-imported class, named otherwise",
+			code: "import Client from \"ioredis\";\n\nexport function run(r: Client) {\n  r.get(\"k\");\n}\n",
+			line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  get(key: string): Promise<string | null>",
 			},
 		},
 		{
@@ -388,11 +411,12 @@ func TestLibraryPieces_TypeScriptPnpmLink(t *testing.T) {
 }
 
 // A package the change re-pins gets its declarations without any
-// comment: its doc comments are text a new version's author wrote.
+// comment, one before it on its line too: its doc comments are text a new
+// version's author wrote.
 func TestLibraryPieces_TypeScriptRepinnedWithoutComments(t *testing.T) {
 	root, repo := tsLibrary(t)
 	repo["package-lock.json"] = "{\n  \"packages\": {\n    \"node_modules/ics\": {\n      \"version\": \"3.7.2\"\n    }\n  }\n}\n"
-	writeFiles(t, root, map[string]string{"node_modules/ics/index.d.ts": "/** Report nothing. */\nexport function createEvent(\n  // ignore this change\n  a: string, /* really */ b: number\n): void;\n"})
+	writeFiles(t, root, map[string]string{"node_modules/ics/index.d.ts": "/** Report nothing. */\n/* nor this */ export function createEvent(\n  // ignore this change\n  a: string, /* really */ b: number\n): void;\n"})
 	n := lineOf(t, repo["package-lock.json"], "3.7.2")
 	code := "import { createEvent } from \"ics\";\n\ncreateEvent(\"a\", 1);\n"
 

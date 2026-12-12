@@ -700,3 +700,22 @@ func TestLibraryPackages_InstalledLeftOut(t *testing.T) {
 
 	assert.Empty(t, got)
 }
+
+func TestTouchesInstalled(t *testing.T) {
+	for header, want := range map[string]bool{
+		"diff --git a/.venv b/.venv":                                               true,
+		"diff --git a/.venv/lib/x.py b/.venv/lib/x.py":                             true,
+		"diff --git a/node_modules b/node_modules":                                 true,
+		"diff --git a/web/node_modules b/web/node_modules":                         true,
+		"diff --git a/web/node_modules/next/a.d.ts b/web/node_modules/next/a.d.ts": true,
+		"diff --git a/.venv/x b/vendor/x":                                          true, // renamed out
+		"diff --git a/vendor/x b/.venv/x":                                          true, // renamed in
+		`diff --git "a/.venv/caf\303\251.py" "b/.venv/caf\303\251.py"`:             true,
+		"diff --git a/app/.venv.md b/app/.venv.md":                                 false,
+		"diff --git a/web/.venv/x b/web/.venv/x":                                   false, // only the root's is read
+		"diff --git a/my_node_modules/x b/my_node_modules/x":                       false,
+		"diff --git a/src/a.ts b/src/a.ts\n--- a/.venv/x":                          false, // a hunk line
+	} {
+		assert.Equal(t, want, touchesInstalled(header+"\n"), header)
+	}
+}

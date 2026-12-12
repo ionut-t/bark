@@ -521,6 +521,10 @@ func TestReviewDiff_Grep(t *testing.T) {
 
 		r := review(t, WorkingTreeDiff(false))
 		assert.Equal(t, []string{"feature.txt", "sub/new.txt"}, grep(t, r, "marker"))
+		assert.Empty(t, grep(t, r, "MARKER"))
+		folded, err := r.GrepFold(t.Context(), "MARKER", "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"feature.txt", "sub/new.txt"}, folded)
 		content, err := r.RepoFile(t.Context(), "sub/new.txt")
 		require.NoError(t, err)
 		assert.Equal(t, "marker\n", string(content))

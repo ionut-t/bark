@@ -1264,6 +1264,15 @@ func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 // as a whole word, at the version of the repository the diff's new side
 // belongs to, among the files matching the glob patterns (e.g. "*.go").
 func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]string, error) {
+	return r.grep(ctx, false, word, globs)
+}
+
+// GrepFold is Grep ignoring case.
+func (r ReviewDiff) GrepFold(ctx context.Context, word string, globs ...string) ([]string, error) {
+	return r.grep(ctx, true, word, globs)
+}
+
+func (r ReviewDiff) grep(ctx context.Context, fold bool, word string, globs []string) ([]string, error) {
 	src, err := r.searchSource(ctx)
 	if err != nil {
 		return nil, err
@@ -1273,7 +1282,11 @@ func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]s
 		return nil, err
 	}
 
-	args := []string{"grep", "-l", "-w", "-F", "--full-name", "-e", word}
+	args := []string{"grep", "-l", "-w", "-F", "--full-name"}
+	if fold {
+		args = append(args, "-i")
+	}
+	args = append(args, "-e", word)
 	switch src {
 	case "":
 		args = append(args, "--untracked")

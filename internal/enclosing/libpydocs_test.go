@@ -238,6 +238,20 @@ func TestLibraryPieces_PythonNothingToShow(t *testing.T) {
 			},
 		},
 		{
+			name: "a .venv link to a directory in the repository", code: call,
+			setup: func(t *testing.T, root, _ string, _ fakeRepo) {
+				require.NoError(t, os.Rename(filepath.Join(root, ".venv"), filepath.Join(root, "vendor_py")))
+				require.NoError(t, os.Symlink("vendor_py", filepath.Join(root, ".venv")))
+			},
+		},
+		{
+			name: "a site-packages link to a directory in the repository", code: call,
+			setup: func(t *testing.T, root, site string, _ fakeRepo) {
+				require.NoError(t, os.Rename(site, filepath.Join(root, "vendored")))
+				require.NoError(t, os.Symlink(filepath.Join(root, "vendored"), site))
+			},
+		},
+		{
 			name: "a .venv link out of the repository", code: call,
 			setup: func(t *testing.T, root, _ string, _ fakeRepo) {
 				outside := filepath.Join(t.TempDir(), "venv")
@@ -324,14 +338,22 @@ func TestLibraryPieces_ChangeTouchesInstalledPackages(t *testing.T) {
 		name        string
 		path        string
 		reviewHasIt bool
+		// active: VIRTUAL_ENV is the repository's .venv.
+		active bool
 	}{
 		{name: "the review diff has the .venv file", path: ".venv/lib/python3.12/site-packages/requests/api.py", reviewHasIt: true},
 		{name: "ignore rules left the .venv file out", path: ".venv/lib/python3.12/site-packages/requests/api.py"},
 		{name: "a node_modules file in a subdirectory", path: "web/node_modules/next/index.d.ts"},
+		{name: "a .venv link", path: ".venv", reviewHasIt: true},
+		{name: "a node_modules link", path: "web/node_modules", reviewHasIt: true},
+		{name: "the .venv is the active environment", path: ".venv/lib/python3.12/site-packages/requests/api.py", reviewHasIt: true, active: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root, _, repo := pyLibrary(t)
+			if tt.active {
+				t.Setenv("VIRTUAL_ENV", filepath.Join(root, ".venv"))
+			}
 			code := "import requests\n\nrequests.get(\"u\")\n"
 			repo["app/run.py"] = code
 			line := lineOf(t, code, "requests.get")
@@ -348,6 +370,40 @@ func TestLibraryPieces_ChangeTouchesInstalledPackages(t *testing.T) {
 			assert.NotEmpty(t, LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line), pathsRepo{installedRepo{repo, root}, ""}), "the control")
 		})
 	}
+}
+
+// A long name in a body, which isn't shown, doesn't keep the definition
+// out.
+func TestLibraryPieces_PythonLongNameInTheBody(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	long := strings.Repeat("x", maxLibraryIdent+1)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Gets url.\"\"\"\n    " + long + " = url\n    return " + long + "\n"})
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", "")
+
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0)",
+		"def get(url):",
+		"    \"\"\"Gets url.\"\"\"",
+	}, pieceText(got))
+}
+
+// A .dist-info whose name has a dash, as an older install's may.
+func TestLibraryPieces_PythonDashedDistInfo(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{
+		"mylib/__init__.py":             "def run():\n    \"\"\"Runs.\"\"\"\n",
+		"my-lib-1.0.0.dist-info/RECORD": "mylib/__init__.py,,\n",
+	})
+	repo["uv.lock"] += "\n[[package]]\nname = \"my-lib\"\nversion = \"1.0.0\"\n"
+
+	got := pyLibraryPieces(t, root, repo, "import mylib\n\nmylib.run()\n", "mylib.run", "")
+
+	assert.Equal(t, []string{
+		"my-lib@1.0.0/mylib/__init__.py (declaration of run in my-lib 1.0.0)",
+		"def run():",
+		"    \"\"\"Runs.\"\"\"",
+	}, pieceText(got))
 }
 
 // VIRTUAL_ENV's environment comes before the repository's .venv.

@@ -33,8 +33,17 @@ func (f fakeRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
 }
 
 func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]string, error) {
+	return f.grep("", word, globs)
+}
+
+// GrepFold is Grep ignoring case.
+func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]string, error) {
+	return f.grep("(?i)", word, globs)
+}
+
+func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
 	// As git grep -w: no word character either side, so flag$ is a word.
-	re := regexp.MustCompile(`(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
+	re := regexp.MustCompile(flags + `(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
 	var out []string
 	for p, c := range f {
 		match := false

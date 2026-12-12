@@ -165,15 +165,17 @@ func (l *libraryLookup) requirementsFiles(dir string, names []string) []string {
 		files = append(files, path.Join(dir, "requirements.txt"))
 	}
 
-	// The spellings a requirement may give a name: pip matches them all.
+	// The spellings a requirement may give a name, which pip matches
+	// alike: -, _ and . are one, and case doesn't count.
 	words := map[string]bool{}
 	for _, name := range names {
-		for _, w := range []string{name, strings.ReplaceAll(name, "_", "-"), strings.ReplaceAll(name, "-", "_"), strings.ReplaceAll(name, "_", ".")} {
-			words[w], words[strings.ToLower(w)] = true, true
+		n := strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(name))
+		for _, sep := range []string{"-", "_", "."} {
+			words[strings.ReplaceAll(n, "-", sep)] = true
 		}
 	}
 	for _, w := range slices.Sorted(maps.Keys(words)) {
-		for _, p := range l.r.grep(w, []string{"*requirements*.txt"}) {
+		for _, p := range l.r.grepFold(w, []string{"*requirements*.txt"}) {
 			if isRequirements(p) && (path.Dir(p) == dir || path.Dir(p) == path.Join(dir, "requirements")) && !slices.Contains(files, p) {
 				files = append(files, p)
 			}
@@ -357,6 +359,9 @@ func yarnLockPins(src []byte, ps pins, hs hashes) {
 		case line == "" || strings.HasPrefix(line, "#"):
 		case line[0] != ' ':
 			names, version = yarnHeaderNames(line), ""
+		case strings.HasPrefix(line, "   "):
+			// A field's own entries, such as dependencies': one named
+			// version or integrity isn't the package's.
 		default:
 			f := strings.Fields(strings.TrimSpace(line))
 			switch {
@@ -371,7 +376,7 @@ func yarnLockPins(src []byte, ps pins, hs hashes) {
 				}
 			case len(f) == 2 && f[0] == "checksum:" && version != "":
 				for _, n := range names {
-					hs.add(n+"@"+version, "yarn:"+f[1])
+					hs.add(n+"@"+version, "yarn:"+strings.Trim(f[1], "\""))
 				}
 			}
 		}

@@ -267,22 +267,32 @@ func installRoot(ctx context.Context, diff string, repo Repo) string {
 
 // installedPathspecs are git pathspecs for the installed packages'
 // files (isInstalled).
-var installedPathspecs = []string{":(top,glob)**/node_modules/**", ":(top,glob).venv/**"}
+var installedPathspecs = []string{":(top,glob)**/node_modules", ":(top,glob)**/node_modules/**", ":(top).venv", ":(top,glob).venv/**"}
 
-// isInstalled reports whether the repository-relative path p is in a
-// node_modules directory or the repository's .venv.
+// isInstalled reports whether the repository-relative path p is a
+// node_modules directory or the repository's .venv, or in one: a link by
+// that name counts too.
 func isInstalled(p string) bool {
-	return strings.HasPrefix(p, ".venv/") || strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/")
+	return p == ".venv" || strings.HasPrefix(p, ".venv/") ||
+		p == "node_modules" || strings.HasSuffix(p, "/node_modules") ||
+		strings.HasPrefix(p, "node_modules/") || strings.Contains(p, "/node_modules/")
 }
 
-// touchesInstalled reports whether the diff changes a file isInstalled
-// matches, on either side. It reads file headers only, whose paths git may
-// quote.
+// touchesInstalled reports whether the diff changes a path isInstalled
+// matches, on either side: the paths of git's file headers, "a/<old>
+// b/<new>", which git may quote.
 func touchesInstalled(diff string) bool {
 	for line := range strings.SplitSeq(diff, "\n") {
-		if strings.HasPrefix(line, "diff --git ") && (strings.Contains(line, "/node_modules/") ||
-			strings.Contains(line, " a/.venv/") || strings.Contains(line, " b/.venv/") ||
-			strings.Contains(line, `"a/.venv/`) || strings.Contains(line, `"b/.venv/`)) {
+		h, ok := strings.CutPrefix(line, "diff --git ")
+		if !ok {
+			continue
+		}
+		h = strings.ReplaceAll(h, `"`, "")
+		i := strings.LastIndex(h, " b/")
+		if i < 0 || !strings.HasPrefix(h, "a/") {
+			continue
+		}
+		if isInstalled(h[2:i]) || isInstalled(h[i+3:]) {
 			return true
 		}
 	}

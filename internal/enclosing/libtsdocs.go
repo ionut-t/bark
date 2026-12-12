@@ -105,7 +105,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 	switch {
 	case c.Method && c.Type != "":
 		typ := c.Type
-		if imp, ok := f.ts.imports[typ]; ok && imp.source == c.Package && imp.name != "*" && imp.name != "default" {
+		if imp, ok := f.ts.imports[typ]; ok && imp.source == c.Package && imp.name != "*" {
 			typ = imp.name
 		}
 		types := l.dtsExport(entry, typ, 0)
@@ -216,10 +216,9 @@ func dtsLines(d dtsDecl, withDoc bool) (int, int, []string) {
 		to = body.StartByte()
 	}
 
-	// From the start of the first line, so indentation is kept.
-	for from > 0 && src[from-1] != '\n' {
-		from--
-	}
+	// Back over the indentation, so it's kept, but nothing else: what comes
+	// before on the line (a comment, another declaration) isn't d's.
+	from = lineIndent(src, from)
 
 	var cut [][2]uint32
 	if !withDoc {
@@ -251,6 +250,19 @@ func dtsLines(d dtsDecl, withDoc bool) (int, int, []string) {
 	}
 
 	return first, last, out
+}
+
+// lineIndent returns where the indentation before at starts, when only
+// spaces and tabs come before at on its line; else at.
+func lineIndent(src []byte, at uint32) uint32 {
+	i := at
+	for i > 0 && (src[i-1] == ' ' || src[i-1] == '\t') {
+		i--
+	}
+	if i == 0 || src[i-1] == '\n' {
+		return i
+	}
+	return at
 }
 
 // jsdocBefore returns the /** */ comment right above n, if any.

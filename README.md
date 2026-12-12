@@ -119,7 +119,7 @@ TypeScript and Python get the same, from the packages installed in the working t
 - **TypeScript:** `.d.ts` declarations and their JSDoc, from `node_modules` (or the package's `@types`). Yarn's Plug'n'Play installs have no `node_modules`, so they get nothing.
 - **Python:** signatures and docstrings, from `VIRTUAL_ENV`, else `.venv`, else Conda's `CONDA_PREFIX`. A stub package's `.pyi` files come first.
 - **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, or `==` pins in `requirements*.txt` and `requirements/*.txt`.
-- **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that links out of the repository is skipped.
+- **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
 
 Bark itself never installs anything and never starts Python. To get library code in CI, see the action's [`library-code` input](#library-code-in-ci).
 

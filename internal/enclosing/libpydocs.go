@@ -588,9 +588,17 @@ func pyDocstring(body *node) *node {
 }
 
 // longPyIdent reports whether n holds an identifier longer than
-// maxLibraryIdent.
+// maxLibraryIdent where it's shown: its body's are left out.
 func longPyIdent(n *node, src []byte) bool {
+	// Not in the body, which isn't shown: its docstring is a string.
+	var bodyFrom, bodyTo uint32
+	if body := pyDefinition(n).ChildByFieldName("body", pyLanguage()); body != nil {
+		bodyFrom, bodyTo = body.StartByte(), body.EndByte()
+	}
 	for _, id := range descendants(n, pyLanguage(), "identifier") {
+		if id.StartByte() >= bodyFrom && id.EndByte() <= bodyTo && bodyTo > 0 {
+			continue
+		}
 		if len(id.Text(src)) > maxLibraryIdent {
 			return true
 		}
@@ -600,25 +608,27 @@ func longPyIdent(n *node, src []byte) bool {
 
 // python returns the Python environment, found once: VIRTUAL_ENV's, else
 // the repository's .venv, else Conda's active one (CONDA_PREFIX), with
-// one site-packages directory.
+// one site-packages directory. None without a working tree (see
+// installRoot): then the change's files may be what an active
+// environment holds.
 func (l *libraryLookup) python() *pyEnv {
 	if l.py != nil {
 		return l.py
 	}
 	l.py = &pyEnv{files: map[string]*pyLibFile{}}
+	if l.root == "" {
+		return l.py
+	}
 
 	var venvs []string
 	if v := os.Getenv("VIRTUAL_ENV"); filepath.IsAbs(v) {
 		venvs = append(venvs, v)
 	}
-	// The repository's own must stay inside it: a committed .venv link
-	// could point anywhere. The environments the variables name are the
-	// user's.
-	repoVenv := -1
-	if l.root != "" {
-		repoVenv = len(venvs)
-		venvs = append(venvs, filepath.Join(l.root, ".venv"))
-	}
+	// The repository's own must be a .venv directory of its own: a
+	// committed .venv link could point anywhere, in the repository too.
+	// The environments the variables name are the user's.
+	repoVenv := len(venvs)
+	venvs = append(venvs, filepath.Join(l.root, ".venv"))
 	// After the repository's own: base is active in many shells.
 	if v := os.Getenv("CONDA_PREFIX"); filepath.IsAbs(v) {
 		venvs = append(venvs, v)
@@ -632,7 +642,7 @@ func (l *libraryLookup) python() *pyEnv {
 			continue
 		}
 		if i == repoVenv {
-			if real, ok := insideDir(l.root, matches[0]); ok {
+			if real, ok := insideDir(filepath.Join(l.root, ".venv"), matches[0]); ok && !isLink(filepath.Join(l.root, ".venv")) {
 				l.py.site = real
 				return l.py
 			}
@@ -680,11 +690,13 @@ func pyRecords(site string) map[string]*pyDist {
 			break
 		}
 
-		// name-version.dist-info: a wheel's name has no dash.
-		name, version, ok := strings.Cut(base, "-")
-		if !ok || name == "" || version == "" || strings.Contains(version, "/") {
+		// name-version.dist-info. A wheel's name has no dash, an older
+		// install's may; a version never has one.
+		i := strings.LastIndex(base, "-")
+		if i <= 0 || i == len(base)-1 {
 			continue
 		}
+		name, version := base[:i], base[i+1:]
 
 		src, ok := readInside(site, filepath.Join(site, e.Name(), "RECORD"))
 		if !ok {
@@ -711,4 +723,10 @@ func pyRecords(site string) map[string]*pyDist {
 	}
 
 	return out
+}
+
+// isLink reports whether p is a symbolic link.
+func isLink(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
 }

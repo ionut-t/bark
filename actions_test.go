@@ -972,6 +972,30 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/evil"), "no zip matches its checksum")
 	})
 
+	t.Run("yarn's release, fetched once for every pass", func(t *testing.T) {
+		tarballs := t.TempDir()
+		yarnDist(t, tarballs)
+		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
+		bark := "case $n in\n" +
+			"1) printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' ;;\n" +
+			"*) printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' 'npm @vitest/runner@2.1.1 yarn:" + runner + "' ;;\nesac\n"
+
+		res := run(t, tarballs, bark, nil, func(checkout string) {
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("__metadata:\n  version: 6\n  cacheKey: 8\n"), 0o644))
+		})
+
+		packs := 0
+		for _, c := range res.calls {
+			if strings.HasPrefix(c, "pack @yarnpkg/cli-dist@3.4.1 ") {
+				packs++
+			}
+		}
+		assert.Equal(t, 1, packs)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/@vitest/runner/package.json"))
+	})
+
 	t.Run("without hashes", func(t *testing.T) {
 		tarballs := t.TempDir()
 		tarball(t, tarballs, "zod")
