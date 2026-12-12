@@ -521,12 +521,19 @@ var requirementHash = regexp.MustCompile(`--hash[=\s]+(sha256:[0-9a-f]{64})`)
 // package: zod, @scope/name, node_modules/zod, zod@^3.22.0, confluent-kafka.
 var dependencyWord = regexp.MustCompile(`@?[A-Za-z0-9][A-Za-z0-9@/._~-]*`)
 
+// pkgChanged reports whether the change may add or re-pin the package
+// name (as changedPackages normalizes it).
+func (l *libraryLookup) pkgChanged(name string) bool {
+	return l.allChanged || l.changedPkgs[name]
+}
+
 // changedPackages returns the names of the packages the change adds,
 // re-pins or replaces, normalized for both ecosystems (see pinName):
 // every word on a line the diff adds to a lockfile or manifest, and the
-// name of the entry the line is in (a lockfile's version line names no
-// package). It errs towards more: a package wrongly in it only loses its
-// doc comments.
+// names of the entries the line is in (a lockfile's version or hash line
+// names no package), and every word on a line it deletes from one (a
+// deleted lockfile's packages fall back to another's pins). It errs
+// towards more: a package wrongly in it only loses its doc comments.
 func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 	out := map[string]bool{}
 	mark := func(s string) {
@@ -563,7 +570,18 @@ func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 			for _, w := range dependencyWord.FindAllString(all[n-1], -1) {
 				mark(w)
 			}
-			for _, w := range entryNames(path.Base(p), all, n-1) {
+			for _, w := range entryNames(p, all, n-1) {
+				mark(w)
+			}
+		}
+	}
+
+	for p, lines := range deletedLines(diff) {
+		if !isDependencyFile(p) {
+			continue
+		}
+		for _, line := range lines {
+			for _, w := range dependencyWord.FindAllString(line, -1) {
 				mark(w)
 			}
 		}
@@ -572,10 +590,46 @@ func (l *libraryLookup) changedPackages(diff string) map[string]bool {
 	return out
 }
 
+// deletedLines returns, per file on the diff's old side, the text of the
+// lines it deletes.
+func deletedLines(diff string) map[string][]string {
+	out := map[string][]string{}
+	var file string
+	inHunk := false
+	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			file, inHunk = "", false
+		case !inHunk && strings.HasPrefix(l, "--- "):
+			// As the new side's header, a/ for b/.
+			file = strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")
+		case strings.HasPrefix(l, "@@ "):
+			inHunk = true
+		case inHunk && file != "" && strings.HasPrefix(l, "-"):
+			out[file] = append(out[file], l[1:])
+		}
+	}
+	return out
+}
+
 // entryNames returns the package names of the lockfile entry line i of
-// lines (of the lockfile named base) is in: a TOML lockfile's
-// [[package]] name, else the key of the nearest line above indented less.
-func entryNames(base string, lines []string, i int) []string {
+// lines (of the dependency file p) is in: a TOML lockfile's [[package]]
+// name; a requirements file's first line of the requirement a continued
+// line is part of; else the keys of the lines it is nested in, each above
+// and indented less than the one before (a Pipfile.lock hash is in
+// "hashes", in its package's key).
+func entryNames(p string, lines []string, i int) []string {
+	base := path.Base(p)
+	if isRequirements(p) {
+		j := i
+		for j > 0 && strings.HasSuffix(strings.TrimRight(lines[j-1], " \t\r"), "\\") {
+			j--
+		}
+		if j == i {
+			return nil
+		}
+		return dependencyWord.FindAllString(lines[j], -1)
+	}
 	if base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock" {
 		for j := i; j >= 0; j-- {
 			if strings.TrimSpace(lines[j]) != "[[package]]" {
@@ -592,18 +646,21 @@ func entryNames(base string, lines []string, i int) []string {
 	}
 
 	indent := func(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
+	var out []string
 	own := indent(lines[i])
-	for j := i - 1; j >= 0; j-- {
+	for j := i - 1; j >= 0 && own > 0; j-- {
 		if strings.TrimSpace(lines[j]) == "" || indent(lines[j]) >= own {
 			continue
 		}
+		own = indent(lines[j])
 		key := strings.TrimSpace(lines[j])
 		key = strings.TrimSuffix(strings.TrimSuffix(key, "{"), " ")
 		key = strings.TrimSuffix(key, ":")
 		if base == "yarn.lock" {
-			return yarnHeaderNames(key)
+			out = append(out, yarnHeaderNames(key)...)
+			continue
 		}
-		return dependencyWord.FindAllString(key, -1)
+		out = append(out, dependencyWord.FindAllString(key, -1)...)
 	}
-	return nil
+	return out
 }

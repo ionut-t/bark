@@ -65,8 +65,7 @@ const (
 // type can't be told, a name declared more than once, and a package not
 // installed at the version the head requires.
 func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
-	r := newLibraryLookup(ctx, diff, repo)
-	l := newLibrary(r, diff+dependencyDiff(ctx, repo), installRoot(ctx, diff, repo))
+	r, l := newPackageLookup(ctx, diff, repo)
 
 	// Pieces ranked for the budget: functions and methods the change's
 	// code calls, then its types, then what only tests use (testify's
@@ -141,8 +140,7 @@ func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
 // installing them asks again until nothing new comes back. Names and
 // versions are checked to be plain ones: safe to hand to npm pack and pip.
 func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
-	r := newLibraryLookup(ctx, diff, repo)
-	l := newLibrary(r, diff+dependencyDiff(ctx, repo), installRoot(ctx, diff, repo))
+	r, l := newPackageLookup(ctx, diff, repo)
 	for _, c := range r.libraryCalls(diff) {
 		switch c.Lang {
 		case "ts":
@@ -209,7 +207,8 @@ var npmPlainVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]
 type pathsDiffer interface {
 	// PathsDiff returns the change's diff of the files pathspecs name,
 	// ignore rules aside; keep picks them by path where git can't.
-	PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) string
+	// ok is false when it couldn't be read whole.
+	PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) (diff string, ok bool)
 }
 
 // dependencyPathspecs are git pathspecs for the dependency files
@@ -227,15 +226,35 @@ var dependencyPathspecs = func() []string {
 // diff leaves lockfiles out (Bark's default ignore rules), and a
 // lockfile-only change re-pins packages as much as a manifest's does.
 // Sections also in the review diff come twice, which a set doesn't mind.
-func dependencyDiff(ctx context.Context, repo Repo) string {
-	pd, ok := repo.(pathsDiffer)
+// ok is false when repo can give it but couldn't read it whole: any
+// package may be re-pinned then.
+func dependencyDiff(ctx context.Context, repo Repo) (diff string, ok bool) {
+	pd, isPD := repo.(pathsDiffer)
+	if !isPD {
+		return "", true
+	}
+
+	d, ok := pd.PathsDiff(ctx, dependencyPathspecs, isDependencyFile)
 	if !ok {
-		return ""
+		return "", false
 	}
-	if d := pd.PathsDiff(ctx, dependencyPathspecs, isDependencyFile); d != "" {
-		return "\n" + d
+
+	if d != "" {
+		return "\n" + d, true
 	}
-	return ""
+
+	return "", true
+}
+
+// newPackageLookup returns the lookups LibraryPieces and LibraryPackages
+// use for diff: the dependency files' diff is the change's too, so its
+// lockfiles are read on the new side, where its line numbers point.
+func newPackageLookup(ctx context.Context, diff string, repo Repo) (*related, *libraryLookup) {
+	deps, ok := dependencyDiff(ctx, repo)
+	r := newLibraryLookup(ctx, diff+deps, repo)
+	l := newLibrary(r, diff+deps, installRoot(ctx, diff, repo))
+	l.allChanged = !ok
+	return r, l
 }
 
 // installRooter is a Repo whose files are a working tree's: the packages
@@ -258,10 +277,15 @@ func installRoot(ctx context.Context, diff string, repo Repo) string {
 	if !filepath.IsAbs(root) || touchesInstalled(diff) {
 		return ""
 	}
-	// Ignore rules may leave them out of diff.
-	if pd, ok := repo.(pathsDiffer); ok && touchesInstalled(pd.PathsDiff(ctx, installedPathspecs, isInstalled)) {
-		return ""
+
+	// Ignore rules may leave them out of diff; a diff that couldn't be
+	// read whole may touch them.
+	if pd, ok := repo.(pathsDiffer); ok {
+		if d, whole := pd.PathsDiff(ctx, installedPathspecs, isInstalled); !whole || touchesInstalled(d) {
+			return ""
+		}
 	}
+
 	return root
 }
 
@@ -302,8 +326,11 @@ func touchesInstalled(diff string) bool {
 // newLibrary returns a lookup of library code for diff, with the working
 // tree at root ("" for none).
 func newLibrary(r *related, diff, root string) *libraryLookup {
-	l := &libraryLookup{r: r, cache: goModCache(), changed: goModChangedPaths(diff), private: goPrivatePatterns(), pkgs: map[string]*libraryPackage{},
-		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{}}
+	l := &libraryLookup{
+		r: r, cache: goModCache(), changed: goModChangedPaths(diff), private: goPrivatePatterns(), pkgs: map[string]*libraryPackage{},
+		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
+	}
+
 	l.changedPkgs = l.changedPackages(diff)
 	return l
 }
@@ -409,8 +436,10 @@ type libraryLookup struct {
 	// .venv are: "" when there is none to read.
 	root string
 	// changedPkgs are the npm and Python packages the change adds or
-	// re-pins (see changedPackages).
+	// re-pins (see changedPackages); allChanged says any may be, the
+	// dependency files' diff unknown (see pkgChanged).
 	changedPkgs map[string]bool
+	allChanged  bool
 	// locks caches lockfiles' pins by path; nil: no lockfile there.
 	locks map[string]pins
 	// lockHashes are the lockfiles' integrity hashes, by path.

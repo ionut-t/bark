@@ -250,6 +250,47 @@ func TestGetReviewDiff_PRDiffLocalFallback(t *testing.T) {
 	})
 }
 
+// A pull request whose commits aren't local still gives the dependency
+// files the diff limit cut, not only those the ignore rules left out.
+func TestGetReviewDiff_PRPathsDiffKeepsCutFiles(t *testing.T) {
+	_, view, _ := newPRRepo(t)
+	view.HeadRefOid = strings.Repeat("a", 40)
+	view.BaseRefOid = strings.Repeat("b", 40)
+	code := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -0,0 +1,100 @@\n" + strings.Repeat("+var x = 1\n", 100)
+	reqs := "diff --git a/requirements.txt b/requirements.txt\n--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-requests==2.30.0\n+requests==2.31.0\n"
+	lock := "diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n@@ -1 +1 @@\n-x\n+y\n"
+	fakeGH(t, view, code+reqs+lock)
+	pick := func(p string) bool { return p == "requirements.txt" || p == "uv.lock" }
+
+	r, err := GetReviewDiff(t.Context(), PRDiff("7").WithLimit(DiffLimit{Tokens: uint32(float64(len(code)+50) / tokens.CharsPerToken)}))
+	require.NoError(t, err)
+	require.NotNil(t, r.Cut)
+	require.NotContains(t, r.Diff, "+requests==2.31.0", "the limit cut requirements.txt")
+
+	got, ok := r.PathsDiff(t.Context(), nil, pick)
+	assert.True(t, ok)
+	assert.Contains(t, got, "+requests==2.31.0")
+	assert.Contains(t, got, "diff --git a/uv.lock b/uv.lock\n", "and the ignored lockfile")
+	assert.NotContains(t, got, "a.go")
+}
+
+// A review since an earlier one whose base commit isn't local has
+// neither a local diff of the whole pull request nor GitHub's: its
+// dependency files' diff is unknown, not empty.
+func TestGetReviewDiff_PRSincePathsDiffUnknownWithoutBase(t *testing.T) {
+	_, view, diff, reviewed := newReviewedPR(t)
+	view.BaseRefOid = strings.Repeat("b", 40)
+	fakeGH(t, view, diff)
+
+	r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+	require.NoError(t, err)
+	require.Empty(t, r.FullReason, "a review since the earlier one")
+
+	got, ok := r.PathsDiff(t.Context(), nil, func(string) bool { return true })
+	assert.False(t, ok)
+	assert.Empty(t, got)
+}
+
 // The Go version comes from the pull request's go.mod, not the checked-out
 // one.
 func TestGetReviewDiff_PRGoVersion(t *testing.T) {

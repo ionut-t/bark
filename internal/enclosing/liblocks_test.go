@@ -150,6 +150,8 @@ func TestChangedPackages(t *testing.T) {
 		{name: "requirements.txt's pin", file: "requirements.txt", src: "Confluent_Kafka==2.3.0\n", line: "2.3.0", want: []string{"confluent-kafka"}},
 		{name: "a requirements directory's pin", file: "requirements/dev.txt", src: "pytest==8.0.0\n", line: "8.0.0", want: []string{"pytest"}},
 		{name: "bun.lock's entry", file: "bun.lock", src: "{\n  \"packages\": {\n    \"zod\": [\"zod@3.23.0\", \"\", {}, \"sha512-x\"],\n  },\n}\n", line: "3.23.0", want: []string{"zod"}},
+		{name: "Pipfile.lock's hash line", file: "Pipfile.lock", src: "{\n    \"default\": {\n        \"requests\": {\n            \"hashes\": [\n                \"sha256:aaa\"\n            ],\n            \"version\": \"==2.31.0\"\n        },\n        \"idna\": {\n            \"version\": \"==3.6\"\n        }\n    }\n}\n", line: "sha256:aaa", want: []string{"requests"}, notWant: []string{"idna"}},
+		{name: "requirements.txt's unindented hash continuation", file: "requirements.txt", src: "idna==3.6\nrequests==2.31.0 \\\n--hash=sha256:aaa \\\n--hash=sha256:bbb\n", line: "sha256:bbb", want: []string{"requests"}, notWant: []string{"idna"}},
 		{name: "a file that isn't a dependency file", file: "src/zod.ts", src: "export const zod = 1;\n", line: "zod", notWant: []string{"zod"}},
 	}
 	for _, tt := range tests {
@@ -168,6 +170,21 @@ func TestChangedPackages(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A lockfile the change deletes re-pins what it pinned: lookups fall
+// back to a parent directory's lockfile, at another version.
+func TestChangedPackages_DeletedLockfile(t *testing.T) {
+	repo := fakeRepo{"package-lock.json": "{}\n"}
+	diff := "diff --git a/apps/web/package-lock.json b/apps/web/package-lock.json\ndeleted file mode 100644\n--- a/apps/web/package-lock.json\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" +
+		"-{\n-  \"packages\": {\n-    \"node_modules/zod\": {\n-      \"version\": \"3.22.4\"\n-    }\n-  }\n-}\n" +
+		"diff --git a/src/zod.ts b/src/zod.ts\n--- a/src/zod.ts\n+++ b/src/zod.ts\n@@ -1,1 +1,0 @@\n-export const dayjs = 1;\n"
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+	got := l.changedPackages(diff)
+
+	assert.True(t, got["zod"], "zod not changed: %v", got)
+	assert.False(t, got["dayjs"], "not a dependency file")
 }
 
 func TestPnpmKey(t *testing.T) {

@@ -168,7 +168,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 			isType = false
 		}
 
-		withDoc := !l.changedPkgs[file.pkg.name]
+		withDoc := !l.pkgChanged(file.pkg.name)
 		from, to, ls := dtsLines(d, withDoc)
 		if len(ls) == 0 {
 			return Piece{}, false, false
@@ -194,7 +194,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 
 	pkg := file.pkg
 	label := "declaration of " + name + " in " + pkg.name + " " + pkg.version
-	if l.changedPkgs[pkg.name] {
+	if l.pkgChanged(pkg.name) {
 		label += "; doc comment left out: this change adds or re-pins the package"
 	}
 

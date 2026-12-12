@@ -974,12 +974,15 @@ type ReviewDiff struct {
 	prDiff string
 	// pathsArgs is the git command, pathspecs left out, that diffs the
 	// change as Diff does, for PathsDiff; pathsUntracked says it needs new
-	// files in the index (the working tree's diff). prIgnoredDiff is a
-	// pull request diff's sections the ignore rules left out, when its
-	// commits aren't local.
+	// files in the index (the working tree's diff). prPathsDiff is, when
+	// a pull request's commits aren't local, its diff's sections the
+	// ignore rules left out, and the whole diff when the limit cut it;
+	// prPathsRead says GitHub's diff was read for it (a review since an
+	// earlier one reads none).
 	pathsArgs      []string
 	pathsUntracked bool
-	prIgnoredDiff  string
+	prPathsDiff    string
+	prPathsRead    bool
 	// files reads the repository's files; shared by r's copies. nil for a
 	// ReviewDiff not made by GetReviewDiff, which reads with GetFileContent.
 	files *fileSource
@@ -1193,8 +1196,8 @@ func (r ReviewDiff) InstallRoot(ctx context.Context) string {
 	return root
 }
 
-// maxPathsDiff caps PathsDiff's output: a lockfile's diff can be large.
-const maxPathsDiff = 32 << 20
+// maxPathsDiff caps what PathsDiff reads: a lockfile's diff can be large.
+var maxPathsDiff = 32 << 20
 
 // PathsDiff returns the change's diff of the files pathspecs name (git
 // pathspecs, such as ":(top,glob)**/yarn.lock"), ignore rules aside: the
@@ -1202,12 +1205,14 @@ const maxPathsDiff = 32 << 20
 // reads which dependencies it changes. keep picks those files from a pull
 // request diff GitHub gave, when its commits aren't local. It is the
 // whole pull request's when Diff holds only what changed since an
-// earlier review, and "" when it can't be read.
-func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) string {
+// earlier review. ok is false when the diff couldn't be read whole: git
+// failed, it is over maxPathsDiff, or there is neither a local diff nor
+// GitHub's to take it from.
+func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) (diff string, ok bool) {
 	if len(r.pathsArgs) == 0 {
 		var out []string
 		take := false
-		for line := range strings.SplitSeq(r.prIgnoredDiff, "\n") {
+		for line := range strings.SplitSeq(r.prPathsDiff, "\n") {
 			if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
 				take = keep(m[1])
 			}
@@ -1215,27 +1220,41 @@ func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func
 				out = append(out, line)
 			}
 		}
-		return strings.Join(out, "\n")
+		return strings.Join(out, "\n"), r.prPathsRead
 	}
 
 	root, err := RepoRoot(ctx)
 	if err != nil {
-		return ""
+		return "", false
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append(append(slices.Clone(r.pathsArgs), "--"), pathspecs...)...)
 	cmd.Dir = root
 	if r.pathsUntracked {
 		cleanup, err := withUntrackedIndex(ctx, cmd)
 		if err != nil {
-			return ""
+			return "", false
 		}
 		defer cleanup()
 	}
-	out, err := cmd.Output()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return string(out[:min(len(out), maxPathsDiff)])
+	if err := cmd.Start(); err != nil {
+		return "", false
+	}
+	// Read no more than the cap: a diff over it is stopped, not held.
+	out, readErr := io.ReadAll(io.LimitReader(stdout, int64(maxPathsDiff)+1))
+	over := len(out) > maxPathsDiff
+	if over {
+		cancel()
+	}
+	if err := cmd.Wait(); err != nil || readErr != nil || over {
+		return "", false
+	}
+	return string(out), true
 }
 
 // searchSource returns where Grep and RepoFile look: a revision, ":" for the
@@ -1541,13 +1560,18 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 
 	diff, ignored, removed, err := prDiff(ctx, params.pr, r.ignoreRules(ctx))
 	if local == "" {
-		r.prIgnoredDiff = removed
+		r.prPathsDiff, r.prPathsRead = removed, err == nil
 	}
 	switch {
 	case err == nil:
 		r.Diff, r.Cut = truncateDiff(diff, params.limit)
 		if r.Diff == "" {
 			r.Ignored = ignored
+		}
+		// The files the limit cut are in neither the review diff nor the
+		// ignored sections.
+		if local == "" && r.Cut != nil {
+			r.prPathsDiff = diff + "\n" + removed
 		}
 	case local != "":
 		// GitHub refuses the diff of a very large pull request.

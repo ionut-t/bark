@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -304,13 +305,32 @@ func TestLibraryPieces_PythonRepinnedWithoutDocstrings(t *testing.T) {
 
 // pathsRepo is an installedRepo that gives the change's dependency files'
 // diff apart from the review diff, as a real review's, whose ignore rules
-// leave lockfiles out.
+// leave lockfiles out. depsCut and installedCut say the dependency
+// files' diff, or the installed packages', couldn't be read whole.
 type pathsRepo struct {
 	installedRepo
-	deps string
+	deps                  string
+	depsCut, installedCut bool
 }
 
-func (r pathsRepo) PathsDiff(context.Context, []string, func(string) bool) string { return r.deps }
+func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, _ func(string) bool) (string, bool) {
+	if slices.Equal(pathspecs, installedPathspecs) {
+		return r.deps, !r.installedCut
+	}
+	return r.deps, !r.depsCut
+}
+
+// oldSideRepo is a pathsRepo whose RepoFile reads old instead: files as
+// they are outside the change, such as a working tree checked out at
+// another commit.
+type oldSideRepo struct {
+	pathsRepo
+	old fakeRepo
+}
+
+func (r oldSideRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
+	return r.old.NewSideFile(ctx, p)
+}
 
 // A lockfile-only change re-pins the distribution although the review diff
 // leaves the lockfile out.
@@ -323,7 +343,45 @@ func TestLibraryPieces_PythonRepinnedInAnIgnoredLockfile(t *testing.T) {
 	line := lineOf(t, code, "requests.get")
 
 	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
-		pathsRepo{installedRepo{repo, root}, addDiff(repo, "uv.lock", n, n)})
+		pathsRepo{installedRepo: installedRepo{repo, root}, deps: addDiff(repo, "uv.lock", n, n)})
+
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
+		"def get(url):",
+	}, pieceText(got))
+}
+
+// The ignored lockfile's added lines are read on the change's new side,
+// where the diff's line numbers point, not from the repository's files.
+func TestLibraryPieces_PythonRepinnedLockfileReadOnTheNewSide(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
+	n := lineOf(t, repo["uv.lock"], "2.31.0")
+	code := "import requests\n\nrequests.get(\"u\")\n"
+	repo["app/run.py"] = code
+	line := lineOf(t, code, "requests.get")
+	old := fakeRepo{"uv.lock": "version = 1\n\n[[package]]\nname = \"unlisted\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n"}
+
+	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
+		oldSideRepo{pathsRepo{installedRepo: installedRepo{repo, root}, deps: addDiff(repo, "uv.lock", n, n)}, old})
+
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
+		"def get(url):",
+	}, pieceText(got))
+}
+
+// When the change's dependency files can't be read whole, any package may
+// be re-pinned: none keeps its docstrings.
+func TestLibraryPieces_PythonDependencyDiffCut(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
+	code := "import requests\n\nrequests.get(\"u\")\n"
+	repo["app/run.py"] = code
+	line := lineOf(t, code, "requests.get")
+
+	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
+		pathsRepo{installedRepo: installedRepo{repo, root}, depsCut: true})
 
 	assert.Equal(t, []string{
 		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
@@ -366,10 +424,21 @@ func TestLibraryPieces_ChangeTouchesInstalledPackages(t *testing.T) {
 				deps = planted
 			}
 
-			assert.Empty(t, LibraryPieces(t.Context(), diff, pathsRepo{installedRepo{repo, root}, deps}))
-			assert.NotEmpty(t, LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line), pathsRepo{installedRepo{repo, root}, ""}), "the control")
+			assert.Empty(t, LibraryPieces(t.Context(), diff, pathsRepo{installedRepo: installedRepo{repo, root}, deps: deps}))
+			assert.NotEmpty(t, LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line), pathsRepo{installedRepo: installedRepo{repo, root}}), "the control")
 		})
 	}
+
+	// When the installed packages' diff can't be read whole, they may be
+	// touched.
+	t.Run("the installed packages' diff is cut", func(t *testing.T) {
+		root, _, repo := pyLibrary(t)
+		code := "import requests\n\nrequests.get(\"u\")\n"
+		repo["app/run.py"] = code
+		line := lineOf(t, code, "requests.get")
+
+		assert.Empty(t, LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line), pathsRepo{installedRepo: installedRepo{repo, root}, installedCut: true}))
+	})
 }
 
 // A long name in a body, which isn't shown, doesn't keep the definition

@@ -629,26 +629,43 @@ func TestReviewDiff_PathsDiff(t *testing.T) {
 		r, err := GetReviewDiff(t.Context(), params)
 		require.NoError(t, err)
 		assert.NotContains(t, r.Diff, "yarn.lock", "*.lock is ignored")
-		got := r.PathsDiff(t.Context(), specs, pick)
+		got, ok := r.PathsDiff(t.Context(), specs, pick)
+		assert.True(t, ok)
 		assert.Contains(t, got, "+next 13.4.6")
 		assert.NotContains(t, got, "feature.txt")
 	}
 
+	// A diff over the cap is unknown, not cut short.
+	r, err := GetReviewDiff(t.Context(), CommitDiff("HEAD"))
+	require.NoError(t, err)
+	limit := maxPathsDiff
+	maxPathsDiff = 10
+	got, ok := r.PathsDiff(t.Context(), specs, pick)
+	maxPathsDiff = limit
+	assert.False(t, ok)
+	assert.Empty(t, got)
+
 	// From a subdirectory too, and a new file not yet added.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "uv.lock"), []byte("requests 2.31.0\n"), 0o644))
 	t.Chdir(filepath.Join(dir, "web"))
-	r, err := GetReviewDiff(t.Context(), WorkingTreeDiff(false))
+	r, err = GetReviewDiff(t.Context(), WorkingTreeDiff(false))
 	require.NoError(t, err)
-	assert.Contains(t, r.PathsDiff(t.Context(), specs, pick), "+requests 2.31.0")
+	got, ok = r.PathsDiff(t.Context(), specs, pick)
+	assert.True(t, ok)
+	assert.Contains(t, got, "+requests 2.31.0")
 
 	staged, err := GetReviewDiff(t.Context(), WorkingTreeDiff(true))
 	require.NoError(t, err)
-	assert.Empty(t, staged.PathsDiff(t.Context(), specs, pick), "uv.lock isn't staged")
+	got, ok = staged.PathsDiff(t.Context(), specs, pick)
+	assert.True(t, ok)
+	assert.Empty(t, got, "uv.lock isn't staged")
 
 	// A pull request whose commits aren't local: the sections GitHub's diff
 	// had that the rules left out, picked by path.
-	pr := ReviewDiff{prIgnoredDiff: "diff --git a/yarn.lock b/yarn.lock\n+a\ndiff --git a/x.min.js b/x.min.js\n+b"}
-	assert.Equal(t, "diff --git a/yarn.lock b/yarn.lock\n+a", pr.PathsDiff(t.Context(), nil, func(p string) bool { return p == "yarn.lock" }))
+	pr := ReviewDiff{prPathsDiff: "diff --git a/yarn.lock b/yarn.lock\n+a\ndiff --git a/x.min.js b/x.min.js\n+b", prPathsRead: true}
+	got, ok = pr.PathsDiff(t.Context(), nil, func(p string) bool { return p == "yarn.lock" })
+	assert.True(t, ok)
+	assert.Equal(t, "diff --git a/yarn.lock b/yarn.lock\n+a", got)
 }
 
 func TestBranchDiffError(t *testing.T) {

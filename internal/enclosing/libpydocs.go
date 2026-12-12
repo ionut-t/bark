@@ -432,7 +432,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 	}
 
 	lang := pyLanguage()
-	withDoc := !l.changedPkgs[pinName(t.file.dist.name, true)]
+	withDoc := !l.pkgChanged(pinName(t.file.dist.name, true))
 	isType := false
 	var lines []string
 	start, end := 0, 0
