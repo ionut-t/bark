@@ -195,6 +195,57 @@ func (l *libraryLookup) npmPinned(from, startDir, installRel, fromPkg, name, ver
 	return matched
 }
 
+// npmInstallDir returns the repository-relative directory whose
+// node_modules should hold w (so npmInstalled / npmPinned will validate
+// it against the nearest lockfile): "." for repository root, or a
+// subproject / workspace directory (e.g. "apps/web"). ok is false when
+// the lockfile doesn't pin w along its resolution path.
+func (l *libraryLookup) npmInstallDir(w libraryWant) (string, bool) {
+	var dir string
+	ok := false
+	startDir := w.startDir
+	if startDir == "" {
+		startDir = path.Dir(w.from)
+	}
+	l.nearestPins(w.from, false, []string{w.name}, func(lockPath string, _ pins) bool {
+		lockDir := path.Dir(lockPath)
+		lp := l.lockPaths[lockPath]
+
+		if !lp.exact && w.fromPkg != "" && len(lp.pkgDeps) > 0 {
+			if deps, has := lp.pkgDeps[w.fromPkg]; has {
+				if v, hasEdge := deps[w.name]; hasEdge && v != "" {
+					dir, ok = lockDir, true
+				}
+			}
+			return true
+		}
+
+		if lp.exact || lp.hasImporters {
+			if relStart, inLock := relUnder(lockDir, startDir); inLock {
+				for d := relStart; ; d = path.Dir(d) {
+					if path.Base(d) != "node_modules" {
+						candKey := path.Join(d, "node_modules", w.name)
+						if v, found := lp.paths[candKey]; found {
+							if v != "" {
+								dir, ok = path.Join(lockDir, d), true
+							}
+							return true
+						}
+					}
+					if d == "." || d == "/" {
+						break
+					}
+				}
+			}
+			return true
+		}
+
+		dir, ok = lockDir, true
+		return true
+	})
+	return dir, ok
+}
+
 // relUnder returns p relative to base when p is base or inside it.
 func relUnder(base, p string) (string, bool) {
 	base, p = path.Clean(base), path.Clean(p)

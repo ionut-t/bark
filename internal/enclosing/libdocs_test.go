@@ -758,6 +758,40 @@ func TestLibraryPackages(t *testing.T) {
 			files: map[string]string{"requirements.txt": "sentry-arroyo==2.28.0\n", "app/__init__.py": ""},
 			want:  []string{"pypi sentry-arroyo==2.28.0"},
 		},
+		{
+			name: "a subproject package-lock.json emits dir=<subproject>", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json":      pkgJSON,
+				"apps/web/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"}}}`,
+			},
+			want: []string{"npm zod@3.22.4 dir=apps/web " + testSHA512},
+		},
+		{
+			name: "a root workspace pin emits dir=<workspace>", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json": pkgJSON,
+				"package-lock.json":     `{"lockfileVersion": 3, "packages": {"apps/web/node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"}}}`,
+			},
+			want: []string{"npm zod@3.22.4 dir=apps/web " + testSHA512},
+		},
+		{
+			name: "a nested-only pin is not requested for a direct source import", path: "apps/web/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"apps/web/package.json":      pkgJSON,
+				"apps/web/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/bar/node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"}}}`,
+			},
+		},
+		{
+			name: "a subproject directory with unsafe characters is skipped", path: "my app/src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{
+				"my app/package.json":      pkgJSON,
+				"my app/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + `"}}}`,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

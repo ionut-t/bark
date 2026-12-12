@@ -791,7 +791,7 @@ func (l *libraryLookup) npmFromPackage(from *npmPackage, name string) *npmPackag
 		return pkg
 	}
 
-	l.want(l.npmFrom, name, false)
+	l.wantNpmFrom(l.npmFrom, startDir, from.name+"@"+npmVersion(from.version), name)
 	return nil
 }
 

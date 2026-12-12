@@ -658,7 +658,7 @@ func TestDownloadLibraryModules(t *testing.T) {
 		require.NoError(t, err, string(out))
 
 		data, _ := os.ReadFile(log)
-		for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		for l := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 			if l != "" {
 				calls = append(calls, l)
 			}
@@ -876,7 +876,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 
 		var res result
 		data, _ := os.ReadFile(log)
-		for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		for l := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 			if l != "" {
 				res.calls = append(res.calls, l)
 			}
@@ -1121,6 +1121,34 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.Empty(t, res.calls)
 		entries, _ := os.ReadDir(elsewhere)
 		assert.Empty(t, entries)
+	})
+
+	t.Run("subproject dir= stages into each subproject and rejects traversal or links", func(t *testing.T) {
+		tarballs := t.TempDir()
+		zod := tarball(t, tarballs, "zod")
+		runner := tarball(t, tarballs, "@vitest/runner")
+		elsewhere := t.TempDir()
+		bark := "printf '%s\\n' " +
+			"'npm zod@3.22.4 dir=apps/web " + zod + "' " +
+			"'npm @vitest/runner@2.1.1 dir=apps/admin " + runner + "' " +
+			"'npm zod@3.22.4 dir=../escape " + zod + "' " +
+			"'npm zod@3.22.4 dir=/tmp " + zod + "' " +
+			"'npm zod@3.22.4 dir=apps/link " + zod + "' " +
+			"'npm zod@3.22.4 dir=apps/nm-link " + zod + "'\n"
+
+		res := run(t, tarballs, bark, nil, func(checkout string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, "apps/web"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, "apps/admin"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, "apps/nm-link"), 0o755))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(checkout, "apps/link")))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(checkout, "apps/nm-link/node_modules")))
+		})
+
+		assert.FileExists(t, filepath.Join(res.checkout, "apps/web/node_modules/zod/package.json"))
+		assert.FileExists(t, filepath.Join(res.checkout, "apps/admin/node_modules/@vitest/runner/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/zod"), "staged in subproject, not root")
+		entries, _ := os.ReadDir(elsewhere)
+		assert.Empty(t, entries, "never follows symlinks in dir or node_modules")
 	})
 
 	t.Run("bark fails", func(t *testing.T) {

@@ -80,11 +80,33 @@ digest() {
 # empty ones, no scripts.
 npm_flags=(--registry=https://registry.npmjs.org/ "--userconfig=$workdir/user.npmrc" "--globalconfig=$workdir/global.npmrc" --ignore-scripts)
 
-# placeable reports whether the package name can go into node_modules:
-# not when a link (the change's) is in the way, or it is there.
+# dest_base prints the verified checkout directory for dest ("." or a
+# repository-relative path with no symlinks along it); fails if dest isn't
+# a real existing directory inside $root.
+dest_base() {
+  local dest=$1 cur="$root" seg
+  [ "$dest" = . ] && { printf '%s\n' "$root"; return 0; }
+  case "/$dest/" in
+  *//* | */./* | */../*) return 1 ;;
+  esac
+  local segs=()
+  IFS=/ read -r -a segs <<<"$dest"
+  for seg in "${segs[@]}"; do
+    [ -n "$seg" ] || return 1
+    cur="$cur/$seg"
+    [ -d "$cur" ] && [ ! -L "$cur" ] || return 1
+  done
+  printf '%s\n' "$cur"
+}
+
+# placeable reports whether the package name can go into dest's
+# node_modules: not when a link (the change's) is in the way, or it is
+# there.
 placeable() {
-  local name=$1 target="$root/node_modules/$1"
-  ! { [ -L "$root/node_modules" ] || { [[ $name == @*/* ]] && [ -L "$root/node_modules/${name%%/*}" ]; } || [ -e "$target" ] || [ -L "$target" ]; }
+  local name=$1 dest=${2:-.} base target
+  base=$(dest_base "$dest") || return 1
+  target="$base/node_modules/$name"
+  ! { [ -L "$base/node_modules" ] || { [[ $name == @*/* ]] && [ -L "$base/node_modules/${name%%/*}" ]; } || [ -e "$target" ] || [ -L "$target" ]; }
 }
 
 # drop_links removes the links in dir, making its directories writable first
@@ -96,11 +118,13 @@ drop_links() {
   [ -z "$(find "$1" -type l -print 2>/dev/null | head -n 1)" ]
 }
 
-# place moves the package directory dir into node_modules as name, its
-# links removed, if it can go there.
+# place moves the package directory dir into dest's node_modules as name,
+# its links removed, if it can go there.
 place() {
-  local name=$1 dir=$2 target="$root/node_modules/$1"
-  placeable "$name" || return 0
+  local name=$1 dir=$2 dest=${3:-.} base target
+  placeable "$name" "$dest" || return 0
+  base=$(dest_base "$dest") || return 0
+  target="$base/node_modules/$name"
   if ! drop_links "$dir"; then
     echo "bark: library code: $name: couldn't remove its links; left out" >&2
     return 0
@@ -177,12 +201,12 @@ within_cap() {
 }
 
 # npm_install fetches the package name at version with npm pack into
-# node_modules, if its tarball has one of the integrities given after
-# them; with none given, unchecked.
+# dest's node_modules, if its tarball has one of the integrities given
+# after them; with none given, unchecked.
 npm_install() {
-  local name=$1 version=$2 dir tgz
-  shift 2
-  placeable "$name" || return 0
+  local dest=$1 name=$2 version=$3 dir tgz
+  shift 3
+  placeable "$name" "$dest" || return 0
 
   dir=$(mktemp -d "$workdir/npm.XXXXXX")
   if ! clean npm pack "$name@$version" "${npm_flags[@]}" --pack-destination "$dir" >/dev/null 2>"$dir.err"; then
@@ -216,7 +240,7 @@ npm_install() {
     echo "bark: library code: $name@$version: not one package directory in it; left out" >&2
     return 0
   fi
-  place "$name" "$top"
+  place "$name" "$top" "$dest"
 }
 
 # yarn_release sets yarn_js to the path of yarn.js of the yarn release the
@@ -294,9 +318,9 @@ yarn_fetch() {
   clean_in "$dir" node "$yarn" install --mode=skip-build >/dev/null 2>&1
 }
 
-# yarn_install installs the packages given ("name@version checksum…") into
-# node_modules, each from a zip of yarn's whose sha512 is one of its
-# checksums (yarn:<checksum>, any cache key prefix left out).
+# yarn_install installs the packages given ("dest name@version checksum…")
+# into each dest's node_modules, each from a zip of yarn's whose sha512 is
+# one of its checksums (yarn:<checksum>, any cache key prefix left out).
 yarn_install() {
   local yarn
   local metadata
@@ -312,20 +336,24 @@ yarn_install() {
   fi
 
   # "name@version checksum": the first checksum, as yarn.lock has it.
-  local wanted=() entry dir i=0 spec c
+  local wanted=() entry dir i=0 dest spec c
   for entry in "$@"; do
-    spec=${entry%% *}
-    c=${entry#* }
-    c=${c%% *}
-    placeable "${spec%@*}" && wanted+=("$spec ${c#yarn:}")
+    read -r dest spec c _ <<<"$entry"
+    if placeable "${spec%@*}" "$dest"; then
+      local item="$spec ${c#yarn:}"
+      if [ ${#wanted[@]} -eq 0 ] || ! printf '%s\n' "${wanted[@]}" | grep -qxF -- "$item"; then
+        wanted+=("$item")
+      fi
+    fi
   done
   if [ ${#wanted[@]} -eq 0 ]; then
     return 0
   fi
   dir=$(mktemp -d "$workdir/berry.XXXXXX")
-  # One that can't be fetched, or doesn't match, fails them all: then one
-  # by one.
-  if ! yarn_fetch "$yarn" "$dir/all" "$metadata" "${wanted[@]}"; then
+  # One that can't be fetched, or doesn't match (or duplicate package names
+  # across directories), fails them all: then one by one.
+  if [ "$(printf '%s\n' "${wanted[@]}" | cut -d' ' -f1 | sed 's/@[^@]*$//' | sort -u | wc -l | tr -d ' ')" -ne "${#wanted[@]}" ] ||
+    ! yarn_fetch "$yarn" "$dir/all" "$metadata" "${wanted[@]}"; then
     for entry in "${wanted[@]}"; do
       i=$((i + 1))
       yarn_fetch "$yarn" "$dir/$i" "$metadata" "$entry"
@@ -338,10 +366,11 @@ yarn_install() {
   done < <(find "$dir" -path '*/cache/*.zip' -type f)
 
   for entry in "$@"; do
-    local name zip="" c x
-    spec=${entry%% *}
+    local name hashes zip="" c x
+    read -r dest spec hashes <<<"$entry"
     name=${spec%@*}
-    for c in ${entry#* }; do
+    placeable "$name" "$dest" || continue
+    for c in $hashes; do
       c=${c#yarn:}
       c=${c#*/}
       zip=$(awk -v h="$c" '$1 == h { sub(/^[^ ]* /, ""); print; exit }' <<<"$sums")
@@ -354,7 +383,7 @@ yarn_install() {
     unpacks_within "$spec" unzip -p "$zip" "node_modules/$name/*" || continue
     x=$(mktemp -d "$workdir/zip.XXXXXX")
     if unzip -q "$zip" "node_modules/$name/*" -d "$x" >/dev/null 2>&1 && [ -d "$x/node_modules/$name" ]; then
-      place "$name" "$x/node_modules/$name"
+      place "$name" "$x/node_modules/$name" "$dest"
     else
       echo "bark: library code: $spec: couldn't unpack it; left out" >&2
     fi
@@ -465,6 +494,7 @@ pypi_install() {
 }
 
 npm_name='(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+npm_dir='dir=[A-Za-z0-9._~@][A-Za-z0-9._~@-]*(/[A-Za-z0-9._~@][A-Za-z0-9._~@-]*)*'
 npm_hash='(sha512-[A-Za-z0-9+/]{86}==|yarn:([0-9]+c[0-9]+/)?[0-9a-f]{128})'
 pypi_name='[a-z0-9]([a-z0-9-]*[a-z0-9])?==[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?'
 
@@ -475,7 +505,7 @@ for _ in 1 2 3; do
   # which download-library-modules.sh fetches. Bark checks names, versions
   # and hashes; the filter is a second line.
   list=$(bark review --pr "$PR_NUMBER" --full --library-modules "--with-context=${BARK_WITH_CONTEXT:-true}" |
-    grep -E "^(npm $npm_name( $npm_hash)*|pypi $pypi_name( sha256:[0-9a-f]{64})*)\$" |
+    grep -E "^(npm $npm_name( $npm_dir)?( $npm_hash)*|pypi $pypi_name( sha256:[0-9a-f]{64})*)\$" |
     sort -u || true)
 
   npms=()
@@ -485,7 +515,18 @@ for _ in 1 2 3; do
     [ -z "$line" ] && continue
     grep -qxF -- "$line" <<<"$seen" && continue
     seen=$(printf '%s\n%s' "$seen" "$line")
-    read -r kind spec hashes <<<"$line"
+    read -r kind spec rest <<<"$line"
+    dest=.
+    hashes=$rest
+    if [ "$kind" = npm ] && [[ $rest == dir=* ]]; then
+      dest=${rest%% *}
+      dest=${dest#dir=}
+      if [[ $rest == *" "* ]]; then
+        hashes=${rest#* }
+      else
+        hashes=""
+      fi
+    fi
     if [ -z "$hashes" ] && [ "$unhashed" != true ]; then
       skipped=$((skipped + 1))
       continue
@@ -495,11 +536,13 @@ for _ in 1 2 3; do
       if [ "$max_bytes" -gt 0 ] && ! within_cap "$spec" "$(npm_size "${spec%@*}" "${spec##*@}")"; then
         continue
       fi
-      if [ -z "$hashes" ] || [[ $hashes == *sha512-* ]]; then
+      if [ -z "$hashes" ]; then
+        npms+=("$dest $spec")
+      elif [[ $hashes == *sha512-* ]]; then
         # Only the integrities: npm pack's tarball has no yarn checksum.
-        npms+=("$spec $(tr ' ' '\n' <<<"$hashes" | grep '^sha512-' | tr '\n' ' ')")
+        npms+=("$dest $spec $(tr ' ' '\n' <<<"$hashes" | grep '^sha512-' | tr '\n' ' ')")
       else
-        yarns+=("$spec $hashes")
+        yarns+=("$dest $spec $hashes")
       fi
       ;;
     pypi)
@@ -523,11 +566,16 @@ for _ in 1 2 3; do
   if [ ${#npms[@]} -gt 0 ] || [ ${#yarns[@]} -gt 0 ]; then
     if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
       all=(${npms[@]+"${npms[@]}"} ${yarns[@]+"${yarns[@]}"})
-      echo "bark: library code: fetching ${#all[@]} npm package(s): ${all[*]%% *}" >&2
+      specs=()
+      for entry in "${all[@]}"; do
+        read -r _ spec _ <<<"$entry"
+        specs+=("$spec")
+      done
+      echo "bark: library code: fetching ${#all[@]} npm package(s): ${specs[*]}" >&2
       for entry in ${npms[@]+"${npms[@]}"}; do
-        read -r spec hashes <<<"$entry"
+        read -r dest spec hashes <<<"$entry"
         # shellcheck disable=SC2086 # the hashes, one word each
-        npm_install "${spec%@*}" "${spec##*@}" $hashes
+        npm_install "$dest" "${spec%@*}" "${spec##*@}" $hashes
       done
       if [ ${#yarns[@]} -gt 0 ]; then
         yarn_install "${yarns[@]}"
