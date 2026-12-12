@@ -977,9 +977,10 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 		m.selectedInstruction = msg.instruction
 	}
 	structured := m.config.GetStructuredFindings()
+	checking := structured && m.config.GetCheckFindings()
 	system := prompt.FormatReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes)
 	if structured {
-		system = prompt.FormatStructuredReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes)
+		system = prompt.FormatStructuredReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes, checking)
 	}
 
 	diff := msg.diff
@@ -1011,7 +1012,7 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	m.review.houseRules = houserules.LogField(m.config.GetHouseRules(), msg.houseRules)
 	m.review.enclosingCut = msg.enclosingContext.DroppedSummary()
 	m.review.setPricing(m.pricing)
-	if structured && m.config.GetCheckFindings() {
+	if checking {
 		m.review.setCheck(m.llmTimeout(), check.Review{
 			Client:       m.llm,
 			ReviewDiff:   msg.reviewDiff,

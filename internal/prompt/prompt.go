@@ -3,6 +3,7 @@ package prompt
 import (
 	_ "embed"
 	"fmt"
+	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/git"
 )
@@ -21,11 +22,37 @@ func FormatReviewSystem(reviewerPrompt, instructions, houseRules, notes string) 
 		git.FormatReviewNotes(notes)
 }
 
+// reportingMarker in structured.md stands for the line that says which
+// problems to report.
+const reportingMarker = "{{reporting}}"
+
+const (
+	// reportStrict keeps unsure problems out: with no check, every finding
+	// reaches the user as the review wrote it.
+	reportStrict = "Report only real problems you can point to in the diff. " +
+		"Don't report praise, or style issues a formatter or linter would catch. " +
+		"If you are unsure whether something is a problem, leave it out."
+	// reportLoose asks for the unsure problems too, for the check to judge:
+	// told to leave them out, models dropped real bugs they had seen.
+	reportLoose = "Report every problem you can point to in the diff, including ones you are unsure about: " +
+		"a second reviewer checks each finding against the code and drops the ones that don't hold up, " +
+		"so missing a real problem is worse than reporting one that turns out to be fine. " +
+		"For each, point at the specific code and explain the failure you suspect. " +
+		"Don't report praise, or style issues a formatter or linter would catch."
+)
+
 // FormatStructuredReviewSystem builds the system prompt for a review that
 // returns findings as JSON Lines (see the findings package). The persona
 // voices the intro, the remarks and the verdict; the findings stay neutral.
-func FormatStructuredReviewSystem(reviewerPrompt, instructions, houseRules, notes string) string {
-	return withHouseRules(withInstructions("# Persona\n\n"+reviewerPrompt+"\n\n"+structuredRequirements, instructions), houseRules) +
+// checked says Bark's check will judge the findings against the code
+// (see the check package): the review then reports unsure problems too.
+func FormatStructuredReviewSystem(reviewerPrompt, instructions, houseRules, notes string, checked bool) string {
+	reporting := reportStrict
+	if checked {
+		reporting = reportLoose
+	}
+	requirements := strings.Replace(structuredRequirements, reportingMarker, reporting, 1)
+	return withHouseRules(withInstructions("# Persona\n\n"+reviewerPrompt+"\n\n"+requirements, instructions), houseRules) +
 		git.FormatReviewNotes(notes)
 }
 

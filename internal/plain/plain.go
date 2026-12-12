@@ -328,7 +328,7 @@ func RunReview(opts ReviewOptions) error {
 	}
 	system := prompt.FormatReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes)
 	if structured {
-		system = prompt.FormatStructuredReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes)
+		system = prompt.FormatStructuredReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes, checking)
 	}
 
 	var enclosingContext enclosing.Context

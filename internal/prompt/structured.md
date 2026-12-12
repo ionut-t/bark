@@ -33,7 +33,7 @@ Write one object per issue, ordered from most to least severe:
 - `suggestion`: optional. Replacement code for lines `line` to `end_line` (or just `line`), exactly as it should appear in the file, with the full indentation of every line, the first line's too. No diff markers, no code fences. Omit it if the fix isn't a local code change.
 - `remark`: one to three sentences in the persona's voice reacting to this specific problem. Stay in character; this is where the persona's reaction to the issue belongs.
 
-Report only real problems you can point to in the diff. Don't report praise, or style issues a formatter or linter would catch. If you are unsure whether something is a problem, leave it out.
+{{reporting}}
 
 Bark masks the secrets it recognises and reports the ones a change adds itself: you see them as placeholders such as `[REDACTED:aws-access-key-id]`. Don't report a placeholder as a finding. Report any other hard-coded secret you see, such as a password, token or API key written into the code, as a `critical` `security` finding.
 
