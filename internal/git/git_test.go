@@ -612,6 +612,41 @@ func TestReviewDiff_GrepWords(t *testing.T) {
 	assert.Equal(t, map[string][]string{"feature": {"feature.txt"}}, got)
 }
 
+// PathsDiff gives the files the ignore rules leave out of Diff, such as
+// lockfiles, for each kind of review, and only the files asked for.
+func TestReviewDiff_PathsDiff(t *testing.T) {
+	dir := newDivergedRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "web"), 0o755))
+	commitFile(t, dir, "web/yarn.lock", "next 13.4.6\n")
+	specs := []string{":(top,glob)**/yarn.lock", ":(top,glob)**/uv.lock"}
+	pick := func(string) bool { panic("git diffs these") }
+
+	for _, params := range []ReviewDiffParams{BranchDiff("main"), CommitDiff("HEAD")} {
+		r, err := GetReviewDiff(t.Context(), params)
+		require.NoError(t, err)
+		assert.NotContains(t, r.Diff, "yarn.lock", "*.lock is ignored")
+		got := r.PathsDiff(t.Context(), specs, pick)
+		assert.Contains(t, got, "+next 13.4.6")
+		assert.NotContains(t, got, "feature.txt")
+	}
+
+	// From a subdirectory too, and a new file not yet added.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "uv.lock"), []byte("requests 2.31.0\n"), 0o644))
+	t.Chdir(filepath.Join(dir, "web"))
+	r, err := GetReviewDiff(t.Context(), WorkingTreeDiff(false))
+	require.NoError(t, err)
+	assert.Contains(t, r.PathsDiff(t.Context(), specs, pick), "+requests 2.31.0")
+
+	staged, err := GetReviewDiff(t.Context(), WorkingTreeDiff(true))
+	require.NoError(t, err)
+	assert.Empty(t, staged.PathsDiff(t.Context(), specs, pick), "uv.lock isn't staged")
+
+	// A pull request whose commits aren't local: the sections GitHub's diff
+	// had that the rules left out, picked by path.
+	pr := ReviewDiff{prIgnoredDiff: "diff --git a/yarn.lock b/yarn.lock\n+a\ndiff --git a/x.min.js b/x.min.js\n+b"}
+	assert.Equal(t, "diff --git a/yarn.lock b/yarn.lock\n+a", pr.PathsDiff(t.Context(), nil, func(p string) bool { return p == "yarn.lock" }))
+}
+
 func TestBranchDiffError(t *testing.T) {
 	cause := errors.New("bad revision")
 	err := error(&BranchDiffError{Branch: "feat/x", Err: cause})
@@ -870,4 +905,25 @@ func TestGetReviewDiff_UnbornHead(t *testing.T) {
 		assert.Empty(t, r.Diff)
 		assert.Equal(t, []string{"go.sum"}, r.Ignored)
 	})
+}
+
+// Library code reads the packages installed in the working tree: only
+// when the review's files are its repository's.
+func TestInstallRoot(t *testing.T) {
+	dir := newDivergedRepo(t)
+	root, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+
+	got := func(r ReviewDiff) string {
+		real, err := filepath.EvalSymlinks(r.InstallRoot(t.Context()))
+		if err != nil {
+			return ""
+		}
+		return real
+	}
+
+	assert.Equal(t, root, got(ReviewDiff{source: sourceWorkingTree}))
+	assert.Equal(t, root, got(ReviewDiff{prHead: strings.Repeat("0", 40)}))
+	assert.Empty(t, ReviewDiff{prHead: strings.Repeat("0", 40), elsewhere: true}.InstallRoot(t.Context()))
+	assert.Empty(t, ReviewDiff{Diff: "x"}.InstallRoot(t.Context()))
 }

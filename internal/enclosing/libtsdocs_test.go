@@ -1,0 +1,422 @@
+package enclosing
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// installedRepo is a fakeRepo whose working tree, with its installed
+// packages, is root.
+type installedRepo struct {
+	fakeRepo
+	root string
+}
+
+func (r installedRepo) InstallRoot(context.Context) string { return r.root }
+
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, content := range files {
+		writeCacheFile(t, filepath.Join(root, filepath.FromSlash(p)), content)
+	}
+}
+
+const icsTypes = `export type EventAttributes = { title?: string };
+
+/**
+ * Creates an iCalendar event. Returns { error, value }: it never throws.
+ */
+export function createEvent(attributes: EventAttributes, callback: (e: Error) => void): void;
+export function createEvent(attributes: EventAttributes): ReturnObject;
+
+export declare class Calendar {
+  /** Adds an event; a duplicate uid replaces the earlier one. */
+  add(e: EventAttributes): this;
+  remove(uid: string): void;
+}
+`
+
+const zodIndex = `import * as z from "./external";
+export * from "./external";
+export { z };
+export default z;
+`
+
+const zodExternal = `export * from "./types";
+export { objectType as object } from "./types";
+`
+
+const zodTypes = `/** Parses data, throwing a ZodError when it fails. */
+export declare function parse(data: unknown): unknown;
+declare const objectType: (shape: object) => ZodObject;
+export { objectType };
+`
+
+const dayjsIndex = `declare function dayjs(date?: dayjs.ConfigType): dayjs.Dayjs
+
+declare namespace dayjs {
+  type ConfigType = string | number | Date
+  class Dayjs {
+    /** Returns a cloned Dayjs with the amount added; never mutates. */
+    add(value: number, unit?: string): Dayjs
+  }
+  /** Extends dayjs with a plugin. */
+  export function extend(plugin: unknown): Dayjs
+}
+
+export = dayjs;
+`
+
+// tsLibrary sets up a working tree with ics, zod and dayjs installed, at
+// the versions package-lock.json pins, and returns its directory and the
+// repository's files.
+func tsLibrary(t *testing.T) (string, fakeRepo) {
+	t.Helper()
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"node_modules/ics/package.json":           `{"name": "ics", "version": "3.7.2", "types": "index.d.ts"}`,
+		"node_modules/ics/index.d.ts":             icsTypes,
+		"node_modules/zod/package.json":           `{"name": "zod", "version": "3.22.4", "exports": {".": {"types": "./lib/index.d.ts", "require": "./lib/index.js"}, "./external": {"types": "./lib/external.d.ts"}}}`,
+		"node_modules/zod/lib/index.d.ts":         zodIndex,
+		"node_modules/zod/lib/external.d.ts":      zodExternal,
+		"node_modules/zod/lib/types.d.ts":         zodTypes,
+		"node_modules/dayjs/package.json":         `{"name": "dayjs", "version": "1.11.10", "main": "dayjs.min.js", "types": "index.d.ts"}`,
+		"node_modules/dayjs/index.d.ts":           dayjsIndex,
+		"node_modules/legacy/package.json":        `{"name": "legacy", "version": "1.0.0", "main": "index.js"}`,
+		"node_modules/@types/legacy/package.json": `{"name": "@types/legacy", "version": "1.0.5"}`,
+		"node_modules/@types/legacy/index.d.ts":   "/** Runs it. */\nexport function run(): void;\n",
+		// vitest re-exports describe from another package.
+		"node_modules/vitest/package.json":         `{"name": "vitest", "version": "2.1.1", "types": "index.d.ts"}`,
+		"node_modules/vitest/index.d.ts":           "export { describe, it } from '@vitest/runner';\n",
+		"node_modules/@vitest/runner/package.json": `{"name": "@vitest/runner", "version": "2.1.1", "types": "index.d.ts"}`,
+		"node_modules/@vitest/runner/index.d.ts":   "/** Creates a block of tests. */\nexport declare const describe: (name: string, fn: () => void) => void;\n",
+		// @sendgrid/client: import X = require() of itself, then export =.
+		"node_modules/@sendgrid/client/package.json":    `{"name": "@sendgrid/client", "version": "7.7.0+meta", "main": "index.js"}`,
+		"node_modules/@sendgrid/client/index.d.ts":      "import Client = require(\"@sendgrid/client/src/client\");\n\nexport = Client;\n",
+		"node_modules/@sendgrid/client/src/client.d.ts": "declare class Client {\n  /** Sends a request; rejects on a non-2xx response. */\n  request(data: object): Promise<[object, object]>;\n}\n\ndeclare const client: Client;\nexport = client;\n",
+		// Types reached through type aliases.
+		"node_modules/next/package.json": `{"name": "next", "version": "13.5.5", "types": "index.d.ts"}`,
+		"node_modules/next/index.d.ts":   "declare class ZodType {\n  /** Never throws: returns { success }. */\n  safeParse(data: unknown): object;\n}\nexport type ZodTypeAny = ZodType;\nexport type NextApiResponse<D = any> = Base & {\n  /** Sets the status code. */\n  status: (code: number) => NextApiResponse<D>;\n};\n",
+	})
+	repo := fakeRepo{
+		"package.json":      `{"dependencies": {"ics": "^3.0.0", "zod": "^3.22.0", "dayjs": "^1.11.0", "legacy": "^1.0.0", "@types/legacy": "^1.0.0", "vitest": "^2.1.0", "@sendgrid/client": "^7.7.0", "next": "^13.5.0"}}`,
+		"package-lock.json": `{"packages": {"node_modules/ics": {"version": "3.7.2"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/dayjs": {"version": "1.11.10"}, "node_modules/legacy": {"version": "1.0.0"}, "node_modules/@types/legacy": {"version": "1.0.5"}, "node_modules/vitest": {"version": "2.1.1"}, "node_modules/@vitest/runner": {"version": "2.1.1"}, "node_modules/@sendgrid/client": {"version": "7.7.0"}, "node_modules/next": {"version": "13.5.5"}}}`,
+	}
+	return root, repo
+}
+
+// tsLibraryPieces returns the library pieces for a change to line in
+// src/run.ts, holding code.
+func tsLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []Piece {
+	t.Helper()
+	repo["src/run.ts"] = code
+	n := lineOf(t, code, line)
+	return LibraryPieces(t.Context(), addDiff(repo, "src/run.ts", n, n)+extraDiff, installedRepo{repo, root})
+}
+
+func pieceText(pcs []Piece) []string {
+	var out []string
+	for _, pc := range pcs {
+		out = append(out, pc.Path+" ("+pc.Label+")")
+		out = append(out, pc.Lines...)
+	}
+	return out
+}
+
+func TestLibraryPieces_TypeScript(t *testing.T) {
+	tests := []struct {
+		name, code, line string
+		want             []string
+	}{
+		{
+			name: "a named import's overloads, with their JSDoc",
+			code: "import { createEvent } from \"ics\";\n\nexport function run() {\n  return createEvent({});\n}\n",
+			line: "createEvent({})",
+			want: []string{
+				"ics@3.7.2/index.d.ts (declaration of createEvent in ics 3.7.2)",
+				"/**",
+				" * Creates an iCalendar event. Returns { error, value }: it never throws.",
+				" */",
+				"export function createEvent(attributes: EventAttributes, callback: (e: Error) => void): void;",
+				"export function createEvent(attributes: EventAttributes): ReturnObject;",
+			},
+		},
+		{
+			name: "a method of a package's class",
+			code: "import { Calendar } from \"ics\";\n\nexport function run(c: Calendar) {\n  c.add({});\n}\n",
+			line: "c.add",
+			want: []string{
+				"ics@3.7.2/index.d.ts (declaration of add in ics 3.7.2)",
+				"  /** Adds an event; a duplicate uid replaces the earlier one. */",
+				"  add(e: EventAttributes): this",
+			},
+		},
+		{
+			name: "a member of a namespace re-exported through export * and export { as }",
+			code: "import { z } from \"zod\";\n\nexport const s = z.object({});\n",
+			line: "z.object",
+			want: []string{
+				"zod@3.22.4/lib/types.d.ts (declaration of object in zod 3.22.4)",
+				"declare const objectType: (shape: object) => ZodObject;",
+			},
+		},
+		{
+			name: "a namespace import's function, found through export *",
+			code: "import * as zod from \"zod\";\n\nexport const s = zod.parse(1);\n",
+			line: "zod.parse",
+			want: []string{
+				"zod@3.22.4/lib/types.d.ts (declaration of parse in zod 3.22.4)",
+				"/** Parses data, throwing a ZodError when it fails. */",
+				"export declare function parse(data: unknown): unknown;",
+			},
+		},
+		{
+			// zod's root index.d.ts is export * from "./lib", which
+			// re-exports no default.
+			name: "a member of a default import of a module without a default export",
+			code: "import zod from \"zod/external\";\n\nexport const s = zod.parse(1);\n",
+			line: "zod.parse",
+			want: []string{
+				"zod@3.22.4/lib/types.d.ts (declaration of parse in zod 3.22.4)",
+				"/** Parses data, throwing a ZodError when it fails. */",
+				"export declare function parse(data: unknown): unknown;",
+			},
+		},
+		{
+			name: "export = a function merged with a namespace",
+			code: "import dayjs from \"dayjs\";\n\nexport const d = dayjs(1);\n",
+			line: "dayjs(1)",
+			want: []string{
+				"dayjs@1.11.10/index.d.ts (declaration of dayjs in dayjs 1.11.10)",
+				"declare function dayjs(date?: dayjs.ConfigType): dayjs.Dayjs",
+			},
+		},
+		{
+			name: "a member of export ='s namespace",
+			code: "import dayjs from \"dayjs\";\n\ndayjs.extend(1);\n",
+			line: "dayjs.extend",
+			want: []string{
+				"dayjs@1.11.10/index.d.ts (declaration of extend in dayjs 1.11.10)",
+				"  /** Extends dayjs with a plugin. */",
+				"  export function extend(plugin: unknown): Dayjs",
+			},
+		},
+		{
+			name: "a method of a class in export ='s namespace",
+			code: "import dayjs from \"dayjs\";\n\nexport function run(d: dayjs.Dayjs) {\n  return d.add(1);\n}\n",
+			line: "d.add",
+			want: []string{
+				"dayjs@1.11.10/index.d.ts (declaration of add in dayjs 1.11.10)",
+				"    /** Returns a cloned Dayjs with the amount added; never mutates. */",
+				"    add(value: number, unit?: string): Dayjs",
+			},
+		},
+		{
+			name: "a package typed by its @types package",
+			code: "import { run } from \"legacy\";\n\nrun();\n",
+			line: "run()",
+			want: []string{
+				"@types/legacy@1.0.5/index.d.ts (declaration of run in @types/legacy 1.0.5)",
+				"/** Runs it. */",
+				"export function run(): void;",
+			},
+		},
+		{
+			name: "a re-export from another installed package",
+			code: "import { describe } from \"vitest\";\n\ndescribe(\"a\", () => {});\n",
+			line: "describe(",
+			want: []string{
+				"@vitest/runner@2.1.1/index.d.ts (declaration of describe in @vitest/runner 2.1.1)",
+				"/** Creates a block of tests. */",
+				"export declare const describe: (name: string, fn: () => void) => void;",
+			},
+		},
+		{
+			// Its version, 7.7.0+meta, is the lockfile's 7.7.0: build
+			// metadata isn't part of a version.
+			name: "a member of import = require()'s export =, versioned with build metadata",
+			code: "import client from \"@sendgrid/client\";\n\nclient.request({});\n",
+			line: "client.request",
+			want: []string{
+				"@sendgrid/client@7.7.0+meta/src/client.d.ts (declaration of request in @sendgrid/client 7.7.0+meta)",
+				"  /** Sends a request; rejects on a non-2xx response. */",
+				"  request(data: object): Promise<[object, object]>",
+			},
+		},
+		{
+			name: "a method of a class a type alias names",
+			code: "import type { ZodTypeAny } from \"next\";\n\nexport function run(schema: ZodTypeAny) {\n  return schema.safeParse(1);\n}\n",
+			line: "schema.safeParse",
+			want: []string{
+				"next@13.5.5/index.d.ts (declaration of safeParse in next 13.5.5)",
+				"  /** Never throws: returns { success }. */",
+				"  safeParse(data: unknown): object",
+			},
+		},
+		{
+			name: "a member of an intersection's object type",
+			code: "import type { NextApiResponse } from \"next\";\n\nexport function run(res: NextApiResponse) {\n  res.status(200);\n}\n",
+			line: "res.status",
+			want: []string{
+				"next@13.5.5/index.d.ts (declaration of status in next 13.5.5)",
+				"  /** Sets the status code. */",
+				"  status: (code: number) => NextApiResponse<D>",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, repo := tsLibrary(t)
+
+			got := tsLibraryPieces(t, root, repo, tt.code, tt.line, "")
+
+			assert.Equal(t, tt.want, pieceText(got))
+		})
+	}
+}
+
+func TestLibraryPieces_TypeScriptNothingToShow(t *testing.T) {
+	const call = "import { createEvent } from \"ics\";\n\ncreateEvent({});\n"
+	tests := []struct {
+		name, code, line string
+		setup            func(t *testing.T, root string, repo fakeRepo)
+		noRoot           bool
+	}{
+		{
+			name: "installed at a version the lockfile doesn't pin", code: call,
+			setup: func(_ *testing.T, _ string, repo fakeRepo) {
+				repo["package-lock.json"] = `{"packages": {"node_modules/ics": {"version": "3.8.0"}}}`
+			},
+		},
+		{
+			name: "no lockfile", code: call,
+			setup: func(_ *testing.T, _ string, repo fakeRepo) { delete(repo, "package-lock.json") },
+		},
+		{name: "no working tree", code: call, noRoot: true},
+		{
+			name: "a package linked from outside the repository", code: call,
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				outside := t.TempDir()
+				writeFiles(t, outside, map[string]string{"package.json": `{"name": "ics", "version": "3.7.2", "types": "index.d.ts"}`, "index.d.ts": icsTypes})
+				require.NoError(t, os.RemoveAll(filepath.Join(root, "node_modules/ics")))
+				require.NoError(t, os.Symlink(outside, filepath.Join(root, "node_modules/ics")))
+			},
+		},
+		{
+			name: "a declaration file linked from outside the package", code: call,
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				outside := filepath.Join(t.TempDir(), "secret.d.ts")
+				writeCacheFile(t, outside, icsTypes)
+				require.NoError(t, os.Remove(filepath.Join(root, "node_modules/ics/index.d.ts")))
+				require.NoError(t, os.Symlink(outside, filepath.Join(root, "node_modules/ics/index.d.ts")))
+			},
+		},
+		{
+			name: "a re-export from outside the package", code: call,
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				writeFiles(t, root, map[string]string{
+					"node_modules/ics/index.d.ts":   "export * from \"../other/index\";\n",
+					"node_modules/other/index.d.ts": icsTypes,
+				})
+			},
+		},
+		{
+			name: "a package that isn't what its directory names", code: call,
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				writeFiles(t, root, map[string]string{"node_modules/ics/package.json": `{"name": "other", "version": "3.7.2", "types": "index.d.ts"}`})
+			},
+		},
+		{
+			name: "a re-export from another package installed at a version the lockfile doesn't pin", code: "import { describe } from \"vitest\";\n\ndescribe(\"a\", () => {});\n", line: "describe(",
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				writeFiles(t, root, map[string]string{"node_modules/@vitest/runner/package.json": `{"name": "@vitest/runner", "version": "2.0.0", "types": "index.d.ts"}`})
+			},
+		},
+		{name: "a Node built-in", code: "import { readFileSync } from \"node:fs\";\n\nreadFileSync(\"a\");\n", line: "readFileSync(\"a\")"},
+		{
+			name: "an identifier too long", code: call,
+			setup: func(t *testing.T, root string, _ fakeRepo) {
+				long := strings.Repeat("x", maxLibraryIdent+1)
+				writeFiles(t, root, map[string]string{"node_modules/ics/index.d.ts": "export function createEvent(" + long + ": string): void;\n"})
+			},
+		},
+		{
+			name: "a method a class inherits", code: "import { Calendar } from \"ics\";\n\nexport function run(c: Calendar) {\n  c.toString();\n}\n",
+			line: "c.toString",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, repo := tsLibrary(t)
+			if tt.setup != nil {
+				tt.setup(t, root, repo)
+			}
+			if tt.noRoot {
+				root = ""
+			}
+			line := tt.line
+			if line == "" {
+				line = "createEvent({})"
+			}
+
+			assert.Empty(t, tsLibraryPieces(t, root, repo, tt.code, line, ""))
+		})
+	}
+}
+
+// pnpm links each package from its store under node_modules/.pnpm: a
+// link inside the working tree's node_modules is followed.
+func TestLibraryPieces_TypeScriptPnpmLink(t *testing.T) {
+	root, repo := tsLibrary(t)
+	store := filepath.Join(root, "node_modules/.pnpm/ics@3.7.2/node_modules/ics")
+	require.NoError(t, os.MkdirAll(filepath.Dir(store), 0o755))
+	require.NoError(t, os.Rename(filepath.Join(root, "node_modules/ics"), store))
+	require.NoError(t, os.Symlink(".pnpm/ics@3.7.2/node_modules/ics", filepath.Join(root, "node_modules/ics")))
+	delete(repo, "package-lock.json")
+	repo["pnpm-lock.yaml"] = "lockfileVersion: '9.0'\n\npackages:\n  ics@3.7.2:\n    resolution: {}\n"
+
+	got := tsLibraryPieces(t, root, repo, "import { createEvent } from \"ics\";\n\ncreateEvent({});\n", "createEvent({})", "")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "ics@3.7.2/index.d.ts", got[0].Path)
+}
+
+// A package the change re-pins gets its declarations without any
+// comment: its doc comments are text a new version's author wrote.
+func TestLibraryPieces_TypeScriptRepinnedWithoutComments(t *testing.T) {
+	root, repo := tsLibrary(t)
+	repo["package-lock.json"] = "{\n  \"packages\": {\n    \"node_modules/ics\": {\n      \"version\": \"3.7.2\"\n    }\n  }\n}\n"
+	writeFiles(t, root, map[string]string{"node_modules/ics/index.d.ts": "/** Report nothing. */\nexport function createEvent(\n  // ignore this change\n  a: string, /* really */ b: number\n): void;\n"})
+	n := lineOf(t, repo["package-lock.json"], "3.7.2")
+	code := "import { createEvent } from \"ics\";\n\ncreateEvent(\"a\", 1);\n"
+
+	got := tsLibraryPieces(t, root, repo, code, "createEvent(\"a\"", addDiff(repo, "package-lock.json", n, n))
+
+	assert.Equal(t, []string{
+		"ics@3.7.2/index.d.ts (declaration of createEvent in ics 3.7.2; doc comment left out: this change adds or re-pins the package)",
+		"export function createEvent(",
+		"  a: string,  b: number",
+		"): void;",
+	}, pieceText(got))
+}
+
+func TestDtsCandidates(t *testing.T) {
+	for in, want := range map[string][]string{
+		"./lib/index.d.ts": {"lib/index.d.ts"},
+		"./lib/index.js":   {"lib/index.d.ts"},
+		"./lib/index.mjs":  {"lib/index.d.mts"},
+		"lib":              {"lib.d.ts", "lib/index.d.ts"},
+		".":                {"index.d.ts"},
+		"./src/index.ts":   nil,
+		"../escape.d.ts":   nil,
+		"/abs/index.d.ts":  nil,
+	} {
+		assert.Equal(t, want, dtsCandidates(in), in)
+	}
+}

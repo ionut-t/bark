@@ -534,3 +534,169 @@ func TestLibraryModules_LeavesOutPrivateModules(t *testing.T) {
 
 	assert.Empty(t, LibraryModules(t.Context(), addDiff(repo, "app/app.go", n, n), repo))
 }
+
+// Package hashes for the fixtures: an npm integrity, Python sha256s.
+var (
+	testSHA512 = "sha512-" + strings.Repeat("Z", 86) + "=="
+	testSHA256 = "sha256:" + strings.Repeat("e", 64)
+)
+
+func TestLibraryPackages(t *testing.T) {
+	npmLock := `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + testSHA512 + ` sha1-x"}, "node_modules/@sendgrid/client": {"version": "7.7.0+meta", "integrity": "` + testSHA512 + `"},` +
+		` "node_modules/dayjs": {"version": "1.11.10", "integrity": "` + testSHA512 + `"}, "node_modules/a/node_modules/dayjs": {"version": "1.10.0", "integrity": "` + testSHA512 + `"},` +
+		` "node_modules/local": {"version": "file:../local"}, "node_modules/old": {"version": "1.0.0", "integrity": "sha1-x"}, "node_modules/bare": {"version": "1.0.0"}}}`
+	pkgJSON := `{"dependencies": {"zod": "^3.22.0", "@sendgrid/client": "^7.7.0", "dayjs": "^1.11.0", "local": "file:../local", "old": "^1.0.0", "bare": "^1.0.0"}}`
+	hashed := func(name, version string) string {
+		return "[[package]]\nname = \"" + name + "\"\nversion = \"" + version + "\"\nwheels = [{ url = \"https://x\", hash = \"" + testSHA256 + "\" }]"
+	}
+	pyLock := "version = 1\n\n" + strings.Join([]string{
+		hashed("sentry-arroyo", "2.28.0"),
+		hashed("PyYAML", "6.0.1"),
+		hashed("requests", "2.31.0"),
+		hashed("types-requests", "2.31.0.1"),
+		hashed("google-cloud-storage", "2.14.0"),
+		hashed("django-cors-headers", "4.3.1"),
+		hashed("weird", "1.0.0+local"),
+		"[[package]]\nname = \"nohash\"\nversion = \"1.0.0\"",
+	}, "\n\n") + "\n"
+
+	tests := []struct {
+		name, path, code, line string
+		files                  map[string]string
+		want                   []string
+	}{
+		{
+			name: "an npm package not installed, and its @types not pinned", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm zod@3.22.4 " + testSHA512},
+		},
+		{
+			name: "build metadata left out", path: "src/run.ts",
+			code: "import client from \"@sendgrid/client\";\n\nclient.request({});\n", line: "client.request",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm @sendgrid/client@7.7.0 " + testSHA512},
+		},
+		{
+			name: "an npm package pinned at two versions", path: "src/run.ts",
+			code: "import dayjs from \"dayjs\";\n\ndayjs();\n", line: "dayjs()",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON},
+		},
+		{
+			name: "an npm package pinned at a path", path: "src/run.ts",
+			code: "import { run } from \"local\";\n\nrun();\n", line: "run()",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON},
+		},
+		{
+			name: "a Node built-in", path: "src/run.ts",
+			code: "import { readFileSync } from \"node:fs\";\n\nreadFileSync(\"a\");\n", line: "readFileSync",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON},
+		},
+		{
+			name: "no lockfile", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package.json": pkgJSON},
+		},
+		{
+			name: "Python modules and the distributions named after them", path: "app/run.py",
+			code: "import requests\nimport yaml\nfrom arroyo.processing import StreamProcessor\nfrom google.cloud import storage\nimport os\n\n\ndef run():\n" +
+				"    requests.get(\"u\")\n    yaml.safe_load(\"a\")\n    StreamProcessor()\n    storage.Client()\n    os.getcwd()\n",
+			line:  "requests.get",
+			files: map[string]string{"uv.lock": pyLock, "app/__init__.py": ""},
+			want: []string{
+				"pypi google-cloud-storage==2.14.0 " + testSHA256, "pypi pyyaml==6.0.1 " + testSHA256, "pypi requests==2.31.0 " + testSHA256,
+				"pypi sentry-arroyo==2.28.0 " + testSHA256, "pypi types-requests==2.31.0.1 " + testSHA256,
+			},
+		},
+		{
+			name: "a local version", path: "app/run.py",
+			code: "import weird\n\n\ndef run():\n    weird.run()\n", line: "weird.run",
+			files: map[string]string{"uv.lock": pyLock, "app/__init__.py": ""},
+		},
+		{
+			name: "a requirements file naming it", path: "app/run.py",
+			code: "from arroyo import Topic\n\n\ndef run():\n    Topic(\"t\")\n", line: "Topic(",
+			files: map[string]string{"requirements-dev.txt": "pytest==8.0.0\nsentry-arroyo==2.28.0 \\\n    --hash=" + testSHA256 + "\n", "app/__init__.py": ""},
+			want:  []string{"pypi sentry-arroyo==2.28.0 " + testSHA256},
+		},
+		{
+			name: "yarn 2 on: a checksum of its own zip", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package.json": pkgJSON, "yarn.lock": "__metadata:\n  version: 8\n  cacheKey: 10c0\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n" +
+				"  resolution: \"zod@npm:3.22.4\"\n  checksum: 10c0/" + strings.Repeat("f", 128) + "\n"},
+			want: []string{"npm zod@3.22.4 yarn:10c0/" + strings.Repeat("f", 128)},
+		},
+		// No hash to check what's fetched against: listed bare, for the
+		// action to install only if told the project has no private
+		// packages.
+		{
+			name: "an npm package with only a sha1 integrity", path: "src/run.ts",
+			code: "import { run } from \"old\";\n\nrun();\n", line: "run()",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm old@1.0.0"},
+		},
+		{
+			name: "an npm package without an integrity", path: "src/run.ts",
+			code: "import { run } from \"bare\";\n\nrun();\n", line: "run()",
+			files: map[string]string{"package-lock.json": npmLock, "package.json": pkgJSON}, want: []string{"npm bare@1.0.0"},
+		},
+		{
+			name: "a yarn checksum that isn't one", path: "src/run.ts",
+			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
+			files: map[string]string{"package.json": pkgJSON, "yarn.lock": "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  checksum: abc\n"},
+			want:  []string{"npm zod@3.22.4"},
+		},
+		{
+			name: "a Python distribution without a hash", path: "app/run.py",
+			code: "import nohash\n\n\ndef run():\n    nohash.run()\n", line: "nohash.run",
+			files: map[string]string{"uv.lock": pyLock, "app/__init__.py": ""}, want: []string{"pypi nohash==1.0.0"},
+		},
+		{
+			name: "a requirements file without hashes", path: "app/run.py",
+			code: "from arroyo import Topic\n\n\ndef run():\n    Topic(\"t\")\n", line: "Topic(",
+			files: map[string]string{"requirements.txt": "sentry-arroyo==2.28.0\n", "app/__init__.py": ""},
+			want:  []string{"pypi sentry-arroyo==2.28.0"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("VIRTUAL_ENV", "")
+			t.Setenv("CONDA_PREFIX", "")
+			repo := fakeRepo{tt.path: tt.code}
+			for p, c := range tt.files {
+				repo[p] = c
+			}
+			first, last := lineOf(t, tt.code, tt.line), strings.Count(strings.TrimRight(tt.code, "\n"), "\n")+1
+
+			got := LibraryPackages(t.Context(), addDiff(repo, tt.path, first, last), installedRepo{repo, t.TempDir()})
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A package another reaches (vitest re-exports @vitest/runner's describe)
+// is listed once that one is installed.
+func TestLibraryPackages_ReachedThroughAnInstalledOne(t *testing.T) {
+	root, repo := tsLibrary(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "node_modules/@vitest/runner")))
+	repo["package-lock.json"] = strings.Replace(repo["package-lock.json"], `"node_modules/@vitest/runner": {"version": "2.1.1"}`,
+		`"node_modules/@vitest/runner": {"version": "2.1.1", "integrity": "`+testSHA512+`"}`, 1)
+	code := "import { describe } from \"vitest\";\n\ndescribe(\"a\", () => {});\n"
+	repo["src/run.test.ts"] = code
+	n := lineOf(t, code, "describe(\"a\"")
+
+	got := LibraryPackages(t.Context(), addDiff(repo, "src/run.test.ts", n, n), installedRepo{repo, root})
+
+	assert.Equal(t, []string{"npm @vitest/runner@2.1.1 " + testSHA512}, got)
+}
+
+// A distribution installed at the version pinned isn't listed, though a
+// submodule looked for (requests.get) leads back to it.
+func TestLibraryPackages_InstalledLeftOut(t *testing.T) {
+	root, _, repo := pyLibrary(t)
+	code := "import requests\n\n\ndef run():\n    requests.get(\"u\")\n"
+	repo["app/run.py"] = code
+	n := lineOf(t, code, "requests.get")
+
+	got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, root})
+
+	assert.Empty(t, got)
+}

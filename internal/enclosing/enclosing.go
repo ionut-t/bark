@@ -433,21 +433,27 @@ const reviewRelatedLines = 400
 
 // ForReview returns the context sections for a review's diff: the enclosing
 // declarations of the changed lines, then related code (see Related), then
-// library code from the Go module cache (see LibraryPieces). Files
+// library code from the installed packages (see LibraryPieces). Files
 // are read from the version whose line numbers the diff uses (see
 // git.ReviewDiff.NewSideFile). A diff without a source gets none.
 func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
+	// Library code alongside the rest: a large change's related code can
+	// take until ctx's deadline, and library code, a few files, would
+	// then get none of it. The review's first pass only: the check never
+	// takes library text as evidence, such as that a thread was fixed.
+	lib := make(chan string, 1)
+	go func() { lib <- FormatLibraryPieces(LibraryPieces(ctx, r.Diff, r)) }()
+
 	c, err := DeclarationsForDiff(ctx, r.Diff, r.NewSideFile)
 	if err != nil {
+		<-lib
 		return Context{}, err
 	}
 	if rel := FormatRelated(Related(ctx, r.Diff, r, RelatedOptions{MaxLines: reviewRelatedLines})); rel != "" {
 		c.Text += "\n" + rel + "\n"
 	}
-	// The review's first pass only: the check never takes library text as
-	// evidence, such as that a thread was fixed.
-	if lib := FormatLibraryPieces(LibraryPieces(ctx, r.Diff, r)); lib != "" {
-		c.Text += "\n" + lib + "\n"
+	if l := <-lib; l != "" {
+		c.Text += "\n" + l + "\n"
 	}
 	return c, nil
 }

@@ -1,0 +1,549 @@
+#!/usr/bin/env bash
+# Installs, for the bark-review action's library-code input, the npm and
+# Python packages the review looked for and didn't find installed: Bark
+# lists them as "npm name@version hash…" and "pypi name==version hash…",
+# at the version the change's lockfile pins, with the hashes it records,
+# and this fetches each one alone, from the public registries, into the
+# checkout's node_modules and .venv, where the review reads them.
+#
+# What's fetched must match a hash from the lockfile: a public package by
+# the name of a private one isn't the one locked.
+#   - sha512-…: npm's integrity, of the tarball npm pack fetches.
+#   - yarn:<checksum> (yarn 2 on): of yarn's own zip of the package. The
+#     yarn release package.json's packageManager names, from npm, fetches
+#     the packages into an empty project of its own whose lockfile holds
+#     them alone, with those checksums and no dependencies: yarn fetches
+#     nothing else, and refuses a zip that doesn't match. A zip whose
+#     sha512 is the checksum is unpacked.
+#   - sha256:…: a Python file's, which pip checks (--require-hashes).
+# A package without one is installed only with BARK_LIBRARY_WITHOUT_HASHES
+# set to true: the project says its packages all come from the public
+# registries.
+#
+# Only fetches: npm pack downloads a tarball and runs nothing, yarn runs no
+# package's scripts, and pip installs wheels only (--only-binary), so no
+# setup.py runs, and no dependencies (--no-deps). pip runs from an
+# environment of its own and installs into .venv (--prefix): .venv's
+# python never starts, so no .pth file a wheel puts there runs. All run outside the
+# checkout, with no environment but PATH, so no token, the repository's
+# .npmrc, .yarnrc.yml or pip settings, or modules of the checkout have a
+# say. A package reached through another (a re-export, a stub) is listed
+# once that one is installed, so Bark is asked again, up to three times.
+#
+# A package over BARK_LIBRARY_MAX_SIZE MB (200 by default, 0 for no cap)
+# is left out, by the size the registry gives for it before it's fetched:
+# npm's tarball, the largest wheel for this platform the hashes allow. One
+# that unpacks to over ten times the cap is left out before it's unpacked.
+#
+# Never fails the job: library code is optional context.
+#
+# Needs GH_TOKEN, PR_NUMBER and RUNNER_TEMP; BARK_WITH_CONTEXT,
+# BARK_LIBRARY_WITHOUT_HASHES and BARK_LIBRARY_MAX_SIZE optional.
+set -uo pipefail
+
+root=$PWD
+workdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bark-packages.XXXXXX")
+mkdir -p "$workdir/home"
+: >"$workdir/user.npmrc"
+: >"$workdir/global.npmrc"
+unhashed=${BARK_LIBRARY_WITHOUT_HASHES:-false}
+max_mb=${BARK_LIBRARY_MAX_SIZE:-200}
+if ! [[ $max_mb =~ ^[0-9]+$ ]]; then
+  echo "bark: library code: library-code-max-size is $max_mb, not a whole number of MB; using 200" >&2
+  max_mb=200
+fi
+max_bytes=$((max_mb * 1048576))
+unpack_bytes=$((max_bytes * 10))
+venv="$root/.venv"
+# A .venv already there is left alone: its python could be the change's.
+made_venv=false
+[ -e "$venv" ] || [ -L "$venv" ] && venv_taken=true || venv_taken=false
+
+# clean_in runs a command in a directory with no environment but PATH and
+# a home of its own; clean runs it in the work directory.
+clean_in() {
+  local dir=$1
+  shift
+  (cd "$dir" && env -i PATH="$PATH" HOME="$workdir/home" LANG=C.UTF-8 "$@")
+}
+clean() { clean_in "$workdir" "$@"; }
+
+# digest prints the files' digests (encoding hex or base64), one
+# "digest path" a line.
+digest() {
+  local encoding=$1
+  shift
+  clean node -e 'const [enc, ...files] = process.argv.slice(1); for (const f of files) console.log(require("crypto").createHash("sha512").update(require("fs").readFileSync(f)).digest(enc) + " " + f)' "$encoding" "$@" 2>/dev/null
+}
+
+# npm_flags are npm pack's: the public registry, no config files but
+# empty ones, no scripts.
+npm_flags=(--registry=https://registry.npmjs.org/ "--userconfig=$workdir/user.npmrc" "--globalconfig=$workdir/global.npmrc" --ignore-scripts)
+
+# placeable reports whether the package name can go into node_modules:
+# not when a link (the change's) is in the way, or it is there.
+placeable() {
+  local name=$1 target="$root/node_modules/$1"
+  ! { [ -L "$root/node_modules" ] || { [[ $name == @*/* ]] && [ -L "$root/node_modules/${name%%/*}" ]; } || [ -e "$target" ] || [ -L "$target" ]; }
+}
+
+# drop_links removes the links in dir, making its directories writable first
+# (a package's read-only one would keep them), and reports whether none
+# is left.
+drop_links() {
+  chmod -R u+rwX "$1" 2>/dev/null
+  find "$1" -type l -delete 2>/dev/null
+  [ -z "$(find "$1" -type l -print 2>/dev/null | head -n 1)" ]
+}
+
+# place moves the package directory dir into node_modules as name, its
+# links removed, if it can go there.
+place() {
+  local name=$1 dir=$2 target="$root/node_modules/$1"
+  placeable "$name" || return 0
+  if ! drop_links "$dir"; then
+    echo "bark: library code: $name: couldn't remove its links; left out" >&2
+    return 0
+  fi
+  mkdir -p "$(dirname "$target")" && mv "$dir" "$target"
+}
+
+# unpacks_within reports whether what, whose unpacked bytes the command
+# given streams, unpacks to no more than ten times library-code-max-size,
+# saying so when it doesn't. It reads no further than that.
+unpacks_within() {
+  local what=$1 n
+  shift
+  [ "$max_bytes" -eq 0 ] && return 0
+  n=$("$@" 2>/dev/null | head -c $((unpack_bytes + 1)) | wc -c | tr -d ' ')
+  if [ "${n:-0}" -le "$unpack_bytes" ]; then
+    return 0
+  fi
+  echo "bark: library code: $what left out: it unpacks to over ten times library-code-max-size ($max_mb MB)" >&2
+  return 1
+}
+
+# npm_size prints the size in bytes of the npm package name's tarball at
+# version, as the registry gives it (else its unpacked size); nothing when
+# it can't tell.
+npm_size() {
+  command -v node >/dev/null 2>&1 || return 0
+  clean node -e '
+    const [name, version] = process.argv.slice(2); // after "size"
+    (async () => {
+      const r = await fetch("https://registry.npmjs.org/" + name.replace("/", "%2f") + "/" + version);
+      if (!r.ok) return;
+      const dist = (await r.json()).dist || {};
+      const tarball = dist.tarball || "";
+      if (!tarball.startsWith("https://registry.npmjs.org/")) return;
+      // The registry sends no length for HEAD: its first byte says the size.
+      const t = await fetch(tarball, { headers: { Range: "bytes=0-0" } });
+      const n = ((t.headers.get("content-range") || "").match(/\/([0-9]+)$/) || [])[1] || String(dist.unpackedSize || "");
+      await t.body?.cancel();
+      if (/^[0-9]+$/.test(n)) process.stdout.write(n);
+    })().catch(() => {});' size "$1" "$2" 2>/dev/null
+}
+
+# pypi_size prints the size in bytes of the largest wheel of the
+# distribution name at version for this platform (or any), among those
+# with the sha256 hashes given, if any; nothing when it can't tell.
+pypi_size() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  clean python3 -I -c '
+import json, sys, urllib.request
+name, version, *hashes = sys.argv[2:]  # after "size"
+try:
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as r:
+        files = json.load(r).get("urls", [])
+except Exception:
+    sys.exit()
+tags = {"linux": ("linux",), "darwin": ("macosx",), "win32": ("win",)}.get(sys.platform, ())
+sizes = [f["size"] for f in files if f.get("packagetype") == "bdist_wheel"
+         and (not hashes or "sha256:" + f.get("digests", {}).get("sha256", "") in hashes)
+         and (f["filename"].endswith("-any.whl") or any(t in f["filename"] for t in tags))]
+if sizes:
+    print(max(sizes))' size "$@" 2>/dev/null
+}
+
+# within_cap reports whether a package of size bytes (unknown: "") is
+# within library-code-max-size, saying so when it isn't.
+within_cap() {
+  local what=$1 size=$2
+  if [ "$max_bytes" -eq 0 ] || ! [[ $size =~ ^[0-9]+$ ]] || [ "$size" -le "$max_bytes" ]; then
+    return 0
+  fi
+  echo "bark: library code: $what ($((size / 1048576)) MB) left out: over library-code-max-size ($max_mb MB)" >&2
+  return 1
+}
+
+# npm_install fetches the package name at version with npm pack into
+# node_modules, if its tarball has one of the integrities given after
+# them; with none given, unchecked.
+npm_install() {
+  local name=$1 version=$2 dir tgz
+  shift 2
+  placeable "$name" || return 0
+
+  dir=$(mktemp -d "$workdir/npm.XXXXXX")
+  if ! clean npm pack "$name@$version" "${npm_flags[@]}" --pack-destination "$dir" >/dev/null 2>"$dir.err"; then
+    echo "bark: library code: couldn't fetch $name@$version; the review goes on without it" >&2
+    return 0
+  fi
+  tgz=$(find "$dir" -maxdepth 1 -name '*.tgz' | head -n 1)
+  if [ -z "$tgz" ]; then
+    echo "bark: library code: $name@$version: no tarball; left out" >&2
+    return 0
+  fi
+  within_cap "$name@$version" "$(wc -c <"$tgz" | tr -d ' ')" || return 0
+  if [ $# -gt 0 ]; then
+    local got
+    got=$(digest base64 "$tgz" | cut -d' ' -f1)
+    if [ -z "$got" ] || ! printf '%s\n' "$@" | grep -qxF -- "sha512-$got"; then
+      echo "bark: library code: $name@$version doesn't match the lockfile's integrity; left out" >&2
+      return 0
+    fi
+  fi
+
+  unpacks_within "$name@$version" gzip -dc "$tgz" || return 0
+  mkdir "$dir/x"
+  if ! tar -xzf "$tgz" -C "$dir/x" --no-same-owner --no-same-permissions 2>/dev/null; then
+    echo "bark: library code: $name@$version: couldn't unpack it; left out" >&2
+    return 0
+  fi
+  local top
+  top=$(find "$dir/x" -mindepth 1 -maxdepth 1 -type d)
+  if [ "$(printf '%s\n' "$top" | grep -c .)" -ne 1 ]; then
+    echo "bark: library code: $name@$version: not one package directory in it; left out" >&2
+    return 0
+  fi
+  place "$name" "$top"
+}
+
+# yarn_release prints the path of yarn.js of the yarn release the
+# checkout's package.json names (packageManager), fetched from npm once;
+# nothing when it names none.
+yarn_js=""
+yarn_release() {
+  if [ -z "$yarn_js" ]; then
+    local version dir
+    version=$(sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"yarn@([0-9]+\.[0-9]+\.[0-9]+)([+"].*)?$/\1/p' "$root/package.json" 2>/dev/null | head -n 1)
+    yarn_js=none
+    dir=$(mktemp -d "$workdir/yarn.XXXXXX")
+    if [ -n "$version" ] &&
+      clean npm pack "@yarnpkg/cli-dist@$version" "${npm_flags[@]}" --pack-destination "$dir" >/dev/null 2>&1 &&
+      tar -xzf "$dir"/*.tgz -C "$dir" --no-same-owner 2>/dev/null && [ -f "$dir/package/bin/yarn.js" ]; then
+      yarn_js="$dir/package/bin/yarn.js"
+    fi
+  fi
+  if [ "$yarn_js" != none ]; then
+    printf '%s\n' "$yarn_js"
+  fi
+}
+
+# yarn_settings writes the .yarnrc.yml of a project of bark's in dir: its
+# own cache, no scripts, the public registry.
+yarn_settings() {
+  printf '%s\n' 'cacheFolder: ./cache' 'enableGlobalCache: false' 'enableScripts: false' 'enableTelemetry: false' \
+    'enableImmutableInstalls: false' 'checksumBehavior: throw' 'nodeLinker: pnp' 'npmRegistryServer: "https://registry.npmjs.org"' >"$1/.yarnrc.yml"
+}
+
+# yarn_metadata prints the __metadata block for the lockfile of yarn.js
+# yarn: the lockfile version yarn writes, from installing an empty project
+# (no network), and the checkout's yarn.lock cacheKey, which its checksums
+# are of. A version older than yarn's own would have yarn migrate the
+# lockfile, resolving the packages' dependencies again. Nothing when
+# either can't be told.
+yarn_metadata() {
+  local yarn=$1 dir version key
+  dir=$(mktemp -d "$workdir/probe.XXXXXX")
+  printf '{"name": "bark-probe", "private": true}\n' >"$dir/package.json"
+  : >"$dir/yarn.lock"
+  yarn_settings "$dir"
+  clean_in "$dir" node "$yarn" install --mode=skip-build >/dev/null 2>&1
+  version=$(sed -n '1,20s/^  version: \([0-9][0-9]*\)$/\1/p' "$dir/yarn.lock" 2>/dev/null | head -n 1)
+  key=$(sed -n '1,20s/^  cacheKey: \([0-9a-z][0-9a-z]*\)$/\1/p' "$root/yarn.lock" 2>/dev/null | head -n 1)
+  if [ -n "$version" ] && [ -n "$key" ]; then
+    printf '__metadata:\n  version: %s\n  cacheKey: %s\n' "$version" "$key"
+  fi
+}
+
+# yarn_fetch has yarn fetch the packages given ("name@version checksum")
+# into the cache of a project of its own, in the directory dir: its
+# lockfile holds them alone, with their checksums and no dependencies, so
+# yarn fetches nothing else and fails on a zip that doesn't match.
+yarn_fetch() {
+  local yarn=$1 dir=$2 metadata=$3 entry spec sep=""
+  shift 3
+  mkdir -p "$dir"
+  {
+    printf '{"name": "bark-library-code", "private": true, "dependencies": {'
+    for entry in "$@"; do
+      spec=${entry%% *}
+      printf '%s"%s": "%s"' "$sep" "${spec%@*}" "${spec##*@}"
+      sep=", "
+    done
+    printf '}}\n'
+  } >"$dir/package.json"
+  {
+    printf '%s\n' "$metadata"
+    for entry in "$@"; do
+      spec=${entry%% *}
+      printf '\n"%s@npm:%s":\n  version: %s\n  resolution: "%s@npm:%s"\n  checksum: %s\n  languageName: node\n  linkType: hard\n' \
+        "${spec%@*}" "${spec##*@}" "${spec##*@}" "${spec%@*}" "${spec##*@}" "${entry#* }"
+    done
+  } >"$dir/yarn.lock"
+  yarn_settings "$dir"
+  clean_in "$dir" node "$yarn" install --mode=skip-build >/dev/null 2>&1
+}
+
+# yarn_install installs the packages given ("name@version checksum…") into
+# node_modules, each from a zip of yarn's whose sha512 is one of its
+# checksums (yarn:<checksum>, any cache key prefix left out).
+yarn_install() {
+  local yarn
+  local metadata
+  yarn=$(yarn_release)
+  if [ -n "$yarn" ]; then
+    metadata=$(yarn_metadata "$yarn")
+  fi
+  if [ -z "$yarn" ] || [ -z "$metadata" ] || ! command -v unzip >/dev/null 2>&1; then
+    echo "bark: library code: no yarn release in package.json's packageManager, no yarn.lock metadata, or no unzip command, so packages locked by yarn aren't fetched" >&2
+    return 0
+  fi
+
+  # "name@version checksum": the first checksum, as yarn.lock has it.
+  local wanted=() entry dir i=0 spec c
+  for entry in "$@"; do
+    spec=${entry%% *}
+    c=${entry#* }
+    c=${c%% *}
+    placeable "${spec%@*}" && wanted+=("$spec ${c#yarn:}")
+  done
+  if [ ${#wanted[@]} -eq 0 ]; then
+    return 0
+  fi
+  dir=$(mktemp -d "$workdir/berry.XXXXXX")
+  # One that can't be fetched, or doesn't match, fails them all: then one
+  # by one.
+  if ! yarn_fetch "$yarn" "$dir/all" "$metadata" "${wanted[@]}"; then
+    for entry in "${wanted[@]}"; do
+      i=$((i + 1))
+      yarn_fetch "$yarn" "$dir/$i" "$metadata" "$entry"
+    done
+  fi
+
+  local sums=""
+  while IFS= read -r zip; do
+    sums+="$(digest hex "$zip")"$'\n'
+  done < <(find "$dir" -path '*/cache/*.zip' -type f)
+
+  for entry in "$@"; do
+    local name zip="" c x
+    spec=${entry%% *}
+    name=${spec%@*}
+    for c in ${entry#* }; do
+      c=${c#yarn:}
+      c=${c#*/}
+      zip=$(awk -v h="$c" '$1 == h { sub(/^[^ ]* /, ""); print; exit }' <<<"$sums")
+      [ -n "$zip" ] && break
+    done
+    if [ -z "$zip" ]; then
+      echo "bark: library code: $spec: no zip matching the lockfile's checksum; left out" >&2
+      continue
+    fi
+    unpacks_within "$spec" unzip -p "$zip" "node_modules/$name/*" || continue
+    x=$(mktemp -d "$workdir/zip.XXXXXX")
+    if unzip -q "$zip" "node_modules/$name/*" -d "$x" >/dev/null 2>&1 && [ -d "$x/node_modules/$name" ]; then
+      place "$name" "$x/node_modules/$name"
+    else
+      echo "bark: library code: $spec: couldn't unpack it; left out" >&2
+    fi
+  done
+}
+
+# wheel_unpacked prints how many bytes the wheel unpacks to, reading no
+# further than ten times library-code-max-size.
+wheel_unpacked() {
+  clean python3 -I -c '
+import sys, zipfile
+limit, total = int(sys.argv[2]), 0  # after "unpacked"
+with zipfile.ZipFile(sys.argv[3]) as z:
+    for info in z.infolist():
+        with z.open(info) as f:
+            while total <= limit and (chunk := f.read(1 << 20)):
+                total += len(chunk)
+print(total)' unpacked "$unpack_bytes" "$1" 2>/dev/null
+}
+
+# pip_each runs pip with the arguments given on each requirement line
+# after "--": all at once, then, as one failing fails them all, one by
+# one. It prints the lines that went through.
+pip_each() {
+  local args=() r reqs
+  while [ "$1" != -- ]; do
+    args+=("$1")
+    shift
+  done
+  shift
+  reqs=$(mktemp "$workdir/requirements.XXXXXX")
+  printf '%s\n' "$@" >"$reqs"
+  if clean "$workdir/pip/bin/python" -I -m pip "${args[@]}" -r "$reqs" >/dev/null 2>&1; then
+    printf '%s\n' "$@"
+    return 0
+  fi
+  for r in "$@"; do
+    printf '%s\n' "$r" >"$reqs"
+    clean "$workdir/pip/bin/python" -I -m pip "${args[@]}" -r "$reqs" >/dev/null 2>&1 && printf '%s\n' "$r"
+  done
+}
+
+# pip_group installs the requirement lines given, with the pip flags in
+# pip_extra: it downloads their wheels, leaves out one that unpacks to too
+# much, and installs the rest from those files.
+pip_extra=()
+pip_group() {
+  local flags=(--isolated --no-deps --only-binary=:all: --disable-pip-version-check --no-input --quiet)
+  flags+=(${pip_extra[@]+"${pip_extra[@]}"})
+  local wheels got=() r failed=()
+  wheels=$(mktemp -d "$workdir/wheels.XXXXXX")
+  while IFS= read -r r; do
+    [ -n "$r" ] && got+=("$r")
+  done < <(pip_each download "${flags[@]}" --index-url https://pypi.org/simple --dest "$wheels" -- "$@")
+  for r in "$@"; do
+    printf '%s\n' ${got[@]+"${got[@]}"} | grep -qxF -- "$r" || failed+=("${r%% *}")
+  done
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "bark: library code: no wheel matching the lockfile for ${failed[*]}; the review goes on without them" >&2
+  fi
+  [ ${#got[@]} -eq 0 ] && return 0
+
+  local w n
+  for w in "$wheels"/*.whl; do
+    [ -f "$w" ] && [ "$max_bytes" -gt 0 ] || continue
+    n=$(wheel_unpacked "$w")
+    if ! [[ $n =~ ^[0-9]+$ ]] || [ "$n" -gt "$unpack_bytes" ]; then
+      echo "bark: library code: $(basename "$w") left out: it unpacks to over ten times library-code-max-size ($max_mb MB), or couldn't be read" >&2
+      rm -f "$w"
+    fi
+  done
+  pip_each install "${flags[@]}" --no-index --find-links "$wheels" --no-compile --no-warn-script-location --prefix "$venv" -- "${got[@]}" >/dev/null
+}
+
+# pypi_install installs into .venv the wheels of the requirement lines
+# given ("name==version", with --hash=sha256:… options to require).
+pypi_install() {
+  if [ "$venv_taken" = true ]; then
+    echo "bark: library code: a .venv is already there, so no Python packages are installed" >&2
+    return 0
+  fi
+  if [ "$made_venv" = false ]; then
+    # .venv without pip, never started; pip in an environment of its own.
+    if ! command -v python3 >/dev/null 2>&1 || ! clean python3 -I -m venv --without-pip "$venv" >/dev/null 2>&1 ||
+      ! clean python3 -I -m venv "$workdir/pip" >/dev/null 2>&1; then
+      echo "bark: library code: couldn't make a Python environment (python3 -m venv), so no Python packages are installed" >&2
+      venv_taken=true
+      return 0
+    fi
+    made_venv=true
+  fi
+
+  # pip checks every line's hashes once one has some: lines with hashes
+  # and lines without go in separate runs.
+  local hashed=() bare=() r
+  for r in "$@"; do
+    if [[ $r == *--hash=* ]]; then hashed+=("$r"); else bare+=("$r"); fi
+  done
+  if [ ${#hashed[@]} -gt 0 ]; then
+    pip_extra=(--require-hashes)
+    pip_group "${hashed[@]}"
+  fi
+  if [ ${#bare[@]} -gt 0 ]; then
+    pip_extra=()
+    pip_group "${bare[@]}"
+  fi
+  return 0
+}
+
+npm_name='(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+npm_hash='(sha512-[A-Za-z0-9+/]{86}==|yarn:([0-9]+c[0-9]+/)?[0-9a-f]{128})'
+pypi_name='[a-z0-9]([a-z0-9-]*[a-z0-9])?==[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?'
+
+seen=""
+skipped=0
+for _ in 1 2 3; do
+  # Bark's notes go to stderr, the packages to stdout, with Go modules,
+  # which download-library-modules.sh fetches. Bark checks names, versions
+  # and hashes; the filter is a second line.
+  list=$(bark review --pr "$PR_NUMBER" --full --library-modules "--with-context=${BARK_WITH_CONTEXT:-true}" |
+    grep -E "^(npm $npm_name( $npm_hash)*|pypi $pypi_name( sha256:[0-9a-f]{64})*)\$" |
+    sort -u || true)
+
+  npms=()
+  yarns=()
+  pypis=()
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    grep -qxF -- "$line" <<<"$seen" && continue
+    seen=$(printf '%s\n%s' "$seen" "$line")
+    read -r kind spec hashes <<<"$line"
+    if [ -z "$hashes" ] && [ "$unhashed" != true ]; then
+      skipped=$((skipped + 1))
+      continue
+    fi
+    case $kind in
+    npm)
+      if [ "$max_bytes" -gt 0 ] && ! within_cap "$spec" "$(npm_size "${spec%@*}" "${spec##*@}")"; then
+        continue
+      fi
+      if [ -z "$hashes" ] || [[ $hashes == *sha512-* ]]; then
+        # Only the integrities: npm pack's tarball has no yarn checksum.
+        npms+=("$spec $(tr ' ' '\n' <<<"$hashes" | grep '^sha512-' | tr '\n' ' ')")
+      else
+        yarns+=("$spec $hashes")
+      fi
+      ;;
+    pypi)
+      # shellcheck disable=SC2086 # the hashes, one word each
+      if [ "$max_bytes" -gt 0 ] && ! within_cap "$spec" "$(pypi_size "${spec%%==*}" "${spec##*==}" $hashes)"; then
+        continue
+      fi
+      # A requirement line pip checks the hashes of.
+      r=$spec
+      for h in $hashes; do
+        r+=" --hash=$h"
+      done
+      pypis+=("$r")
+      ;;
+    esac
+  done <<<"$list"
+  if [ ${#npms[@]} -eq 0 ] && [ ${#yarns[@]} -eq 0 ] && [ ${#pypis[@]} -eq 0 ]; then
+    break
+  fi
+
+  if [ ${#npms[@]} -gt 0 ] || [ ${#yarns[@]} -gt 0 ]; then
+    if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+      all=(${npms[@]+"${npms[@]}"} ${yarns[@]+"${yarns[@]}"})
+      echo "bark: library code: fetching ${#all[@]} npm package(s): ${all[*]%% *}" >&2
+      for entry in ${npms[@]+"${npms[@]}"}; do
+        read -r spec hashes <<<"$entry"
+        # shellcheck disable=SC2086 # the hashes, one word each
+        npm_install "${spec%@*}" "${spec##*@}" $hashes
+      done
+      if [ ${#yarns[@]} -gt 0 ]; then
+        yarn_install "${yarns[@]}"
+      fi
+    else
+      echo "bark: library code: no npm or node command on the runner, so no npm packages are fetched (add actions/setup-node before this action)" >&2
+    fi
+  fi
+  if [ ${#pypis[@]} -gt 0 ]; then
+    echo "bark: library code: installing ${#pypis[@]} Python package(s): ${pypis[*]%% *}" >&2
+    pypi_install "${pypis[@]}"
+  fi
+done
+
+if [ "$skipped" -gt 0 ]; then
+  echo "bark: library code: $skipped package(s) left out: the lockfile records no hash to check them against (set library-code-without-hashes if all your packages come from the public registries)" >&2
+fi
+
+exit 0

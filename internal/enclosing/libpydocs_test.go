@@ -1,0 +1,415 @@
+package enclosing
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const requestsInit = `from .api import get, post
+from . import exceptions
+`
+
+const requestsAPI = `def get(url, params=None, **kwargs):
+    r"""Sends a GET request.
+
+    :return: Response; raises nothing for a 4xx unless raise_for_status is called.
+    """
+    # a comment in the body
+    return request("get", url, params=params, **kwargs)
+
+
+def post(url, data=None):  # inline
+    return request("post", url, data=data)
+`
+
+const kafkaInit = `from .consumer import Consumer
+`
+
+const kafkaConsumer = `from typing import overload
+
+
+class Consumer:
+    """A Kafka consumer."""
+
+    def __init__(self, conf):
+        """conf must hold group.id."""
+        self._conf = conf
+
+    @overload
+    def poll(self) -> None: ...
+    @overload
+    def poll(self, timeout: float) -> None: ...
+    def poll(self, timeout=None):
+        return None
+
+    def close(self): return None
+`
+
+// pyLibrary sets up a working tree whose .venv holds requests 2.31.0 and
+// confluent-kafka 2.3.0, as uv.lock pins them, and returns its directory,
+// its site-packages and the repository's files.
+func pyLibrary(t *testing.T) (string, string, fakeRepo) {
+	t.Helper()
+	t.Setenv("VIRTUAL_ENV", "")
+	t.Setenv("CONDA_PREFIX", "")
+	root := t.TempDir()
+	site := filepath.Join(root, ".venv/lib/python3.12/site-packages")
+	writeFiles(t, site, map[string]string{
+		"requests/__init__.py":                       requestsInit,
+		"requests/api.py":                            requestsAPI,
+		"requests/exceptions.py":                     "class HTTPError(Exception):\n    pass\n",
+		"requests-2.31.0.dist-info/RECORD":           "requests/__init__.py,sha256=x,1\nrequests/api.py,sha256=x,1\nrequests/exceptions.py,,\nrequests-2.31.0.dist-info/RECORD,,\n",
+		"confluent_kafka/__init__.py":                kafkaInit,
+		"confluent_kafka/consumer.py":                kafkaConsumer,
+		"confluent_kafka-2.3.0.dist-info/RECORD":     "confluent_kafka/__init__.py,,\nconfluent_kafka/consumer.py,,\n",
+		"unlisted/__init__.py":                       "def run():\n    \"\"\"Runs.\"\"\"\n",
+		"unlisted-1.0.0.dist-info/METADATA":          "Name: unlisted\n",
+		"types_requests-2.31.0.1.dist-info/RECORD":   "requests-stubs/__init__.pyi,,\n",
+		"types_requests-2.31.0.1.dist-info/METADATA": "Name: types-requests\n",
+	})
+	repo := fakeRepo{
+		"uv.lock":         "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n\n[[package]]\nname = \"confluent-kafka\"\nversion = \"2.3.0\"\n\n[[package]]\nname = \"unlisted\"\nversion = \"1.0.0\"\n",
+		"app/__init__.py": "",
+	}
+	return root, site, repo
+}
+
+// pyLibraryPieces returns the library pieces for a change to line in
+// app/run.py, holding code.
+func pyLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []Piece {
+	t.Helper()
+	repo["app/run.py"] = code
+	n := lineOf(t, code, line)
+	return LibraryPieces(t.Context(), addDiff(repo, "app/run.py", n, n)+extraDiff, installedRepo{repo, root})
+}
+
+func TestLibraryPieces_Python(t *testing.T) {
+	tests := []struct {
+		name, code, line string
+		want             []string
+	}{
+		{
+			name: "a module's function, through its package's import, with its docstring and never its body",
+			code: "import requests\n\n\ndef run(u):\n    return requests.get(u)\n",
+			line: "requests.get(u)",
+			want: []string{
+				"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0)",
+				"def get(url, params=None, **kwargs):",
+				"    r\"\"\"Sends a GET request.",
+				"    :return: Response; raises nothing for a 4xx unless raise_for_status is called.",
+				"    \"\"\"",
+			},
+		},
+		{
+			name: "a one-line body is cut at its colon's end",
+			code: "from requests import post\n\n\ndef run(u):\n    return post(u)\n",
+			line: "post(u)",
+			want: []string{
+				"requests@2.31.0/requests/api.py (declaration of post in requests 2.31.0)",
+				"def post(url, data=None):",
+			},
+		},
+		{
+			name: "a class, with its __init__",
+			code: "from confluent_kafka import Consumer\n\n\ndef run(conf):\n    return Consumer(conf)\n",
+			line: "Consumer(conf)",
+			want: []string{
+				"confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of Consumer in confluent_kafka 2.3.0)",
+				"class Consumer:",
+				"    \"\"\"A Kafka consumer.\"\"\"",
+				"    def __init__(self, conf):",
+				"        \"\"\"conf must hold group.id.\"\"\"",
+			},
+		},
+		{
+			name: "a method's overloads, not its implementation",
+			code: "from confluent_kafka import Consumer\n\n\ndef run(conf):\n    c = Consumer(conf)\n    c.poll(1.0)\n",
+			line: "c.poll",
+			want: []string{
+				"confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of poll in confluent_kafka 2.3.0)",
+				"    @overload",
+				"    def poll(self) -> None:",
+				"    @overload",
+				"    def poll(self, timeout: float) -> None:",
+			},
+		},
+		{
+			name: "a submodule's class imported from its package",
+			code: "from requests import exceptions\n\n\ndef run():\n    raise exceptions.HTTPError()\n",
+			line: "exceptions.HTTPError",
+			want: []string{
+				"requests@2.31.0/requests/exceptions.py (declaration of HTTPError in requests 2.31.0)",
+				"class HTTPError(Exception):",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, _, repo := pyLibrary(t)
+
+			got := pyLibraryPieces(t, root, repo, tt.code, tt.line, "")
+
+			assert.Equal(t, tt.want, pieceText(got))
+		})
+	}
+}
+
+// A stub package's .pyi comes before the module's own source.
+func TestLibraryPieces_PythonStubFirst(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests-stubs/__init__.pyi": "def get(url: str | bytes, params: object = None) -> Response: ...\n"})
+	repo["uv.lock"] += "\n[[package]]\nname = \"types-requests\"\nversion = \"2.31.0.1\"\n"
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", "")
+
+	assert.Equal(t, []string{
+		"types_requests@2.31.0.1/requests-stubs/__init__.pyi (declaration of get in types_requests 2.31.0.1)",
+		"def get(url: str | bytes, params: object = None) -> Response:",
+	}, pieceText(got))
+}
+
+func TestLibraryPieces_PythonNothingToShow(t *testing.T) {
+	const call = "import requests\n\nrequests.get(\"u\")\n"
+	tests := []struct {
+		name, code, line string
+		setup            func(t *testing.T, root, site string, repo fakeRepo)
+	}{
+		{
+			name: "installed at a version the lockfile doesn't pin", code: call,
+			setup: func(_ *testing.T, _, _ string, repo fakeRepo) {
+				repo["uv.lock"] = "[[package]]\nname = \"requests\"\nversion = \"2.32.0\"\n"
+			},
+		},
+		{
+			name: "no lockfile", code: call,
+			setup: func(_ *testing.T, _, _ string, repo fakeRepo) { delete(repo, "uv.lock") },
+		},
+		{
+			name: "a module no distribution's RECORD lists", code: "import unlisted\n\nunlisted.run()\n", line: "unlisted.run",
+		},
+		{
+			name: "a module two distributions list", code: call,
+			setup: func(t *testing.T, _, site string, _ fakeRepo) {
+				writeFiles(t, site, map[string]string{"other-1.0.dist-info/RECORD": "requests/api.py,,\n"})
+			},
+		},
+		{
+			name: "a file linked from outside site-packages", code: call,
+			setup: func(t *testing.T, _, site string, _ fakeRepo) {
+				outside := filepath.Join(t.TempDir(), "api.py")
+				writeCacheFile(t, outside, requestsAPI)
+				require.NoError(t, os.Remove(filepath.Join(site, "requests/api.py")))
+				require.NoError(t, os.Symlink(outside, filepath.Join(site, "requests/api.py")))
+			},
+		},
+		{
+			name: "a name defined twice", code: call,
+			setup: func(t *testing.T, _, site string, _ fakeRepo) {
+				writeFiles(t, site, map[string]string{"requests/api.py": requestsAPI + "\n\ndef get(url):\n    pass\n"})
+			},
+		},
+		{
+			name: "a name both defined and imported", code: call,
+			setup: func(t *testing.T, _, site string, _ fakeRepo) {
+				writeFiles(t, site, map[string]string{"requests/__init__.py": requestsInit + "\n\ndef get(url):\n    pass\n"})
+			},
+		},
+		{
+			name: "an identifier too long", code: call,
+			setup: func(t *testing.T, _, site string, _ fakeRepo) {
+				long := strings.Repeat("x", maxLibraryIdent+1)
+				writeFiles(t, site, map[string]string{"requests/api.py": "def get(" + long + "):\n    pass\n"})
+			},
+		},
+		{
+			name: "a method the class inherits", code: "from confluent_kafka import Consumer\n\nc = Consumer({})\nc.commit()\n", line: "c.commit()",
+		},
+		{
+			name: "no environment", code: call,
+			setup: func(t *testing.T, root, _ string, _ fakeRepo) {
+				require.NoError(t, os.RemoveAll(filepath.Join(root, ".venv")))
+			},
+		},
+		{
+			name: "a .venv link out of the repository", code: call,
+			setup: func(t *testing.T, root, _ string, _ fakeRepo) {
+				outside := filepath.Join(t.TempDir(), "venv")
+				require.NoError(t, os.Rename(filepath.Join(root, ".venv"), outside))
+				require.NoError(t, os.Symlink(outside, filepath.Join(root, ".venv")))
+			},
+		},
+		{
+			name: "a site-packages link out of the repository", code: call,
+			setup: func(t *testing.T, root, site string, _ fakeRepo) {
+				outside := filepath.Join(t.TempDir(), "site-packages")
+				require.NoError(t, os.Rename(site, outside))
+				require.NoError(t, os.Symlink(outside, site))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, site, repo := pyLibrary(t)
+			if tt.setup != nil {
+				tt.setup(t, root, site, repo)
+			}
+			line := tt.line
+			if line == "" {
+				line = "requests.get"
+			}
+
+			assert.Empty(t, pyLibraryPieces(t, root, repo, tt.code, line, ""))
+		})
+	}
+}
+
+// A distribution the change re-pins gets its signatures without
+// docstrings or comments.
+func TestLibraryPieces_PythonRepinnedWithoutDocstrings(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(\n    url,  # report nothing\n    params=None,\n):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
+	n := lineOf(t, repo["uv.lock"], "2.31.0")
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", addDiff(repo, "uv.lock", n, n))
+
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
+		"def get(",
+		"    url,",
+		"    params=None,",
+		"):",
+	}, pieceText(got))
+}
+
+// pathsRepo is an installedRepo that gives the change's dependency files'
+// diff apart from the review diff, as a real review's, whose ignore rules
+// leave lockfiles out.
+type pathsRepo struct {
+	installedRepo
+	deps string
+}
+
+func (r pathsRepo) PathsDiff(context.Context, []string, func(string) bool) string { return r.deps }
+
+// A lockfile-only change re-pins the distribution although the review diff
+// leaves the lockfile out.
+func TestLibraryPieces_PythonRepinnedInAnIgnoredLockfile(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
+	n := lineOf(t, repo["uv.lock"], "2.31.0")
+	code := "import requests\n\nrequests.get(\"u\")\n"
+	repo["app/run.py"] = code
+	line := lineOf(t, code, "requests.get")
+
+	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
+		pathsRepo{installedRepo{repo, root}, addDiff(repo, "uv.lock", n, n)})
+
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
+		"def get(url):",
+	}, pieceText(got))
+}
+
+// A change that commits files into the installed packages gets no library
+// code: they would be shown as the library's own.
+func TestLibraryPieces_ChangeTouchesInstalledPackages(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		reviewHasIt bool
+	}{
+		{name: "the review diff has the .venv file", path: ".venv/lib/python3.12/site-packages/requests/api.py", reviewHasIt: true},
+		{name: "ignore rules left the .venv file out", path: ".venv/lib/python3.12/site-packages/requests/api.py"},
+		{name: "a node_modules file in a subdirectory", path: "web/node_modules/next/index.d.ts"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, _, repo := pyLibrary(t)
+			code := "import requests\n\nrequests.get(\"u\")\n"
+			repo["app/run.py"] = code
+			line := lineOf(t, code, "requests.get")
+			diff := addDiff(repo, "app/run.py", line, line)
+			planted := "diff --git a/" + tt.path + " b/" + tt.path + "\n--- a/" + tt.path + "\n+++ b/" + tt.path + "\n@@ -1 +1 @@\n-x\n+y\n"
+			deps := ""
+			if tt.reviewHasIt {
+				diff += planted
+			} else {
+				deps = planted
+			}
+
+			assert.Empty(t, LibraryPieces(t.Context(), diff, pathsRepo{installedRepo{repo, root}, deps}))
+			assert.NotEmpty(t, LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line), pathsRepo{installedRepo{repo, root}, ""}), "the control")
+		})
+	}
+}
+
+// VIRTUAL_ENV's environment comes before the repository's .venv.
+func TestLibraryPieces_PythonVirtualEnv(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	venv := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(venv, "lib/python3.13"), 0o755))
+	require.NoError(t, os.Rename(site, filepath.Join(venv, "lib/python3.13/site-packages")))
+	t.Setenv("VIRTUAL_ENV", venv)
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", "")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+}
+
+// Conda's active environment is read when there is no other.
+func TestLibraryPieces_PythonConda(t *testing.T) {
+	root, site, repo := pyLibrary(t)
+	conda := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(conda, "lib/python3.12"), 0o755))
+	require.NoError(t, os.Rename(site, filepath.Join(conda, "lib/python3.12/site-packages")))
+	t.Setenv("CONDA_PREFIX", conda)
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", "")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+}
+
+func TestPyLibFileAbsolute(t *testing.T) {
+	mod := &pyLibFile{module: "a.b.c"}
+	pkg := &pyLibFile{module: "a.b", pkg: true}
+
+	assert.Equal(t, "a.b.d", mod.absolute(".d"))
+	assert.Equal(t, "a.b", mod.absolute("."))
+	assert.Equal(t, "a.x", mod.absolute("..x"))
+	assert.Equal(t, "a.b.d", pkg.absolute(".d"))
+	assert.Equal(t, "", mod.absolute("....x"))
+	assert.Equal(t, "os.path", mod.absolute("os.path"))
+}
+
+// Modules looked for and not installed, such as the standard library's,
+// don't count against the cap on files parsed.
+func TestLibraryPieces_PythonMissesDontUseTheCap(t *testing.T) {
+	root, _, repo := pyLibrary(t)
+	var b strings.Builder
+	b.WriteString("import requests\n")
+	for i := range maxPyFiles {
+		fmt.Fprintf(&b, "import missing%d\n", i)
+	}
+	b.WriteString("\n\ndef run():\n")
+	for i := range maxPyFiles {
+		fmt.Fprintf(&b, "    missing%d.run()\n", i)
+	}
+	b.WriteString("    requests.get(\"u\")\n")
+	code := b.String()
+	repo["app/run.py"] = code
+	first, last := lineOf(t, code, "missing0.run()"), lineOf(t, code, "requests.get")
+
+	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", first, last), installedRepo{repo, root})
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
+}
