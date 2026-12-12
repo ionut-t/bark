@@ -748,39 +748,60 @@ func tomlChains(lines []string) []*entry {
 }
 
 // jsonChains gives each line the objects and arrays open at its start,
-// named by their keys, whatever the layout.
+// named by their keys, and the key whose value it continues, whatever the
+// layout. Keys are decoded as JSON strings; comments (bun.lock's JSONC)
+// are skipped.
 func jsonChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var stack []*entry
 	var str strings.Builder
-	inString, escaped := false, false
+	inString, escaped, inBlock := false, false, false
 	last, key := "", ""
-	for i, line := range lines {
-		if len(stack) > 0 {
-			out[i] = stack[len(stack)-1]
+	top := func() *entry {
+		if len(stack) == 0 {
+			return nil
 		}
-		for _, c := range line {
+		return stack[len(stack)-1]
+	}
+	named := func(key string, parent *entry) *entry {
+		return &entry{names: dependencyWord.FindAllString(key, -1), parent: parent}
+	}
+	for i, line := range lines {
+		out[i] = top()
+		if key != "" {
+			// A value on the lines after its key.
+			out[i] = named(key, out[i])
+		}
+		for j := 0; j < len(line); j++ {
+			c := line[j]
 			switch {
+			case inBlock:
+				if c == '*' && j+1 < len(line) && line[j+1] == '/' {
+					inBlock = false
+					j++
+				}
 			case inString && escaped:
 				escaped = false
-				str.WriteRune(c)
+				str.WriteByte(c)
 			case inString && c == '\\':
 				escaped = true
+				str.WriteByte(c)
 			case inString && c == '"':
-				inString, last = false, str.String()
+				inString, last = false, jsonString(str.String())
 			case inString:
-				str.WriteRune(c)
+				str.WriteByte(c)
+			case c == '/' && j+1 < len(line) && line[j+1] == '/':
+				j = len(line)
+			case c == '/' && j+1 < len(line) && line[j+1] == '*':
+				inBlock = true
+				j++
 			case c == '"':
 				inString = true
 				str.Reset()
 			case c == ':':
 				key, last = last, ""
 			case c == '{' || c == '[':
-				var parent *entry
-				if len(stack) > 0 {
-					parent = stack[len(stack)-1]
-				}
-				stack = append(stack, &entry{names: dependencyWord.FindAllString(key, -1), parent: parent})
+				stack = append(stack, named(key, top()))
 				key, last = "", ""
 			case c == '}' || c == ']':
 				if len(stack) > 0 {
@@ -793,6 +814,17 @@ func jsonChains(lines []string) []*entry {
 		}
 	}
 	return out
+}
+
+// jsonString decodes the body of a JSON string, escapes included; one
+// that doesn't decode is kept as written (its file doesn't parse, so
+// pins nothing).
+func jsonString(raw string) string {
+	var s string
+	if json.Unmarshal([]byte(`"`+raw+`"`), &s) != nil {
+		return raw
+	}
+	return s
 }
 
 // indentChains gives each line the nearest line above indented less, and

@@ -414,6 +414,30 @@ func TestGoModChangedPaths(t *testing.T) {
 	assert.Equal(t, map[string]bool{"k8s.io/klog/v2": true, "github.com/new/mod": true, "example.com/a": true, "example.com/b": true}, got)
 }
 
+// A deleted go.mod's requirements are changed too: its directory falls
+// back to a parent's, at other versions.
+func TestGoModChangedPaths_DeletedGoMod(t *testing.T) {
+	diff := "diff --git a/tools/go.mod b/tools/go.mod\ndeleted file mode 100644\n--- a/tools/go.mod\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-module example.com/tools\n-\n-require k8s.io/klog/v2 v2.110.0\n" +
+		"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-example.com/old\n+example.com/new\n"
+
+	got := goModChangedPaths(diff)
+
+	assert.Equal(t, map[string]bool{"example.com/tools": true, "k8s.io/klog/v2": true}, got)
+}
+
+// A go.mod the change moves governs other directories: the modules it
+// requires are re-pinned for them.
+func TestLibraryPieces_GoModMoved(t *testing.T) {
+	libCache(t)
+	repo := fakeRepo{"go.mod": libGoMod, "app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.Options{Verbosity: 1}")}
+	moved := "diff --git a/tools/go.mod b/go.mod\nsimilarity index 100%\nrename from tools/go.mod\nrename to go.mod\n"
+
+	got := libraryPieces(t, repo, moved)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "declaration of Options in k8s.io/klog/v2 v2.120.1; doc comment left out: this change adds or re-pins the module", got[0].Label)
+}
+
 func TestIsPrivate(t *testing.T) {
 	l := &libraryLookup{private: []string{"*.corp.example.com", "github.com/acme/*"}}
 

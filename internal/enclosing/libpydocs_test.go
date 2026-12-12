@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -314,14 +315,16 @@ type pathsRepo struct {
 	depsCut, installedCut bool
 }
 
-// PathsDiff gives deps' sections of the files keep picks, as git gives
-// those the pathspecs name.
+// PathsDiff gives deps' sections of the files both the pathspecs name,
+// as local git picks them, and keep picks, as a pull request's diff
+// from GitHub is picked.
 func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, keep func(string) bool) (string, bool) {
 	var out []string
 	take := false
 	for line := range strings.SplitSeq(r.deps, "\n") {
 		if h, ok := strings.CutPrefix(line, "diff --git "); ok {
-			take = keep(h[strings.LastIndex(h, " b/")+3:])
+			p := h[strings.LastIndex(h, " b/")+3:]
+			take = keep(p) && slices.ContainsFunc(pathspecs, func(spec string) bool { return pathspecMatches(spec, p) })
 		}
 		if take {
 			out = append(out, line)
@@ -331,6 +334,21 @@ func (r pathsRepo) PathsDiff(_ context.Context, pathspecs []string, keep func(st
 		return strings.Join(out, "\n"), !r.installedCut
 	}
 	return strings.Join(out, "\n"), !r.depsCut
+}
+
+// pathspecMatches reports whether the git pathspec spec, as Bark writes
+// them (":(top)" or ":(top,glob)", "**" across directories), names p or
+// a directory p is in.
+func pathspecMatches(spec, p string) bool {
+	magic, pattern, _ := strings.Cut(strings.TrimPrefix(spec, ":("), ")")
+	if !strings.Contains(magic, "glob") {
+		return p == pattern || strings.HasPrefix(p, pattern+"/")
+	}
+	re := regexp.QuoteMeta(pattern)
+	re = strings.ReplaceAll(re, `\*\*/`, "(?:.*/)?")
+	re = strings.ReplaceAll(re, `/\*\*`, "/.*")
+	re = strings.ReplaceAll(re, `\*`, "[^/]*")
+	return regexp.MustCompile("^" + re + "$").MatchString(p)
 }
 
 // oldSideRepo is a pathsRepo whose RepoFile reads old instead: files as

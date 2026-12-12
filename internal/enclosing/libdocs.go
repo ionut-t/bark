@@ -340,7 +340,7 @@ func newLibrary(r *related, diff, root string) *libraryLookup {
 
 	var known bool
 	l.changedPkgs, known = l.changedPackages(diff)
-	l.allChanged = !known
+	l.allChanged = !known || !l.markMovedGoMods(diff)
 	return l
 }
 
@@ -978,25 +978,59 @@ func (l *libraryLookup) isPrivate(module string) bool {
 	return false
 }
 
-// goModChangedPaths returns the module paths on the lines the diff adds to
-// a go.mod: modules the change adds, re-pins or replaces.
+// goModChangedPaths returns the module paths on the lines the diff adds
+// to or deletes from a go.mod: modules the change adds, re-pins or
+// replaces, and those a deleted go.mod required (its directory falls back
+// to a parent's).
 func goModChangedPaths(diff string) map[string]bool {
 	out := map[string]bool{}
-	inGoMod := false
+	inGoMod, inHunk := false, false
 	for l := range strings.SplitSeq(diff, "\n") {
 		switch {
-		case strings.HasPrefix(l, "+++ "):
-			inGoMod = path.Base(NewFilePath(l)) == "go.mod"
-		case inGoMod && strings.HasPrefix(l, "+"):
-			line, _, _ := strings.Cut(l[1:], "//")
-			for _, f := range strings.Fields(line) {
-				if validModulePath(f) {
-					out[f] = true
-				}
-			}
+		case strings.HasPrefix(l, "diff --git "):
+			inGoMod, inHunk = false, false
+		case !inHunk && strings.HasPrefix(l, "--- "):
+			inGoMod = path.Base(strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")) == "go.mod"
+		case !inHunk && strings.HasPrefix(l, "+++ "):
+			inGoMod = inGoMod || path.Base(NewFilePath(l)) == "go.mod"
+		case strings.HasPrefix(l, "@@ "):
+			inHunk = true
+		case inHunk && inGoMod && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-")):
+			addModulePaths(out, l[1:])
 		}
 	}
 	return out
+}
+
+// addModulePaths adds to out the module paths on a go.mod line.
+func addModulePaths(out map[string]bool, line string) {
+	line, _, _ = strings.Cut(line, "//")
+	for _, f := range strings.Fields(line) {
+		if validModulePath(f) {
+			out[f] = true
+		}
+	}
+}
+
+// markMovedGoMods adds to l.changed every module path of each go.mod the
+// diff moves or copies (it now governs other directories), and reports
+// false when one can't be read on the new side.
+func (l *libraryLookup) markMovedGoMods(diff string) bool {
+	known := true
+	for _, mv := range movedFiles(diff) {
+		if path.Base(mv.from) != "go.mod" && path.Base(mv.to) != "go.mod" {
+			continue
+		}
+		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
+		if err != nil {
+			known = false
+			continue
+		}
+		for line := range strings.SplitSeq(string(src), "\n") {
+			addModulePaths(l.changed, line)
+		}
+	}
+	return known
 }
 
 // goRequirement returns the module the go.mod nearest above dir requires

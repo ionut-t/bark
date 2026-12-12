@@ -1210,17 +1210,7 @@ var maxPathsDiff = 32 << 20
 // GitHub's to take it from.
 func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func(path string) bool) (diff string, ok bool) {
 	if len(r.pathsArgs) == 0 {
-		var out []string
-		take := false
-		for line := range strings.SplitSeq(r.prPathsDiff, "\n") {
-			if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
-				take = keep(m[1])
-			}
-			if take {
-				out = append(out, line)
-			}
-		}
-		return strings.Join(out, "\n"), r.prPathsRead
+		return pickSections(r.prPathsDiff, keep), r.prPathsRead
 	}
 
 	root, err := RepoRoot(ctx)
@@ -1255,6 +1245,42 @@ func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func
 		return "", false
 	}
 	return string(out), true
+}
+
+// pickSections returns the file sections of diff whose new path keep
+// picks, or, for a rename or copy, whose old path it picks: moving a
+// file away changes what it governed.
+func pickSections(diff string, keep func(path string) bool) string {
+	var out, section []string
+	take := false
+	flush := func() {
+		if take {
+			out = append(out, section...)
+		}
+		section, take = nil, false
+	}
+
+	inHunk := false
+	for line := range strings.SplitSeq(diff, "\n") {
+		if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
+			flush()
+			take, inHunk = keep(m[1]), false
+		}
+		switch {
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case !inHunk && !take && (strings.HasPrefix(line, "rename from ") || strings.HasPrefix(line, "copy from ")):
+			_, from, _ := strings.Cut(line, " from ")
+			if u, err := strconv.Unquote(from); err == nil {
+				from = u
+			}
+			take = keep(from)
+		}
+		section = append(section, line)
+
+	}
+	flush()
+	return strings.Join(out, "\n")
 }
 
 // searchSource returns where Grep and RepoFile look: a revision, ":" for the

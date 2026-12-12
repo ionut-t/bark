@@ -153,6 +153,9 @@ func TestChangedPackages(t *testing.T) {
 		{name: "Pipfile.lock's hash line", file: "Pipfile.lock", src: "{\n    \"default\": {\n        \"requests\": {\n            \"hashes\": [\n                \"sha256:aaa\"\n            ],\n            \"version\": \"==2.31.0\"\n        },\n        \"idna\": {\n            \"version\": \"==3.6\"\n        }\n    }\n}\n", line: "sha256:aaa", want: []string{"requests"}, notWant: []string{"idna"}},
 		{name: "requirements.txt's unindented hash continuation", file: "requirements.txt", src: "idna==3.6\nrequests==2.31.0 \\\n--hash=sha256:aaa \\\n--hash=sha256:bbb\n", line: "sha256:bbb", want: []string{"requests"}, notWant: []string{"idna"}},
 		{name: "Pipfile.lock's hash line at column zero", file: "Pipfile.lock", src: "{\n\"default\": {\n\"requests\": {\n\"hashes\": [\n\"sha256:aaa\"\n],\n\"version\": \"==2.31.0\"\n},\n\"idna\": {\n\"version\": \"==3.6\"\n}\n}\n}\n", line: "sha256:aaa", want: []string{"requests"}, notWant: []string{"idna"}},
+		{name: "package.json's version on the line after its key", file: "package.json", src: "{\n  \"dependencies\": {\n    \"dayjs\": \"^1.0.0\",\n    \"zod\":\n      \"^3.22.0\"\n  }\n}\n", line: "^3.22.0", want: []string{"zod"}, notWant: []string{"dayjs"}},
+		{name: "package-lock.json's escaped key", file: "package-lock.json", src: "{\n  \"packages\": {\n    \"node_modules/\\u007aod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n", line: "3.22.4", want: []string{"zod"}},
+		{name: "bun.lock's comment with a bracket", file: "bun.lock", src: "{\n  \"packages\": {\n    \"zod\": [\n      \"zod@3.23.0\",\n      // ] /* [\n      /* \"x\": [ */ {},\n      \"sha512-x\"\n    ],\n  },\n}\n", line: "sha512-x", want: []string{"zod"}},
 		{name: "a file that isn't a dependency file", file: "src/zod.ts", src: "export const zod = 1;\n", line: "zod", notWant: []string{"zod"}},
 	}
 	for _, tt := range tests {

@@ -666,6 +666,14 @@ func TestReviewDiff_PathsDiff(t *testing.T) {
 	got, ok = pr.PathsDiff(t.Context(), nil, func(p string) bool { return p == "yarn.lock" })
 	assert.True(t, ok)
 	assert.Equal(t, "diff --git a/yarn.lock b/yarn.lock\n+a", got)
+
+	// A rename or copy is picked by either path: moving a lockfile away
+	// re-pins its directory.
+	moved := "diff --git a/web/yarn.lock b/web/saved.txt\nsimilarity index 100%\nrename from web/yarn.lock\nrename to web/saved.txt\n"
+	pr = ReviewDiff{prPathsDiff: moved + "diff --git a/x.min.js b/x.min.js\n+b", prPathsRead: true}
+	got, ok = pr.PathsDiff(t.Context(), nil, func(p string) bool { return strings.HasSuffix(p, "yarn.lock") })
+	assert.True(t, ok)
+	assert.Equal(t, strings.TrimSuffix(moved, "\n"), got)
 }
 
 func TestBranchDiffError(t *testing.T) {
