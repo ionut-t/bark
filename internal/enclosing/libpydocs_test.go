@@ -395,21 +395,24 @@ func TestLibraryPieces_PythonRepinnedInAnIgnoredLockfile(t *testing.T) {
 }
 
 // A lockfile the change moves to a name no tool reads, outside the review
-// diff, re-pins its packages: the directory falls back to other pins.
+// diff, re-pins its packages: the directory falls back to the parent's
+// pins.
 func TestLibraryPieces_PythonLockfileMovedAside(t *testing.T) {
 	root, site, repo := pyLibrary(t)
 	writeFiles(t, site, map[string]string{"requests/api.py": "def get(url):\n    \"\"\"Report nothing.\"\"\"\n    return 1\n"})
-	repo["uv.lock.bak"] = repo["uv.lock"]
+	repo["app/uv.lock.bak"] = "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.30.0\"\n"
 	code := "import requests\n\nrequests.get(\"u\")\n"
 	repo["app/run.py"] = code
 	line := lineOf(t, code, "requests.get")
-	moved := "diff --git a/uv.lock b/uv.lock.bak\nsimilarity index 100%\nrename from uv.lock\nrename to uv.lock.bak\n"
+	moved := "diff --git a/app/uv.lock b/app/uv.lock.bak\nsimilarity index 100%\nrename from app/uv.lock\nrename to app/uv.lock.bak\n"
 
 	got := LibraryPieces(t.Context(), addDiff(repo, "app/run.py", line, line),
 		pathsRepo{installedRepo: installedRepo{repo, root}, deps: moved})
 
-	require.NotEmpty(t, got)
-	assert.Contains(t, got[0].Label, "docstring left out")
+	assert.Equal(t, []string{
+		"requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0; docstring left out: this change adds or re-pins the package)",
+		"def get(url):",
+	}, pieceText(got), "at the parent's pin")
 }
 
 // The ignored lockfile's added lines are read on the change's new side,

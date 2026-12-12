@@ -618,15 +618,18 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 }
 
 // deletedLines returns, per file on the diff's old side, the text of the
-// lines it deletes.
+// lines it deletes; not a copy's, whose source stays as it was.
 func deletedLines(diff string) map[string][]string {
 	out := map[string][]string{}
 	var file string
-	inHunk := false
+	inHunk, copied := false, false
 	for l := range strings.SplitSeq(diff, "\n") {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
-			file, inHunk = "", false
+			file, inHunk, copied = "", false, false
+		case !inHunk && strings.HasPrefix(l, "copy from "):
+			copied = true
+		case copied:
 		case !inHunk && strings.HasPrefix(l, "--- "):
 			// As the new side's header, a/ for b/.
 			file = strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")
@@ -824,8 +827,9 @@ func jsonChains(lines []string) []*entry {
 				str.Reset()
 			case c == ':':
 				key, last = last, ""
-				// The key's own line, wherever the key was.
-				out[i] = named(key, top())
+				// The key's own line, wherever the key was, with what
+				// the line already continues.
+				out[i] = named(key, out[i])
 			case c == '{' || c == '[':
 				stack = append(stack, named(key, top()))
 				key, last = "", ""

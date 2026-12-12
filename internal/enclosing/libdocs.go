@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -981,16 +982,19 @@ func (l *libraryLookup) isPrivate(module string) bool {
 // goModChangedPaths returns the module paths on the lines the diff adds
 // to or deletes from a go.mod: modules the change adds, re-pins or
 // replaces, and those a deleted go.mod required (its directory falls back
-// to a parent's).
+// to a parent's). A copy's source, which stays, doesn't count.
 func goModChangedPaths(diff string) map[string]bool {
 	out := map[string]bool{}
-	inGoMod, inHunk := false, false
+	inGoMod, inHunk, copied := false, false, false
 	for l := range strings.SplitSeq(diff, "\n") {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
-			inGoMod, inHunk = false, false
+			inGoMod, inHunk, copied = false, false, false
+		case !inHunk && strings.HasPrefix(l, "copy from "):
+			// A copy's source stays as it was.
+			copied = true
 		case !inHunk && strings.HasPrefix(l, "--- "):
-			inGoMod = path.Base(strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")) == "go.mod"
+			inGoMod = !copied && path.Base(strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")) == "go.mod"
 		case !inHunk && strings.HasPrefix(l, "+++ "):
 			inGoMod = inGoMod || path.Base(NewFilePath(l)) == "go.mod"
 		case strings.HasPrefix(l, "@@ "):
@@ -1007,10 +1011,23 @@ func goModChangedPaths(diff string) map[string]bool {
 func addModulePaths(out map[string]bool, line string) {
 	line, _, _ = strings.Cut(line, "//")
 	for _, f := range strings.Fields(line) {
-		if f = strings.Trim(f, "\"`"); validModulePath(f) {
+		if f = goModToken(f); validModulePath(f) {
 			out[f] = true
 		}
 	}
+}
+
+// goModToken returns a go.mod token as Go reads it: a quoted one ("…" or
+// `…`) unquoted, escapes decoded, or "" when it doesn't decode.
+func goModToken(f string) string {
+	if !strings.HasPrefix(f, `"`) && !strings.HasPrefix(f, "`") {
+		return f
+	}
+	u, err := strconv.Unquote(f)
+	if err != nil {
+		return ""
+	}
+	return u
 }
 
 // markMovedGoMods adds to l.changed every module path of each go.mod the
@@ -1095,7 +1112,7 @@ func goModRequirement(src []byte, imp string) (goRequire, bool) {
 		}
 		// Paths may be quoted.
 		for i := range f {
-			f[i] = strings.Trim(f[i], "\"`")
+			f[i] = goModToken(f[i])
 		}
 
 		switch {
