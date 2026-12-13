@@ -706,7 +706,7 @@ func (l *libraryLookup) dtsMember(t dtsTarget, name string, depth int) dtsTarget
 				default:
 					continue
 				}
-				if n := m.ChildByFieldName("name", lang); n != nil && tsIdent(n.Text(d.file.src)) == name {
+				if tsMemberName(m.ChildByFieldName("name", lang), d.file.src) == name {
 					out = append(out, dtsDecl{file: d.file, show: m, node: m})
 				}
 			}
@@ -714,6 +714,23 @@ func (l *libraryLookup) dtsMember(t dtsTarget, name string, depth int) dtsTarget
 	}
 
 	return dtsTarget{decls: out}
+}
+
+// tsMemberName returns the name a class's, interface's or object type's
+// member n declares, decoded: an identifier (g\u0065t), or a string
+// ("get"); "" for one Bark doesn't read (a computed or numeric name).
+func tsMemberName(n *node, src []byte) string {
+	if n == nil {
+		return ""
+	}
+	switch n.Type(tsLanguage()) {
+	case "property_identifier", "identifier":
+		return tsIdent(n.Text(src))
+	case "string":
+		name, _ := tsExportName(n, tsLanguage(), src)
+		return name
+	}
+	return ""
 }
 
 // dtsTypeMembers returns the members name of the type t, a type alias's
@@ -749,7 +766,7 @@ func (l *libraryLookup) dtsTypeMembers(f *dtsFile, t *node, name string, depth i
 			m := t.NamedChild(i)
 			switch m.Type(lang) {
 			case "property_signature", "method_signature":
-				if n := m.ChildByFieldName("name", lang); n != nil && tsIdent(n.Text(f.src)) == name {
+				if tsMemberName(m.ChildByFieldName("name", lang), f.src) == name {
 					out = append(out, dtsDecl{file: f, show: m, node: m})
 				}
 			}

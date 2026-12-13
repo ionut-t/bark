@@ -773,6 +773,36 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 			},
 		},
 		{
+			name:  "a member named by a string",
+			files: map[string]string{"index.d.ts": "declare class Redis {\n  /** Gets a key; null when it's missing. */\n  \"get\"(key: string): Promise<string | null>;\n}\nexport default Redis;\n"},
+			code:  methodCall, line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  \"get\"(key: string): Promise<string | null>",
+			},
+		},
+		{
+			name:  "a member named by a string with an escape",
+			files: map[string]string{"index.d.ts": "declare class Redis {\n  /** Gets a key; null when it's missing. */\n  'g\\u0065t'(key: string): Promise<string | null>;\n}\nexport default Redis;\n"},
+			code:  methodCall, line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  'g\\u0065t'(key: string): Promise<string | null>",
+			},
+		},
+		{
+			name:  "an object type's member named by a string",
+			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  \"g\\u0065t\"(key: string): Promise<string | null>;\n};\nexport default client;\n" + decoy},
+			code:  valueCall, line: "redis.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  \"g\\u0065t\"(key: string): Promise<string | null>",
+			},
+		},
+		{
 			name:  "a type alias naming its type with an escape",
 			files: map[string]string{"index.d.ts": redisClass + "type Client = R\\u0065dis;\nexport { Client as default };\n"},
 			code:  methodCall, line: "r.get",
