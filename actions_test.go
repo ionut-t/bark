@@ -1077,7 +1077,27 @@ func TestInstallLibraryPackages(t *testing.T) {
 		yarnRelease(t, tarballs, "4.2.0")
 		yarnRelease(t, tarballs, "4.0.0-rc.42")
 		axios, ms, debug := yarnZip(t, tarballs, "axios"), yarnZip(t, tarballs, "ms"), yarnZip(t, tarballs, "debug")
-		semver, uuid := yarnZip(t, tarballs, "semver"), yarnZip(t, tarballs, "uuid")
+		semver := yarnZip(t, tarballs, "semver")
+		// Lockfiles not in the layout yarn writes: what's under __metadata
+		// isn't read, so there is no cacheKey, rather than one YAML may not
+		// give.
+		odd := []string{
+			"\"__metadata\":\n  version: 6\n  \"cacheKey\": '11'\n",                                     // quoted keys and value
+			"__metadata:\n    version: 6\n    cacheKey: 11\n",                                           // another indentation
+			"__metadata: # cache settings\n  version: 8\n  cacheKey: 12\n",                              // a comment
+			"__metadata:\n  version: 8\n  # the format\n  cacheKey: 12\n",                               // a comment line
+			"__metadata:\n  version: 8\n  cacheKey: 12 # checksum format\n",                             // a comment after the value
+			"__metadata:\n  version: 8\n  custom:\n    cacheKey: bad\n  cacheKey: 12\n",                 // a mapping in it
+			"__metadata:\n  version: 8\n  cacheKey: '12''extra'\n",                                      // an escaped quote
+			"__metadata: 'not''a map\n  cacheKey: 12\n  end'\n",                                         // a scalar
+			"__metadata:\n  'not a map\n  cacheKey: 12\n  end'\n",                                       // a scalar from the next line
+			"__metadata:\n  version: \"8\n  cacheKey: 12\n  end\"\n",                                    // a scalar over the cacheKey line
+			"__metadata:\n  note: '''starts with a quote\n  cacheKey: 12\n  ends here'\n",               // an escape opening a scalar
+			"__metadata:\n  version: 8\n  extra: {\n  cacheKey: 12\n  }\n",                              // a flow mapping
+			"__metadata:\n  version: 8\n  note: 'it''s fine'\n  cacheKey: 12\n",                         // another key
+			"__metadata:\n  version: 8\n  cacheKey: 12\n  cacheKey: 13\n",                               // twice
+			"# yarn\n\"a@npm:1.0.0\":\n  version: 1.0.0\n\n__metadata:\n  version: 8\n  cacheKey: 12\n", // not first
+		}
 		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
 		lodash, chalk := yarnZip(t, tarballs, "lodash"), yarnZip(t, tarballs, "chalk")
 		react, vue := yarnZip(t, tarballs, "react"), yarnZip(t, tarballs, "vue")
@@ -1090,13 +1110,11 @@ func TestInstallLibraryPackages(t *testing.T) {
 			" 'npm axios@1.6.0 dir=apps/newline yarn:" + axios + "'" +
 			" 'npm ms@2.1.3 dir=apps/nested yarn:" + ms + "'" +
 			" 'npm debug@4.3.4 dir=apps/rc yarn:" + debug + "'" +
-			" 'npm semver@7.6.0 dir=apps/quoted yarn:" + semver + "'" +
-			" 'npm uuid@9.0.1 dir=apps/comments yarn:" + uuid + "'" +
-			" 'npm vue@3.4.0 dir=libs/escaped yarn:" + vue + "'" +
-			" 'npm vue@3.4.0 dir=libs/escaped2 yarn:" + vue + "'" +
-			" 'npm vue@3.4.0 dir=libs/multiline yarn:" + vue + "'" +
-			" 'npm vue@3.4.0 dir=libs/nextline yarn:" + vue + "'" +
-			" 'npm vue@3.4.0 dir=libs/inner yarn:" + vue + "'\n"
+			" 'npm semver@7.6.0 dir=apps/written yarn:" + semver + "'"
+		for i := range odd {
+			bark += fmt.Sprintf(" 'npm vue@3.4.0 dir=libs/odd%d yarn:%s'", i, vue)
+		}
+		bark += "\n"
 		write := func(checkout, name, text string) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(text), 0o644))
@@ -1125,49 +1143,33 @@ func TestInstallLibraryPackages(t *testing.T) {
 			write(checkout, "libs/nokey/yarn.lock", "# yarn\n\n__metadata:\n  version: 8\n\n\"a@npm:1.0.0\":\n  cacheKey: 10c0\n")
 			// JSON as written: a newline after the key, a quoted cacheKey.
 			write(checkout, "apps/newline/package.json", "{\n  \"packageManager\":\n    \"yarn@4.1.0+sha512.abc\"\n}\n")
-			write(checkout, "apps/newline/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: \"10c2\"\n")
+			write(checkout, "apps/newline/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c2\n")
 			// A packageManager inside another object isn't the project's:
 			// the root's.
 			write(checkout, "apps/nested/package.json", `{"config": {"packageManager": "yarn@4.2.0"}}`)
 			write(checkout, "apps/nested/yarn.lock", "__metadata:\n  version: 6\n  cacheKey: 7\n")
-			// Quoted keys, another indentation, a single-quoted value.
-			write(checkout, "apps/quoted/package.json", `{"name": "quoted"}`)
-			write(checkout, "apps/quoted/yarn.lock", "# yarn\n\n\"__metadata\":\n    version: 6\n    \"cacheKey\": '11'\n")
-			// Comments, and a cacheKey in a mapping under __metadata: not
-			// its own.
-			write(checkout, "apps/comments/package.json", `{"packageManager": "yarn@v4.1.0"}`)
-			write(checkout, "apps/comments/yarn.lock", "# yarn\n\n\"__metadata\": # cache settings\n  # the format\n  version: 8\n  custom:\n    cacheKey: bad\n"+
-				"# at column 0\n\n  \"cacheKey\": '12' # checksum format\n\n\"a@npm:1.0.0\":\n  version: 1.0.0\n")
-			// A quote doubled in a single-quoted value: not a plain key.
-			write(checkout, "libs/escaped/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/escaped/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: '12''extra' # checksum format\n")
-			write(checkout, "libs/escaped2/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/escaped2/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: \"12\\\"x\"\n")
-			// A multi-line scalar after __metadata: no mapping under it.
-			write(checkout, "libs/multiline/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/multiline/yarn.lock", "__metadata: 'not''a map\n  cacheKey: 12\n  end'\n")
-			// A scalar from the next line, and one inside the mapping that
-			// runs over the cacheKey line: neither is a cacheKey.
-			write(checkout, "libs/nextline/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/nextline/yarn.lock", "__metadata:\n  'not a map\n  cacheKey: 12\n  end'\n")
-			write(checkout, "libs/inner/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/inner/yarn.lock", "__metadata:\n  version: \"8\n  cacheKey: 12\n  end\"\n")
+			// The layout yarn writes, its header comments too.
+			write(checkout, "apps/written/package.json", `{"packageManager": "yarn@v4.1.0"}`)
+			write(checkout, "apps/written/yarn.lock", "# This file is generated by running \"yarn install\" inside your project.\n"+
+				"# Manual changes might be lost - proceed with caution!\n\n__metadata:\n  version: 8\n  cacheKey: 10c0\n\n\"a@npm:1.0.0\":\n  version: 1.0.0\n")
+			for i, lock := range odd {
+				write(checkout, fmt.Sprintf("libs/odd%d/package.json", i), `{"packageManager": "yarn@4.1.0"}`)
+				write(checkout, fmt.Sprintf("libs/odd%d/yarn.lock", i), lock)
+			}
 			// A prerelease.
 			write(checkout, "apps/rc/package.json", `{"packageManager": "yarn@4.0.0-rc.42"}`)
 			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
 		})
 
 		for dir, name := range map[string]string{".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk",
-			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/quoted": "semver", "apps/comments": "uuid"} {
+			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/written": "semver"} {
 			assert.FileExists(t, filepath.Join(res.checkout, dir, "node_modules", name, "package.json"))
 		}
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/pnpm/node_modules/react"), "pnpm's project, no yarn release")
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/nokey/node_modules/vue"), "no cacheKey in its yarn.lock")
-		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped/node_modules/vue"), "'12''extra' isn't 12")
-		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped2/node_modules/vue"), `"12\"x" isn't 12`)
-		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/multiline/node_modules/vue"), "__metadata is a scalar there")
-		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/nextline/node_modules/vue"), "__metadata is a scalar from the next line")
-		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/inner/node_modules/vue"), "version's scalar runs over the cacheKey line")
+		for i, lock := range odd {
+			assert.NoDirExists(t, filepath.Join(res.checkout, fmt.Sprintf("libs/odd%d/node_modules/vue", i)), lock)
+		}
 		assert.Contains(t, res.out, "libs/pnpm")
 		assert.Contains(t, res.out, "libs/nokey")
 
@@ -1195,8 +1197,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 			"axios@npm:1.6.0":          "4.1.0 10c2",
 			"ms@npm:2.1.3":             "3.4.1 7",
 			"debug@npm:4.3.4":          "4.0.0-rc.42 10c3",
-			"semver@npm:7.6.0":         "3.4.1 11",
-			"uuid@npm:9.0.1":           "4.1.0 12",
+			"semver@npm:7.6.0":         "4.1.0 10c0",
 		}, fetched)
 
 		// The repository root with no yarn project of its own.

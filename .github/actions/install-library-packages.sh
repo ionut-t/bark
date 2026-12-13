@@ -431,49 +431,18 @@ yarn_settings() {
 yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
-    # The cacheKey directly under __metadata (not in a mapping in it), its
-    # keys and value plain or quoted, comments left out. Each line at the
-    # mapping's indentation must be a key whose quoted value, if any, ends
-    # on it: else what's under __metadata may be a scalar's text, and there
-    # is no cacheKey.
+    # The cacheKey, from the layout yarn writes: header comments, then
+    # __metadata with its version and cacheKey alone, unquoted, to a blank
+    # line. Any other layout (hand-edited YAML: quotes, comments, other
+    # keys or indentation) has none: what's there isn't read as YAML.
     key=$(awk '
-      function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
-      function unquote(s, q) {
-        q = substr(s, 1, 1)
-        if (length(s) >= 2 && (q == "\"" || q == "\047") && substr(s, length(s), 1) == q) return substr(s, 2, length(s) - 2)
-        return s
-      }
-      # value is a scalar after a key, without a comment after it. A quoted
-      # one must end at its first closing quote: one with escapes (a
-      # doubled quote, a backslash) is none of yarn cacheKeys.
-      function value(s, q, j, rest) {
-        s = trim(s)
-        q = substr(s, 1, 1)
-        if (q == "\"" || q == "\047") {
-          j = index(substr(s, 2), q)
-          if (!j) return ""
-          rest = substr(s, j + 2)
-          if (rest != "" && rest !~ /^[[:space:]]+#/) return ""
-          return substr(s, 2, j - 1)
-        }
-        if (s ~ /^#/) return ""
-        sub(/[[:space:]]+#.*$/, "", s)
-        return s
-      }
-      /^[[:space:]]*(#.*)?$/ { next }
-      { i = index($0, ":") }
-      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && substr($0, i + 1) ~ /^([[:space:]]+#.*)?[[:space:]]*$/ { m = 1; next }
-      !m { next }
-      /^[^[:space:]]/ { exit }
-      {
-        match($0, /^[[:space:]]+/)
-        if (!indent) indent = RLENGTH
-        if (RLENGTH != indent) next
-        if ($0 !~ /^[[:space:]]+("[^"]*"|\047[^\047]*\047|[^[:space:]#"\047][^:]*)[[:space:]]*:([[:space:]]|$)/) exit
-        v = trim(substr($0, i + 1))
-        if ((v ~ /^"/ || v ~ /^\047/) && value(v) == "" && v !~ /^(""|\047\047)/) exit
-        if (unquote(trim(substr($0, 1, i - 1))) == "cacheKey") { print value(v); exit }
-      }' "$lockfile" 2>/dev/null)
+      !m && (/^#/ || /^$/) { next }
+      !m { if ($0 != "__metadata:") exit; m = 1; next }
+      /^$/ { exit }
+      /^  version: [0-9]+$/ && !version { version = 1; next }
+      /^  cacheKey: [0-9a-z]+$/ && key == "" { key = substr($0, 13); next }
+      { bad = 1; exit }
+      END { if (m && !bad && version) print key }' "$lockfile" 2>/dev/null)
     [[ $key =~ ^[0-9a-z]+$ ]] || key=""
   fi
   if [ -n "$key" ]; then
