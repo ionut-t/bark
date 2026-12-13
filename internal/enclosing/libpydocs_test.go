@@ -572,6 +572,66 @@ func TestLibraryPieces_PythonConda(t *testing.T) {
 // earlier Python minor version, pyvenv.cfg, bin/python* symlinks or
 // conda-meta pick the active one; when Bark can't tell, it skips the
 // environment rather than guessing.
+// Only a definition's own decorators make it an @overload, not those of a
+// function nested in its body.
+func TestLibraryPieces_PythonOverloadDecorators(t *testing.T) {
+	const call = "from confluent_kafka import Consumer\n\n\ndef run(conf):\n    c = Consumer(conf)\n    c.poll(1.0)\n"
+	tests := []struct {
+		name, consumer string
+		want           []string
+	}{
+		{
+			name:     "an implementation with nested @overloads is left out",
+			consumer: "from typing import overload\n\n\nclass Consumer:\n    @overload\n    def poll(self) -> None: ...\n    @overload\n    def poll(self, timeout: float) -> None: ...\n    @_traced\n    def poll(self, timeout=None):\n        @overload\n        def norm(x: int) -> int: ...\n        @overload\n        def norm(x: None) -> None: ...\n        return None\n",
+			want: []string{
+				"confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of poll in confluent_kafka 2.3.0)",
+				"    @overload",
+				"    def poll(self) -> None:",
+				"    @overload",
+				"    def poll(self, timeout: float) -> None:",
+			},
+		},
+		{
+			name:     "two definitions, neither an @overload, one with a nested one",
+			consumer: "from typing import overload\n\n\nclass Consumer:\n    @_traced\n    def poll(self):\n        return None\n    @_traced\n    def poll(self, timeout=None):\n        @overload\n        def norm(x: int) -> int: ...\n        return None\n",
+		},
+		{
+			name:     "@overload with a comment after it",
+			consumer: "from typing import overload\n\n\nclass Consumer:\n    @overload  # one\n    def poll(self) -> None: ...\n    @overload  # two\n    def poll(self, timeout: float) -> None: ...\n    def poll(self, timeout=None):\n        return None\n",
+			want: []string{
+				"confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of poll in confluent_kafka 2.3.0)",
+				"    @overload  # one",
+				"    def poll(self) -> None:",
+				"    @overload  # two",
+				"    def poll(self, timeout: float) -> None:",
+			},
+		},
+		{
+			name:     "@typing.overload among other decorators",
+			consumer: "import typing\n\n\nclass Consumer:\n    @_traced\n    @typing.overload\n    def poll(self) -> None: ...\n    @typing.overload\n    @_traced\n    def poll(self, timeout: float) -> None: ...\n    def poll(self, timeout=None):\n        return None\n",
+			want: []string{
+				"confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of poll in confluent_kafka 2.3.0)",
+				"    @_traced",
+				"    @typing.overload",
+				"    def poll(self) -> None:",
+				"    @typing.overload",
+				"    @_traced",
+				"    def poll(self, timeout: float) -> None:",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, site, repo := pyLibrary(t)
+			writeFiles(t, site, map[string]string{"confluent_kafka/consumer.py": tt.consumer})
+
+			got := pyLibraryPieces(t, root, repo, call, "c.poll", "")
+
+			assert.Equal(t, tt.want, pieceText(got))
+		})
+	}
+}
+
 func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 	const call = "import requests\n\nrequests.get(\"u\")\n"
 

@@ -481,8 +481,12 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 	if nsInit {
 		bindings = pyTopBindings(root, src, stub, true)
 	}
-	f := &pyLibFile{dist: dist, module: module, rel: rel, pkg: pkg, nsInit: nsInit,
-		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src), bindings: bindings}
+
+	f := &pyLibFile{
+		dist: dist, module: module, rel: rel, pkg: pkg, nsInit: nsInit,
+		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src), bindings: bindings,
+	}
+
 	for i := 0; i < root.NamedChildCount(); i++ {
 		readPyImport(f.mod, root.NamedChild(i), lang, src)
 	}
@@ -904,17 +908,35 @@ func pyOverloads(defs []*node, src []byte) []*node {
 }
 
 // pyOverload reports whether s is decorated with @overload or
-// @typing.overload.
+// @typing.overload: by its own decorators, not those of a function nested
+// in its body.
 func pyOverload(s *node, src []byte) bool {
 	lang := pyLanguage()
 	if s.Type(lang) != "decorated_definition" {
 		return false
 	}
-	for _, d := range descendants(s, lang, "decorator") {
-		if t := strings.TrimSpace(strings.TrimPrefix(d.Text(src), "@")); t == "overload" || strings.HasSuffix(t, ".overload") {
-			return true
+
+	for i := 0; i < s.NamedChildCount(); i++ {
+		d := s.NamedChild(i)
+		if d.Type(lang) != "decorator" {
+			continue
+		}
+
+		// Its expression, without a comment after it.
+		for j := 0; j < d.NamedChildCount(); j++ {
+			e := d.NamedChild(j)
+			if e.Type(lang) == "comment" {
+				continue
+			}
+
+			if t := e.Text(src); t == "overload" || strings.HasSuffix(t, ".overload") {
+				return true
+			}
+
+			break
 		}
 	}
+
 	return false
 }
 

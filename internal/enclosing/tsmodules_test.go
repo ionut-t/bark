@@ -95,6 +95,40 @@ func TestRelated_TypeScriptRelativeImports(t *testing.T) {
 			want: []string{"src/def.ts:1-3 definition of Thing"},
 		},
 		{
+			name: "a default export under an alias",
+			repo: fakeRepo{
+				"src/def.ts": "interface Thing {\n  a: number;\n}\nexport { Thing as default };\n",
+				"src/app.ts": "import Def from './def';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/def.ts:1-3 definition of Thing"},
+		},
+		{
+			name: "a re-exported default",
+			repo: fakeRepo{
+				"src/models/def.ts":   "export default interface Thing {\n  a: number;\n}\n",
+				"src/models/index.ts": "export { default } from './def';\n",
+				"src/app.ts":          "import Def from './models';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/models/def.ts:1-3 definition of Thing"},
+		},
+		{
+			name: "a re-export as the default",
+			repo: fakeRepo{
+				"src/models/def.ts":   "export interface Thing {\n  a: number;\n}\n",
+				"src/models/index.ts": "export { Thing as default } from './def';\n",
+				"src/app.ts":          "import Def from './models';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/models/def.ts:1-3 definition of Thing"},
+		},
+		{
+			name: "export * supplies no default",
+			repo: fakeRepo{
+				"src/models/def.ts":   "export default interface Thing {\n  a: number;\n}\n",
+				"src/models/index.ts": "export * from './def';\n",
+				"src/app.ts":          "import Def from './models';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+		},
+		{
 			name: "an ESM import of the compiled file",
 			repo: fakeRepo{
 				"src/models/project.ts": projectTS,

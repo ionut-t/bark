@@ -36,6 +36,10 @@ type tsModule struct {
 	localExports map[string]string
 	// defaultName is the declaration export default names.
 	defaultName string
+	// hasDefault reports whether the module declares a default export in
+	// any form: export default (of a name, an anonymous declaration or an
+	// expression), export { a as default }, or a re-export as default.
+	hasDefault bool
 	// values are the identifiers passed as values, by line: arguments,
 	// array elements and property values, such as f in map(f) or { f }.
 	values map[int][]call
@@ -126,6 +130,7 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 			}
 		}
 		if isDefault {
+			m.hasDefault = true
 			if d := n.ChildByFieldName("declaration", lang); d != nil {
 				m.defaultName = text(d.ChildByFieldName("name", lang))
 			} else if v := n.ChildByFieldName("value", lang); v != nil && v.Type(lang) == "identifier" {
@@ -141,6 +146,11 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 				if as == "" {
 					as = name
 				}
+
+				if as == "default" {
+					m.hasDefault = true
+				}
+
 				if source != "" {
 					m.reexports = append(m.reexports, tsReexport{source, name, as})
 				} else {
@@ -266,10 +276,13 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 		return nil
 	}
 	if name == "default" {
-		if f.ts.defaultName == "" {
+		switch {
+		case f.ts.defaultName != "":
+			name = f.ts.defaultName
+		case !f.ts.hasDefault:
 			return nil
 		}
-		name = f.ts.defaultName
+		// Else export { a as default }, with or without from, below.
 	}
 	if ds := exported(f, name, k); len(ds) > 0 {
 		return ds
@@ -293,6 +306,11 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 			return follow(re.source, re.name)
 		}
 	}
+
+	if name == "default" {
+		return nil // export * re-exports no default
+	}
+
 	for _, src := range f.ts.exportAll {
 		if ds := follow(src, name); len(ds) > 0 {
 			return ds

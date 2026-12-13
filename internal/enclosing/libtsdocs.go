@@ -120,11 +120,14 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 		if imp.name != "*" {
 			target = l.dtsExport(entry, imp.name, 0)
 		}
+
 		// A module without a default export: TypeScript's synthetic
-		// default (allowSyntheticDefaultImports) is the module itself.
-		if imp.name == "default" && len(target.decls) == 0 && target.module == nil && entry.mod.defaultName == "" && entry.exportEquals == "" {
+		// default (allowSyntheticDefaultImports) is the module itself. A
+		// default it declares but that isn't found is unknown.
+		if imp.name == "default" && len(target.decls) == 0 && target.module == nil && !entry.mod.hasDefault && entry.exportEquals == "" {
 			target = dtsTarget{module: entry}
 		}
+
 		switch {
 		case len(parts) == 1:
 			if target.module != nil {
@@ -472,8 +475,11 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 		return nil
 	}
 
-	f := &dtsFile{pkg: pkg, rel: rel, src: src, root: tree.RootNode(), requires: map[string]string{},
-		mod: &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}}}
+	f := &dtsFile{
+		pkg: pkg, rel: rel, src: src, root: tree.RootNode(), requires: map[string]string{},
+		mod: &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}},
+	}
+
 	for i := 0; i < f.root.NamedChildCount(); i++ {
 		n := f.root.NamedChild(i)
 		switch n.Type(lang) {
@@ -566,27 +572,37 @@ func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget 
 	}
 
 	if name == "default" {
-		local := f.mod.defaultName
-		if local == "" {
-			local = f.exportEquals
-		}
-		if local == "" {
+		switch {
+		case f.mod.defaultName != "":
+			return l.dtsLocal(f, f.mod.defaultName, depth)
+		case f.mod.hasDefault:
+			// export { a as default }, with or without from, below; an
+			// anonymous or expression default isn't followed.
+		case f.exportEquals != "":
+			return l.dtsLocal(f, f.exportEquals, depth)
+		default:
 			return dtsTarget{}
 		}
-		return l.dtsLocal(f, local, depth)
 	}
 
 	if f.exported[name] {
 		return dtsTarget{decls: f.decls[name]}
 	}
+
 	if local, ok := f.mod.localExports[name]; ok {
 		return l.dtsLocal(f, local, depth)
 	}
+
 	for _, re := range f.mod.reexports {
 		if re.as == name {
 			return l.dtsExport(l.dtsModule(f, re.source), re.name, depth+1)
 		}
 	}
+
+	if name == "default" {
+		return dtsTarget{} // export * re-exports no default
+	}
+
 	for _, source := range f.mod.exportAll {
 		if t := l.dtsExport(l.dtsModule(f, source), name, depth+1); len(t.decls) > 0 || t.module != nil {
 			return t
