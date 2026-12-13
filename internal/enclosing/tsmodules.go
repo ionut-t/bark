@@ -23,7 +23,8 @@ import (
 // ("default", or "*" for import * as ns).
 type tsImport struct{ source, name string }
 
-// tsReexport is export { name as as } from 'source'.
+// tsReexport is export { name as as } from 'source', or, with name "*",
+// export * as as from 'source'.
 type tsReexport struct{ source, name, as string }
 
 // tsModule is what a TypeScript file imports and exports.
@@ -113,7 +114,12 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 					}
 				case "named_imports":
 					for _, s := range descendants(k, lang, "import_specifier") {
-						name, alias := text(s.ChildByFieldName("name", lang)), text(s.ChildByFieldName("alias", lang))
+						name, ok := tsExportName(s.ChildByFieldName("name", lang), lang, src)
+						if !ok {
+							continue
+						}
+
+						alias := text(s.ChildByFieldName("alias", lang))
 						if alias == "" {
 							alias = name
 						}
@@ -142,9 +148,17 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 		switch {
 		case len(clauses) > 0:
 			for _, s := range descendants(clauses[0], lang, "export_specifier") {
-				name, as := text(s.ChildByFieldName("name", lang)), text(s.ChildByFieldName("alias", lang))
-				if as == "" {
-					as = name
+				name, ok := tsExportName(s.ChildByFieldName("name", lang), lang, src)
+				as, asOK := name, ok
+				if a := s.ChildByFieldName("alias", lang); a != nil {
+					as, asOK = tsExportName(a, lang, src)
+				}
+
+				if !ok || !asOK {
+					// A name Bark can't read may be default: never the
+					// module itself as a synthetic default.
+					m.hasDefault = true
+					continue
 				}
 
 				if as == "default" {
@@ -157,10 +171,50 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 					m.localExports[as] = name
 				}
 			}
-		case source != "" && !hasChild(n, lang, "namespace_export"):
+		case source == "":
+		case hasChild(n, lang, "namespace_export"):
+			ns := firstNamed(n, lang, "namespace_export")
+			as, ok := "", ns.NamedChildCount() == 1
+
+			if ok {
+				as, ok = tsExportName(ns.NamedChild(0), lang, src)
+			}
+
+			if !ok || as == "default" {
+				m.hasDefault = true
+			}
+
+			if ok {
+				m.reexports = append(m.reexports, tsReexport{source, "*", as})
+			}
+		default:
 			m.exportAll = append(m.exportAll, source)
 		}
 	}
+}
+
+// tsExportName returns the module export name n spells: an identifier, or
+// a string literal (export { a as "default" }). It reports false for a
+// string with escapes, which Bark doesn't decode.
+func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, bool) {
+	if n == nil {
+		return "", false
+	}
+
+	if n.Type(lang) != "string" {
+		return n.Text(src), true
+	}
+
+	var b strings.Builder
+	for i := 0; i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		if c.Type(lang) != "string_fragment" {
+			return "", false
+		}
+		b.WriteString(c.Text(src))
+	}
+
+	return b.String(), true
 }
 
 // maxExportDepth caps how many module and name pairs a lookup visits
@@ -278,7 +332,7 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 	if name == "default" {
 		switch {
 		case f.ts.defaultName != "":
-			name = f.ts.defaultName
+			return r.findLocal(p, f, f.ts.defaultName, k, seen)
 		case !f.ts.hasDefault:
 			return nil
 		}
@@ -294,7 +348,7 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 		return nil
 	}
 	if orig, ok := f.ts.localExports[name]; ok && orig != name {
-		if ds := r.findExport(p, orig, k, seen); len(ds) > 0 {
+		if ds := r.findLocal(p, f, orig, k, seen); len(ds) > 0 {
 			return ds
 		}
 	}
@@ -303,6 +357,9 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 	}
 	for _, re := range f.ts.reexports {
 		if re.as == name {
+			if re.name == "*" {
+				return nil // a namespace, not a declaration
+			}
 			return follow(re.source, re.name)
 		}
 	}
@@ -316,6 +373,23 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 			return ds
 		}
 	}
+	return nil
+}
+
+// findLocal finds what name refers to inside the module p, the file f: a
+// top-level declaration, or a name it imports; never one of its export
+// names (export { Fake as Local } doesn't rebind Local).
+func (r *related) findLocal(p string, f *parsedFile, name string, k refKind, seen map[string]bool) []decl {
+	if ds := exported(f, name, k); len(ds) > 0 {
+		return ds
+	}
+
+	if imp, ok := f.ts.imports[name]; ok && imp.name != "*" {
+		if mod := r.resolveModule(p, imp.source); mod != "" {
+			return r.findExport(mod, imp.name, k, seen)
+		}
+	}
+
 	return nil
 }
 

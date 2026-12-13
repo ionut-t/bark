@@ -121,6 +121,41 @@ func TestRelated_TypeScriptRelativeImports(t *testing.T) {
 			want: []string{"src/models/def.ts:1-3 definition of Thing"},
 		},
 		{
+			name: "a default alias of an import, not of a like-named export",
+			repo: fakeRepo{
+				"src/real.ts": "export interface Real {\n  a: number;\n}\n",
+				"src/def.ts":  "import type { Real as Local } from './real';\ninterface Fake {\n  a: number;\n}\nexport { Local as default, Fake as Local };\n",
+				"src/app.ts":  "import Def from './def';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/real.ts:1-3 definition of Real"},
+		},
+		{
+			name: "a named alias of an import, not of a like-named export",
+			repo: fakeRepo{
+				"src/real.ts": "export interface Real {\n  a: number;\n}\n",
+				"src/def.ts":  "import type { Real as Local } from './real';\ninterface Fake {\n  a: number;\n}\nexport { Local as Thing, Fake as Local };\n",
+				"src/app.ts":  "import { Thing } from './def';\n\nexport function f(d: Thing) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/real.ts:1-3 definition of Real"},
+		},
+		{
+			name: "export default of an import, not of a like-named export",
+			repo: fakeRepo{
+				"src/real.ts": "export interface Real {\n  a: number;\n}\n",
+				"src/def.ts":  "import type { Real as Local } from './real';\ninterface Fake {\n  a: number;\n}\nexport default Local;\nexport { Fake as Local };\n",
+				"src/app.ts":  "import Def from './def';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/real.ts:1-3 definition of Real"},
+		},
+		{
+			name: "a default exported under a quoted name",
+			repo: fakeRepo{
+				"src/def.ts": "interface Thing {\n  a: number;\n}\nexport { Thing as \"default\" };\n",
+				"src/app.ts": "import Def from './def';\n\nexport function f(d: Def) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/def.ts:1-3 definition of Thing"},
+		},
+		{
 			name: "export * supplies no default",
 			repo: fakeRepo{
 				"src/models/def.ts":   "export default interface Thing {\n  a: number;\n}\n",

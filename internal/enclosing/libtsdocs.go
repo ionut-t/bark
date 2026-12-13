@@ -594,9 +594,19 @@ func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget 
 	}
 
 	for _, re := range f.mod.reexports {
-		if re.as == name {
-			return l.dtsExport(l.dtsModule(f, re.source), re.name, depth+1)
+		if re.as != name {
+			continue
 		}
+
+		g := l.dtsModule(f, re.source)
+		if re.name == "*" {
+			if g == nil {
+				return dtsTarget{}
+			}
+			return dtsTarget{module: g}
+		}
+
+		return l.dtsExport(g, re.name, depth+1)
 	}
 
 	if name == "default" {

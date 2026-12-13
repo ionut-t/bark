@@ -568,10 +568,6 @@ func TestLibraryPieces_PythonConda(t *testing.T) {
 	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 }
 
-// When an environment holds a stale site-packages directory from an
-// earlier Python minor version, pyvenv.cfg, bin/python* symlinks or
-// conda-meta pick the active one; when Bark can't tell, it skips the
-// environment rather than guessing.
 // Only a definition's own decorators make it an @overload, not those of a
 // function nested in its body.
 func TestLibraryPieces_PythonOverloadDecorators(t *testing.T) {
@@ -632,6 +628,10 @@ func TestLibraryPieces_PythonOverloadDecorators(t *testing.T) {
 	}
 }
 
+// When an environment holds a stale site-packages directory from an
+// earlier Python minor version, pyvenv.cfg, bin/python* symlinks or
+// conda-meta pick the active one; when Bark can't tell, it skips the
+// environment rather than guessing.
 func TestLibraryPieces_PythonMultipleSitePackages(t *testing.T) {
 	const call = "import requests\n\nrequests.get(\"u\")\n"
 
