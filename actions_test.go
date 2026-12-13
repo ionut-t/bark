@@ -1091,7 +1091,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 			" 'npm ms@2.1.3 dir=apps/nested yarn:" + ms + "'" +
 			" 'npm debug@4.3.4 dir=apps/rc yarn:" + debug + "'" +
 			" 'npm semver@7.6.0 dir=apps/quoted yarn:" + semver + "'" +
-			" 'npm uuid@9.0.1 dir=apps/comments yarn:" + uuid + "'\n"
+			" 'npm uuid@9.0.1 dir=apps/comments yarn:" + uuid + "'" +
+			" 'npm vue@3.4.0 dir=libs/escaped yarn:" + vue + "'" +
+			" 'npm vue@3.4.0 dir=libs/escaped2 yarn:" + vue + "'\n"
 		write := func(checkout, name, text string) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(text), 0o644))
@@ -1133,6 +1135,11 @@ func TestInstallLibraryPackages(t *testing.T) {
 			write(checkout, "apps/comments/package.json", `{"packageManager": "yarn@v4.1.0"}`)
 			write(checkout, "apps/comments/yarn.lock", "# yarn\n\n\"__metadata\": # cache settings\n  # the format\n  version: 8\n  custom:\n    cacheKey: bad\n"+
 				"# at column 0\n\n  \"cacheKey\": '12' # checksum format\n\n\"a@npm:1.0.0\":\n  version: 1.0.0\n")
+			// A quote doubled in a single-quoted value: not a plain key.
+			write(checkout, "libs/escaped/package.json", `{"packageManager": "yarn@4.1.0"}`)
+			write(checkout, "libs/escaped/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: '12''extra' # checksum format\n")
+			write(checkout, "libs/escaped2/package.json", `{"packageManager": "yarn@4.1.0"}`)
+			write(checkout, "libs/escaped2/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: \"12\\\"x\"\n")
 			// A prerelease.
 			write(checkout, "apps/rc/package.json", `{"packageManager": "yarn@4.0.0-rc.42"}`)
 			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
@@ -1144,6 +1151,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 		}
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/pnpm/node_modules/react"), "pnpm's project, no yarn release")
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/nokey/node_modules/vue"), "no cacheKey in its yarn.lock")
+		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped/node_modules/vue"), "'12''extra' isn't 12")
+		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped2/node_modules/vue"), `"12\"x" isn't 12`)
 		assert.Contains(t, res.out, "libs/pnpm")
 		assert.Contains(t, res.out, "libs/nokey")
 
@@ -1193,9 +1202,14 @@ func TestInstallLibraryPackages(t *testing.T) {
 			}
 		}
 		// npm semver's exact versions: a v prefix, spaces around.
-		for _, version := range []string{"4.2.0", "v4.2.0", " 4.2.0 ", "4.2.0+build.1"} {
-			_ = os.Remove(filepath.Join(tarballs, "given.all"))
-			dev := run(t, tarballs, devBark, nil, devSetup(`{"devEngines": {"packageManager": {"name": "yarn", "version": "`+version+`"}}}`))
+		for _, version := range []string{"4.2.0", "v4.2.0", " 4.2.0 ", "4.2.0+build.1", "4.2.0" + strings.Repeat(" ", 251), // 256
+			"yarn@ 4.2.0 ", "yarn@v4.2.0+sha512.abc"} {
+			require.NoError(t, os.Remove(filepath.Join(tarballs, "given.all")), version)
+			root := `{"devEngines": {"packageManager": {"name": "yarn", "version": "` + version + `"}}}`
+			if strings.HasPrefix(version, "yarn@") {
+				root = `{"packageManager": "` + version + `"}`
+			}
+			dev := run(t, tarballs, devBark, nil, devSetup(root))
 			assert.FileExists(t, filepath.Join(dev.checkout, "apps/web/node_modules/zod/package.json"), version)
 			given, err = os.ReadFile(filepath.Join(tarballs, "given.all"))
 			require.NoError(t, err, version)
@@ -1208,6 +1222,10 @@ func TestInstallLibraryPackages(t *testing.T) {
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0-01"}}}`,
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "=4.2.0"}}}`,
 			`{"packageManager": "yarn@4.2.0+bad suffix"}`,
+			// Past npm semver's limits: a number over 2^53-1, over 256 characters.
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "9007199254740992.0.0"}}}`,
+			`{"packageManager": "yarn@4.2.0+` + strings.Repeat("a", 251) + `"}`,
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0` + strings.Repeat(" ", 252) + `"}}}`, // 257
 			`{"devEngines": {"packageManager": {"name": "pnpm", "version": "9.0.0"}}}`,
 			`{"devEngines": {"packageManager": [{"name": "yarn", "version": "4.2.0"}]}}`, // corepack ignores arrays
 			`{"name": "root"}`,

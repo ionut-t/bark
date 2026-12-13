@@ -326,7 +326,8 @@ npm_install() {
 
 # yarn_version prints the yarn release (x.y.z, or a prerelease) that the
 # project in the checkout directory dir uses, as corepack finds it, an
-# exact version as npm semver reads one (a v prefix, build metadata): the
+# exact version as npm semver reads one (a v prefix, build metadata,
+# spaces around; numbers up to 2^53-1, at most 256 characters): the
 # top-level packageManager of the nearest package.json that sets one, from
 # dir up to the checkout's root; when none does, devEngines.packageManager
 # of the topmost package.json, if it names yarn at an exact version (a
@@ -339,14 +340,19 @@ yarn_version() {
     manifest="$dir/package.json"
     if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
       found=$(clean node -e '
+// yarn names yarn at version v, as npm semver takes it: up to 256
+// characters, spaces around left out.
+const yarn = (v) => (v.length <= 256 ? "yarn@" + v.trim() : "");
 let d;
 try { d = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")); } catch { d = null; }
 if (typeof d !== "object" || d === null) process.stdout.write("stop:");
-else if (d.packageManager) process.stdout.write("stop:" + (typeof d.packageManager === "string" ? d.packageManager : ""));
-else {
+else if (d.packageManager) {
+  const pm = d.packageManager;
+  process.stdout.write("stop:" + (typeof pm === "string" && pm.startsWith("yarn@") ? yarn(pm.slice(5)) : ""));
+} else {
   const e = d.devEngines && d.devEngines.packageManager;
   const ok = e && typeof e === "object" && !Array.isArray(e) && e.name === "yarn" && typeof e.version === "string";
-  process.stdout.write("dev:" + (ok ? "yarn@" + e.version.trim() : ""));
+  process.stdout.write("dev:" + (ok ? yarn(e.version) : ""));
 }' manifest "$manifest" 2>/dev/null)
       if [[ $found == stop:* ]]; then
         top=${found#stop:}
@@ -358,9 +364,16 @@ else {
     dir=$(dirname "$dir")
   done
   local n='(0|[1-9][0-9]*)' id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-  if [[ $top =~ ^yarn@v?($n\.$n\.$n(-$id(\.$id)*)?)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-    printf '%s\n' "${BASH_REMATCH[1]}"
-  fi
+  [[ $top =~ ^yarn@v?($n\.$n\.$n(-$id(\.$id)*)?)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || return 0
+  local release=${BASH_REMATCH[1]} part
+  # No number over Number.MAX_SAFE_INTEGER, 9007199254740991: 16 digits
+  # at most, which the shell's arithmetic holds.
+  for part in ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]}; do
+    if [ ${#part} -gt 16 ] || [ "$part" -gt 9007199254740991 ]; then
+      return 0
+    fi
+  done
+  printf '%s\n' "$release"
 }
 
 # yarn_release sets yarn_js to the path of yarn.js of the yarn release
@@ -426,13 +439,18 @@ yarn_metadata() {
         if (length(s) >= 2 && (q == "\"" || q == "\047") && substr(s, length(s), 1) == q) return substr(s, 2, length(s) - 2)
         return s
       }
-      # value is a scalar after a key, without a comment after it.
-      function value(s, q, j) {
+      # value is a scalar after a key, without a comment after it. A quoted
+      # one must end at its first closing quote: one with escapes (a
+      # doubled quote, a backslash) is none of yarn cacheKeys.
+      function value(s, q, j, rest) {
         s = trim(s)
         q = substr(s, 1, 1)
         if (q == "\"" || q == "\047") {
           j = index(substr(s, 2), q)
-          return j ? substr(s, 2, j - 1) : ""
+          if (!j) return ""
+          rest = substr(s, j + 2)
+          if (rest != "" && rest !~ /^[[:space:]]+#/) return ""
+          return substr(s, 2, j - 1)
         }
         if (s ~ /^#/) return ""
         sub(/[[:space:]]+#.*$/, "", s)
