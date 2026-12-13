@@ -537,7 +537,7 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 		}
 	}
 	walk(root)
-	if !pyIdentsASCII(root, src) {
+	if len(extends) == 0 && len(declares) == 0 || !pyIdentsASCII(root, src) {
 		return false
 	}
 
