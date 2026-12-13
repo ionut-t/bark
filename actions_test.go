@@ -1135,6 +1135,11 @@ func TestInstallLibraryPackages(t *testing.T) {
 				tarEntry{name: "package/a", link: "package/pad"}, tarEntry{name: "package/b", link: "package/pad"}, tarEntry{name: "package/c", link: "package/pad"}),
 			"linksunder": writeTarGz(t, tarballs, "linksunder", pkg, tarEntry{name: "package/pad", data: make([]byte, 3*mb)},
 				tarEntry{name: "package/a", link: "package/pad"}, tarEntry{name: "package/b", link: "package/pad"}),
+			// A directory tar leaves unreadable can't hide what's in it.
+			"locked": writeTarGz(t, tarballs, "locked", pkg, tarEntry{name: "package/hid/", dir: true, locked: true},
+				tarEntry{name: "package/hid/pad", sparse: 11 * mb, data: make([]byte, 512)}),
+			// A file name isn't read as a size.
+			"newline": writeTarGz(t, tarballs, "newline", pkg, tarEntry{name: "package/a\n99999999 b", data: []byte("x")}),
 		}
 		var lines []string
 		for name, h := range hashes {
@@ -1147,6 +1152,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/sparseunder/package.json"))
 		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/linksover"), "every link is read")
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/linksunder/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/locked"), "its locked directory is measured too")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/newline/package.json"))
 		st, err := os.Stat(filepath.Join(res.checkout, "node_modules/sparseunder/pad"))
 		require.NoError(t, err)
 		assert.EqualValues(t, 9*mb, st.Size(), "the tar the test made is sparse as written")
@@ -1206,12 +1213,14 @@ func TestInstallLibraryPackages(t *testing.T) {
 }
 
 // tarEntry is an entry writeTarGz writes: a file with data, a hard link to
-// link, or, with sparse set, an old GNU sparse file of sparse bytes whose
-// data is stored at its start.
+// link, a directory (dir) that tar leaves with no permissions (locked), or,
+// with sparse set, an old GNU sparse file of sparse bytes whose data is
+// stored at its start.
 type tarEntry struct {
-	name, link string
-	data       []byte
-	sparse     int
+	name, link  string
+	data        []byte
+	sparse      int
+	dir, locked bool
 }
 
 // writeTarGz writes the entries as dir/<name>.tgz, in the old GNU format
@@ -1225,21 +1234,34 @@ func writeTarGz(t *testing.T, dir, name string, entries ...tarEntry) string {
 	for _, e := range entries {
 		h := make([]byte, 512)
 		copy(h, e.name)
-		octal(h, 100, 8, 0o644)
+		mode := int64(0o644)
+		if e.dir {
+			mode = 0o755
+		}
+		if e.locked {
+			mode = 0
+		}
+		octal(h, 100, 8, mode)
 		octal(h, 108, 8, 0)
 		octal(h, 116, 8, 0)
 		octal(h, 124, 12, int64(len(e.data)))
 		octal(h, 136, 12, 0)
 		h[156] = '0'
 		switch {
+		case e.dir:
+			h[156] = '5'
 		case e.link != "":
 			h[156] = '1'
 			copy(h[157:], e.link)
 		case e.sparse > 0:
 			h[156] = 'S'
-			octal(h, 386, 12, 0)                  // the one region's offset
+			octal(h, 386, 12, 0)                  // the stored region's offset
 			octal(h, 398, 12, int64(len(e.data))) // and length
-			octal(h, 483, 12, int64(e.sparse))    // the file's size
+			// GNU tar ends the file at the last region: an empty one at
+			// its end makes the trailing hole.
+			octal(h, 410, 12, int64(e.sparse))
+			octal(h, 422, 12, 0)
+			octal(h, 483, 12, int64(e.sparse)) // the file's size
 		}
 		copy(h[257:], "ustar  \x00")
 		copy(h[148:156], "        ")

@@ -161,20 +161,32 @@ unpacks_within() {
   return 1
 }
 
+# file_sizes prints the size of each file in dir, one a line, from its
+# metadata: never a name, nor a file's bytes read. Fails when a directory
+# can't be read.
+file_sizes() {
+  if find "$1" -maxdepth 0 -printf '' 2>/dev/null; then
+    find "$1" -type f -printf '%s\n'
+  else
+    find "$1" -type f -exec stat -f %z {} +
+  fi
+}
+
 # unpacked_within reports, as unpacks_within does, for what unpacked into
 # dir: by the size of each file, not the bytes the archive streams, which
 # a sparse entry or a hard link (another name to read for a file stored
-# once) makes larger.
+# once) makes larger. Directories the archive left unreadable are opened
+# first, as place does; one that still can't be measured is left out.
 unpacked_within() {
   local what=$1 dir=$2 n
   [ "$max_bytes" -eq 0 ] && return 0
-  # wc -c takes a regular file's size without reading it; "total" lines
-  # are left out (every file's starts with the absolute directory).
-  n=$(find "$dir" -type f -exec wc -c {} + 2>/dev/null | awk '$2 != "total" { n += $1 } END { printf "%.0f", n }')
-  if [ "${n:-0}" -le "$unpack_bytes" ]; then
+  chmod -R u+rwX "$dir" 2>/dev/null
+  # Past 18 digits, test can't compare the sum.
+  if n=$(file_sizes "$dir" 2>/dev/null | awk '{ n += $1 } END { printf "%.0f", n }') &&
+    [[ $n =~ ^[0-9]{1,18}$ ]] && [ "$n" -le "$unpack_bytes" ]; then
     return 0
   fi
-  echo "bark: library code: $what left out: it unpacks to over ten times library-code-max-size ($max_mb MB)" >&2
+  echo "bark: library code: $what left out: it unpacks to over ten times library-code-max-size ($max_mb MB), or couldn't be measured" >&2
   return 1
 }
 
