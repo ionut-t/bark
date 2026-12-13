@@ -366,8 +366,9 @@ else if (d.packageManager) {
   local n='(0|[1-9][0-9]*)' id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
   [[ $top =~ ^yarn@v?($n\.$n\.$n(-$id(\.$id)*)?)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || return 0
   local release=${BASH_REMATCH[1]} part
-  # No number over Number.MAX_SAFE_INTEGER, 9007199254740991: 16 digits
-  # at most, which the shell's arithmetic holds.
+  # Major, minor and patch at most Number.MAX_SAFE_INTEGER, as npm semver
+  # has them (it keeps larger prerelease numbers as strings): 16 digits at
+  # most, which the shell's arithmetic holds.
   for part in ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]}; do
     if [ ${#part} -gt 16 ] || [ "$part" -gt 9007199254740991 ]; then
       return 0
@@ -458,7 +459,7 @@ yarn_metadata() {
       }
       /^[[:space:]]*(#.*)?$/ { next }
       { i = index($0, ":") }
-      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && value(substr($0, i + 1)) == "" { m = 1; next }
+      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && substr($0, i + 1) ~ /^([[:space:]]+#.*)?[[:space:]]*$/ { m = 1; next }
       !m { next }
       /^[^[:space:]]/ { exit }
       {
