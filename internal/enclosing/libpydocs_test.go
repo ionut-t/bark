@@ -801,6 +801,9 @@ func TestPyNamespaceInit(t *testing.T) {
 		{name: "__import__ bound by a dotted import", src: "import __import__.helpers\n__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n"},
 		{name: "an alias rebound by a match capture", src: "from pkgutil import extend_path as ep\nmatch x:\n    case _ as ep:\n        pass\n__path__ = ep(__path__, __name__)\n"},
 		{name: "an alias rebound by := in a subscript target", src: "from pkgutil import extend_path as ep\nitems[(ep := None)] = 0\n__path__ = ep(__path__, __name__)\n"},
+		{name: "an alias rebound by := in a lambda default", src: "from pkgutil import extend_path as ep\nitems[(lambda i=(ep := None): i)()] = 0\n__path__ = ep(__path__, __name__)\n"},
+		{name: "an alias rebound under another spelling", src: "from pkgutil import extend_path as ep\nmatch x:\n    case ｅｐ:\n        pass\n__path__ = ep(__path__, __name__)\n"},
+		{name: "a non-ASCII name elsewhere", src: "import pkgutil\nnaïve = 1\n__path__ = pkgutil.extend_path(__path__, __name__)\n"},
 		{name: "inside a function", src: "import pkgutil\ndef f():\n    global __path__\n    __path__ = pkgutil.extend_path(__path__, __name__)\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -815,7 +818,9 @@ func TestPyTopBindings(t *testing.T) {
 		"try:\n    from .compat import shim\nexcept ImportError as err:\n    shim = None\n" +
 		"for i, (j, k) in pairs:\n    pass\nwith open('f') as fh, ctx() as (p, q):\n    pass\nif (w := 1):\n    pass\n" +
 		"squares = [n * n for n in range(3)]\nlast = [(seen := n) for n in range(3)]\nitems[(idx := 0)] = 1\n" +
+		"def f(x=(dflt := 1)) -> (ret := int):\n    inner = 1\nclass K((base := object)):\n    attr = 1\ng = lambda y=(lam := 2): (body := y)\n" +
 		"match subject:\n    case _ as whole:\n        pass\n    case [first, *rest] | {\"k\": first, **rest}:\n        pass\n" +
+		"    case [s1, *srest]:\n        pass\n    case {\"k\": m1, **mrest}:\n        pass\n" +
 		"    case Point(x=px) as pt:\n        pass\n    case Color.RED | _:\n        pass\n"
 	root := parsePy(t, src)
 
@@ -824,6 +829,8 @@ func TestPyTopBindings(t *testing.T) {
 		"a": true, "e": true, "z": true, "v": true, "ann": true, "storage": true, "helper": true, "shim": true, "err": true,
 		"i": true, "j": true, "k": true, "fh": true, "p": true, "q": true, "w": true, "squares": true, "last": true, "seen": true,
 		"idx": true, "whole": true, "first": true, "rest": true, "px": true, "pt": true,
+		"f": true, "dflt": true, "ret": true, "K": true, "base": true, "g": true, "lam": true,
+		"s1": true, "srest": true, "m1": true, "mrest": true,
 	}, got)
 
 	stub := pyTopBindings(root, []byte(src), true, false)

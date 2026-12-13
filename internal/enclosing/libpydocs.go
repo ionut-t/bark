@@ -499,8 +499,9 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 // result is assigned to __path__, and extends another package with
 // another name. A name the module also binds otherwise (an assignment, a
 // definition, two different imports) can't be told to be the import at
-// the call, so a call through it doesn't count. stub is whether root is a
-// .pyi file (see pyTopBindings).
+// the call, so a call through it doesn't count; nor in a module with a
+// non-ASCII name, which Python matches under NFKC normalization (ｅｐ is
+// ep). stub is whether root is a .pyi file (see pyTopBindings).
 func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 	lang := pyLanguage()
 	imports := newPyModule()
@@ -536,6 +537,9 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 		}
 	}
 	walk(root)
+	if !pyIdentsASCII(root, src) {
+		return false
+	}
 
 	assigned := pyTopBindings(root, src, stub, false)
 	for _, c := range extends {
@@ -549,6 +553,38 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 		}
 	}
 	return false
+}
+
+// pyIdentsASCII reports whether every identifier in root, function and
+// class bodies included, is ASCII.
+func pyIdentsASCII(root *node, src []byte) bool {
+	lang := pyLanguage()
+	ok := true
+	var walk func(n *node)
+	walk = func(n *node) {
+		if !ok {
+			return
+		}
+		if n.Type(lang) == "identifier" && !isASCII(n.Text(src)) {
+			ok = false
+			return
+		}
+		for i := 0; i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	walk(root)
+	return ok
+}
+
+// isASCII reports whether s is all ASCII.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // namespaceCallee returns the module.attribute c, a call, calls through
@@ -632,7 +668,8 @@ func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string
 }
 
 // pyTopBindings returns the names root, a module, binds at top level,
-// try/if/with/for blocks included, never inside functions or classes:
+// try/if/with/for blocks and what definitions evaluate there (defaults,
+// annotations, bases) included, never inside functions' or classes' bodies:
 // assignment, for, with/except … as, match capture and := targets (not a
 // comprehension's own variables),
 // function and class names (decorated ones too) and, when imports, names
@@ -690,12 +727,18 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			return
 		}
 		switch n.Type(lang) {
+		// A definition's defaults, annotations and bases run in the
+		// module, its body doesn't.
 		case "function_definition", "class_definition":
 			if name := n.ChildByFieldName("name", lang); name != nil {
 				out[name.Text(src)] = true
 			}
+			walk(n.ChildByFieldName("parameters", lang))
+			walk(n.ChildByFieldName("return_type", lang))
+			walk(n.ChildByFieldName("superclasses", lang))
 			return
 		case "lambda":
+			walk(n.ChildByFieldName("parameters", lang))
 			return
 		case "import_statement", "import_from_statement":
 			if imports {
