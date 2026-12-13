@@ -251,6 +251,11 @@ func TestRelated_TypeScriptImportedFunctionValues(t *testing.T) {
 			want: []string{"src/guards.ts:1-3 definition of guardA", "src/more/guards.ts:1-3 definition of guardB"},
 		},
 		{
+			name: "an escaped binding, imported and referenced",
+			app:  "import { createLinks as m\\u0061ke } from './links';\n\nexport function f(xs: string[][]) {\n  return xs.map(m\\u0061ke);\n}\n",
+			want: []string{"src/links.ts:1-3 definition of createLinks"},
+		},
+		{
 			name: "a property's value, under another name",
 			app:  "import { createLinks as make } from './links';\n\nexport function f() {\n  return { transform: make };\n}\n",
 			want: []string{"src/links.ts:1-3 definition of createLinks"},

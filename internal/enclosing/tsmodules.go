@@ -99,11 +99,13 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 	if s := n.ChildByFieldName("source", lang); s != nil {
 		source = strings.Trim(s.Text(src), "'\"`")
 	}
-	text := func(n *node) string { // a name, its escapes decoded
+	// text returns n's text: a local name as written, as references
+	// are read, escapes and all.
+	text := func(n *node) string {
 		if n == nil {
 			return ""
 		}
-		return tsIdent(n.Text(src))
+		return n.Text(src)
 	}
 	switch t {
 	case "import_statement":
@@ -121,14 +123,15 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 					}
 				case "named_imports":
 					for _, s := range descendants(k, lang, "import_specifier") {
-						name, ok := tsExportName(s.ChildByFieldName("name", lang), lang, src)
+						nameNode := s.ChildByFieldName("name", lang)
+						name, ok := tsExportName(nameNode, lang, src)
 						if !ok || name == "*" {
 							continue // "*" would read as import * as: unknown
 						}
 
 						alias := text(s.ChildByFieldName("alias", lang))
 						if alias == "" {
-							alias = name
+							alias = text(nameNode)
 						}
 						m.imports[alias] = tsImport{source, name}
 					}
@@ -155,8 +158,17 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 		switch {
 		case len(clauses) > 0:
 			for _, s := range descendants(clauses[0], lang, "export_specifier") {
-				name, ok := tsExportName(s.ChildByFieldName("name", lang), lang, src)
-				as, asOK := name, ok
+				// The name is a local binding, as written, unless from
+				// names another module's export; as is this module's
+				// export name.
+				nameNode := s.ChildByFieldName("name", lang)
+				exportName, ok := tsExportName(nameNode, lang, src)
+				name := exportName
+				if source == "" {
+					name = text(nameNode)
+					ok = ok && nameNode.Type(lang) != "string"
+				}
+				as, asOK := exportName, ok
 				if a := s.ChildByFieldName("alias", lang); a != nil {
 					as, asOK = tsExportName(a, lang, src)
 				}
@@ -195,16 +207,22 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 	}
 }
 
-// tsExportName returns the module export name n spells: an identifier, or
-// a string literal (export { a as "default" }), its escapes decoded. It
-// reports false for a string that isn't a valid name.
+// tsExportName returns the module export name n spells, its escapes
+// decoded: an identifier (d\u0065fault), or a string literal
+// (export { a as "default" }). It reports false for one that isn't a
+// valid name. Only export names are decoded, as only another module
+// looks them up; local names stay as written.
 func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, bool) {
 	if n == nil {
 		return "", false
 	}
 
 	if n.Type(lang) != "string" {
-		return tsIdent(n.Text(src)), true
+		text := n.Text(src)
+		if !strings.Contains(text, "\\") {
+			return text, true
+		}
+		return jsUnescape(text)
 	}
 
 	text := n.Text(src)
@@ -212,19 +230,6 @@ func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, boo
 		return "", false
 	}
 	return jsUnescape(text[1 : len(text)-1])
-}
-
-// tsIdent returns the name the identifier text spells, its escapes
-// (cl\u0069ent) decoded; text that doesn't decode is returned as it is,
-// to match nothing it doesn't spell.
-func tsIdent(text string) string {
-	if !strings.Contains(text, "\\") {
-		return text
-	}
-	if s, ok := jsUnescape(text); ok {
-		return s
-	}
-	return text
 }
 
 // firstCode returns n's first named child that isn't a comment, or nil.

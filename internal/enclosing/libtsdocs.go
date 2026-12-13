@@ -535,12 +535,12 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 		case "function_signature", "function_declaration", "class_declaration", "abstract_class_declaration",
 			"interface_declaration", "type_alias_declaration", "enum_declaration", "internal_module", "module":
 			if n := d.ChildByFieldName("name", lang); n != nil {
-				names = append(names, tsIdent(n.Text(f.src)))
+				names = append(names, n.Text(f.src))
 			}
 		case "lexical_declaration", "variable_declaration":
 			for _, v := range descendants(d, lang, "variable_declarator") {
 				if n := v.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "identifier" {
-					names = append(names, tsIdent(n.Text(f.src)))
+					names = append(names, n.Text(f.src))
 				}
 			}
 		}

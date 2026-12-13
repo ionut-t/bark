@@ -746,18 +746,31 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 		},
 		{
 			name:  "a default exported under an escaped identifier",
-			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { cl\\u0069ent as d\\u{65}fault };\n" + decoy},
+			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { client as d\\u{65}fault };\n" + decoy},
 			code:  valueCall, line: "redis.get",
 			want: getIn("index.d.ts"),
 		},
 		{
-			name:  "a declaration named with an escape",
-			files: map[string]string{"index.d.ts": "declare class R\\u0065dis {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n}\nexport { Redis as default };\n"},
-			code:  methodCall, line: "r.get",
+			// Local names are matched as written, as references are: an
+			// escape spelling another name is unknown, never a guess.
+			name:  "a declaration named with an escape, exported under its plain name",
+			files: map[string]string{"index.d.ts": "declare class R\\u0065dis {\n  get(key: string): Promise<string | null>;\n}\nexport { Redis as default };\n" + decoy},
+			code:  valueCall, line: "redis.get",
+		},
+		{
+			name:  "an escaped local name exported without an alias",
+			files: map[string]string{"index.d.ts": "declare const cl\\u0069ent: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { cl\\u0069ent };\n"},
+			code:  "import { client } from \"ioredis\";\n\nclient.get(\"k\");\n", line: "client.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "export = of an escaped name",
+			files: map[string]string{"index.d.ts": "/** Connects; never throws. */\ndeclare function c\\u006fnnect(url: string): void;\nexport = c\\u006fnnect;\n"},
+			code:  "import connect from \"ioredis\";\n\nconnect(\"u\");\n", line: "connect(\"u\")",
 			want: []string{
-				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
-				"  /** Gets a key; null when it's missing. */",
-				"  get(key: string): Promise<string | null>",
+				"ioredis@5.3.2/index.d.ts (declaration of connect in ioredis 5.3.2)",
+				"/** Connects; never throws. */",
+				"declare function c\\u006fnnect(url: string): void;",
 			},
 		},
 		{
