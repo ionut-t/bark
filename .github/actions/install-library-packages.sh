@@ -325,7 +325,8 @@ npm_install() {
 }
 
 # yarn_version prints the yarn release (x.y.z, or a prerelease) that the
-# project in the checkout directory dir uses, as corepack finds it: the
+# project in the checkout directory dir uses, as corepack finds it, an
+# exact version as npm semver reads one (a v prefix, build metadata): the
 # top-level packageManager of the nearest package.json that sets one, from
 # dir up to the checkout's root; when none does, devEngines.packageManager
 # of the topmost package.json, if it names yarn at an exact version (a
@@ -345,7 +346,7 @@ else if (d.packageManager) process.stdout.write("stop:" + (typeof d.packageManag
 else {
   const e = d.devEngines && d.devEngines.packageManager;
   const ok = e && typeof e === "object" && !Array.isArray(e) && e.name === "yarn" && typeof e.version === "string";
-  process.stdout.write("dev:" + (ok ? "yarn@" + e.version : ""));
+  process.stdout.write("dev:" + (ok ? "yarn@" + e.version.trim() : ""));
 }' manifest "$manifest" 2>/dev/null)
       if [[ $found == stop:* ]]; then
         top=${found#stop:}
@@ -356,7 +357,8 @@ else {
     [ "$dir" = "$root" ] && break
     dir=$(dirname "$dir")
   done
-  if [[ $top =~ ^yarn@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)(\+.*)?$ ]]; then
+  local n='(0|[1-9][0-9]*)' id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+  if [[ $top =~ ^yarn@v?($n\.$n\.$n(-$id(\.$id)*)?)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
   fi
 }
@@ -415,7 +417,8 @@ yarn_settings() {
 yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
-    # The cacheKey under __metadata, its keys and value plain or quoted.
+    # The cacheKey directly under __metadata (not in a mapping in it), its
+    # keys and value plain or quoted, comments left out.
     key=$(awk '
       function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
       function unquote(s, q) {
@@ -423,10 +426,28 @@ yarn_metadata() {
         if (length(s) >= 2 && (q == "\"" || q == "\047") && substr(s, length(s), 1) == q) return substr(s, 2, length(s) - 2)
         return s
       }
+      # value is a scalar after a key, without a comment after it.
+      function value(s, q, j) {
+        s = trim(s)
+        q = substr(s, 1, 1)
+        if (q == "\"" || q == "\047") {
+          j = index(substr(s, 2), q)
+          return j ? substr(s, 2, j - 1) : ""
+        }
+        if (s ~ /^#/) return ""
+        sub(/[[:space:]]+#.*$/, "", s)
+        return s
+      }
+      /^[[:space:]]*(#.*)?$/ { next }
       { i = index($0, ":") }
-      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && trim(substr($0, i + 1)) == "" { m = 1; next }
-      m && $0 ~ /^[^[:space:]]/ { exit }
-      m && i && unquote(trim(substr($0, 1, i - 1))) == "cacheKey" { print unquote(trim(substr($0, i + 1))); exit }' "$lockfile" 2>/dev/null)
+      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && value(substr($0, i + 1)) == "" { m = 1; next }
+      !m { next }
+      /^[^[:space:]]/ { exit }
+      {
+        match($0, /^[[:space:]]+/)
+        if (!indent) indent = RLENGTH
+        if (RLENGTH == indent && i && unquote(trim(substr($0, 1, i - 1))) == "cacheKey") { print value(substr($0, i + 1)); exit }
+      }' "$lockfile" 2>/dev/null)
     [[ $key =~ ^[0-9a-z]+$ ]] || key=""
   fi
   if [ -n "$key" ]; then

@@ -1077,7 +1077,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		yarnRelease(t, tarballs, "4.2.0")
 		yarnRelease(t, tarballs, "4.0.0-rc.42")
 		axios, ms, debug := yarnZip(t, tarballs, "axios"), yarnZip(t, tarballs, "ms"), yarnZip(t, tarballs, "debug")
-		semver := yarnZip(t, tarballs, "semver")
+		semver, uuid := yarnZip(t, tarballs, "semver"), yarnZip(t, tarballs, "uuid")
 		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
 		lodash, chalk := yarnZip(t, tarballs, "lodash"), yarnZip(t, tarballs, "chalk")
 		react, vue := yarnZip(t, tarballs, "react"), yarnZip(t, tarballs, "vue")
@@ -1090,7 +1090,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 			" 'npm axios@1.6.0 dir=apps/newline yarn:" + axios + "'" +
 			" 'npm ms@2.1.3 dir=apps/nested yarn:" + ms + "'" +
 			" 'npm debug@4.3.4 dir=apps/rc yarn:" + debug + "'" +
-			" 'npm semver@7.6.0 dir=apps/quoted yarn:" + semver + "'\n"
+			" 'npm semver@7.6.0 dir=apps/quoted yarn:" + semver + "'" +
+			" 'npm uuid@9.0.1 dir=apps/comments yarn:" + uuid + "'\n"
 		write := func(checkout, name, text string) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(text), 0o644))
@@ -1127,13 +1128,18 @@ func TestInstallLibraryPackages(t *testing.T) {
 			// Quoted keys, another indentation, a single-quoted value.
 			write(checkout, "apps/quoted/package.json", `{"name": "quoted"}`)
 			write(checkout, "apps/quoted/yarn.lock", "# yarn\n\n\"__metadata\":\n    version: 6\n    \"cacheKey\": '11'\n")
+			// Comments, and a cacheKey in a mapping under __metadata: not
+			// its own.
+			write(checkout, "apps/comments/package.json", `{"packageManager": "yarn@v4.1.0"}`)
+			write(checkout, "apps/comments/yarn.lock", "# yarn\n\n\"__metadata\": # cache settings\n  # the format\n  version: 8\n  custom:\n    cacheKey: bad\n"+
+				"# at column 0\n\n  \"cacheKey\": '12' # checksum format\n\n\"a@npm:1.0.0\":\n  version: 1.0.0\n")
 			// A prerelease.
 			write(checkout, "apps/rc/package.json", `{"packageManager": "yarn@4.0.0-rc.42"}`)
 			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
 		})
 
 		for dir, name := range map[string]string{".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk",
-			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/quoted": "semver"} {
+			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/quoted": "semver", "apps/comments": "uuid"} {
 			assert.FileExists(t, filepath.Join(res.checkout, dir, "node_modules", name, "package.json"))
 		}
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/pnpm/node_modules/react"), "pnpm's project, no yarn release")
@@ -1166,6 +1172,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 			"ms@npm:2.1.3":             "3.4.1 7",
 			"debug@npm:4.3.4":          "4.0.0-rc.42 10c3",
 			"semver@npm:7.6.0":         "3.4.1 11",
+			"uuid@npm:9.0.1":           "4.1.0 12",
 		}, fetched)
 
 		// The repository root with no yarn project of its own.
@@ -1185,19 +1192,27 @@ func TestInstallLibraryPackages(t *testing.T) {
 				write(checkout, "apps/web/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c0\n")
 			}
 		}
-		require.NoError(t, os.Remove(filepath.Join(tarballs, "given.all")))
-		dev := run(t, tarballs, devBark, nil, devSetup(`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0"}}}`))
-		assert.FileExists(t, filepath.Join(dev.checkout, "apps/web/node_modules/zod/package.json"))
-		given, err = os.ReadFile(filepath.Join(tarballs, "given.all"))
-		require.NoError(t, err)
-		assert.True(t, strings.HasPrefix(string(given), "release=4.2.0\n"), string(given))
+		// npm semver's exact versions: a v prefix, spaces around.
+		for _, version := range []string{"4.2.0", "v4.2.0", " 4.2.0 ", "4.2.0+build.1"} {
+			_ = os.Remove(filepath.Join(tarballs, "given.all"))
+			dev := run(t, tarballs, devBark, nil, devSetup(`{"devEngines": {"packageManager": {"name": "yarn", "version": "`+version+`"}}}`))
+			assert.FileExists(t, filepath.Join(dev.checkout, "apps/web/node_modules/zod/package.json"), version)
+			given, err = os.ReadFile(filepath.Join(tarballs, "given.all"))
+			require.NoError(t, err, version)
+			assert.True(t, strings.HasPrefix(string(given), "release=4.2.0\n"), "%s: %s", version, given)
+		}
 		for _, root := range []string{
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "^4.2.0"}}}`, // a range: resolved online
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0+bad suffix"}}}`,
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "04.2.0"}}}`,
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0-01"}}}`,
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "=4.2.0"}}}`,
+			`{"packageManager": "yarn@4.2.0+bad suffix"}`,
 			`{"devEngines": {"packageManager": {"name": "pnpm", "version": "9.0.0"}}}`,
 			`{"devEngines": {"packageManager": [{"name": "yarn", "version": "4.2.0"}]}}`, // corepack ignores arrays
 			`{"name": "root"}`,
 		} {
-			dev = run(t, tarballs, devBark, nil, devSetup(root))
+			dev := run(t, tarballs, devBark, nil, devSetup(root))
 			assert.NoDirExists(t, filepath.Join(dev.checkout, "apps/web/node_modules/zod"), root)
 		}
 
