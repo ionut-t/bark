@@ -60,6 +60,7 @@ unpack_bytes=$((max_bytes * 10))
 venv="$root/.venv"
 # A .venv already there is left alone: its python could be the change's.
 made_venv=false
+made_pip=false
 [ -e "$venv" ] || [ -L "$venv" ] && venv_taken=true || venv_taken=false
 
 # clean_in runs a command in a directory with no environment but PATH and
@@ -214,28 +215,31 @@ npm_size() {
 
 # pypi_size prints the size in bytes of the wheel pip would pick for the
 # distribution name at version, among those with the sha256 hashes given,
-# if any: one whose tags pip's Python supports and whose requires_python
-# it meets, the best-ranked of its tags first, then the highest build
-# number. Nothing when it can't tell. Runs on pip's environment, made
-# first: its pip's tags are the ones pip download matches.
+# if any: one whose tags pip supports (its TargetPython's) and whose
+# requires_python it meets, ranked as pip ranks them: not yanked first,
+# then the best-ranked of its tags, then the highest build number. Nothing
+# when it can't tell, or two files rank the same (pip takes the one the
+# index lists first). Runs on pip's environment, made first: its pip is
+# the one that downloads.
 pypi_size() {
   clean "$workdir/pip/bin/python" -I -c '
 import json, sys, urllib.request
 name, version, *hashes = sys.argv[2:]  # after "size"
 try:
+    from pip._internal.models.target_python import TargetPython
     from pip._vendor.packaging.specifiers import SpecifierSet
-    from pip._vendor.packaging.tags import sys_tags
     from pip._vendor.packaging.utils import parse_wheel_filename
     from pip._vendor.packaging.version import Version
     with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as r:
         files = json.load(r).get("urls", [])
 except Exception:
     sys.exit()
+target = TargetPython()
 rank = {}
-for i, tag in enumerate(sys_tags()):
+for i, tag in enumerate(target.get_sorted_tags() if hasattr(target, "get_sorted_tags") else target.get_tags()):
     rank.setdefault(tag, i)
 python = Version("%d.%d.%d" % sys.version_info[:3])
-best = None
+candidates = []
 for f in files:
     try:
         if f.get("packagetype") != "bdist_wheel" or (hashes and "sha256:" + f["digests"]["sha256"] not in hashes):
@@ -253,11 +257,12 @@ for f in files:
     ranks = [rank[t] for t in tags if t in rank]
     if not ranks:
         continue
-    key = (-min(ranks), build)
-    if best is None or key > best[0] or (key == best[0] and size > best[1]):
-        best = (key, size)
-if best:
-    print(best[1])' size "$@" 2>/dev/null
+    candidates.append(((not f.get("yanked"), -min(ranks), build), size))
+if candidates:
+    best = max(key for key, _ in candidates)
+    sizes = {size for key, size in candidates if key == best}
+    if len(sizes) == 1:
+        print(sizes.pop())' size "$@" 2>/dev/null
 }
 
 # within_cap reports whether a package of size bytes (unknown: "") is
@@ -315,17 +320,29 @@ npm_install() {
   place "$name" "$top" "$dest"
 }
 
-# yarn_version prints the yarn release (x.y.z) that the project in the
-# checkout directory dir uses: the packageManager of the nearest
-# package.json that has one, from dir up to the checkout's root, as
-# corepack finds it; nothing when that names no yarn release.
+# yarn_version prints the yarn release (x.y.z, or a prerelease) that the
+# project in the checkout directory dir uses, as corepack finds it: the
+# top-level packageManager of the nearest package.json that sets one, from
+# dir up to the checkout's root. A package.json that isn't a JSON object
+# stops the search, as it stops corepack. Nothing when what's found names
+# no yarn release.
 yarn_version() {
-  local dir=$1 manifest
+  local dir=$1 manifest found
   while :; do
     manifest="$dir/package.json"
-    if [ -f "$manifest" ] && [ ! -L "$manifest" ] && grep -q '"packageManager"[[:space:]]*:' "$manifest" 2>/dev/null; then
-      sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"yarn@([0-9]+\.[0-9]+\.[0-9]+)([+"].*)?$/\1/p' "$manifest" 2>/dev/null | head -n 1
-      return 0
+    if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
+      found=$(clean node -e '
+let d;
+try { d = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")); } catch { d = null; }
+if (typeof d !== "object" || d === null) process.stdout.write("stop:");
+else if (d.packageManager) process.stdout.write("stop:" + (typeof d.packageManager === "string" ? d.packageManager : ""));' manifest "$manifest" 2>/dev/null)
+      if [[ $found == stop:* ]]; then
+        found=${found#stop:}
+        if [[ $found =~ ^yarn@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)(\+.*)?$ ]]; then
+          printf '%s\n' "${BASH_REMATCH[1]}"
+        fi
+        return 0
+      fi
     fi
     [ "$dir" = "$root" ] && return 0
     dir=$(dirname "$dir")
@@ -386,7 +403,19 @@ yarn_settings() {
 yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
-    key=$(sed -n '1,20s/^  cacheKey: \([0-9a-z][0-9a-z]*\)$/\1/p' "$lockfile" 2>/dev/null | head -n 1)
+    # The cacheKey under __metadata, as written or quoted.
+    key=$(awk '
+      /^__metadata:[[:space:]]*$/ { m = 1; next }
+      m && /^[^[:space:]]/ { exit }
+      m && /^  cacheKey:/ {
+        v = $0
+        sub(/^  cacheKey:[[:space:]]*/, "", v)
+        sub(/[[:space:]]+$/, "", v)
+        if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+        print v
+        exit
+      }' "$lockfile" 2>/dev/null)
+    [[ $key =~ ^[0-9a-z]+$ ]] || key=""
   fi
   if [ -n "$key" ]; then
     printf '__metadata:\n  version: %s\n  cacheKey: %s\n' "$lock_version" "$key"
@@ -605,15 +634,15 @@ pypi_install() {
     echo "bark: library code: a .venv is already there, so no Python packages are installed" >&2
     return 0
   fi
-  if [ "$made_venv" = false ]; then
-    # .venv without pip, never started; pip in an environment of its own.
-    if ! command -v python3 >/dev/null 2>&1 || ! clean python3 -I -m venv --without-pip "$venv" >/dev/null 2>&1 ||
-      ! clean python3 -I -m venv "$workdir/pip" >/dev/null 2>&1; then
+  # pip in an environment of its own, made first: the size check runs on
+  # it, and a failure leaves nothing in the checkout.
+  if [ "$made_pip" = false ]; then
+    if ! command -v python3 >/dev/null 2>&1 || ! clean python3 -I -m venv "$workdir/pip" >/dev/null 2>&1; then
       echo "bark: library code: couldn't make a Python environment (python3 -m venv), so no Python packages are installed" >&2
       venv_taken=true
       return 0
     fi
-    made_venv=true
+    made_pip=true
   fi
 
   # The cap, by the size of the wheel pip would pick.
@@ -631,6 +660,16 @@ pypi_install() {
     sized+=("$r")
   done
   [ ${#sized[@]} -eq 0 ] && return 0
+
+  # .venv without pip, never started: made once something is to go in it.
+  if [ "$made_venv" = false ]; then
+    if ! clean python3 -I -m venv --without-pip "$venv" >/dev/null 2>&1; then
+      echo "bark: library code: couldn't make a Python environment (python3 -m venv), so no Python packages are installed" >&2
+      venv_taken=true
+      return 0
+    fi
+    made_venv=true
+  fi
   echo "bark: library code: installing ${#sized[@]} Python package(s): ${sized[*]%% *}" >&2
 
   # pip checks every line's hashes once one has some: lines with hashes

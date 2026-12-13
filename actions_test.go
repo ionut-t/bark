@@ -747,42 +747,56 @@ func TestInstallLibraryPackages(t *testing.T) {
 	if _, err := exec.LookPath("openssl"); err != nil {
 		t.Skip("the fake node hashes with openssl")
 	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("the fake node reads package.json with node")
+	}
 
 	// The fake npm copies TARBALLS/<name with / as _>.tgz, and logs.
 	fakeNpm := "#!/bin/bash\n" +
 		"echo \"$* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
 		"spec=$2; dest=''; while [ $# -gt 0 ]; do [ \"$1\" = --pack-destination ] && dest=$2; shift; done\n" +
 		"n=${spec%@*}; f=\"TARBALLS/${n//\\//_}@${spec##*@}.tgz\"; [ -f \"$f\" ] || f=\"TARBALLS/${n//\\//_}.tgz\"; cp \"$f\" \"$dest/p.tgz\"\n"
-	// The fake node digests (node -e script encoding files…), or, run as
+	// The fake node runs node -e script manifest file on node (realNode),
+	// digests (node -e script encoding files…), or, run as
 	// yarn (node yarn.js install), copies TARBALLS/zips into ./cache and
 	// appends "release=<yarn.js's text>" and the lockfile it was given to
 	// TARBALLS/given.all; with an empty yarn.lock, writes its own lockfile
 	// version, 8.
 	fakeNode := "#!/bin/bash\n" +
+		"[ \"$1\" = -e ] && [ \"$3\" = manifest ] && exec REALNODE \"$@\"\n" +
 		"if [ \"$1\" != -e ] && [ ! -s yarn.lock ]; then echo \"yarn probe $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; printf '__metadata:\\n  version: 8\\n' > yarn.lock; exit 0; fi\n" +
 		"if [ \"$1\" != -e ]; then echo \"yarn $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; cp yarn.lock TARBALLS/given.lock; { echo \"release=$(cat \"$1\")\"; cat yarn.lock; } >> TARBALLS/given.all; mkdir -p cache; cp TARBALLS/zips/*.zip cache/; exit 0; fi\n" +
 		// node -e script size name version: the size in TARBALLS/sizes.
 		"if [ \"$3\" = size ]; then awk -v p=\"$4@$5\" '$1 == p { printf \"%s\", $2 }' TARBALLS/sizes 2>/dev/null; exit 0; fi\n" +
 		"enc=$3; shift 3; for f in \"$@\"; do if [ \"$enc\" = hex ]; then d=$(openssl dgst -sha512 -r \"$f\" | cut -d' ' -f1); " +
 		"else d=$(openssl dgst -sha512 -binary \"$f\" | base64 | tr -d '\\n'); fi; echo \"$d $f\"; done\n"
-	// fakeSize, as python -I -c script size name version hash…, logs the
-	// query in TARBALLS/size.log and prints the size in TARBALLS/sizes; with
-	// a TARBALLS/pypi directory, it runs the script on python3 (realPython),
-	// pypi.org's answer for name read from TARBALLS/pypi/<name>.json.
+	// fakeSize, pip's environment's python as python -I -c script size name
+	// version hash…, logs the query in TARBALLS/size.log and prints the size
+	// in TARBALLS/sizes; with a TARBALLS/pypi directory, it runs the script
+	// on python3 (realPython), pypi.org's answer for name read from
+	// TARBALLS/pypi/<name>.json, and pip's tags with a made-up one, bark3,
+	// first: one packaging's sys_tags doesn't have.
 	fakeSize := "if [ \"$2\" = -c ] && [ \"$4\" = size ]; then echo \"$5==$6 ${*:7}\" >> TARBALLS/size.log\n" +
 		"  [ -d TARBALLS/pypi ] && exec REALPYTHON -I TARBALLS/../pypi.py \"${@:3}\"\n" +
 		"  awk -v p=\"$5==$6\" '$1 == p { print $2 }' TARBALLS/sizes 2>/dev/null; exit 0; fi\n"
 	fakePyPI := "import sys, urllib.request\n" +
+		"from pip._internal.models.target_python import TargetPython\n" +
+		"from pip._vendor.packaging.tags import Tag\n" +
+		"pip_tags = TargetPython.get_sorted_tags\n" +
+		"TargetPython.get_sorted_tags = lambda self: [Tag('bark3', 'none', 'any')] + list(pip_tags(self))\n" +
 		"urllib.request.urlopen = lambda url, timeout=None: open('TARBALLS/pypi/' + url.split('/')[4] + '.json', 'rb')\n" +
 		"prog, sys.argv = sys.argv[1], ['-c'] + sys.argv[2:]\n" +
 		"exec(compile(prog, '<size>', 'exec'), {'__name__': '__main__'})\n"
 	realPython, _ := exec.LookPath("python3")
-	// The fake python3 makes a venv with fakeVenvPython as its python.
+	realNode, _ := exec.LookPath("node")
+	// The fake python3 makes a venv with fakeVenvPython as its python;
+	// with TARBALLS/nopip, fails to make pip's (…/pip).
 	fakePython := "#!/bin/bash\n" +
 		// python3 -I -c script unpacked limit wheel: the bytes in
 		// TARBALLS/unpacked for the wheel's name, else 1.
 		"if [ \"$4\" = unpacked ]; then n=$(awk -v w=\"$(basename \"$6\")\" '$1 == w { print $2 }' TARBALLS/unpacked 2>/dev/null); echo \"${n:-1}\"; exit 0; fi\n" +
-		fakeSize +
+		"venv=${@: -1}; [ -f TARBALLS/nopip ] && [ \"${venv##*/}\" = pip ] && exit 1\n" +
+		"[ \"$2\" = -c ] && { echo \"python3 -c $4\" >> TARBALLS/size.log; exit 0; }\n" +
 		"venv=${@: -1}; mkdir -p \"$venv/bin\"; cp TARBALLS/../venvpython \"$venv/bin/python\"; chmod +x \"$venv/bin/python\"\n"
 	// fakeVenvPython, as pip (python -I -m pip download|install … -r
 	// file), logs the requirements and arguments. Download writes a wheel
@@ -891,7 +905,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		// The script runs npm, node and pip with no environment: paths are
 		// written into the fakes.
 		fill := func(s string) []byte {
-			return []byte(strings.NewReplacer("LOGFILE", log, "TARBALLS", tarballs, "REALPYTHON", realPython).Replace(s))
+			return []byte(strings.NewReplacer("LOGFILE", log, "TARBALLS", tarballs, "REALPYTHON", realPython, "REALNODE", realNode).Replace(s))
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), fill(fakeNpm), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "node"), fill(fakeNode), 0o755))
@@ -1051,6 +1065,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 		yarnRelease(t, tarballs, "3.4.1")
 		yarnRelease(t, tarballs, "4.1.0")
 		yarnRelease(t, tarballs, "4.2.0")
+		yarnRelease(t, tarballs, "4.0.0-rc.42")
+		axios, ms, debug := yarnZip(t, tarballs, "axios"), yarnZip(t, tarballs, "ms"), yarnZip(t, tarballs, "debug")
 		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
 		lodash, chalk := yarnZip(t, tarballs, "lodash"), yarnZip(t, tarballs, "chalk")
 		react, vue := yarnZip(t, tarballs, "react"), yarnZip(t, tarballs, "vue")
@@ -1059,7 +1075,10 @@ func TestInstallLibraryPackages(t *testing.T) {
 			" 'npm @vitest/runner@2.1.1 dir=apps/admin yarn:" + runner + "'" +
 			" 'npm chalk@5.3.0 dir=apps/deep/app yarn:" + chalk + "'" +
 			" 'npm react@18.2.0 dir=libs/pnpm yarn:" + react + "'" +
-			" 'npm vue@3.4.0 dir=libs/nokey yarn:" + vue + "'\n"
+			" 'npm vue@3.4.0 dir=libs/nokey yarn:" + vue + "'" +
+			" 'npm axios@1.6.0 dir=apps/newline yarn:" + axios + "'" +
+			" 'npm ms@2.1.3 dir=apps/nested yarn:" + ms + "'" +
+			" 'npm debug@4.3.4 dir=apps/rc yarn:" + debug + "'\n"
 		write := func(checkout, name, text string) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(text), 0o644))
@@ -1082,12 +1101,24 @@ func TestInstallLibraryPackages(t *testing.T) {
 			// Another package manager's packageManager stops the walk.
 			write(checkout, "libs/pnpm/package.json", `{"packageManager": "pnpm@9.0.0"}`)
 			write(checkout, "libs/pnpm/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c0\n")
-			// A yarn.lock without a cacheKey: not the root's.
+			// A yarn.lock without a cacheKey: not the root's, nor one
+			// outside its __metadata.
 			write(checkout, "libs/nokey/package.json", `{"packageManager": "yarn@4.1.0"}`)
-			write(checkout, "libs/nokey/yarn.lock", "# yarn v1\n")
+			write(checkout, "libs/nokey/yarn.lock", "# yarn\n\n__metadata:\n  version: 8\n\n\"a@npm:1.0.0\":\n  cacheKey: 10c0\n")
+			// JSON as written: a newline after the key, a quoted cacheKey.
+			write(checkout, "apps/newline/package.json", "{\n  \"packageManager\":\n    \"yarn@4.1.0+sha512.abc\"\n}\n")
+			write(checkout, "apps/newline/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: \"10c2\"\n")
+			// A packageManager inside another object isn't the project's:
+			// the root's.
+			write(checkout, "apps/nested/package.json", `{"config": {"packageManager": "yarn@4.2.0"}}`)
+			write(checkout, "apps/nested/yarn.lock", "__metadata:\n  version: 6\n  cacheKey: 7\n")
+			// A prerelease.
+			write(checkout, "apps/rc/package.json", `{"packageManager": "yarn@4.0.0-rc.42"}`)
+			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
 		})
 
-		for dir, name := range map[string]string{".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk"} {
+		for dir, name := range map[string]string{".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk",
+			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug"} {
 			assert.FileExists(t, filepath.Join(res.checkout, dir, "node_modules", name, "package.json"))
 		}
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/pnpm/node_modules/react"), "pnpm's project, no yarn release")
@@ -1116,6 +1147,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 			"zod@npm:3.22.2":           "4.1.0 10c0",
 			"@vitest/runner@npm:2.1.1": "3.4.1 9",
 			"chalk@npm:5.3.0":          "4.2.0 10c1",
+			"axios@npm:1.6.0":          "4.1.0 10c2",
+			"ms@npm:2.1.3":             "3.4.1 7",
+			"debug@npm:4.3.4":          "4.0.0-rc.42 10c3",
 		}, fetched)
 
 		// The repository root with no yarn project of its own.
@@ -1131,7 +1165,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 				packs[strings.Fields(c)[1]]++
 			}
 		}
-		assert.Equal(t, map[string]int{"@yarnpkg/cli-dist@3.4.1": 1, "@yarnpkg/cli-dist@4.1.0": 1, "@yarnpkg/cli-dist@4.2.0": 1}, packs,
+		assert.Equal(t, map[string]int{"@yarnpkg/cli-dist@3.4.1": 1, "@yarnpkg/cli-dist@4.1.0": 1, "@yarnpkg/cli-dist@4.2.0": 1, "@yarnpkg/cli-dist@4.0.0-rc.42": 1}, packs,
 			"each release fetched once, shared by the projects naming it")
 	})
 
@@ -1203,7 +1237,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		if realPython == "" || exec.Command(realPython, "-I", "-c", "import pip._vendor.packaging.tags").Run() != nil {
 			t.Skip("needs python3 with pip")
 		}
-		out, err := exec.Command(realPython, "-I", "-c", "from pip._vendor.packaging.tags import sys_tags\nfor t in sys_tags(): print(t)").Output()
+		out, err := exec.Command(realPython, "-I", "-c", "from pip._internal.models.target_python import TargetPython\nfor t in TargetPython().get_sorted_tags(): print(t)").Output()
 		require.NoError(t, err)
 		supported := strings.Fields(string(out))
 		require.NotEmpty(t, supported)
@@ -1215,6 +1249,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 		otherArch := strings.NewReplacer("x86_64", "aarch64", "aarch64", "x86_64", "arm64", "x86_64").Replace(best)
 		if strings.Contains(best, "macosx") && strings.Contains(best, "x86_64") {
 			otherArch = strings.ReplaceAll(best, "x86_64", "arm64")
+		}
+		if otherArch == best { // s390x, ppc64le…
+			otherArch = best + "_other"
 		}
 		otherPython := "cp27-cp27mu-" + platform
 		require.NotContains(t, supported, otherArch)
@@ -1228,10 +1265,12 @@ func TestInstallLibraryPackages(t *testing.T) {
 			tags           string
 			size, hash     int
 			requiresPython string
+			yanked         bool
 		}
 		wh := func(tags string, size, hash int, requiresPython ...string) wheel {
-			return wheel{tags, size, hash, strings.Join(requiresPython, "")}
+			return wheel{tags, size, hash, strings.Join(requiresPython, ""), false}
 		}
+		yanked := func(w wheel) wheel { w.yanked = true; return w }
 		pkgs := map[string][]wheel{
 			// Another architecture's or Python's wheel is bigger: not the one pip takes.
 			"archpkg": {wh(best, kb, 1), wh(otherArch, 5*mb, 2)},
@@ -1249,6 +1288,15 @@ func TestInstallLibraryPackages(t *testing.T) {
 			"build2pkg": {wh("2-"+best, 5*mb, 1), wh("1-"+best, kb, 2)},
 			// None this Python can take: the size is unknown, so pip decides.
 			"nonepkg": {wh(otherArch, 5*mb, 1)},
+			// pip ranks a yanked file below the others, but takes it when
+			// it's all there is for the pin.
+			"yankpkg":    {yanked(wh(best, 5*mb, 1)), wh("py3-none-any", kb, 2)},
+			"allyankpkg": {yanked(wh(best, 5*mb, 1)), yanked(wh("py3-none-any", kb, 2))},
+			// pip's tags (TargetPython), not packaging's sys_tags.
+			"pippkg": {wh("bark3-none-any", 5*mb, 1), wh(best, kb, 2)},
+			// Two files equally ranked: pip takes the first the index lists,
+			// which the size check can't tell, so the size is unknown.
+			"tiepkg": {wh(best, 5*mb, 1), wh(best+".linux_other", kb, 2)},
 		}
 		var lines []string
 		for name, wheels := range pkgs {
@@ -1258,8 +1306,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 				if w.requiresPython != "" {
 					rp = `"` + w.requiresPython + `"`
 				}
-				files = append(files, fmt.Sprintf(`{"filename": "%s-1.0-%s.whl", "packagetype": "bdist_wheel", "size": %d, "digests": {"sha256": "%s"}, "requires_python": %s}`,
-					name, w.tags, w.size, hash(w.hash), rp))
+				files = append(files, fmt.Sprintf(`{"filename": "%s-1.0-%s.whl", "packagetype": "bdist_wheel", "size": %d, "digests": {"sha256": "%s"}, "requires_python": %s, "yanked": %t}`,
+					name, w.tags, w.size, hash(w.hash), rp, w.yanked))
 			}
 			files = append(files, fmt.Sprintf(`{"filename": "%s-1.0.tar.gz", "packagetype": "sdist", "size": %d, "digests": {"sha256": "%s"}}`, name, 50*mb, hash(1)))
 			require.NoError(t, os.WriteFile(filepath.Join(tarballs, "pypi", name+".json"), []byte(`{"urls": [`+strings.Join(files, ", ")+`]}`), 0o644))
@@ -1268,10 +1316,27 @@ func TestInstallLibraryPackages(t *testing.T) {
 		bark := "printf '%s\\n' " + strings.Join(lines, " ") + "\n"
 
 		res := run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)
-		assert.Equal(t, []string{"archpkg==1.0", "bothpkg==1.0", "buildpkg==1.0", "hashpkg==1.0", "nonepkg==1.0", "pypkg==1.0", "rppkg==1.0"}, pipInstalled(t, res), res.out)
-		assert.Contains(t, res.out, "bigpkg==1.0 (5 MB) left out")
-		assert.Contains(t, res.out, "anypkg==1.0 (5 MB) left out")
-		assert.Contains(t, res.out, "build2pkg==1.0 (5 MB) left out")
+		assert.Equal(t, []string{"archpkg==1.0", "bothpkg==1.0", "buildpkg==1.0", "hashpkg==1.0", "nonepkg==1.0", "pypkg==1.0", "rppkg==1.0", "tiepkg==1.0", "yankpkg==1.0"},
+			pipInstalled(t, res), res.out)
+		for _, name := range []string{"bigpkg", "anypkg", "build2pkg", "allyankpkg", "pippkg"} {
+			assert.Contains(t, res.out, name+"==1.0 (5 MB) left out")
+		}
+		queries, err := os.ReadFile(filepath.Join(tarballs, "size.log"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(queries), "python3 -c", "sizes come from pip's environment, not python3")
+
+		// All over the cap: no .venv made in the checkout.
+		res = run(t, tarballs, "printf '%s\\n' 'pypi bigpkg==1.0 sha256:"+hash(1)+"' 'pypi anypkg==1.0 sha256:"+hash(1)+"'\n", []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)
+		assert.NoDirExists(t, filepath.Join(res.checkout, ".venv"))
+		assert.NotContains(t, res.out, "installing")
+	})
+
+	t.Run("no pip environment: no .venv left in the checkout", func(t *testing.T) {
+		tarballs := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "nopip"), nil, 0o644))
+		res := run(t, tarballs, "printf '%s\\n' 'pypi requests==2.31.0 sha256:"+strings.Repeat("1", 64)+"'\n", nil, nil)
+		assert.Contains(t, res.out, "couldn't make a Python environment")
+		assert.NoDirExists(t, filepath.Join(res.checkout, ".venv"))
 	})
 
 	t.Run("a wheel of a size the registry didn't give, held to the cap once fetched", func(t *testing.T) {
