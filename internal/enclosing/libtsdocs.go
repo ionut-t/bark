@@ -599,7 +599,7 @@ func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget 
 		}
 
 		g := l.dtsModule(f, re.source)
-		if re.name == "*" {
+		if re.namespace {
 			if g == nil {
 				return dtsTarget{}
 			}

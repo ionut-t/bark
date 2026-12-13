@@ -6,7 +6,11 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/odvcencio/gotreesitter"
 	"go.yaml.in/yaml/v3"
@@ -23,9 +27,12 @@ import (
 // ("default", or "*" for import * as ns).
 type tsImport struct{ source, name string }
 
-// tsReexport is export { name as as } from 'source', or, with name "*",
+// tsReexport is export { name as as } from 'source', or, if namespace,
 // export * as as from 'source'.
-type tsReexport struct{ source, name, as string }
+type tsReexport struct {
+	source, name, as string
+	namespace        bool
+}
 
 // tsModule is what a TypeScript file imports and exports.
 type tsModule struct {
@@ -109,14 +116,14 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 				case "identifier":
 					m.imports[k.Text(src)] = tsImport{source, "default"}
 				case "namespace_import":
-					if k.NamedChildCount() > 0 {
-						m.imports[k.NamedChild(0).Text(src)] = tsImport{source, "*"}
+					if id := firstCode(k, lang); id != nil {
+						m.imports[id.Text(src)] = tsImport{source, "*"}
 					}
 				case "named_imports":
 					for _, s := range descendants(k, lang, "import_specifier") {
 						name, ok := tsExportName(s.ChildByFieldName("name", lang), lang, src)
-						if !ok {
-							continue
+						if !ok || name == "*" {
+							continue // "*" would read as import * as: unknown
 						}
 
 						alias := text(s.ChildByFieldName("alias", lang))
@@ -166,26 +173,21 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 				}
 
 				if source != "" {
-					m.reexports = append(m.reexports, tsReexport{source, name, as})
+					m.reexports = append(m.reexports, tsReexport{source: source, name: name, as: as})
 				} else {
 					m.localExports[as] = name
 				}
 			}
 		case source == "":
 		case hasChild(n, lang, "namespace_export"):
-			ns := firstNamed(n, lang, "namespace_export")
-			as, ok := "", ns.NamedChildCount() == 1
-
-			if ok {
-				as, ok = tsExportName(ns.NamedChild(0), lang, src)
-			}
+			as, ok := tsExportName(firstCode(firstNamed(n, lang, "namespace_export"), lang), lang, src)
 
 			if !ok || as == "default" {
 				m.hasDefault = true
 			}
 
 			if ok {
-				m.reexports = append(m.reexports, tsReexport{source, "*", as})
+				m.reexports = append(m.reexports, tsReexport{source: source, as: as, namespace: true})
 			}
 		default:
 			m.exportAll = append(m.exportAll, source)
@@ -194,8 +196,8 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 }
 
 // tsExportName returns the module export name n spells: an identifier, or
-// a string literal (export { a as "default" }). It reports false for a
-// string with escapes, which Bark doesn't decode.
+// a string literal (export { a as "default" }), its escapes decoded. It
+// reports false for a string that isn't a valid name.
 func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, bool) {
 	if n == nil {
 		return "", false
@@ -205,16 +207,118 @@ func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, boo
 		return n.Text(src), true
 	}
 
-	var b strings.Builder
+	text := n.Text(src)
+	if len(text) < 2 {
+		return "", false
+	}
+	return jsUnescape(text[1 : len(text)-1])
+}
+
+// firstCode returns n's first named child that isn't a comment, or nil.
+func firstCode(n *node, lang *gotreesitter.Language) *node {
+	if n == nil {
+		return nil
+	}
 	for i := 0; i < n.NamedChildCount(); i++ {
-		c := n.NamedChild(i)
-		if c.Type(lang) != "string_fragment" {
+		if c := n.NamedChild(i); c.Type(lang) != "comment" {
+			return c
+		}
+	}
+	return nil
+}
+
+// jsUnescape decodes the escapes of s, a JavaScript string literal's
+// content in strict mode code (a module). It reports false for a string
+// strict mode rejects (an octal escape, a bad hex escape) and for one
+// with a lone surrogate, which no module export name holds.
+func jsUnescape(s string) (string, bool) {
+	var units []uint16
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r != '\\' {
+			units = utf16.AppendRune(units, r)
+			continue
+		}
+		if i >= len(s) {
 			return "", false
 		}
-		b.WriteString(c.Text(src))
+		r, size = utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch r {
+		case '\n', '\u2028', '\u2029':
+		case '\r':
+			if i < len(s) && s[i] == '\n' {
+				i++
+			}
+		case 'b':
+			units = append(units, '\b')
+		case 'f':
+			units = append(units, '\f')
+		case 'n':
+			units = append(units, '\n')
+		case 'r':
+			units = append(units, '\r')
+		case 't':
+			units = append(units, '\t')
+		case 'v':
+			units = append(units, '\v')
+		case '0':
+			if i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				return "", false
+			}
+			units = append(units, 0)
+		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			return "", false
+		case 'x':
+			v, err := strconv.ParseUint(s[i:min(i+2, len(s))], 16, 8)
+			if err != nil || i+2 > len(s) {
+				return "", false
+			}
+			units = append(units, uint16(v))
+			i += 2
+		case 'u':
+			var hex string
+			if strings.HasPrefix(s[i:], "{") {
+				end := strings.IndexByte(s[i:], '}')
+				if end < 2 {
+					return "", false
+				}
+				hex, i = s[i+1:i+end], i+end+1
+			} else {
+				if i+4 > len(s) {
+					return "", false
+				}
+				hex, i = s[i:i+4], i+4
+			}
+			v, err := strconv.ParseUint(hex, 16, 32)
+			if err != nil || v > unicode.MaxRune || strings.ContainsAny(hex, "+-") {
+				return "", false
+			}
+			if v > 0xFFFF {
+				units = utf16.AppendRune(units, rune(v))
+			} else {
+				units = append(units, uint16(v))
+			}
+		default:
+			units = utf16.AppendRune(units, r)
+		}
 	}
 
-	return b.String(), true
+	// A lone surrogate: a high one not followed by a low one, or a low one
+	// on its own.
+	for i := 0; i < len(units); i++ {
+		switch u := rune(units[i]); {
+		case u >= 0xD800 && u < 0xDC00:
+			if i+1 >= len(units) || units[i+1] < 0xDC00 || units[i+1] > 0xDFFF {
+				return "", false
+			}
+			i++
+		case u >= 0xDC00 && u <= 0xDFFF:
+			return "", false
+		}
+	}
+	return string(utf16.Decode(units)), true
 }
 
 // maxExportDepth caps how many module and name pairs a lookup visits
@@ -338,6 +442,10 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 		}
 		// Else export { a as default }, with or without from, below.
 	}
+	// export { Real as Thing } names Thing whatever else is called so.
+	if orig, ok := f.ts.localExports[name]; ok {
+		return r.findLocal(p, f, orig, k, seen)
+	}
 	if ds := exported(f, name, k); len(ds) > 0 {
 		return ds
 	}
@@ -347,17 +455,12 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 		}
 		return nil
 	}
-	if orig, ok := f.ts.localExports[name]; ok && orig != name {
-		if ds := r.findLocal(p, f, orig, k, seen); len(ds) > 0 {
-			return ds
-		}
-	}
 	if imp, ok := f.ts.imports[name]; ok && imp.name != "*" {
 		return follow(imp.source, imp.name)
 	}
 	for _, re := range f.ts.reexports {
 		if re.as == name {
-			if re.name == "*" {
+			if re.namespace {
 				return nil // a namespace, not a declaration
 			}
 			return follow(re.source, re.name)

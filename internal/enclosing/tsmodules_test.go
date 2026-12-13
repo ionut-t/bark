@@ -148,6 +148,14 @@ func TestRelated_TypeScriptRelativeImports(t *testing.T) {
 			want: []string{"src/real.ts:1-3 definition of Real"},
 		},
 		{
+			name: "an export alias, not a private declaration of its name",
+			repo: fakeRepo{
+				"src/def.ts": "interface Thing {\n  fake: string;\n}\ninterface Real {\n  a: number;\n}\nexport { Real as Thing };\n",
+				"src/app.ts": "import { Thing } from './def';\n\nexport function f(d: Thing) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/def.ts:4-6 definition of Real"},
+		},
+		{
 			name: "a default exported under a quoted name",
 			repo: fakeRepo{
 				"src/def.ts": "interface Thing {\n  a: number;\n}\nexport { Thing as \"default\" };\n",
@@ -344,6 +352,30 @@ func TestRelated_TsconfigPathsBase(t *testing.T) {
 			got := findRelated(t, repo, addDiff(repo, "app/main.ts", line, line), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
+	}
+}
+
+func TestJSUnescape(t *testing.T) {
+	for in, want := range map[string]string{
+		`default`:       "default",
+		`def\u0061ult`:  "default",
+		`\u{64}efault`:  "default",
+		`\x64efault`:    "default",
+		`d\efault`:      "default", // a needless escape is the character
+		`\'a\"`:         `'a"`,
+		"de\\\nfault":   "default", // a line continuation
+		"de\\\r\nfault": "default",
+		`\uD83D\uDE00`:  "\U0001F600",
+		`a\0`:           "a\x00",
+		`\t\n`:          "\t\n",
+	} {
+		got, ok := jsUnescape(in)
+		assert.True(t, ok, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{`\uD800`, `\uDE00a`, `\u{110000}`, `\u12`, `\x6`, `\1`, `\01`, `\08`, `a\`} {
+		_, ok := jsUnescape(in)
+		assert.False(t, ok, in)
 	}
 }
 

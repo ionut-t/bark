@@ -734,14 +734,63 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 			want: getIn("redis.d.ts"),
 		},
 		{
-			name: "a namespace re-exported as the default from a file that isn't there",
+			name:  "a namespace re-exported as the default from a file that isn't there",
 			files: map[string]string{"index.d.ts": "export * as default from \"./missing\";\n" + decoy},
 			code:  valueCall, line: "redis.get",
 		},
 		{
-			name:  "an export name with escapes",
-			files: map[string]string{"index.d.ts": "declare const client: { get(key: string): void };\nexport { client as \"def\\u0061ult\" };\n" + decoy},
+			name:  "a default exported under an escaped name",
+			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { client as \"def\\u0061ult\" };\n" + decoy},
 			code:  valueCall, line: "redis.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "an import under an escaped name",
+			files: map[string]string{"index.d.ts": "export " + redisClass},
+			code:  "import { 'R\\x65dis' as R } from \"ioredis\";\n\nexport function run(r: R) {\n  r.get(\"k\");\n}\n", line: "r.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "an export name with a lone surrogate",
+			files: map[string]string{"index.d.ts": "declare const client: { get(key: string): void };\nexport { client as \"\\uD800\" };\n" + decoy},
+			code:  valueCall, line: "redis.get",
+		},
+		{
+			name: "a re-export of a binding named \"*\" as the default",
+			files: map[string]string{
+				"index.d.ts":  "export { \"*\" as default } from \"./client\";\n" + decoy,
+				"client.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { client as \"*\" };\n/** Wrong one. */\nexport declare function get(key: string): void;\n",
+			},
+			code: valueCall, line: "redis.get",
+			want: getIn("client.d.ts"),
+		},
+		{
+			name:  "an import of a binding named \"*\" isn't a namespace",
+			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { client as \"*\" };\n" + decoy},
+			code:  "import { \"*\" as redis } from \"ioredis\";\n\nredis.get(\"k\");\n", line: "redis.get",
+		},
+		{
+			name: "a namespace re-exported under a name, with a comment before it",
+			files: map[string]string{
+				"index.d.ts":  "export * as /* the client */ ns from \"./client\";\n" + decoy,
+				"client.d.ts": "/** Gets a key; null when it's missing. */\nexport declare function get(key: string): Promise<string | null>;\n",
+			},
+			code: "import { ns } from \"ioredis\";\n\nns.get(\"k\");\n", line: "ns.get",
+			want: []string{
+				"ioredis@5.3.2/client.d.ts (declaration of get in ioredis 5.3.2)",
+				"/** Gets a key; null when it's missing. */",
+				"export declare function get(key: string): Promise<string | null>;",
+			},
+		},
+		{
+			name:  "a namespace import with a comment before its name",
+			files: map[string]string{"index.d.ts": "/** Gets a key; null when it's missing. */\nexport declare function get(key: string): Promise<string | null>;\n"},
+			code:  "import * as /* all */ redis from \"ioredis\";\n\nredis.get(\"k\");\n", line: "redis.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"/** Gets a key; null when it's missing. */",
+				"export declare function get(key: string): Promise<string | null>;",
+			},
 		},
 		{
 			name: "export * supplies no default",
