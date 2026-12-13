@@ -215,12 +215,13 @@ npm_size() {
 
 # pypi_size prints the size in bytes of the wheel pip would pick for the
 # distribution name at version, among those with the sha256 hashes given,
-# if any: one whose tags pip supports (its TargetPython's) and whose
-# requires_python it meets, ranked as pip ranks them: not yanked first,
-# then the best-ranked of its tags, then the highest build number. Nothing
-# when it can't tell, or two files rank the same (pip takes the one the
-# index lists first). Runs on pip's environment, made first: its pip is
-# the one that downloads.
+# if any, as pip picks it from the Simple index (its JSON, which pip asks
+# for): of the pinned version, with tags pip supports (its TargetPython's)
+# and a requires-python it meets, ranked as pip ranks them (not yanked
+# first, then the best-ranked of its tags, then the highest build number),
+# the one listed first among equals. Nothing when it can't tell, or the
+# index gives no size for that one. Runs on pip's environment, made first:
+# its pip is the one that downloads.
 pypi_size() {
   clean "$workdir/pip/bin/python" -I -c '
 import json, sys, urllib.request
@@ -228,41 +229,44 @@ name, version, *hashes = sys.argv[2:]  # after "size"
 try:
     from pip._internal.models.target_python import TargetPython
     from pip._vendor.packaging.specifiers import SpecifierSet
-    from pip._vendor.packaging.utils import parse_wheel_filename
+    from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
     from pip._vendor.packaging.version import Version
-    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as r:
-        files = json.load(r).get("urls", [])
+    req = urllib.request.Request(f"https://pypi.org/simple/{name}/", headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        files = json.load(r).get("files", [])
+    target = TargetPython()
+    tags = target.get_sorted_tags() if hasattr(target, "get_sorted_tags") else target.get_tags()
 except Exception:
     sys.exit()
-target = TargetPython()
 rank = {}
-for i, tag in enumerate(target.get_sorted_tags() if hasattr(target, "get_sorted_tags") else target.get_tags()):
+for i, tag in enumerate(tags):
     rank.setdefault(tag, i)
 python = Version("%d.%d.%d" % sys.version_info[:3])
-candidates = []
+pin = SpecifierSet("==" + version)
+best = None
 for f in files:
     try:
-        if f.get("packagetype") != "bdist_wheel" or (hashes and "sha256:" + f["digests"]["sha256"] not in hashes):
+        if not f["filename"].endswith(".whl") or (hashes and "sha256:" + f["hashes"]["sha256"] not in hashes):
             continue
-        _, _, build, tags = parse_wheel_filename(f["filename"])
-        size = int(f["size"])
+        wheel_name, wheel_version, build, wheel_tags = parse_wheel_filename(f["filename"])
+        if canonicalize_name(wheel_name) != canonicalize_name(name) or not pin.contains(wheel_version, prereleases=True):
+            continue
     except Exception:
         continue
     try:
-        # pip ignores a requires_python it cannot parse.
-        if f.get("requires_python") and not SpecifierSet(f["requires_python"]).contains(python, prereleases=True):
+        # pip ignores a requires-python it cannot parse.
+        if f.get("requires-python") and not SpecifierSet(f["requires-python"]).contains(python, prereleases=True):
             continue
     except Exception:
         pass
-    ranks = [rank[t] for t in tags if t in rank]
+    ranks = [rank[t] for t in wheel_tags if t in rank]
     if not ranks:
         continue
-    candidates.append(((not f.get("yanked"), -min(ranks), build), size))
-if candidates:
-    best = max(key for key, _ in candidates)
-    sizes = {size for key, size in candidates if key == best}
-    if len(sizes) == 1:
-        print(sizes.pop())' size "$@" 2>/dev/null
+    key = (not f.get("yanked"), wheel_version, -min(ranks), build)
+    if best is None or key > best[0]:  # the first among equals, as pip
+        best = (key, f.get("size"))
+if best and type(best[1]) is int:
+    print(best[1])' size "$@" 2>/dev/null
 }
 
 # within_cap reports whether a package of size bytes (unknown: "") is
@@ -323,11 +327,13 @@ npm_install() {
 # yarn_version prints the yarn release (x.y.z, or a prerelease) that the
 # project in the checkout directory dir uses, as corepack finds it: the
 # top-level packageManager of the nearest package.json that sets one, from
-# dir up to the checkout's root. A package.json that isn't a JSON object
+# dir up to the checkout's root; when none does, devEngines.packageManager
+# of the topmost package.json, if it names yarn at an exact version (a
+# range corepack resolves online). A package.json that isn't a JSON object
 # stops the search, as it stops corepack. Nothing when what's found names
 # no yarn release.
 yarn_version() {
-  local dir=$1 manifest found
+  local dir=$1 manifest found top=""
   while :; do
     manifest="$dir/package.json"
     if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
@@ -335,18 +341,24 @@ yarn_version() {
 let d;
 try { d = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")); } catch { d = null; }
 if (typeof d !== "object" || d === null) process.stdout.write("stop:");
-else if (d.packageManager) process.stdout.write("stop:" + (typeof d.packageManager === "string" ? d.packageManager : ""));' manifest "$manifest" 2>/dev/null)
+else if (d.packageManager) process.stdout.write("stop:" + (typeof d.packageManager === "string" ? d.packageManager : ""));
+else {
+  const e = d.devEngines && d.devEngines.packageManager;
+  const ok = e && typeof e === "object" && !Array.isArray(e) && e.name === "yarn" && typeof e.version === "string";
+  process.stdout.write("dev:" + (ok ? "yarn@" + e.version : ""));
+}' manifest "$manifest" 2>/dev/null)
       if [[ $found == stop:* ]]; then
-        found=${found#stop:}
-        if [[ $found =~ ^yarn@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)(\+.*)?$ ]]; then
-          printf '%s\n' "${BASH_REMATCH[1]}"
-        fi
-        return 0
+        top=${found#stop:}
+        break
       fi
+      top=${found#dev:}
     fi
-    [ "$dir" = "$root" ] && return 0
+    [ "$dir" = "$root" ] && break
     dir=$(dirname "$dir")
   done
+  if [[ $top =~ ^yarn@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)(\+.*)?$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
 }
 
 # yarn_release sets yarn_js to the path of yarn.js of the yarn release
@@ -403,18 +415,18 @@ yarn_settings() {
 yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
-    # The cacheKey under __metadata, as written or quoted.
+    # The cacheKey under __metadata, its keys and value plain or quoted.
     key=$(awk '
-      /^__metadata:[[:space:]]*$/ { m = 1; next }
-      m && /^[^[:space:]]/ { exit }
-      m && /^  cacheKey:/ {
-        v = $0
-        sub(/^  cacheKey:[[:space:]]*/, "", v)
-        sub(/[[:space:]]+$/, "", v)
-        if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
-        print v
-        exit
-      }' "$lockfile" 2>/dev/null)
+      function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+      function unquote(s, q) {
+        q = substr(s, 1, 1)
+        if (length(s) >= 2 && (q == "\"" || q == "\047") && substr(s, length(s), 1) == q) return substr(s, 2, length(s) - 2)
+        return s
+      }
+      { i = index($0, ":") }
+      !m && i && $0 !~ /^[[:space:]]/ && unquote(trim(substr($0, 1, i - 1))) == "__metadata" && trim(substr($0, i + 1)) == "" { m = 1; next }
+      m && $0 ~ /^[^[:space:]]/ { exit }
+      m && i && unquote(trim(substr($0, 1, i - 1))) == "cacheKey" { print unquote(trim(substr($0, i + 1))); exit }' "$lockfile" 2>/dev/null)
     [[ $key =~ ^[0-9a-z]+$ ]] || key=""
   fi
   if [ -n "$key" ]; then
