@@ -32,7 +32,7 @@
 #
 # A package over BARK_LIBRARY_MAX_SIZE MB (200 by default, 0 for no cap)
 # is left out, by the size the registry gives for it before it's fetched
-# (npm's tarball, the largest wheel for this platform the hashes allow),
+# (npm's tarball; the wheel pip would pick, among those the hashes allow),
 # and by the file's once it is, which holds one whose size wasn't told. One
 # that unpacks to over ten times the cap is left out before it's unpacked,
 # or, an npm tarball whose files come out larger than its stream (sparse
@@ -212,25 +212,52 @@ npm_size() {
     })().catch(() => {});' size "$1" "$2" 2>/dev/null
 }
 
-# pypi_size prints the size in bytes of the largest wheel of the
-# distribution name at version for this platform (or any), among those
-# with the sha256 hashes given, if any; nothing when it can't tell.
+# pypi_size prints the size in bytes of the wheel pip would pick for the
+# distribution name at version, among those with the sha256 hashes given,
+# if any: one whose tags pip's Python supports and whose requires_python
+# it meets, the best-ranked of its tags first, then the highest build
+# number. Nothing when it can't tell. Runs on pip's environment, made
+# first: its pip's tags are the ones pip download matches.
 pypi_size() {
-  command -v python3 >/dev/null 2>&1 || return 0
-  clean python3 -I -c '
+  clean "$workdir/pip/bin/python" -I -c '
 import json, sys, urllib.request
 name, version, *hashes = sys.argv[2:]  # after "size"
 try:
+    from pip._vendor.packaging.specifiers import SpecifierSet
+    from pip._vendor.packaging.tags import sys_tags
+    from pip._vendor.packaging.utils import parse_wheel_filename
+    from pip._vendor.packaging.version import Version
     with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as r:
         files = json.load(r).get("urls", [])
 except Exception:
     sys.exit()
-tags = {"linux": ("linux",), "darwin": ("macosx",), "win32": ("win",)}.get(sys.platform, ())
-sizes = [f["size"] for f in files if f.get("packagetype") == "bdist_wheel"
-         and (not hashes or "sha256:" + f.get("digests", {}).get("sha256", "") in hashes)
-         and (f["filename"].endswith("-any.whl") or any(t in f["filename"] for t in tags))]
-if sizes:
-    print(max(sizes))' size "$@" 2>/dev/null
+rank = {}
+for i, tag in enumerate(sys_tags()):
+    rank.setdefault(tag, i)
+python = Version("%d.%d.%d" % sys.version_info[:3])
+best = None
+for f in files:
+    try:
+        if f.get("packagetype") != "bdist_wheel" or (hashes and "sha256:" + f["digests"]["sha256"] not in hashes):
+            continue
+        _, _, build, tags = parse_wheel_filename(f["filename"])
+        size = int(f["size"])
+    except Exception:
+        continue
+    try:
+        # pip ignores a requires_python it cannot parse.
+        if f.get("requires_python") and not SpecifierSet(f["requires_python"]).contains(python, prereleases=True):
+            continue
+    except Exception:
+        pass
+    ranks = [rank[t] for t in tags if t in rank]
+    if not ranks:
+        continue
+    key = (-min(ranks), build)
+    if best is None or key > best[0] or (key == best[0] and size > best[1]):
+        best = (key, size)
+if best:
+    print(best[1])' size "$@" 2>/dev/null
 }
 
 # within_cap reports whether a package of size bytes (unknown: "") is
@@ -288,23 +315,60 @@ npm_install() {
   place "$name" "$top" "$dest"
 }
 
-# yarn_release sets yarn_js to the path of yarn.js of the yarn release the
-# checkout's package.json names (packageManager), fetched from npm once,
-# or to none. It runs in this shell, not $(…), so the fetch is kept for
-# the next pass.
-yarn_js=""
+# yarn_version prints the yarn release (x.y.z) that the project in the
+# checkout directory dir uses: the packageManager of the nearest
+# package.json that has one, from dir up to the checkout's root, as
+# corepack finds it; nothing when that names no yarn release.
+yarn_version() {
+  local dir=$1 manifest
+  while :; do
+    manifest="$dir/package.json"
+    if [ -f "$manifest" ] && [ ! -L "$manifest" ] && grep -q '"packageManager"[[:space:]]*:' "$manifest" 2>/dev/null; then
+      sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"yarn@([0-9]+\.[0-9]+\.[0-9]+)([+"].*)?$/\1/p' "$manifest" 2>/dev/null | head -n 1
+      return 0
+    fi
+    [ "$dir" = "$root" ] && return 0
+    dir=$(dirname "$dir")
+  done
+}
+
+# yarn_release sets yarn_js to the path of yarn.js of the yarn release
+# version, fetched from npm once, and yarn_lock_version to the lockfile
+# version that release writes, from installing an empty project (no
+# network); both to none when either can't be told. It runs in this shell,
+# not $(…), so each release is fetched once for every pass and project.
+yarn_releases=() # "version lockfile-version path", or "version none none"
+yarn_js=none
+yarn_lock_version=none
 yarn_release() {
-  if [ -z "$yarn_js" ]; then
-    local version dir
-    version=$(sed -nE 's/.*"packageManager"[[:space:]]*:[[:space:]]*"yarn@([0-9]+\.[0-9]+\.[0-9]+)([+"].*)?$/\1/p' "$root/package.json" 2>/dev/null | head -n 1)
-    yarn_js=none
-    dir=$(mktemp -d "$workdir/yarn.XXXXXX")
-    if [ -n "$version" ] &&
-      npm_pack "@yarnpkg/cli-dist@$version" "$dir" >/dev/null 2>&1 &&
-      tar -xzf "$dir"/*.tgz -C "$dir" --no-same-owner 2>/dev/null && [ -f "$dir/package/bin/yarn.js" ]; then
+  local version=$1 known dir probe
+  yarn_js=none
+  yarn_lock_version=none
+  [ -n "$version" ] || return 0
+  for known in ${yarn_releases[@]+"${yarn_releases[@]}"}; do
+    if [ "${known%% *}" = "$version" ]; then
+      known=${known#* }
+      yarn_lock_version=${known%% *}
+      yarn_js=${known#* }
+      return 0
+    fi
+  done
+  dir=$(mktemp -d "$workdir/yarn.XXXXXX")
+  if npm_pack "@yarnpkg/cli-dist@$version" "$dir" >/dev/null 2>&1 &&
+    tar -xzf "$dir"/*.tgz -C "$dir" --no-same-owner 2>/dev/null && [ -f "$dir/package/bin/yarn.js" ]; then
+    probe=$(mktemp -d "$workdir/probe.XXXXXX")
+    printf '{"name": "bark-probe", "private": true}\n' >"$probe/package.json"
+    : >"$probe/yarn.lock"
+    yarn_settings "$probe"
+    clean_in "$probe" node "$dir/package/bin/yarn.js" install --mode=skip-build >/dev/null 2>&1
+    yarn_lock_version=$(sed -n '1,20s/^  version: \([0-9][0-9]*\)$/\1/p' "$probe/yarn.lock" 2>/dev/null | head -n 1)
+    if [ -n "$yarn_lock_version" ]; then
       yarn_js="$dir/package/bin/yarn.js"
+    else
+      yarn_lock_version=none
     fi
   fi
+  yarn_releases+=("$version $yarn_lock_version $yarn_js")
 }
 
 # yarn_settings writes the .yarnrc.yml of a project of bark's in dir: its
@@ -314,23 +378,18 @@ yarn_settings() {
     'enableImmutableInstalls: false' 'checksumBehavior: throw' 'nodeLinker: pnp' 'npmRegistryServer: "https://registry.npmjs.org"' >"$1/.yarnrc.yml"
 }
 
-# yarn_metadata prints the __metadata block for the lockfile of yarn.js
-# yarn: the lockfile version yarn writes, from installing an empty project
-# (no network), and the checkout's yarn.lock cacheKey, which its checksums
-# are of. A version older than yarn's own would have yarn migrate the
-# lockfile, resolving the packages' dependencies again. Nothing when
-# either can't be told.
+# yarn_metadata prints the __metadata block for a lockfile of yarn's: the
+# lockfile version lock_version (yarn's own: an older one would have yarn
+# migrate the lockfile, resolving the packages' dependencies again), and
+# the cacheKey of the project's yarn.lock, which its checksums are of.
+# Nothing when the yarn.lock has none.
 yarn_metadata() {
-  local yarn=$1 dir version key
-  dir=$(mktemp -d "$workdir/probe.XXXXXX")
-  printf '{"name": "bark-probe", "private": true}\n' >"$dir/package.json"
-  : >"$dir/yarn.lock"
-  yarn_settings "$dir"
-  clean_in "$dir" node "$yarn" install --mode=skip-build >/dev/null 2>&1
-  version=$(sed -n '1,20s/^  version: \([0-9][0-9]*\)$/\1/p' "$dir/yarn.lock" 2>/dev/null | head -n 1)
-  key=$(sed -n '1,20s/^  cacheKey: \([0-9a-z][0-9a-z]*\)$/\1/p' "$root/yarn.lock" 2>/dev/null | head -n 1)
-  if [ -n "$version" ] && [ -n "$key" ]; then
-    printf '__metadata:\n  version: %s\n  cacheKey: %s\n' "$version" "$key"
+  local lock_version=$1 lockfile=$2 key=""
+  if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
+    key=$(sed -n '1,20s/^  cacheKey: \([0-9a-z][0-9a-z]*\)$/\1/p' "$lockfile" 2>/dev/null | head -n 1)
+  fi
+  if [ -n "$key" ]; then
+    printf '__metadata:\n  version: %s\n  cacheKey: %s\n' "$lock_version" "$key"
   fi
 }
 
@@ -366,22 +425,39 @@ yarn_fetch() {
 # yarn_install installs the packages given ("dest name@version checksum…")
 # into each dest's node_modules, each from a zip of yarn's whose sha512 is
 # one of its checksums (yarn:<checksum>, any cache key prefix left out).
+# A dest is the directory of the yarn.lock that locks the package: each
+# project's are fetched by its own yarn release, with its own cacheKey.
 yarn_install() {
-  local yarn
-  local metadata
-  yarn_release
-  yarn=""
-  [ "$yarn_js" != none ] && yarn=$yarn_js
-  if [ -n "$yarn" ]; then
-    metadata=$(yarn_metadata "$yarn")
-  fi
-  if [ -z "$yarn" ] || [ -z "$metadata" ] || ! command -v unzip >/dev/null 2>&1; then
-    echo "bark: library code: no yarn release in package.json's packageManager, no yarn.lock metadata, or no unzip command, so packages locked by yarn aren't fetched" >&2
+  if ! command -v unzip >/dev/null 2>&1; then
+    echo "bark: library code: no unzip command, so packages locked by yarn aren't fetched" >&2
     return 0
   fi
+  local entry dest dests=() d group
+  for entry in "$@"; do
+    read -r dest _ <<<"$entry"
+    if [ ${#dests[@]} -eq 0 ] || ! printf '%s\n' "${dests[@]}" | grep -qxF -- "$dest"; then
+      dests+=("$dest")
+    fi
+  done
+  for d in "${dests[@]}"; do
+    group=()
+    for entry in "$@"; do
+      read -r dest _ <<<"$entry"
+      [ "$dest" = "$d" ] && group+=("$entry")
+    done
+    yarn_install_in "$d" "${group[@]}"
+  done
+}
+
+# yarn_install_in installs, as yarn_install does, the packages given, all
+# with the dest dest.
+yarn_install_in() {
+  local dest=$1 base where yarn="" metadata=""
+  shift
+  base=$(dest_base "$dest") || return 0
 
   # "name@version checksum": the first checksum, as yarn.lock has it.
-  local wanted=() entry dir i=0 dest spec c
+  local wanted=() entry dir i=0 spec c
   for entry in "$@"; do
     read -r dest spec c _ <<<"$entry"
     if placeable "${spec%@*}" "$dest"; then
@@ -394,9 +470,22 @@ yarn_install() {
   if [ ${#wanted[@]} -eq 0 ]; then
     return 0
   fi
+
+  yarn_release "$(yarn_version "$base")"
+  if [ "$yarn_js" != none ]; then
+    yarn=$yarn_js
+    metadata=$(yarn_metadata "$yarn_lock_version" "$base/yarn.lock")
+  fi
+  if [ -z "$yarn" ] || [ -z "$metadata" ]; then
+    where="the repository root"
+    [ "$dest" = . ] || where=$dest
+    echo "bark: library code: in $where, no yarn release in packageManager (its package.json's, or the nearest one above) or no cacheKey in its yarn.lock, so packages locked by yarn there aren't fetched" >&2
+    return 0
+  fi
+
   dir=$(mktemp -d "$workdir/berry.XXXXXX")
-  # One that can't be fetched, or doesn't match (or duplicate package names
-  # across directories), fails them all: then one by one.
+  # One that can't be fetched, or doesn't match (or two versions of one
+  # name), fails them all: then one by one.
   if [ "$(printf '%s\n' "${wanted[@]}" | cut -d' ' -f1 | sed 's/@[^@]*$//' | sort -u | wc -l | tr -d ' ')" -ne "${#wanted[@]}" ] ||
     ! yarn_fetch "$yarn" "$dir/all" "$metadata" "${wanted[@]}"; then
     for entry in "${wanted[@]}"; do
@@ -527,10 +616,27 @@ pypi_install() {
     made_venv=true
   fi
 
+  # The cap, by the size of the wheel pip would pick.
+  local sized=() r spec h wheel_hashes
+  for r in "$@"; do
+    spec=${r%% *}
+    if [ "$max_bytes" -gt 0 ]; then
+      wheel_hashes=()
+      # shellcheck disable=SC2086 # the requirement's words
+      for h in $r; do
+        [[ $h == --hash=* ]] && wheel_hashes+=("${h#--hash=}")
+      done
+      within_cap "$spec" "$(pypi_size "${spec%%==*}" "${spec##*==}" ${wheel_hashes[@]+"${wheel_hashes[@]}"})" || continue
+    fi
+    sized+=("$r")
+  done
+  [ ${#sized[@]} -eq 0 ] && return 0
+  echo "bark: library code: installing ${#sized[@]} Python package(s): ${sized[*]%% *}" >&2
+
   # pip checks every line's hashes once one has some: lines with hashes
   # and lines without go in separate runs.
-  local hashed=() bare=() r
-  for r in "$@"; do
+  local hashed=() bare=()
+  for r in "${sized[@]}"; do
     if [[ $r == *--hash=* ]]; then hashed+=("$r"); else bare+=("$r"); fi
   done
   if [ ${#hashed[@]} -gt 0 ]; then
@@ -597,11 +703,8 @@ for _ in 1 2 3; do
       fi
       ;;
     pypi)
-      # shellcheck disable=SC2086 # the hashes, one word each
-      if [ "$max_bytes" -gt 0 ] && ! within_cap "$spec" "$(pypi_size "${spec%%==*}" "${spec##*==}" $hashes)"; then
-        continue
-      fi
-      # A requirement line pip checks the hashes of.
+      # A requirement line pip checks the hashes of; its size is checked
+      # once pip's environment is made.
       r=$spec
       for h in $hashes; do
         r+=" --hash=$h"
@@ -636,7 +739,6 @@ for _ in 1 2 3; do
     fi
   fi
   if [ ${#pypis[@]} -gt 0 ]; then
-    echo "bark: library code: installing ${#pypis[@]} Python package(s): ${pypis[*]%% *}" >&2
     pypi_install "${pypis[@]}"
   fi
 done
