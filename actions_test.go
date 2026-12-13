@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -775,16 +776,18 @@ func TestInstallLibraryPackages(t *testing.T) {
 	// file), logs the requirements and arguments. Download writes a wheel
 	// per requirement to --dest (TARBALLS/wheels' by its name, else an
 	// empty one), but none for nowheel; install fails when one has no
-	// wheel in --find-links.
+	// wheel in --find-links, else lists them in .bark-installed under
+	// --prefix.
 	fakeVenvPython := "#!/bin/bash\n" +
 		"reqs=${@: -1}; dest=''; links=''; a=(\"$@\"); for i in \"${!a[@]}\"; do\n" +
-		"  [ \"${a[$i]}\" = --dest ] && dest=${a[$((i+1))]}; [ \"${a[$i]}\" = --find-links ] && links=${a[$((i+1))]}; done\n" +
+		"  [ \"${a[$i]}\" = --dest ] && dest=${a[$((i+1))]}; [ \"${a[$i]}\" = --find-links ] && links=${a[$((i+1))]}; [ \"${a[$i]}\" = --prefix ] && prefix=${a[$((i+1))]}; done\n" +
 		"echo \"pip $4 $(tr '\\n' ' ' < \"$reqs\")| flags=$* | python=$0 | token=${GH_TOKEN:-} | config=${PIP_CONFIG_FILE-unset} | pwd=$PWD\" >> LOGFILE\n" +
 		"for r in $(grep -o '^[a-z0-9-]*==[^ ]*' \"$reqs\"); do n=${r%%==*}; v=${r#*==}\n" +
 		"  if [ \"$4\" = download ]; then [ \"$n\" = nowheel ] && exit 1; w=$n-$v-py3-none-any.whl\n" +
 		"    if [ -f \"TARBALLS/wheels/$w\" ]; then cp \"TARBALLS/wheels/$w\" \"$dest/\"; else touch \"$dest/$w\"; fi\n" +
 		"  elif [ ! -f \"$links/$n-$v-py3-none-any.whl\" ]; then exit 1; fi\n" +
-		"done\n"
+		"done\n" +
+		"[ \"$4\" = install ] && grep -o '^[a-z0-9-]*==[^ ]*' \"$reqs\" >> \"$prefix/.bark-installed\"; exit 0\n"
 
 	// packTarball packs a package.json naming name, and a link, with what
 	// extra adds to the package directory, and returns the tarball's
@@ -889,6 +892,16 @@ func TestInstallLibraryPackages(t *testing.T) {
 		res.barkPasses, _ = strconv.Atoi(strings.TrimSpace(string(n)))
 		res.checkout = checkout
 		return res
+	}
+
+	// pipInstalled lists the requirements pip installed into the checkout's
+	// .venv, sorted.
+	pipInstalled := func(t *testing.T, res result) []string {
+		t.Helper()
+		data, _ := os.ReadFile(filepath.Join(res.checkout, ".venv/.bark-installed"))
+		got := strings.Fields(string(data))
+		slices.Sort(got)
+		return got
 	}
 
 	t.Run("packages, then those reached through them", func(t *testing.T) {
@@ -1082,21 +1095,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 		// No sizes file: pypi_size can't tell any of them.
 		h := "sha256:" + strings.Repeat("1", 64)
 		bark := "printf '%s\\n' 'pypi big==1.0 " + h + "' 'pypi exact==1.0 " + h + "' 'pypi small==1.0 " + h + "'\n"
-		installs := func(res result) []string {
-			var got []string
-			for _, c := range res.calls {
-				if strings.HasPrefix(c, "pip install ") {
-					got = append(got, c[:strings.Index(c, " |")])
-				}
-			}
-			return got
-		}
-		all := "pip install big==1.0 --hash=" + h + " exact==1.0 --hash=" + h + " small==1.0 --hash=" + h
-
 		// A cap of 1 MB: big's wheel is a byte over, exact's is the cap.
-		assert.Equal(t, []string{all, "pip install big==1.0 --hash=" + h, "pip install exact==1.0 --hash=" + h, "pip install small==1.0 --hash=" + h},
-			installs(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)), "big's wheel is removed, so installing it alone fails")
-		assert.Equal(t, []string{all}, installs(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil)), "0: no cap")
+		assert.Equal(t, []string{"exact==1.0", "small==1.0"}, pipInstalled(t, run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)))
+		assert.Equal(t, []string{"big==1.0", "exact==1.0", "small==1.0"}, pipInstalled(t, run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil)), "0: no cap")
 	})
 
 	t.Run("unpacking: links in a read-only directory, and over ten times the cap", func(t *testing.T) {
@@ -1139,6 +1140,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		}
 		assert.Equal(t, []string{"pip install requests==2.31.0 --hash=" + h + " torch==2.3.0 --hash=" + h, "pip install requests==2.31.0 --hash=" + h, "pip install torch==2.3.0 --hash=" + h},
 			installs, "torch's wheel is removed, so installing it alone fails")
+		assert.Equal(t, []string{"requests==2.31.0"}, pipInstalled(t, res))
 
 		res = run(t, tarballs, yarnBark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, yarnSetup)
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zipunder/package.json"))
