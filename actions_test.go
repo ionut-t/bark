@@ -2,6 +2,8 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -776,7 +778,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 	fakeVenvPython := "#!/bin/bash\n" +
 		"reqs=${@: -1}; dest=''; links=''; a=(\"$@\"); for i in \"${!a[@]}\"; do\n" +
 		"  [ \"${a[$i]}\" = --dest ] && dest=${a[$((i+1))]}; [ \"${a[$i]}\" = --find-links ] && links=${a[$((i+1))]}; done\n" +
-		"echo \"pip $4 $(tr '\\n' ' ' < \"$reqs\")| flags=$* | python=$0 | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
+		"echo \"pip $4 $(tr '\\n' ' ' < \"$reqs\")| flags=$* | python=$0 | token=${GH_TOKEN:-} | config=${PIP_CONFIG_FILE-unset} | pwd=$PWD\" >> LOGFILE\n" +
 		"for r in $(grep -o '^[a-z0-9-]*==[^ ]*' \"$reqs\"); do n=${r%%==*}; v=${r#*==}\n" +
 		"  if [ \"$4\" = download ]; then [ \"$n\" = nowheel ] && exit 1; touch \"$dest/$n-$v-py3-none-any.whl\"\n" +
 		"  elif [ ! -f \"$links/$n-$v-py3-none-any.whl\" ]; then exit 1; fi\n" +
@@ -906,7 +908,13 @@ func TestInstallLibraryPackages(t *testing.T) {
 			assert.Contains(t, c, "| token= |", "no token: %s", c)
 			assert.NotContains(t, c, "pwd="+res.checkout, "outside the checkout: %s", c)
 			if strings.HasPrefix(c, "pack ") {
-				npm = append(npm, strings.Fields(c)[1])
+				spec := strings.Fields(c)[1]
+				npm = append(npm, spec)
+				if strings.HasPrefix(spec, "@") {
+					assert.Contains(t, c, " --@vitest:registry=https://registry.npmjs.org/ ", "npm's builtin npmrc can't send a scope elsewhere")
+				} else {
+					assert.NotContains(t, c, ":registry=", c)
+				}
 			} else {
 				pip = append(pip, c)
 			}
@@ -921,6 +929,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 			assert.Contains(t, c, "--no-deps --only-binary=:all:")
 			assert.Contains(t, c, "--require-hashes")
 			assert.Regexp(t, `python=\S*/bark-packages\.[^/ ]+/pip/bin/python `, c, ".venv's python never starts")
+			assert.Contains(t, c, "| config=/dev/null |", "no pip config file, not even the system's (--isolated reads it)")
 		}
 		assert.Regexp(t, `--no-index --find-links \S*/wheels\.\S+ .*--prefix \S*/checkout/\.venv `, pip[3], "into .venv, from the wheels downloaded")
 
@@ -965,6 +974,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		}
 		require.Len(t, calls, 3)
 		assert.True(t, strings.HasPrefix(calls[0], "pack @yarnpkg/cli-dist@3.4.1 "), calls[0])
+		assert.Contains(t, calls[0], " --@yarnpkg:registry=https://registry.npmjs.org/ ", "yarn's release, which runs, from the public registry")
 		assert.True(t, strings.HasPrefix(calls[1], "yarn probe "), calls[1])
 		assert.True(t, strings.HasSuffix(calls[2], "/bin/yarn.js install --mode=skip-build"), calls[2])
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
@@ -1010,6 +1020,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.True(t, strings.HasPrefix(res.calls[1], "pip download requests==2.31.0 |"), res.calls[1])
 		assert.True(t, strings.HasPrefix(res.calls[2], "pip install requests==2.31.0 |"), res.calls[2])
 		assert.NotContains(t, res.calls[1]+res.calls[2], "--require-hashes")
+		assert.Contains(t, res.calls[1], "| config=/dev/null |")
+		assert.Contains(t, res.calls[2], "| config=/dev/null |")
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
 	})
 
@@ -1109,6 +1121,41 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zipover/package.json"), "0: no bound")
 	})
 
+	t.Run("unpacking: sparse entries and hard links count at the size they unpack to", func(t *testing.T) {
+		tarballs := t.TempDir()
+		const mb = 1 << 20
+		pkg := tarEntry{name: "package/package.json", data: []byte(`{"name": "x"}`)}
+		// A cap of 1 MB: up to 10 MB unpacked. Each tarball streams a few
+		// KB at most.
+		hashes := map[string]string{
+			"sparseover":  writeTarGz(t, tarballs, "sparseover", pkg, tarEntry{name: "package/pad", sparse: 11 * mb, data: make([]byte, 512)}),
+			"sparseunder": writeTarGz(t, tarballs, "sparseunder", pkg, tarEntry{name: "package/pad", sparse: 9 * mb, data: make([]byte, 512)}),
+			// 3 MB stored once, linked three more times: 12 MB to read.
+			"linksover": writeTarGz(t, tarballs, "linksover", pkg, tarEntry{name: "package/pad", data: make([]byte, 3*mb)},
+				tarEntry{name: "package/a", link: "package/pad"}, tarEntry{name: "package/b", link: "package/pad"}, tarEntry{name: "package/c", link: "package/pad"}),
+			"linksunder": writeTarGz(t, tarballs, "linksunder", pkg, tarEntry{name: "package/pad", data: make([]byte, 3*mb)},
+				tarEntry{name: "package/a", link: "package/pad"}, tarEntry{name: "package/b", link: "package/pad"}),
+		}
+		var lines []string
+		for name, h := range hashes {
+			lines = append(lines, "'npm "+name+"@1.0.0 "+h+"'")
+		}
+		bark := "printf '%s\\n' " + strings.Join(lines, " ") + "\n"
+
+		res := run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/sparseover"), "11 MB unpacked from a few KB")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/sparseunder/package.json"))
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/linksover"), "every link is read")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/linksunder/package.json"))
+		st, err := os.Stat(filepath.Join(res.checkout, "node_modules/sparseunder/pad"))
+		require.NoError(t, err)
+		assert.EqualValues(t, 9*mb, st.Size(), "the tar the test made is sparse as written")
+
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/sparseover/package.json"), "0: no bound")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/linksover/package.json"), "0: no bound")
+	})
+
 	t.Run("a .venv and a node_modules link already there", func(t *testing.T) {
 		tarballs := t.TempDir()
 		zod := tarball(t, tarballs, "zod")
@@ -1156,4 +1203,63 @@ func TestInstallLibraryPackages(t *testing.T) {
 
 		assert.Empty(t, res.calls)
 	})
+}
+
+// tarEntry is an entry writeTarGz writes: a file with data, a hard link to
+// link, or, with sparse set, an old GNU sparse file of sparse bytes whose
+// data is stored at its start.
+type tarEntry struct {
+	name, link string
+	data       []byte
+	sparse     int
+}
+
+// writeTarGz writes the entries as dir/<name>.tgz, in the old GNU format
+// (archive/tar writes no sparse files), and returns its integrity.
+func writeTarGz(t *testing.T, dir, name string, entries ...tarEntry) string {
+	t.Helper()
+	octal := func(h []byte, at, width int, n int64) {
+		copy(h[at:at+width], fmt.Sprintf("%0*o\x00", width-1, n))
+	}
+	var raw bytes.Buffer
+	for _, e := range entries {
+		h := make([]byte, 512)
+		copy(h, e.name)
+		octal(h, 100, 8, 0o644)
+		octal(h, 108, 8, 0)
+		octal(h, 116, 8, 0)
+		octal(h, 124, 12, int64(len(e.data)))
+		octal(h, 136, 12, 0)
+		h[156] = '0'
+		switch {
+		case e.link != "":
+			h[156] = '1'
+			copy(h[157:], e.link)
+		case e.sparse > 0:
+			h[156] = 'S'
+			octal(h, 386, 12, 0)                  // the one region's offset
+			octal(h, 398, 12, int64(len(e.data))) // and length
+			octal(h, 483, 12, int64(e.sparse))    // the file's size
+		}
+		copy(h[257:], "ustar  \x00")
+		copy(h[148:156], "        ")
+		sum := 0
+		for _, b := range h {
+			sum += int(b)
+		}
+		copy(h[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		raw.Write(h)
+		raw.Write(e.data)
+		raw.Write(make([]byte, (512-len(e.data)%512)%512))
+	}
+	raw.Write(make([]byte, 1024))
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, err := zw.Write(raw.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name+".tgz"), gz.Bytes(), 0o644))
+	sum := sha512.Sum512(gz.Bytes())
+	return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
 }

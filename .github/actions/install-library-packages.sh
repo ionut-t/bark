@@ -26,14 +26,16 @@
 # environment of its own and installs into .venv (--prefix): .venv's
 # python never starts, so no .pth file a wheel puts there runs. All run outside the
 # checkout, with no environment but PATH, so no token, the repository's
-# .npmrc, .yarnrc.yml or pip settings, or modules of the checkout have a
-# say. A package reached through another (a re-export, a stub) is listed
+# .npmrc, .yarnrc.yml or pip settings, the system's pip config or npm
+# registries, or modules of the checkout have a say. A package reached through another (a re-export, a stub) is listed
 # once that one is installed, so Bark is asked again, up to three times.
 #
 # A package over BARK_LIBRARY_MAX_SIZE MB (200 by default, 0 for no cap)
 # is left out, by the size the registry gives for it before it's fetched:
 # npm's tarball, the largest wheel for this platform the hashes allow. One
-# that unpacks to over ten times the cap is left out before it's unpacked.
+# that unpacks to over ten times the cap is left out before it's unpacked,
+# or, an npm tarball whose files come out larger than its stream (sparse
+# entries, hard links), once unpacked, before it's placed.
 #
 # Never fails the job: library code is optional context.
 #
@@ -60,11 +62,13 @@ made_venv=false
 [ -e "$venv" ] || [ -L "$venv" ] && venv_taken=true || venv_taken=false
 
 # clean_in runs a command in a directory with no environment but PATH and
-# a home of its own; clean runs it in the work directory.
+# a home of its own; clean runs it in the work directory. PIP_CONFIG_FILE
+# is the one variable pip reads under --isolated: /dev/null has it read no
+# config file, the system's (/etc/pip.conf) included.
 clean_in() {
   local dir=$1
   shift
-  (cd "$dir" && env -i PATH="$PATH" HOME="$workdir/home" LANG=C.UTF-8 "$@")
+  (cd "$dir" && env -i PATH="$PATH" HOME="$workdir/home" LANG=C.UTF-8 PIP_CONFIG_FILE=/dev/null "$@")
 }
 clean() { clean_in "$workdir" "$@"; }
 
@@ -79,6 +83,16 @@ digest() {
 # npm_flags are npm pack's: the public registry, no config files but
 # empty ones, no scripts.
 npm_flags=(--registry=https://registry.npmjs.org/ "--userconfig=$workdir/user.npmrc" "--globalconfig=$workdir/global.npmrc" --ignore-scripts)
+
+# npm_pack fetches the npm package spec (name@version) into dir with npm
+# pack, from the public registry, a scoped one too: npm's builtin npmrc,
+# in its own install directory, which no flag replaces, can name another
+# registry for a scope, and that wins over --registry.
+npm_pack() {
+  local spec=$1 dir=$2 flags=("${npm_flags[@]}")
+  [[ $spec == @*/* ]] && flags+=("--${spec%%/*}:registry=https://registry.npmjs.org/")
+  clean npm pack "$spec" "${flags[@]}" --pack-destination "$dir"
+}
 
 # dest_base prints the verified checkout directory for dest ("." or a
 # repository-relative path with no symlinks along it); fails if dest isn't
@@ -140,6 +154,23 @@ unpacks_within() {
   shift
   [ "$max_bytes" -eq 0 ] && return 0
   n=$("$@" 2>/dev/null | head -c $((unpack_bytes + 1)) | wc -c | tr -d ' ')
+  if [ "${n:-0}" -le "$unpack_bytes" ]; then
+    return 0
+  fi
+  echo "bark: library code: $what left out: it unpacks to over ten times library-code-max-size ($max_mb MB)" >&2
+  return 1
+}
+
+# unpacked_within reports, as unpacks_within does, for what unpacked into
+# dir: by the size of each file, not the bytes the archive streams, which
+# a sparse entry or a hard link (another name to read for a file stored
+# once) makes larger.
+unpacked_within() {
+  local what=$1 dir=$2 n
+  [ "$max_bytes" -eq 0 ] && return 0
+  # wc -c takes a regular file's size without reading it; "total" lines
+  # are left out (every file's starts with the absolute directory).
+  n=$(find "$dir" -type f -exec wc -c {} + 2>/dev/null | awk '$2 != "total" { n += $1 } END { printf "%.0f", n }')
   if [ "${n:-0}" -le "$unpack_bytes" ]; then
     return 0
   fi
@@ -209,7 +240,7 @@ npm_install() {
   placeable "$name" "$dest" || return 0
 
   dir=$(mktemp -d "$workdir/npm.XXXXXX")
-  if ! clean npm pack "$name@$version" "${npm_flags[@]}" --pack-destination "$dir" >/dev/null 2>"$dir.err"; then
+  if ! npm_pack "$name@$version" "$dir" >/dev/null 2>"$dir.err"; then
     echo "bark: library code: couldn't fetch $name@$version; the review goes on without it" >&2
     return 0
   fi
@@ -234,6 +265,7 @@ npm_install() {
     echo "bark: library code: $name@$version: couldn't unpack it; left out" >&2
     return 0
   fi
+  unpacked_within "$name@$version" "$dir/x" || return 0
   local top
   top=$(find "$dir/x" -mindepth 1 -maxdepth 1 -type d)
   if [ "$(printf '%s\n' "$top" | grep -c .)" -ne 1 ]; then
@@ -255,7 +287,7 @@ yarn_release() {
     yarn_js=none
     dir=$(mktemp -d "$workdir/yarn.XXXXXX")
     if [ -n "$version" ] &&
-      clean npm pack "@yarnpkg/cli-dist@$version" "${npm_flags[@]}" --pack-destination "$dir" >/dev/null 2>&1 &&
+      npm_pack "@yarnpkg/cli-dist@$version" "$dir" >/dev/null 2>&1 &&
       tar -xzf "$dir"/*.tgz -C "$dir" --no-same-owner 2>/dev/null && [ -f "$dir/package/bin/yarn.js" ]; then
       yarn_js="$dir/package/bin/yarn.js"
     fi
