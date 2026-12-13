@@ -2904,3 +2904,90 @@ func TestMinified(t *testing.T) {
 	assert.False(t, minified([]byte("// "+strings.Repeat("x", 150)+"\nexport { a } from './a';\n")))
 	assert.False(t, minified(nil))
 }
+
+// Names may hold letters outside ASCII (café, école, straße): they are
+// looked up, and their calls found, as ASCII names are. A Python name
+// that NFKC normalization changes (ﬁle is file to Python) is left out.
+func TestRelated_NonASCIINames(t *testing.T) {
+	gomod := "module example.com/m\n"
+	tests := []struct {
+		name         string
+		repo         fakeRepo
+		path, at     string
+		want, reject []string
+	}{
+		{
+			name: "go, a definition",
+			repo: fakeRepo{"go.mod": gomod,
+				"app/a.go": "package app\n\nfunc café() int {\n\treturn 1\n}\n\nfunc école() int {\n\treturn 2\n}\n",
+				"app/b.go": "package app\n\nfunc use() int {\n\treturn café() + école()\n}\n"},
+			path: "app/b.go", at: "return café()",
+			want: []string{"app/a.go:3-5 definition of café", "app/a.go:7-9 definition of école"},
+		},
+		{
+			name: "go, callers, bare and through the package",
+			repo: fakeRepo{"go.mod": gomod,
+				"lib/a.go":  "package lib\n\nfunc Éclair() int {\n\treturn 1\n}\n\nfunc use() int {\n\treturn Éclair()\n}\n",
+				"app/b.go":  "package app\n\nimport \"example.com/m/lib\"\n\nfunc viaPackage() int {\n\treturn lib.Éclair()\n}\n",
+				"app/c.go":  "package app\n\nfunc notIt() int {\n\treturn xÉclair()\n}\n",
+				"app/d.go":  "package app\n\nfunc viaField(v struct{ Éclair func() int }) int {\n\treturn v.Éclair()\n}\n",
+				"app/x.go":  "package app\n\nfunc xÉclair() int {\n\treturn 0\n}\n",
+			},
+			path: "lib/a.go", at: "return 1",
+			want:   []string{"lib/a.go:7-9 use calls Éclair", "app/b.go:5-7 viaPackage calls Éclair"},
+			reject: []string{"notIt calls", "viaField calls"},
+		},
+		{
+			name: "go, a method on a receiver of a typed name",
+			repo: fakeRepo{"go.mod": gomod,
+				"app/a.go": "package app\n\ntype Straße struct{}\n\nfunc (s *Straße) Load() {\n\t_ = 1\n}\n\ntype Other struct{}\n\nfunc (o *Other) Load() {}\n",
+				"app/b.go": "package app\n\nfunc use(straße *Straße) {\n\tstraße.Load()\n}\n"},
+			path: "app/b.go", at: "straße.Load()",
+			want: []string{"app/a.go:5-7 definition of Load"}, reject: []string{"app/a.go:11-11 definition of Load"},
+		},
+		{
+			name: "typescript, $ and letters outside ASCII",
+			repo: fakeRepo{
+				"src/a.ts":   "export function $refresh() {\n  return 1;\n}\nexport function café() {\n  return 2;\n}\n",
+				"src/use.ts": "import { $refresh, café } from './a';\n\nexport function f() {\n  return $refresh() + café();\n}\n"},
+			path: "src/use.ts", at: "return $refresh",
+			want: []string{"src/a.ts:1-3 definition of $refresh", "src/a.ts:4-6 definition of café"},
+		},
+		{
+			name: "typescript, a caller",
+			repo: fakeRepo{
+				"src/a.ts":   "export function café() {\n  return 1;\n}\n",
+				"src/use.ts": "import { café } from './a';\n\nexport function f() {\n  return café();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			want: []string{"src/use.ts:3-5 f calls café"},
+		},
+		{
+			name: "python, a definition",
+			repo: fakeRepo{
+				"app/a.py": "def café():\n    return 1\n",
+				"app/b.py": "from app.a import café\n\n\ndef use():\n    return café()\n"},
+			path: "app/b.py", at: "return café()",
+			want: []string{"app/a.py:1-2 definition of café"},
+		},
+		{
+			name: "python, a name NFKC changes",
+			repo: fakeRepo{
+				"app/a.py": "def ﬁle():\n    return 1\n",
+				"app/b.py": "def use():\n    return ﬁle()\n"},
+			path: "app/b.py", at: "return ﬁle()",
+			reject: []string{"definition of ﬁle"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := lineOf(t, tt.repo[tt.path], tt.at)
+			got := strings.Join(labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, n, n), RelatedOptions{})), "\n")
+			for _, w := range tt.want {
+				assert.Contains(t, got, w)
+			}
+			for _, r := range tt.reject {
+				assert.NotContains(t, got, r)
+			}
+		})
+	}
+}

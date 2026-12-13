@@ -969,3 +969,83 @@ func TestPnpmWorkspacePackages(t *testing.T) {
 	_, ok = pnpmWorkspacePackages([]byte("packages:\n  a: b\n"))
 	assert.False(t, ok, "not a list")
 }
+
+// A TypeScript name written with escapes (R\u0065dis) is the name it
+// spells: an import, a declaration and a reference match whichever way
+// each is written. An escape that spells a keyword, or no name, isn't
+// decoded: the name stays unknown.
+func TestRelated_TypeScriptEscapedNames(t *testing.T) {
+	redis := "export default class Redis {\n  get() {\n    return 1;\n  }\n}\n"
+	otherRedis := "export class Redis {\n  get() {\n    return 2;\n  }\n}\n"
+	tests := []struct {
+		name         string
+		repo         fakeRepo
+		path, at     string
+		want, reject []string
+	}{
+		{
+			name: "an escaped default import passed as a value",
+			repo: fakeRepo{
+				"src/links.ts": "export default function links() {\n  return 1;\n}\n",
+				"src/use.ts":   "import l\\u006finks from './links';\n\nexport function f(xs: number[]) {\n  return xs.map(l\\u006finks);\n}\n"},
+			path: "src/use.ts", at: "xs.map",
+			want: []string{"src/links.ts:1-3 definition of links"},
+		},
+		{
+			name: "an escaped import, referenced as spelled plainly",
+			repo: fakeRepo{"src/redis.ts": redis, "src/other.ts": otherRedis,
+				"src/use.ts": "import R\\u0065dis from './redis';\n\nexport function f() {\n  return new Redis();\n}\n"},
+			path: "src/use.ts", at: "new Redis",
+			want: []string{"src/redis.ts:1-5 definition of Redis"}, reject: []string{"src/other.ts"},
+		},
+		{
+			name: "a plain import, referenced escaped",
+			repo: fakeRepo{"src/redis.ts": redis, "src/other.ts": otherRedis,
+				"src/use.ts": "import Redis from './redis';\n\nexport function f() {\n  return new R\\u{65}dis();\n}\n"},
+			path: "src/use.ts", at: "new R",
+			want: []string{"src/redis.ts:1-5 definition of Redis"}, reject: []string{"src/other.ts"},
+		},
+		{
+			name: "an escaped declaration's caller",
+			repo: fakeRepo{
+				"src/a.ts":   "export function caf\\u00e9() {\n  return 1;\n}\n",
+				"src/use.ts": "import { café } from './a';\n\nexport function f() {\n  return café();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			want: []string{"src/use.ts:3-5 f calls café"},
+		},
+		{
+			name: "an escaped method name on a typed receiver",
+			repo: fakeRepo{"src/redis.ts": redis, "src/other.ts": otherRedis,
+				"src/use.ts": "import Redis from './redis';\n\nexport function f(r: Redis) {\n  return r.g\\u0065t();\n}\n"},
+			path: "src/use.ts", at: "return r.",
+			want: []string{"src/redis.ts:2-4 definition of get"}, reject: []string{"src/other.ts"},
+		},
+		{
+			name: "escapes in strings and comments stay",
+			repo: fakeRepo{"src/redis.ts": redis,
+				"src/use.ts": "import Redis from './redis';\n\n// R\\u0065dis\nexport function f() {\n  return [new Redis(), 'R\\u0065dis'];\n}\n"},
+			path: "src/use.ts", at: "new Redis",
+			want: []string{"src/redis.ts:1-5 definition of Redis"},
+		},
+		{
+			name: "an escaped keyword stays unknown",
+			repo: fakeRepo{
+				"src/a.ts":   "export function async() {\n  return 1;\n}\n",
+				"src/use.ts": "export function f() {\n  return \\u0061sync();\n}\n"},
+			path: "src/use.ts", at: "return",
+			reject: []string{"definition of async"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := lineOf(t, tt.repo[tt.path], tt.at)
+			got := strings.Join(labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, n, n), RelatedOptions{})), "\n")
+			for _, w := range tt.want {
+				assert.Contains(t, got, w)
+			}
+			for _, r := range tt.reject {
+				assert.NotContains(t, got, r)
+			}
+		})
+	}
+}

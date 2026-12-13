@@ -18,6 +18,7 @@ import (
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Repo is the version of a repository a review belongs to.
@@ -1125,7 +1126,8 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	}
 
 	start, end := wordBounds(from.spec.family)
-	pattern := start + regexp.QuoteMeta(d.name) + typeArgs(from.spec.family) + `\(`
+	// The name is the first group: start matches the character before it.
+	pattern := start + `(` + regexp.QuoteMeta(d.name) + `)` + typeArgs(from.spec.family) + `\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
 		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
 	}
@@ -1507,7 +1509,7 @@ func closeness(d, p string) int {
 
 // qualifierRe matches the name before the dot of a qualified call, and
 // whether a dot comes before that name too.
-var qualifierRe = regexp.MustCompile(`(\.\s*)?\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*$`)
+var qualifierRe = regexp.MustCompile(`(?:^|(\.)\s*|[^.` + identChars + `$])(` + identPat + `)\s*\.\s*$`)
 
 // callsPackageFunc reports whether line, in f, may call the package-scoped
 // function d, declared in from: by bare name from d's own directory, or
@@ -1517,8 +1519,13 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 	dir := path.Dir(d.path)
 	importsDir := func(imp string) bool { return r.importsDir(imp, dir) }
 	importsAny := func(imps []string) bool { return slices.ContainsFunc(imps, importsDir) }
-	for _, m := range callRe.FindAllStringIndex(line, -1) {
-		before := strings.TrimRight(line[:m[0]], " \t")
+
+	for _, m := range callRe.FindAllStringSubmatchIndex(line, -1) {
+		if m[2] < 0 {
+			continue // a rendered JSX element, not a Go call
+		}
+
+		before := strings.TrimRight(line[:m[2]], " \t")
 		if !strings.HasSuffix(before, ".") {
 			if path.Dir(f.path) == dir || importsAny(f.dotImports) {
 				return true
@@ -2246,6 +2253,16 @@ func parse(p string, src []byte) *parsedFile {
 	if err != nil || tree.RootNode() == nil {
 		return nil
 	}
+	if sp.family == famJS {
+		// Names written with escapes are read as they spell, so every
+		// spelling of a name matches.
+		if dec, ok := decodeTSNames(tree.RootNode(), lang, src); ok {
+			if tree, err = gotreesitter.NewParser(lang).Parse(dec); err != nil || tree.RootNode() == nil {
+				return nil
+			}
+			src = dec
+		}
+	}
 
 	f := &parsedFile{
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
@@ -2715,11 +2732,19 @@ func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Nod
 	return nil
 }
 
-// A JavaScript name may hold $ (flag$, $el); no other language's
-// grammar gives one.
+// identChars are the characters a name may hold past its first, other
+// than $: letters of any script (café, école), combining marks, digits
+// and connectors such as _. A name starts with a letter, _ or $; a
+// JavaScript name may hold $ (flag$, $el), no other language's grammar
+// gives one.
+const (
+	identChars = `\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}`
+	identPat   = `[\p{L}\p{Nl}_$][` + identChars + `$]*`
+)
+
 var (
-	nameRe  = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]+$`)
-	identRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+	nameRe  = regexp.MustCompile(`^[\p{L}\p{Nl}_$][` + identChars + `$]+$`)
+	identRe = regexp.MustCompile(`^` + identPat + `$`)
 )
 
 // typeArgs returns the pattern for what may come between a function's
@@ -2736,15 +2761,16 @@ func typeArgs(fam string) string {
 }
 
 // wordBounds returns the patterns that match where a name starts and ends
-// in a family's code. JavaScript's names may hold $, which \b takes for a
-// boundary: flag is not flag$, and $el is not el. Its start pattern then
-// matches the character before the name too.
+// in a family's code. \b knows only ASCII names (café, école), so the start
+// pattern matches the character before the name too. JavaScript's names
+// may hold $: flag is not flag$, and $el is not el.
 func wordBounds(fam string) (start, end string) {
+	chars := identChars
 	if fam == famJS {
-		return `(?:^|[^\w$])`, `(?:[^\w$]|$)`
+		chars += `$`
 	}
 
-	return `\b`, `\b`
+	return `(?:^|[^` + chars + `])`, `(?:[^` + chars + `]|$)`
 }
 
 // importAliases returns the names f imports d under, other than its own:
@@ -2801,10 +2827,12 @@ func isComponent(c call) bool {
 
 // isName reports whether s is an identifier worth looking up: at least two
 // characters, so a one-letter variable isn't searched for.
-func isName(s string) bool { return nameRe.MatchString(s) }
+func isName(s string) bool { return nameRe.MatchString(s) && norm.NFKC.IsNormalString(s) }
 
-// isIdent reports whether s is an identifier, one letter included.
-func isIdent(s string) bool { return identRe.MatchString(s) }
+// isIdent reports whether s is an identifier, one letter included. A name
+// NFKC normalization changes isn't one: Python reads ﬁle as file, so
+// it isn't looked up as spelled.
+func isIdent(s string) bool { return identRe.MatchString(s) && norm.NFKC.IsNormalString(s) }
 
 // enclosing returns the innermost declaration around line.
 func (f *parsedFile) enclosing(line int) (decl, bool) {

@@ -789,7 +789,7 @@ func namedChildren(n *node) []*node {
 
 // receiverRe matches a receiver expression worth typing: a name, or a
 // chain of field reads on one (m.list.items, this._store, this.items$).
-var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
+var receiverRe = regexp.MustCompile(`^` + identPat + `(\.` + identPat + `)*$`)
 
 // goLiteralRe matches a Go composite literal used as a receiver, its type
 // maybe qualified by a package: in parentheses, maybe addressed
@@ -798,7 +798,7 @@ var receiverRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$`)
 // goAssertionRe matches a Go type assertion used as a receiver, its type
 // maybe a pointer and qualified by a package: m.(model), x.(*pkg.T). A
 // generic type isn't matched.
-var goAssertionRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.\(\s*\*?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\)$`)
+var goAssertionRe = regexp.MustCompile(`^` + identPat + `(?:\.` + identPat + `)*\.\(\s*\*?\s*(?:(` + identPat + `)\.)?(` + identPat + `)\s*\)$`)
 
 // pyImportedName returns the name c calls as its module declares it:
 // StreamProcessor for SP() after from m import StreamProcessor as SP.
@@ -848,9 +848,9 @@ func (f *parsedFile) pyTopLevel(n *node, lang *gotreesitter.Language) bool {
 // goBareCallRe matches a Go receiver that starts with a package's
 // function called with no arguments, and no type arguments, maybe with
 // more after it (pkg.New().With("a")): the rest is m[3].
-var goBareCallRe = regexp.MustCompile(`^([A-Za-z_]\w*)\.([A-Za-z_]\w*)\(\s*\)((?:\..*)?)$`)
+var goBareCallRe = regexp.MustCompile(`^(` + identPat + `)\.(` + identPat + `)\(\s*\)((?:\..*)?)$`)
 
-var goLiteralRe = regexp.MustCompile(`^\(\s*&?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}\s*\)$|^(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{[\s\S]*\}$`)
+var goLiteralRe = regexp.MustCompile(`^\(\s*&?\s*(?:(` + identPat + `)\.)?(` + identPat + `)\s*\{[\s\S]*\}\s*\)$|^(?:(` + identPat + `)\.)?(` + identPat + `)\s*\{[\s\S]*\}$`)
 
 // receiver is what a method call's receiver may be.
 type receiver struct {
