@@ -773,8 +773,10 @@ func TestInstallLibraryPackages(t *testing.T) {
 	// fakeSize, pip's environment's python as python -I -c script size name
 	// version hash…, logs the query in TARBALLS/size.log and prints the size
 	// in TARBALLS/sizes; with a TARBALLS/pypi directory, it runs the script
-	// on python3 (realPython), the Simple index's JSON for name read from
-	// TARBALLS/pypi/<name>.json (asked for as pip asks), and pip's tags with
+	// on python3 (realPython), PyPI's JSON for name's version read from
+	// TARBALLS/pypi/<name>.json and its Simple index's (asked for as pip
+	// asks) from <name>.simple.json, each URL logged in TARBALLS/urls.log,
+	// and pip's tags with
 	// a made-up one, bark3, first: one packaging's sys_tags doesn't have.
 	// With TARBALLS/oldpip, TargetPython has get_tags, as before pip 23.3.
 	fakeSize := "if [ \"$2\" = -c ] && [ \"$4\" = size ]; then echo \"$5==$6 ${*:7}\" >> TARBALLS/size.log\n" +
@@ -791,9 +793,13 @@ func TestInstallLibraryPackages(t *testing.T) {
 		"    method = 'get_tags'\n" +
 		"setattr(TargetPython, method, tags)\n" +
 		"def urlopen(req, timeout=None):\n" +
-		"    assert req.get_header('Accept').startswith('application/vnd.pypi.simple.v1+json'), req.headers\n" +
-		"    assert req.full_url.startswith('https://pypi.org/simple/'), req.full_url\n" +
-		"    return open('TARBALLS/pypi/' + req.full_url.split('/')[4] + '.json', 'rb')\n" +
+		"    url = getattr(req, 'full_url', req)\n" +
+		"    open('TARBALLS/urls.log', 'a').write(url + '\\n')\n" +
+		"    if url.startswith('https://pypi.org/simple/'):\n" +
+		"        assert req.get_header('Accept').startswith('application/vnd.pypi.simple.v1+json'), req.headers\n" +
+		"        return open('TARBALLS/pypi/' + url.split('/')[4] + '.simple.json', 'rb')\n" +
+		"    assert url.startswith('https://pypi.org/pypi/') and url.endswith('/json'), url\n" +
+		"    return open('TARBALLS/pypi/' + url.split('/')[4] + '.json', 'rb')\n" +
 		"urllib.request.urlopen = urlopen\n" +
 		"prog, sys.argv = sys.argv[1], ['-c'] + sys.argv[2:]\n" +
 		"exec(compile(prog, '<size>', 'exec'), {'__name__': '__main__'})\n"
@@ -1245,6 +1251,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.0-01"}}}`,
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "=4.2.0"}}}`,
 			`{"packageManager": "yarn@4.2.0+bad suffix"}`,
+			`{"packageManager": "yarn@4.2.\u00000"}`, // a NUL, which the shell would drop
+			`{"devEngines": {"packageManager": {"name": "yarn", "version": "4.2.\u00000"}}}`,
 			// Past npm semver's limits: a number over 2^53-1, over 256 characters.
 			`{"devEngines": {"packageManager": {"name": "yarn", "version": "9007199254740992.0.0"}}}`,
 			`{"packageManager": "yarn@4.2.0+` + strings.Repeat("a", 251) + `"}`,
@@ -1394,9 +1402,12 @@ func TestInstallLibraryPackages(t *testing.T) {
 			"allyankpkg": {yanked(wh(best, 5*mb, 1)), yanked(wh("py3-none-any", kb, 2))},
 			// pip's tags (TargetPython), not packaging's sys_tags.
 			"pippkg": {wh("bark3-none-any", 5*mb, 1), wh(best, kb, 2)},
-			// Two files equally ranked: pip takes the first the index lists.
+			// Two files equally ranked: pip's resolver tries the last the
+			// Simple index lists first (the JSON API lists them the other way).
 			"tiepkg":  {wh(best, 5*mb, 1), wh(best+".linux_other", kb, 2)},
 			"tie2pkg": {wh(best+".linux_other", kb, 2), wh(best, 5*mb, 1)},
+			// Equally ranked, the same size: no need for the index's order.
+			"tie3pkg": {wh(best, kb, 1), wh(best+".linux_other", kb, 2)},
 			// The index lists every version: only the pinned one's count.
 			"verpkg": {wh("py3-none-any", kb, 1), {tags: "2.0", size: 5 * mb, hash: 2}},
 			// The index doesn't give the size of the one pip picks: unknown.
@@ -1404,7 +1415,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		}
 		var lines []string
 		for name, wheels := range pkgs {
-			var files []string
+			var files, urls []string
 			for _, w := range wheels {
 				rp := "null"
 				if w.requiresPython != "" {
@@ -1420,22 +1431,39 @@ func TestInstallLibraryPackages(t *testing.T) {
 				}
 				files = append(files, fmt.Sprintf(`{"filename": "%s", "hashes": {"sha256": "%s"}, "requires-python": %s, "yanked": %t%s}`,
 					filename, hash(w.hash), rp, w.yanked, size))
+				urls = append([]string{fmt.Sprintf(`{"filename": "%s", "packagetype": "bdist_wheel", "digests": {"sha256": "%s"}, "requires_python": %s, "yanked": %t%s}`,
+					filename, hash(w.hash), rp, w.yanked, size)}, urls...)
 			}
 			files = append(files, fmt.Sprintf(`{"filename": "%s-1.0.tar.gz", "hashes": {"sha256": "%s"}, "size": %d}`, name, hash(1), 50*mb))
-			require.NoError(t, os.WriteFile(filepath.Join(tarballs, "pypi", name+".json"), []byte(`{"meta": {"api-version": "1.1"}, "files": [`+strings.Join(files, ", ")+`]}`), 0o644))
+			urls = append(urls, fmt.Sprintf(`{"filename": "%s-1.0.tar.gz", "packagetype": "sdist", "digests": {"sha256": "%s"}, "size": %d}`, name, hash(1), 50*mb))
+			require.NoError(t, os.WriteFile(filepath.Join(tarballs, "pypi", name+".simple.json"), []byte(`{"meta": {"api-version": "1.1"}, "files": [`+strings.Join(files, ", ")+`]}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(tarballs, "pypi", name+".json"), []byte(`{"urls": [`+strings.Join(urls, ", ")+`]}`), 0o644))
 			lines = append(lines, "'pypi "+name+"==1.0 sha256:"+hash(1)+" sha256:"+hash(2)+"'")
 		}
 		bark := "printf '%s\\n' " + strings.Join(lines, " ") + "\n"
 
 		res := run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)
-		assert.Equal(t, []string{"archpkg==1.0", "bothpkg==1.0", "buildpkg==1.0", "hashpkg==1.0", "nonepkg==1.0", "nosizepkg==1.0", "pypkg==1.0", "rppkg==1.0", "tie2pkg==1.0", "verpkg==1.0", "yankpkg==1.0"},
+		assert.Equal(t, []string{"archpkg==1.0", "bothpkg==1.0", "buildpkg==1.0", "hashpkg==1.0", "nonepkg==1.0", "nosizepkg==1.0", "pypkg==1.0", "rppkg==1.0", "tie3pkg==1.0", "tiepkg==1.0", "verpkg==1.0", "yankpkg==1.0"},
 			pipInstalled(t, res), res.out)
-		for _, name := range []string{"bigpkg", "anypkg", "build2pkg", "allyankpkg", "pippkg", "tiepkg"} {
+		for _, name := range []string{"bigpkg", "anypkg", "build2pkg", "allyankpkg", "pippkg", "tie2pkg"} {
 			assert.Contains(t, res.out, name+"==1.0 (5 MB) left out")
 		}
 		queries, err := os.ReadFile(filepath.Join(tarballs, "size.log"))
 		require.NoError(t, err)
 		assert.NotContains(t, string(queries), "python3 -c", "sizes come from pip's environment, not python3")
+		// The pinned version's files; the whole index only to break a tie.
+		fetched, err := os.ReadFile(filepath.Join(tarballs, "urls.log"))
+		require.NoError(t, err)
+		var simple []string
+		for u := range strings.SplitSeq(strings.TrimSpace(string(fetched)), "\n") {
+			if strings.HasPrefix(u, "https://pypi.org/simple/") {
+				simple = append(simple, u)
+			} else {
+				assert.Regexp(t, `^https://pypi\.org/pypi/[a-z0-9]+/1\.0/json$`, u)
+			}
+		}
+		slices.Sort(simple)
+		assert.Equal(t, []string{"https://pypi.org/simple/tie2pkg/", "https://pypi.org/simple/tiepkg/"}, simple)
 
 		// pip before 23.3: TargetPython's get_tags.
 		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "oldpip"), nil, 0o644))

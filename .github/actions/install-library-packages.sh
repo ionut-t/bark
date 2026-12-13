@@ -215,25 +215,27 @@ npm_size() {
 
 # pypi_size prints the size in bytes of the wheel pip would pick for the
 # distribution name at version, among those with the sha256 hashes given,
-# if any, as pip picks it from the Simple index (its JSON, which pip asks
-# for): of the pinned version, with tags pip supports (its TargetPython's)
-# and a requires-python it meets, ranked as pip ranks them (not yanked
-# first, then the best-ranked of its tags, then the highest build number),
-# the one listed first among equals. Nothing when it can't tell, or the
-# index gives no size for that one. Runs on pip's environment, made first:
-# its pip is the one that downloads.
+# if any: from PyPI's files for that version, those with tags pip supports
+# (its TargetPython's) and a requires-python it meets, ranked as pip ranks
+# them (not yanked first, then the best-ranked of its tags, then the
+# highest build number). Of equals whose sizes differ, pip's resolver
+# tries the one its Simple index (JSON, which pip asks for) lists last,
+# so only then is that index read. Nothing when it can't tell, or no size
+# is given. Runs on pip's environment, made first: its pip downloads.
 pypi_size() {
   clean "$workdir/pip/bin/python" -I -c '
 import json, sys, urllib.request
 name, version, *hashes = sys.argv[2:]  # after "size"
+def get(url, accept=None):
+    req = urllib.request.Request(url, headers={"Accept": accept} if accept else {})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
 try:
     from pip._internal.models.target_python import TargetPython
     from pip._vendor.packaging.specifiers import SpecifierSet
     from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
     from pip._vendor.packaging.version import Version
-    req = urllib.request.Request(f"https://pypi.org/simple/{name}/", headers={"Accept": "application/vnd.pypi.simple.v1+json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        files = json.load(r).get("files", [])
+    files = get(f"https://pypi.org/pypi/{name}/{version}/json").get("urls", [])
     target = TargetPython()
     tags = target.get_sorted_tags() if hasattr(target, "get_sorted_tags") else target.get_tags()
 except Exception:
@@ -243,10 +245,10 @@ for i, tag in enumerate(tags):
     rank.setdefault(tag, i)
 python = Version("%d.%d.%d" % sys.version_info[:3])
 pin = SpecifierSet("==" + version)
-best = None
+candidates = []  # (key, filename, size)
 for f in files:
     try:
-        if not f["filename"].endswith(".whl") or (hashes and "sha256:" + f["hashes"]["sha256"] not in hashes):
+        if not f["filename"].endswith(".whl") or (hashes and "sha256:" + f["digests"]["sha256"] not in hashes):
             continue
         wheel_name, wheel_version, build, wheel_tags = parse_wheel_filename(f["filename"])
         if canonicalize_name(wheel_name) != canonicalize_name(name) or not pin.contains(wheel_version, prereleases=True):
@@ -255,18 +257,26 @@ for f in files:
         continue
     try:
         # pip ignores a requires-python it cannot parse.
-        if f.get("requires-python") and not SpecifierSet(f["requires-python"]).contains(python, prereleases=True):
+        if f.get("requires_python") and not SpecifierSet(f["requires_python"]).contains(python, prereleases=True):
             continue
     except Exception:
         pass
     ranks = [rank[t] for t in wheel_tags if t in rank]
-    if not ranks:
-        continue
-    key = (not f.get("yanked"), wheel_version, -min(ranks), build)
-    if best is None or key > best[0]:  # the first among equals, as pip
-        best = (key, f.get("size"))
-if best and type(best[1]) is int:
-    print(best[1])' size "$@" 2>/dev/null
+    if ranks:
+        candidates.append(((not f.get("yanked"), wheel_version, -min(ranks), build), f["filename"], f.get("size")))
+if not candidates:
+    sys.exit()
+best = max(key for key, _, _ in candidates)
+tied = [c for c in candidates if c[0] == best]
+pick = tied[0]
+if len({repr(size) for _, _, size in tied}) > 1:
+    try:
+        listed = [f["filename"] for f in get(f"https://pypi.org/simple/{name}/", "application/vnd.pypi.simple.v1+json").get("files", [])]
+        pick = max(tied, key=lambda c: listed.index(c[1]))
+    except Exception:
+        sys.exit()
+if type(pick[2]) is int:
+    print(pick[2])' size "$@" 2>/dev/null
 }
 
 # within_cap reports whether a package of size bytes (unknown: "") is
@@ -341,8 +351,9 @@ yarn_version() {
     if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
       found=$(clean node -e '
 // yarn names yarn at version v, as npm semver takes it: up to 256
-// characters, spaces around left out.
-const yarn = (v) => (v.length <= 256 ? "yarn@" + v.trim() : "");
+// characters, spaces around left out; none with a NUL, which the shell
+// would drop.
+const yarn = (v) => (v.length <= 256 && !v.includes("\0") ? "yarn@" + v.trim() : "");
 let d;
 try { d = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8")); } catch { d = null; }
 if (typeof d !== "object" || d === null) process.stdout.write("stop:");
