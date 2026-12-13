@@ -752,11 +752,12 @@ func TestInstallLibraryPackages(t *testing.T) {
 	}
 
 	// The fake npm copies TARBALLS/<name with / as _>.tgz, and logs; for
-	// locked, leaves a read-only directory with a file in it and fails.
+	// locked, leaves a read-only directory with a file in it, logs
+	// "locked: read-only" once it is, and fails.
 	fakeNpm := "#!/bin/bash\n" +
 		"echo \"$* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
 		"spec=$2; dest=''; while [ $# -gt 0 ]; do [ \"$1\" = --pack-destination ] && dest=$2; shift; done\n" +
-		"if [ \"${spec%@*}\" = locked ]; then mkdir \"$dest/ro\"; touch \"$dest/ro/f\"; chmod 555 \"$dest/ro\"; exit 1; fi\n" +
+		"if [ \"${spec%@*}\" = locked ]; then mkdir \"$dest/ro\" && touch \"$dest/ro/f\" && chmod 555 \"$dest/ro\" && [ ! -w \"$dest/ro\" ] && echo 'locked: read-only' >> LOGFILE; exit 1; fi\n" +
 		"n=${spec%@*}; f=\"TARBALLS/${n//\\//_}@${spec##*@}.tgz\"; [ -f \"$f\" ] || f=\"TARBALLS/${n//\\//_}.tgz\"; cp \"$f\" \"$dest/p.tgz\"\n"
 	// The fake node runs node -e script manifest file on node (realNode),
 	// digests (node -e script encoding files…), or, run as
@@ -1739,6 +1740,7 @@ globalThis.fetch = (url, opts = {}) => {
 		res := run(t, t.TempDir(), "printf '%s\\n' 'npm locked@1.0.0 sha512-"+strings.Repeat("Q", 86)+"=='\n", nil, nil)
 
 		// run checks the work directory is gone.
+		assert.Contains(t, res.calls, "locked: read-only", "the fake npm left the read-only directory")
 		assert.Contains(t, res.out, "couldn't fetch locked@1.0.0")
 	})
 
