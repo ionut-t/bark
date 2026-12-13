@@ -31,8 +31,9 @@
 # once that one is installed, so Bark is asked again, up to three times.
 #
 # A package over BARK_LIBRARY_MAX_SIZE MB (200 by default, 0 for no cap)
-# is left out, by the size the registry gives for it before it's fetched:
-# npm's tarball, the largest wheel for this platform the hashes allow. One
+# is left out, by the size the registry gives for it before it's fetched
+# (npm's tarball, the largest wheel for this platform the hashes allow),
+# and by the file's once it is, which holds one whose size wasn't told. One
 # that unpacks to over ten times the cap is left out before it's unpacked,
 # or, an npm tarball whose files come out larger than its stream (sparse
 # entries, hard links), once unpacked, before it's placed.
@@ -471,8 +472,8 @@ pip_each() {
 }
 
 # pip_group installs the requirement lines given, with the pip flags in
-# pip_extra: it downloads their wheels, leaves out one that unpacks to too
-# much, and installs the rest from those files.
+# pip_extra: it downloads their wheels, leaves out one over the cap or that
+# unpacks to too much, and installs the rest from those files.
 pip_extra=()
 pip_group() {
   local flags=(--isolated --no-deps --only-binary=:all: --disable-pip-version-check --no-input --quiet)
@@ -490,9 +491,15 @@ pip_group() {
   fi
   [ ${#got[@]} -eq 0 ] && return 0
 
+  # The cap again, by the file: a wheel whose size pypi_size couldn't tell
+  # got past it before the download.
   local w n
   for w in "$wheels"/*.whl; do
     [ -f "$w" ] && [ "$max_bytes" -gt 0 ] || continue
+    if ! within_cap "$(basename "$w")" "$(wc -c <"$w" | tr -d ' ')"; then
+      rm -f "$w"
+      continue
+    fi
     n=$(wheel_unpacked "$w")
     if ! [[ $n =~ ^[0-9]+$ ]] || [ "$n" -gt "$unpack_bytes" ]; then
       echo "bark: library code: $(basename "$w") left out: it unpacks to over ten times library-code-max-size ($max_mb MB), or couldn't be read" >&2

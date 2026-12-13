@@ -773,14 +773,16 @@ func TestInstallLibraryPackages(t *testing.T) {
 		"venv=${@: -1}; mkdir -p \"$venv/bin\"; cp TARBALLS/../venvpython \"$venv/bin/python\"; chmod +x \"$venv/bin/python\"\n"
 	// fakeVenvPython, as pip (python -I -m pip download|install … -r
 	// file), logs the requirements and arguments. Download writes a wheel
-	// per requirement to --dest, but none for nowheel; install fails when
-	// one has no wheel in --find-links.
+	// per requirement to --dest (TARBALLS/wheels' by its name, else an
+	// empty one), but none for nowheel; install fails when one has no
+	// wheel in --find-links.
 	fakeVenvPython := "#!/bin/bash\n" +
 		"reqs=${@: -1}; dest=''; links=''; a=(\"$@\"); for i in \"${!a[@]}\"; do\n" +
 		"  [ \"${a[$i]}\" = --dest ] && dest=${a[$((i+1))]}; [ \"${a[$i]}\" = --find-links ] && links=${a[$((i+1))]}; done\n" +
 		"echo \"pip $4 $(tr '\\n' ' ' < \"$reqs\")| flags=$* | python=$0 | token=${GH_TOKEN:-} | config=${PIP_CONFIG_FILE-unset} | pwd=$PWD\" >> LOGFILE\n" +
 		"for r in $(grep -o '^[a-z0-9-]*==[^ ]*' \"$reqs\"); do n=${r%%==*}; v=${r#*==}\n" +
-		"  if [ \"$4\" = download ]; then [ \"$n\" = nowheel ] && exit 1; touch \"$dest/$n-$v-py3-none-any.whl\"\n" +
+		"  if [ \"$4\" = download ]; then [ \"$n\" = nowheel ] && exit 1; w=$n-$v-py3-none-any.whl\n" +
+		"    if [ -f \"TARBALLS/wheels/$w\" ]; then cp \"TARBALLS/wheels/$w\" \"$dest/\"; else touch \"$dest/$w\"; fi\n" +
 		"  elif [ ! -f \"$links/$n-$v-py3-none-any.whl\" ]; then exit 1; fi\n" +
 		"done\n"
 
@@ -1068,6 +1070,33 @@ func TestInstallLibraryPackages(t *testing.T) {
 
 		npm, _ = installed(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=500"}, nil))
 		assert.Equal(t, []string{"big@1.0.0", "zod@3.22.4"}, npm)
+	})
+
+	t.Run("a wheel of a size the registry didn't give, held to the cap once fetched", func(t *testing.T) {
+		tarballs := t.TempDir()
+		const mb = 1 << 20
+		require.NoError(t, os.MkdirAll(filepath.Join(tarballs, "wheels"), 0o755))
+		for name, n := range map[string]int{"big-1.0-py3-none-any.whl": mb + 1, "exact-1.0-py3-none-any.whl": mb} {
+			require.NoError(t, os.WriteFile(filepath.Join(tarballs, "wheels", name), make([]byte, n), 0o644))
+		}
+		// No sizes file: pypi_size can't tell any of them.
+		h := "sha256:" + strings.Repeat("1", 64)
+		bark := "printf '%s\\n' 'pypi big==1.0 " + h + "' 'pypi exact==1.0 " + h + "' 'pypi small==1.0 " + h + "'\n"
+		installs := func(res result) []string {
+			var got []string
+			for _, c := range res.calls {
+				if strings.HasPrefix(c, "pip install ") {
+					got = append(got, c[:strings.Index(c, " |")])
+				}
+			}
+			return got
+		}
+		all := "pip install big==1.0 --hash=" + h + " exact==1.0 --hash=" + h + " small==1.0 --hash=" + h
+
+		// A cap of 1 MB: big's wheel is a byte over, exact's is the cap.
+		assert.Equal(t, []string{all, "pip install big==1.0 --hash=" + h, "pip install exact==1.0 --hash=" + h, "pip install small==1.0 --hash=" + h},
+			installs(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=1"}, nil)), "big's wheel is removed, so installing it alone fails")
+		assert.Equal(t, []string{all}, installs(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=0"}, nil)), "0: no cap")
 	})
 
 	t.Run("unpacking: links in a read-only directory, and over ten times the cap", func(t *testing.T) {
