@@ -54,8 +54,9 @@ mkdir -p "$workdir/home"
 : >"$workdir/global.npmrc"
 unhashed=${BARK_LIBRARY_WITHOUT_HASHES:-false}
 max_mb=${BARK_LIBRARY_MAX_SIZE:-200}
-# Read in base 10 (08 isn't octal), up to nine digits: ten times that many
-# bytes is within the shell's arithmetic.
+# Read in base 10 (08 isn't octal); leading zeros aside, up to nine digits
+# (999999999 MB): the unpacked bound below, ten times the cap in bytes,
+# then still fits the shell's 64-bit arithmetic.
 if [[ $max_mb =~ ^0*([0-9]{1,9})$ ]]; then
   max_mb=$((10#${BASH_REMATCH[1]}))
 else

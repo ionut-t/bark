@@ -751,10 +751,12 @@ func TestInstallLibraryPackages(t *testing.T) {
 		t.Skip("the fake node reads package.json with node")
 	}
 
-	// The fake npm copies TARBALLS/<name with / as _>.tgz, and logs.
+	// The fake npm copies TARBALLS/<name with / as _>.tgz, and logs; for
+	// locked, leaves a read-only directory with a file in it and fails.
 	fakeNpm := "#!/bin/bash\n" +
 		"echo \"$* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE\n" +
 		"spec=$2; dest=''; while [ $# -gt 0 ]; do [ \"$1\" = --pack-destination ] && dest=$2; shift; done\n" +
+		"if [ \"${spec%@*}\" = locked ]; then mkdir \"$dest/ro\"; touch \"$dest/ro/f\"; chmod 555 \"$dest/ro\"; exit 1; fi\n" +
 		"n=${spec%@*}; f=\"TARBALLS/${n//\\//_}@${spec##*@}.tgz\"; [ -f \"$f\" ] || f=\"TARBALLS/${n//\\//_}.tgz\"; cp \"$f\" \"$dest/p.tgz\"\n"
 	// The fake node runs node -e script manifest file on node (realNode),
 	// digests (node -e script encoding files…), or, run as
@@ -1067,9 +1069,13 @@ func TestInstallLibraryPackages(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1"}`), 0o644))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("__metadata:\n  version: 6\n  cacheKey: 8\n"), 0o644))
 			require.NoError(t, os.MkdirAll(filepath.Join(checkout, "node_modules/there"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "node_modules/there/index.js"), []byte("mine"), 0o644))
 		})
 
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+		mine, err := os.ReadFile(filepath.Join(res.checkout, "node_modules/there/index.js"))
+		require.NoError(t, err, "the package already there is kept")
+		assert.Equal(t, "mine", string(mine))
 		assert.NoFileExists(t, filepath.Join(res.checkout, "node_modules/there/package.json"))
 		assert.NotContains(t, res.out, "there@1.0.0: no zip matching", "skipped, so not said to have no matching zip")
 	})
@@ -1392,7 +1398,7 @@ func TestInstallLibraryPackages(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "stall.js"), []byte(`
 const fs = require("fs");
 const timeout = AbortSignal.timeout.bind(AbortSignal);
-AbortSignal.timeout = ms => { fs.appendFileSync("`+tarballs+`/timeouts.log", ms + "\n"); return timeout(1); };
+AbortSignal.timeout = ms => { fs.appendFileSync(require("path").join(__dirname, "timeouts.log"), ms + "\n"); return timeout(1); };
 const huge = { get: () => "bytes 0-0/999999999999" };
 globalThis.fetch = (url, opts = {}) => {
   const tarball = url.endsWith(".tgz");
@@ -1724,6 +1730,16 @@ globalThis.fetch = (url, opts = {}) => {
 		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/zod"), "staged in subproject, not root")
 		entries, _ := os.ReadDir(elsewhere)
 		assert.Empty(t, entries, "never follows symlinks in dir or node_modules")
+	})
+
+	t.Run("a read-only directory left in the work directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root removes a read-only directory's files")
+		}
+		res := run(t, t.TempDir(), "printf '%s\\n' 'npm locked@1.0.0 sha512-"+strings.Repeat("Q", 86)+"=='\n", nil, nil)
+
+		// run checks the work directory is gone.
+		assert.Contains(t, res.out, "couldn't fetch locked@1.0.0")
 	})
 
 	t.Run("bark fails", func(t *testing.T) {
