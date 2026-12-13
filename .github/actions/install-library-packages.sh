@@ -215,13 +215,15 @@ npm_size() {
 
 # pypi_size prints the size in bytes of the wheel pip would pick for the
 # distribution name at version, among those with the sha256 hashes given,
-# if any: from PyPI's files for that version, those with tags pip supports
-# (its TargetPython's) and a requires-python it meets, ranked as pip ranks
-# them (not yanked first, then the best-ranked of its tags, then the
-# highest build number). Of equals whose sizes differ, pip's resolver
-# tries the one its Simple index (JSON, which pip asks for) lists last,
-# so only then is that index read. Nothing when it can't tell, or no size
-# is given. Runs on pip's environment, made first: its pip downloads.
+# if any: of those with tags pip supports (its TargetPython's) and a
+# requires-python it meets, the best as pip ranks them (not yanked first,
+# then the best-ranked of its tags, then the highest build number). From
+# PyPI's files for that version; from its Simple index (JSON, which pip
+# asks for) when they tell nothing (no release by that spelling of the
+# version) or two equals differ in size: pip reads that index, and its
+# resolver tries the last it lists of equals. Nothing when it can't tell,
+# or no size is given. Runs on pip's environment, made first: its pip
+# downloads.
 pypi_size() {
   clean "$workdir/pip/bin/python" -I -c '
 import json, sys, urllib.request
@@ -235,7 +237,6 @@ try:
     from pip._vendor.packaging.specifiers import SpecifierSet
     from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
     from pip._vendor.packaging.version import Version
-    files = get(f"https://pypi.org/pypi/{name}/{version}/json").get("urls", [])
     target = TargetPython()
     tags = target.get_sorted_tags() if hasattr(target, "get_sorted_tags") else target.get_tags()
 except Exception:
@@ -245,37 +246,48 @@ for i, tag in enumerate(tags):
     rank.setdefault(tag, i)
 python = Version("%d.%d.%d" % sys.version_info[:3])
 pin = SpecifierSet("==" + version)
-candidates = []  # (key, filename, size)
-for f in files:
-    try:
-        if not f["filename"].endswith(".whl") or (hashes and "sha256:" + f["digests"]["sha256"] not in hashes):
+
+# best returns the files pip ranks first, all equal, as (key, place,
+# size), place being the position in files; digests and requires
+# name the sha256 and requires-python fields, which the JSON API and the
+# Simple index spell apart.
+def best(files, digests, requires):
+    candidates = []
+    for place, f in enumerate(files):
+        try:
+            if not f["filename"].endswith(".whl") or (hashes and "sha256:" + f[digests]["sha256"] not in hashes):
+                continue
+            wheel_name, wheel_version, build, wheel_tags = parse_wheel_filename(f["filename"])
+            if canonicalize_name(wheel_name) != canonicalize_name(name) or not pin.contains(wheel_version, prereleases=True):
+                continue
+        except Exception:
             continue
-        wheel_name, wheel_version, build, wheel_tags = parse_wheel_filename(f["filename"])
-        if canonicalize_name(wheel_name) != canonicalize_name(name) or not pin.contains(wheel_version, prereleases=True):
-            continue
-    except Exception:
-        continue
-    try:
-        # pip ignores a requires-python it cannot parse.
-        if f.get("requires_python") and not SpecifierSet(f["requires_python"]).contains(python, prereleases=True):
-            continue
-    except Exception:
-        pass
-    ranks = [rank[t] for t in wheel_tags if t in rank]
-    if ranks:
-        candidates.append(((not f.get("yanked"), wheel_version, -min(ranks), build), f["filename"], f.get("size")))
-if not candidates:
+        try:
+            # pip ignores a requires-python it cannot parse.
+            if f.get(requires) and not SpecifierSet(f[requires]).contains(python, prereleases=True):
+                continue
+        except Exception:
+            pass
+        ranks = [rank[t] for t in wheel_tags if t in rank]
+        if ranks:
+            candidates.append(((not f.get("yanked"), wheel_version, -min(ranks), build), place, f.get("size")))
+    top = max((key for key, _, _ in candidates), default=None)
+    return [c for c in candidates if c[0] == top]
+
+def simple():
+    files = get(f"https://pypi.org/simple/{name}/", "application/vnd.pypi.simple.v1+json").get("files", [])
+    tied = best(files, "hashes", "requires-python")
+    return max(tied, key=lambda c: c[1]) if tied else None
+
+try:
+    tied = best(get(f"https://pypi.org/pypi/{name}/{version}/json").get("urls", []), "digests", "requires_python")
+except Exception:
+    tied = []
+try:
+    pick = tied[0] if tied and len({repr(c[2]) for c in tied}) == 1 else simple()
+except Exception:
     sys.exit()
-best = max(key for key, _, _ in candidates)
-tied = [c for c in candidates if c[0] == best]
-pick = tied[0]
-if len({repr(size) for _, _, size in tied}) > 1:
-    try:
-        listed = [f["filename"] for f in get(f"https://pypi.org/simple/{name}/", "application/vnd.pypi.simple.v1+json").get("files", [])]
-        pick = max(tied, key=lambda c: listed.index(c[1]))
-    except Exception:
-        sys.exit()
-if type(pick[2]) is int:
+if pick and type(pick[2]) is int:
     print(pick[2])' size "$@" 2>/dev/null
 }
 
