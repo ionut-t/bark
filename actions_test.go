@@ -766,7 +766,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 		"[ \"$1\" = -e ] && [ \"$3\" = manifest ] && exec REALNODE \"$@\"\n" +
 		"if [ \"$1\" != -e ] && [ ! -s yarn.lock ]; then echo \"yarn probe $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; printf '__metadata:\\n  version: 8\\n' > yarn.lock; exit 0; fi\n" +
 		"if [ \"$1\" != -e ]; then echo \"yarn $* | token=${GH_TOKEN:-} | pwd=$PWD\" >> LOGFILE; cp yarn.lock TARBALLS/given.lock; { echo \"release=$(cat \"$1\")\"; cat yarn.lock; } >> TARBALLS/given.all; mkdir -p cache; cp TARBALLS/zips/*.zip cache/; exit 0; fi\n" +
-		// node -e script size name version: the size in TARBALLS/sizes.
+		// node -e script size name version: the size in TARBALLS/sizes; with
+		// TARBALLS/stall.js, the script on node (realNode), that preloaded.
+		"[ \"$3\" = size ] && [ -f TARBALLS/stall.js ] && exec REALNODE --require TARBALLS/stall.js \"$@\"\n" +
 		"if [ \"$3\" = size ]; then awk -v p=\"$4@$5\" '$1 == p { printf \"%s\", $2 }' TARBALLS/sizes 2>/dev/null; exit 0; fi\n" +
 		"enc=$3; shift 3; for f in \"$@\"; do if [ \"$enc\" = hex ]; then d=$(openssl dgst -sha512 -r \"$f\" | cut -d' ' -f1); " +
 		"else d=$(openssl dgst -sha512 -binary \"$f\" | base64 | tr -d '\\n'); fi; echo \"$d $f\"; done\n"
@@ -934,6 +936,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "GH_TOKEN=secret", "PR_NUMBER=7", "RUNNER_TEMP=" + dir}, env...)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
+		left, err := filepath.Glob(filepath.Join(dir, "bark-packages.*"))
+		require.NoError(t, err)
+		assert.Empty(t, left, "the work directory is removed on exit")
 
 		var res result
 		data, _ := os.ReadFile(log)
@@ -1050,6 +1055,23 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
 		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/@vitest/runner/package.json"))
 		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/evil"), "no zip matches its checksum")
+	})
+
+	t.Run("yarn: a package already in node_modules is left alone, not reported", func(t *testing.T) {
+		tarballs := t.TempDir()
+		yarnDist(t, tarballs)
+		zod := yarnZip(t, tarballs, "zod")
+		bark := "printf '%s\\n' 'npm zod@3.22.2 yarn:" + zod + "' 'npm there@1.0.0 yarn:" + strings.Repeat("0", 128) + "'\n"
+
+		res := run(t, tarballs, bark, nil, func(checkout string) {
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "package.json"), []byte(`{"packageManager": "yarn@3.4.1"}`), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, "yarn.lock"), []byte("__metadata:\n  version: 6\n  cacheKey: 8\n"), 0o644))
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, "node_modules/there"), 0o755))
+		})
+
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/zod/package.json"))
+		assert.NoFileExists(t, filepath.Join(res.checkout, "node_modules/there/package.json"))
+		assert.NotContains(t, res.out, "there@1.0.0: no zip matching", "skipped, so not said to have no matching zip")
 	})
 
 	t.Run("yarn's release, fetched once for every pass", func(t *testing.T) {
@@ -1173,8 +1195,10 @@ func TestInstallLibraryPackages(t *testing.T) {
 			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
 		})
 
-		for dir, name := range map[string]string{".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk",
-			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/written": "semver", "apps/crlf": "uuid"} {
+		for dir, name := range map[string]string{
+			".": "lodash", "apps/web": "zod", "apps/admin": "@vitest/runner", "apps/deep/app": "chalk",
+			"apps/newline": "axios", "apps/nested": "ms", "apps/rc": "debug", "apps/written": "semver", "apps/crlf": "uuid",
+		} {
 			assert.FileExists(t, filepath.Join(res.checkout, dir, "node_modules", name, "package.json"))
 		}
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/pnpm/node_modules/react"), "pnpm's project, no yarn release")
@@ -1337,6 +1361,58 @@ func TestInstallLibraryPackages(t *testing.T) {
 
 		npm, _ = installed(run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=500"}, nil))
 		assert.Equal(t, []string{"big@1.0.0", "zod@3.22.4"}, npm)
+	})
+
+	t.Run("library-code-max-size with leading zeros, or too large", func(t *testing.T) {
+		tarballs := t.TempDir()
+		nine := tarball(t, tarballs, "nine")
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "sizes"), fmt.Appendf(nil, "nine@1.0.0 %d\n", 9*1048576), 0o644))
+		bark := "printf '%s\\n' 'npm nine@1.0.0 " + nine + "'\n"
+
+		res := run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=08"}, nil)
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/nine"), "08 is 8 MB, not an octal error")
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=010"}, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/nine/package.json"), "010 is 10 MB, not 8")
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=000"}, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/nine/package.json"), "000 is 0: no cap")
+
+		// Past what the shell's arithmetic holds: the default, said so.
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "sizes"), fmt.Appendf(nil, "nine@1.0.0 %d\n", 300*1048576), 0o644))
+		res = run(t, tarballs, bark, []string{"BARK_LIBRARY_MAX_SIZE=99999999999999999999"}, nil)
+		assert.NoDirExists(t, filepath.Join(res.checkout, "node_modules/nine"), "the 200 MB default")
+		assert.Contains(t, res.out, "library-code-max-size is 99999999999999999999, not a whole number of MB up to 999999999; using 200")
+	})
+
+	t.Run("a stalled registry: npm's size fetches time out", func(t *testing.T) {
+		tarballs := t.TempDir()
+		meta, tar := tarball(t, tarballs, "slowmeta"), tarball(t, tarballs, "slowtar")
+		// fetch answers after 2 s, unless its signal aborts first, with a
+		// size over the cap; AbortSignal.timeout's are logged, and fire at
+		// once. slowmeta's metadata stalls, slowtar's tarball.
+		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "stall.js"), []byte(`
+const fs = require("fs");
+const timeout = AbortSignal.timeout.bind(AbortSignal);
+AbortSignal.timeout = ms => { fs.appendFileSync("`+tarballs+`/timeouts.log", ms + "\n"); return timeout(1); };
+const huge = { get: () => "bytes 0-0/999999999999" };
+globalThis.fetch = (url, opts = {}) => {
+  const tarball = url.endsWith(".tgz");
+  const reply = tarball ? { ok: true, headers: huge, body: null } : { ok: true, json: async () => ({ dist: { tarball: url + "/-/x-1.0.0.tgz" } }) };
+  const stalls = tarball === url.includes("slowtar");
+  if (!stalls) return Promise.resolve(reply);
+  return new Promise((resolve, reject) => {
+    const late = setTimeout(() => resolve(reply), 2000);
+    opts.signal?.addEventListener("abort", () => { clearTimeout(late); reject(opts.signal.reason); });
+  });
+};
+`), 0o644))
+		bark := "printf '%s\\n' 'npm slowmeta@1.0.0 " + meta + "' 'npm slowtar@1.0.0 " + tar + "'\n"
+
+		res := run(t, tarballs, bark, nil, nil)
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/slowmeta/package.json"), "a size not told in time is unknown")
+		assert.FileExists(t, filepath.Join(res.checkout, "node_modules/slowtar/package.json"), "a size not told in time is unknown")
+		timeouts, err := os.ReadFile(filepath.Join(tarballs, "timeouts.log"))
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat("30000\n", 3), string(timeouts), "30 s, as pypi_size's: slowmeta's metadata; slowtar's metadata and tarball")
 	})
 
 	t.Run("the size of the wheel pip picks for this Python", func(t *testing.T) {

@@ -46,13 +46,20 @@ set -uo pipefail
 
 root=$PWD
 workdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bark-packages.XXXXXX")
+# Removed on exit, its directories opened first: a package's read-only
+# one would keep what's in it.
+trap 'chmod -R u+rwX "$workdir" 2>/dev/null; rm -rf "$workdir"' EXIT
 mkdir -p "$workdir/home"
 : >"$workdir/user.npmrc"
 : >"$workdir/global.npmrc"
 unhashed=${BARK_LIBRARY_WITHOUT_HASHES:-false}
 max_mb=${BARK_LIBRARY_MAX_SIZE:-200}
-if ! [[ $max_mb =~ ^[0-9]+$ ]]; then
-  echo "bark: library code: library-code-max-size is $max_mb, not a whole number of MB; using 200" >&2
+# Read in base 10 (08 isn't octal), up to nine digits: ten times that many
+# bytes is within the shell's arithmetic.
+if [[ $max_mb =~ ^0*([0-9]{1,9})$ ]]; then
+  max_mb=$((10#${BASH_REMATCH[1]}))
+else
+  echo "bark: library code: library-code-max-size is $max_mb, not a whole number of MB up to 999999999; using 200" >&2
   max_mb=200
 fi
 max_bytes=$((max_mb * 1048576))
@@ -194,19 +201,19 @@ unpacked_within() {
 
 # npm_size prints the size in bytes of the npm package name's tarball at
 # version, as the registry gives it (else its unpacked size); nothing when
-# it can't tell.
+# it can't tell, or the registry doesn't answer within 30 seconds a fetch.
 npm_size() {
   command -v node >/dev/null 2>&1 || return 0
   clean node -e '
     const [name, version] = process.argv.slice(2); // after "size"
     (async () => {
-      const r = await fetch("https://registry.npmjs.org/" + name.replace("/", "%2f") + "/" + version);
+      const r = await fetch("https://registry.npmjs.org/" + name.replace("/", "%2f") + "/" + version, { signal: AbortSignal.timeout(30000) });
       if (!r.ok) return;
       const dist = (await r.json()).dist || {};
       const tarball = dist.tarball || "";
       if (!tarball.startsWith("https://registry.npmjs.org/")) return;
       // The registry sends no length for HEAD: its first byte says the size.
-      const t = await fetch(tarball, { headers: { Range: "bytes=0-0" } });
+      const t = await fetch(tarball, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(30000) });
       const n = ((t.headers.get("content-range") || "").match(/\/([0-9]+)$/) || [])[1] || String(dist.unpackedSize || "");
       await t.body?.cancel();
       if (/^[0-9]+$/.test(n)) process.stdout.write(n);
