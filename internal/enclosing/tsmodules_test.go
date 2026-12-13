@@ -156,6 +156,15 @@ func TestRelated_TypeScriptRelativeImports(t *testing.T) {
 			want: []string{"src/def.ts:4-6 definition of Real"},
 		},
 		{
+			name: "a re-export, not a private declaration of its name",
+			repo: fakeRepo{
+				"src/real.ts":         "export interface Real {\n  a: number;\n}\n",
+				"src/models/index.ts": "interface Thing {\n  fake: string;\n}\nexport { Real as \"Th\\u0069ng\" } from '../real';\n",
+				"src/app.ts":          "import { Thing } from './models';\n\nexport function f(d: Thing) {\n  return d.a;\n}\n",
+			},
+			want: []string{"src/real.ts:1-3 definition of Real"},
+		},
+		{
 			name: "a default exported under a quoted name",
 			repo: fakeRepo{
 				"src/def.ts": "interface Thing {\n  a: number;\n}\nexport { Thing as \"default\" };\n",

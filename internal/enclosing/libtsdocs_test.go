@@ -745,6 +745,22 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 			want: getIn("index.d.ts"),
 		},
 		{
+			name:  "a default exported under an escaped identifier",
+			files: map[string]string{"index.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport { cl\\u0069ent as d\\u{65}fault };\n" + decoy},
+			code:  valueCall, line: "redis.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "a declaration named with an escape",
+			files: map[string]string{"index.d.ts": "declare class R\\u0065dis {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n}\nexport { Redis as default };\n"},
+			code:  methodCall, line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  get(key: string): Promise<string | null>",
+			},
+		},
+		{
 			name:  "an import under an escaped name",
 			files: map[string]string{"index.d.ts": "export " + redisClass},
 			code:  "import { 'R\\x65dis' as R } from \"ioredis\";\n\nexport function run(r: R) {\n  r.get(\"k\");\n}\n", line: "r.get",
