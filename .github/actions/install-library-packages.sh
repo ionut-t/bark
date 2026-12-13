@@ -431,14 +431,17 @@ yarn_settings() {
 yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
-    # The cacheKey, from the layout yarn writes: header comments, then
-    # __metadata with its version and cacheKey alone, unquoted, to a blank
-    # line. Any other layout (hand-edited YAML: quotes, comments, other
-    # keys or indentation) has none: what's there isn't read as YAML.
+    # The cacheKey, from the layout yarn writes (LF or CRLF line endings):
+    # header comments, then __metadata with its version and cacheKey alone,
+    # unquoted, then blank lines and the next top-level entry, or the end.
+    # Any other layout (hand-edited YAML: quotes, comments, other keys or
+    # indentation) has none: what's there isn't read as YAML.
     key=$(awk '
+      { sub(/\r$/, "") }
       !m && (/^#/ || /^$/) { next }
       !m { if ($0 != "__metadata:") exit; m = 1; next }
-      /^$/ { exit }
+      /^$/ { blank = 1; next }
+      blank { if (/^[[:space:]]/) bad = 1; exit }
       /^  version: [0-9]+$/ && !version { version = 1; next }
       /^  cacheKey: [0-9a-z]+$/ && key == "" { key = substr($0, 13); next }
       { bad = 1; exit }
