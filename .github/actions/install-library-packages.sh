@@ -432,7 +432,10 @@ yarn_metadata() {
   local lock_version=$1 lockfile=$2 key=""
   if [ -f "$lockfile" ] && [ ! -L "$lockfile" ]; then
     # The cacheKey directly under __metadata (not in a mapping in it), its
-    # keys and value plain or quoted, comments left out.
+    # keys and value plain or quoted, comments left out. Each line at the
+    # mapping's indentation must be a key whose quoted value, if any, ends
+    # on it: else what's under __metadata may be a scalar's text, and there
+    # is no cacheKey.
     key=$(awk '
       function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
       function unquote(s, q) {
@@ -465,7 +468,11 @@ yarn_metadata() {
       {
         match($0, /^[[:space:]]+/)
         if (!indent) indent = RLENGTH
-        if (RLENGTH == indent && i && unquote(trim(substr($0, 1, i - 1))) == "cacheKey") { print value(substr($0, i + 1)); exit }
+        if (RLENGTH != indent) next
+        if ($0 !~ /^[[:space:]]+("[^"]*"|\047[^\047]*\047|[^[:space:]#"\047][^:]*)[[:space:]]*:([[:space:]]|$)/) exit
+        v = trim(substr($0, i + 1))
+        if ((v ~ /^"/ || v ~ /^\047/) && value(v) == "" && v !~ /^(""|\047\047)/) exit
+        if (unquote(trim(substr($0, 1, i - 1))) == "cacheKey") { print value(v); exit }
       }' "$lockfile" 2>/dev/null)
     [[ $key =~ ^[0-9a-z]+$ ]] || key=""
   fi

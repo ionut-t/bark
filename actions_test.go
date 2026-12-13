@@ -1094,7 +1094,9 @@ func TestInstallLibraryPackages(t *testing.T) {
 			" 'npm uuid@9.0.1 dir=apps/comments yarn:" + uuid + "'" +
 			" 'npm vue@3.4.0 dir=libs/escaped yarn:" + vue + "'" +
 			" 'npm vue@3.4.0 dir=libs/escaped2 yarn:" + vue + "'" +
-			" 'npm vue@3.4.0 dir=libs/multiline yarn:" + vue + "'\n"
+			" 'npm vue@3.4.0 dir=libs/multiline yarn:" + vue + "'" +
+			" 'npm vue@3.4.0 dir=libs/nextline yarn:" + vue + "'" +
+			" 'npm vue@3.4.0 dir=libs/inner yarn:" + vue + "'\n"
 		write := func(checkout, name, text string) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(checkout, name), []byte(text), 0o644))
@@ -1144,6 +1146,12 @@ func TestInstallLibraryPackages(t *testing.T) {
 			// A multi-line scalar after __metadata: no mapping under it.
 			write(checkout, "libs/multiline/package.json", `{"packageManager": "yarn@4.1.0"}`)
 			write(checkout, "libs/multiline/yarn.lock", "__metadata: 'not''a map\n  cacheKey: 12\n  end'\n")
+			// A scalar from the next line, and one inside the mapping that
+			// runs over the cacheKey line: neither is a cacheKey.
+			write(checkout, "libs/nextline/package.json", `{"packageManager": "yarn@4.1.0"}`)
+			write(checkout, "libs/nextline/yarn.lock", "__metadata:\n  'not a map\n  cacheKey: 12\n  end'\n")
+			write(checkout, "libs/inner/package.json", `{"packageManager": "yarn@4.1.0"}`)
+			write(checkout, "libs/inner/yarn.lock", "__metadata:\n  version: \"8\n  cacheKey: 12\n  end\"\n")
 			// A prerelease.
 			write(checkout, "apps/rc/package.json", `{"packageManager": "yarn@4.0.0-rc.42"}`)
 			write(checkout, "apps/rc/yarn.lock", "__metadata:\n  version: 8\n  cacheKey: 10c3\n")
@@ -1158,6 +1166,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped/node_modules/vue"), "'12''extra' isn't 12")
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/escaped2/node_modules/vue"), `"12\"x" isn't 12`)
 		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/multiline/node_modules/vue"), "__metadata is a scalar there")
+		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/nextline/node_modules/vue"), "__metadata is a scalar from the next line")
+		assert.NoDirExists(t, filepath.Join(res.checkout, "libs/inner/node_modules/vue"), "version's scalar runs over the cacheKey line")
 		assert.Contains(t, res.out, "libs/pnpm")
 		assert.Contains(t, res.out, "libs/nokey")
 
