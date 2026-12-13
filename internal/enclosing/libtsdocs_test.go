@@ -751,11 +751,41 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 			want: getIn("index.d.ts"),
 		},
 		{
-			// Local names are matched as written, as references are: an
-			// escape spelling another name is unknown, never a guess.
 			name:  "a declaration named with an escape, exported under its plain name",
-			files: map[string]string{"index.d.ts": "declare class R\\u0065dis {\n  get(key: string): Promise<string | null>;\n}\nexport { Redis as default };\n" + decoy},
-			code:  valueCall, line: "redis.get",
+			files: map[string]string{"index.d.ts": "declare class R\\u0065dis {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n}\nexport { Redis as default };\n" + decoy},
+			code:  methodCall, line: "r.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "a plain declaration, export = under an escaped name",
+			files: map[string]string{"index.d.ts": redisClass + "export = R\\u{65}dis;\n"},
+			code:  methodCall, line: "r.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name:  "a member named with an escape",
+			files: map[string]string{"index.d.ts": "declare class Redis {\n  /** Gets a key; null when it's missing. */\n  g\\u0065t(key: string): Promise<string | null>;\n}\nexport default Redis;\n"},
+			code:  methodCall, line: "r.get",
+			want: []string{
+				"ioredis@5.3.2/index.d.ts (declaration of get in ioredis 5.3.2)",
+				"  /** Gets a key; null when it's missing. */",
+				"  g\\u0065t(key: string): Promise<string | null>",
+			},
+		},
+		{
+			name:  "a type alias naming its type with an escape",
+			files: map[string]string{"index.d.ts": redisClass + "type Client = R\\u0065dis;\nexport { Client as default };\n"},
+			code:  methodCall, line: "r.get",
+			want: getIn("index.d.ts"),
+		},
+		{
+			name: "an import binding with an escape, re-exported under its plain name",
+			files: map[string]string{
+				"index.d.ts": "import R\\u0065dis from \"./redis\";\nexport { Redis as default };\n" + decoy,
+				"redis.d.ts": redisClass + "export default Redis;\n",
+			},
+			code: methodCall, line: "r.get",
+			want: getIn("redis.d.ts"),
 		},
 		{
 			name:  "an escaped local name exported without an alias",

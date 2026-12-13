@@ -100,17 +100,23 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 		return Piece{}, false, false
 	}
 
+	// The declaration file's names are decoded; so are the call's, to
+	// look them up. The repository's own (its imports) are as written.
 	parts := strings.Split(c.Call, ".")
+	names := make([]string, len(parts))
+	for i, p := range parts {
+		names[i] = tsIdent(p)
+	}
 	var t dtsTarget
 	switch {
 	case c.Method && c.Type != "":
-		typ := c.Type
-		if imp, ok := f.ts.imports[typ]; ok && imp.source == c.Package && imp.name != "*" {
+		typ := tsIdent(c.Type)
+		if imp, ok := f.ts.imports[c.Type]; ok && imp.source == c.Package && imp.name != "*" {
 			typ = imp.name
 		}
 		types := l.dtsExport(entry, typ, 0)
 		types.module = nil // a namespace isn't a type
-		t = l.dtsMember(types, parts[len(parts)-1], 0)
+		t = l.dtsMember(types, names[len(names)-1], 0)
 	case len(parts) <= 2:
 		imp, ok := f.ts.imports[parts[0]]
 		if !ok || imp.source != c.Package {
@@ -135,7 +141,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 			}
 			t = target
 		default:
-			t = l.dtsMember(target, parts[1], 0)
+			t = l.dtsMember(target, names[1], 0)
 		}
 	}
 
@@ -477,7 +483,7 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 
 	f := &dtsFile{
 		pkg: pkg, rel: rel, src: src, root: tree.RootNode(), requires: map[string]string{},
-		mod: &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}},
+		mod: &tsModule{decoded: true, imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}},
 	}
 
 	for i := 0; i < f.root.NamedChildCount(); i++ {
@@ -488,12 +494,12 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 			if req := firstNamed(n, lang, "import_require_clause"); req != nil {
 				id, source := firstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
 				if id != nil && source != nil {
-					f.requires[id.Text(src)] = strings.Trim(source.Text(src), "'\"`")
+					f.requires[tsIdent(id.Text(src))] = strings.Trim(source.Text(src), "'\"`")
 				}
 			}
 			if n.Type(lang) == "export_statement" && hasToken(n, "=", lang) {
 				if id := firstNamed(n, lang, "identifier"); id != nil {
-					f.exportEquals = id.Text(src)
+					f.exportEquals = tsIdent(id.Text(src))
 				}
 			}
 		}
@@ -535,12 +541,12 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 		case "function_signature", "function_declaration", "class_declaration", "abstract_class_declaration",
 			"interface_declaration", "type_alias_declaration", "enum_declaration", "internal_module", "module":
 			if n := d.ChildByFieldName("name", lang); n != nil {
-				names = append(names, n.Text(f.src))
+				names = append(names, tsIdent(n.Text(f.src)))
 			}
 		case "lexical_declaration", "variable_declaration":
 			for _, v := range descendants(d, lang, "variable_declarator") {
 				if n := v.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "identifier" {
-					names = append(names, n.Text(f.src))
+					names = append(names, tsIdent(n.Text(f.src)))
 				}
 			}
 		}
@@ -700,7 +706,7 @@ func (l *libraryLookup) dtsMember(t dtsTarget, name string, depth int) dtsTarget
 				default:
 					continue
 				}
-				if n := m.ChildByFieldName("name", lang); n != nil && n.Text(d.file.src) == name {
+				if n := m.ChildByFieldName("name", lang); n != nil && tsIdent(n.Text(d.file.src)) == name {
 					out = append(out, dtsDecl{file: d.file, show: m, node: m})
 				}
 			}
@@ -722,7 +728,7 @@ func (l *libraryLookup) dtsTypeMembers(f *dtsFile, t *node, name string, depth i
 	lang := tsLanguage()
 	switch t.Type(lang) {
 	case "type_identifier":
-		return l.dtsMember(l.dtsLocal(f, t.Text(f.src), depth), name, depth+1).decls
+		return l.dtsMember(l.dtsLocal(f, tsIdent(t.Text(f.src)), depth), name, depth+1).decls
 	case "generic_type":
 		if n := t.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "type_identifier" {
 			return l.dtsTypeMembers(f, n, name, depth)
@@ -743,7 +749,7 @@ func (l *libraryLookup) dtsTypeMembers(f *dtsFile, t *node, name string, depth i
 			m := t.NamedChild(i)
 			switch m.Type(lang) {
 			case "property_signature", "method_signature":
-				if n := m.ChildByFieldName("name", lang); n != nil && n.Text(f.src) == name {
+				if n := m.ChildByFieldName("name", lang); n != nil && tsIdent(n.Text(f.src)) == name {
 					out = append(out, dtsDecl{file: f, show: m, node: m})
 				}
 			}

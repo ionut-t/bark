@@ -36,6 +36,10 @@ type tsReexport struct {
 
 // tsModule is what a TypeScript file imports and exports.
 type tsModule struct {
+	// decoded reports whether local names are kept decoded (cl\u0069ent
+	// as client), as in a declaration file, whose every name Bark reads
+	// decoded; else as written, as the repository's references are read.
+	decoded   bool
 	imports   map[string]tsImport // by local name
 	reexports []tsReexport
 	// exportAll are the modules of export * from.
@@ -99,11 +103,14 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 	if s := n.ChildByFieldName("source", lang); s != nil {
 		source = strings.Trim(s.Text(src), "'\"`")
 	}
-	// text returns n's text: a local name as written, as references
-	// are read, escapes and all.
+	// text returns the local name n spells: decoded, or as written; see
+	// tsModule.decoded.
 	text := func(n *node) string {
 		if n == nil {
 			return ""
+		}
+		if m.decoded {
+			return tsIdent(n.Text(src))
 		}
 		return n.Text(src)
 	}
@@ -230,6 +237,19 @@ func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, boo
 		return "", false
 	}
 	return jsUnescape(text[1 : len(text)-1])
+}
+
+// tsIdent returns the name the identifier text spells, its escapes
+// (cl\u0069ent) decoded; text that doesn't decode is returned as it is,
+// to match nothing it doesn't spell.
+func tsIdent(text string) string {
+	if !strings.Contains(text, "\\") {
+		return text
+	}
+	if s, ok := jsUnescape(text); ok {
+		return s
+	}
+	return text
 }
 
 // firstCode returns n's first named child that isn't a comment, or nil.
