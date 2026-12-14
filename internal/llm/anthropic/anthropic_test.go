@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,17 +48,24 @@ func TestNew(t *testing.T) {
 // and wrote nothing. Generate streams too, as the SDK sends no cap over
 // about 21k without streaming, and CI reviews aren't streamed. A model
 // whose own limit is lower (Opus 4.1: 32k) gets its limit, looked up once;
-// when the lookup fails, the cap every model took before.
+// when the lookup fails (a gateway may not serve it), 64k for a model
+// known to take it, and otherwise the cap every model took before.
 func TestMaxTokens(t *testing.T) {
 	tests := []struct {
 		name        string
+		model       string
 		modelStatus int
 		modelLimit  int
 		want        int
 	}{
-		{name: "model allows more", modelStatus: http.StatusOK, modelLimit: 128_000, want: 64_000},
-		{name: "model allows less", modelStatus: http.StatusOK, modelLimit: 32_000, want: 32_000},
-		{name: "model unknown", modelStatus: http.StatusNotFound, want: 16_000},
+		{name: "model allows more", model: "claude-test", modelStatus: http.StatusOK, modelLimit: 128_000, want: 64_000},
+		{name: "model allows less", model: "claude-test", modelStatus: http.StatusOK, modelLimit: 32_000, want: 32_000},
+		{name: "lookup fails, unknown model", model: "claude-test", modelStatus: http.StatusNotFound, want: 16_000},
+		{name: "lookup fails, Sonnet 5.5", model: "claude-sonnet-5-5", modelStatus: http.StatusNotFound, want: 64_000},
+		{name: "lookup fails, dated Haiku 4.5", model: "claude-haiku-4-5-20251001", modelStatus: http.StatusNotFound, want: 64_000},
+		{name: "lookup fails, Fable 5", model: "claude-fable-5", modelStatus: http.StatusNotFound, want: 64_000},
+		{name: "lookup fails, Opus 4.1 (32k)", model: "claude-opus-4-1", modelStatus: http.StatusNotFound, want: 16_000},
+		{name: "lookup fails, server error", model: "claude-opus-5-5", modelStatus: http.StatusInternalServerError, want: 64_000},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,13 +78,13 @@ func TestMaxTokens(t *testing.T) {
 					mu.Lock()
 					lookups++
 					mu.Unlock()
-					assert.Equal(t, "/v1/models/claude-test", r.URL.Path)
+					assert.Equal(t, "/v1/models/"+tt.model, r.URL.Path)
 					w.WriteHeader(tt.modelStatus)
 					if tt.modelStatus != http.StatusOK {
-						_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"model: claude-test"}}`))
+						_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"model"}}`))
 						return
 					}
-					_, _ = fmt.Fprintf(w, `{"id":"claude-test","type":"model","display_name":"Test","created_at":"2026-01-01T00:00:00Z",`+
+					_, _ = fmt.Fprintf(w, `{"id":"`+tt.model+`","type":"model","display_name":"Test","created_at":"2026-01-01T00:00:00Z",`+
 						`"max_input_tokens":1000000,"max_tokens":%d,"capabilities":{}}`, tt.modelLimit)
 					return
 				}
@@ -88,7 +97,7 @@ func TestMaxTokens(t *testing.T) {
 				_, _ = w.Write([]byte(textStream("ok", "end_turn", 1)))
 			}))
 			defer srv.Close()
-			a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
+			a := &Anthropic{model: tt.model, client: anthropic.NewClient(
 				option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
 			)}
 
@@ -196,9 +205,25 @@ func TestStreamEndingEarlyIsAnError(t *testing.T) {
 // sequenceClient answers the model lookup with a 404 and the calls with
 // bodies in turn, as SSE streams; it records each call's request.
 type sequenceClient struct {
-	mu       sync.Mutex
-	bodies   []string
+	mu     sync.Mutex
+	bodies []string
+	// readErrs, by call, ends that call's body with an error instead of EOF.
+	readErrs map[int]error
 	requests []*http.Request
+}
+
+// erringReader returns err once r is drained.
+type erringReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e erringReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err == io.EOF {
+		return n, e.err
+	}
+	return n, err
 }
 
 func (c *sequenceClient) client() *http.Client {
@@ -214,12 +239,15 @@ func (c *sequenceClient) client() *http.Client {
 		c.mu.Lock()
 		i := len(c.requests)
 		c.requests = append(c.requests, r)
-		body := c.bodies[min(i, len(c.bodies)-1)]
+		body := io.Reader(strings.NewReader(c.bodies[min(i, len(c.bodies)-1)]))
+		if err := c.readErrs[i]; err != nil {
+			body = erringReader{body, err}
+		}
 		c.mu.Unlock()
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
+			Body:       io.NopCloser(body),
 			Request:    r,
 		}, nil
 	})}
@@ -242,7 +270,7 @@ func sequenceAnthropic(c *sequenceClient) *Anthropic {
 // HTTP status; once the stream has started, an overload arrives as an
 // error event. Generate, which has shown nothing yet, tries again, as the
 // SDK did for the plain request it used to send. A stream that ends early
-// is tried again too.
+// is tried again too, whether the connection closed or broke.
 func TestGenerateRetriesFailedStreams(t *testing.T) {
 	overloaded := llmtest.StreamErrorEvent
 	apiError := "event: error\n" + `data: {"type":"error","error":{"type":"api_error","message":"boom"}}` + "\n\n"
@@ -253,10 +281,15 @@ func TestGenerateRetriesFailedStreams(t *testing.T) {
 	tests := []struct {
 		name      string
 		bodies    []string
+		readErrs  map[int]error
 		wantCalls int
 		wantErr   bool
 	}{
 		{name: "overloaded, then fine", bodies: []string{overloaded, full}, wantCalls: 2},
+		{name: "connection broken, then fine", bodies: []string{endedEarly, full},
+			readErrs: map[int]error{0: io.ErrUnexpectedEOF}, wantCalls: 2},
+		{name: "connection reset, then fine", bodies: []string{endedEarly, full},
+			readErrs: map[int]error{0: syscall.ECONNRESET}, wantCalls: 2},
 		{name: "api error twice, then fine", bodies: []string{apiError, apiError, full}, wantCalls: 3},
 		{name: "ended early, then fine", bodies: []string{endedEarly, full}, wantCalls: 2},
 		{name: "overloaded every time", bodies: []string{overloaded}, wantCalls: 3, wantErr: true},
@@ -264,7 +297,7 @@ func TestGenerateRetriesFailedStreams(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &sequenceClient{bodies: tt.bodies}
+			c := &sequenceClient{bodies: tt.bodies, readErrs: tt.readErrs}
 			resp, err := sequenceAnthropic(c).Generate(t.Context(), "", "prompt")
 			assert.Equal(t, tt.wantCalls, c.calls())
 			if tt.wantErr {
@@ -308,4 +341,68 @@ func TestRequestsStopAtContextWindow(t *testing.T) {
 	for i, call := range []string{"Generate", "Stream"} {
 		assert.Contains(t, c.requests[i].Header.Values("anthropic-beta"), "model-context-window-exceeded-2025-08-26", call)
 	}
+}
+
+// A call doesn't wait on another call's model lookup: it gives up when
+// its own context does.
+func TestOutputCapLookupDoesNotBlockOtherCalls(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(textStream("ok", "end_turn", 1)))
+	}))
+	defer srv.Close()
+	defer close(release)
+	a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		_, _ = a.Generate(context.Background(), "", "prompt")
+	}()
+	<-started
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.Generate(ctx, "", "prompt")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second call waited on the first one's lookup past its own deadline")
+	}
+	release <- struct{}{}
+	<-firstDone
+}
+
+// The no-text error names the limit the model actually hit, even when a
+// later delta has no stop reason.
+func TestGenerateNoTextNamesTheLimit(t *testing.T) {
+	body := "event: message_start\n" +
+		`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":5}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":5}}` + "\n\n" +
+		"event: message_stop\n" +
+		`data: {"type":"message_stop"}` + "\n\n"
+	_, err := sequenceAnthropic(&sequenceClient{bodies: []string{body}}).Generate(t.Context(), "", "prompt")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "stop reason: model_context_window_exceeded")
 }
