@@ -1101,7 +1101,7 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 			return receiver{}
 		}
 
-		ch := r.withSupers(ds)
+		ch := r.withSupers(ds, f.path)
 		// Of the first level: an alias's target is the type too.
 		for _, d := range ch.levels[0] {
 			rc.open = rc.open || d.open
@@ -1118,8 +1118,10 @@ const maxSuperDepth = 6
 
 // withSupers returns the chain of the types ds declare (one type, unless
 // its name has more than one declaration): their repository supertypes by
-// depth, as declared (TeamStore, not the alias an import gives it).
-func (r *related) withSupers(ds []decl) chain {
+// depth, as declared (TeamStore, not the alias an import gives it). from is
+// the file of the call they type, if any: its aliases count even if Go
+// leaves it out (see goAliasesOf).
+func (r *related) withSupers(ds []decl, from string) chain {
 	ch := chain{openAt: -1, noHiding: len(ds) > 1}
 	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
 	visited := map[string]bool{} // by declaration: two may share a name
@@ -1132,7 +1134,7 @@ func (r *related) withSupers(ds []decl) chain {
 		// and the aliases', are at the depth of either.
 		added := ds
 		for i := 0; len(added) > 0 && i < maxSuperDepth; i++ {
-			aliases, ok := r.goAliasesOf(added)
+			aliases, ok := r.goAliasesOf(added, from)
 			targets, found := r.goAliasTargets(added)
 			ch.partial = ch.partial || !ok || !found
 			added = append(aliases, targets...)
@@ -1147,7 +1149,7 @@ func (r *related) withSupers(ds []decl) chain {
 		if len(added) > 0 && ch.openAt < 0 {
 			// The budget spent: aliases left to follow mean a method
 			// none of the level declares may be any type's.
-			aliases, ok := r.goAliasesOf(added)
+			aliases, ok := r.goAliasesOf(added, from)
 			targets, found := r.goAliasTargets(added)
 			left := slices.ContainsFunc(append(aliases, targets...), func(a decl) bool { return !visited[key(a)] })
 			if left || !ok || !found {
@@ -1297,8 +1299,9 @@ func (r *related) goAliasTargets(ts []decl) ([]decl, bool) {
 // goAliasesOf returns the aliases of the Go types ts that their packages
 // declare (type Alias = Store): only those may declare methods, which are
 // the target's. It reports false when they can't be told: a search cut, or
-// a file that can't be read.
-func (r *related) goAliasesOf(ts []decl) ([]decl, bool) {
+// a file that can't be read. Files Go leaves out (_draft.go) are skipped,
+// except from, the file of the call: reviewed, it's read as if built.
+func (r *related) goAliasesOf(ts []decl, from string) ([]decl, bool) {
 	var out []decl
 	ok := true
 	for _, t := range ts {
@@ -1316,8 +1319,8 @@ func (r *related) goAliasesOf(ts []decl) ([]decl, bool) {
 		}
 
 		for _, p := range paths {
-			if p != t.path && goIgnoredFile(p) {
-				continue // the reviewed file is still read, ignored or not
+			if p != from && goIgnoredFile(p) {
+				continue
 			}
 			f := r.file(p, false)
 			if f == nil {
@@ -2237,7 +2240,7 @@ func (r *related) subtypeOf(m, o decl) bool {
 // any of these implement (TypeScript) with theirs, through any number of
 // implements.
 func (r *related) supertypes(ts []decl) []decl {
-	out := r.withSupers(ts).decls()
+	out := r.withSupers(ts, "").decls()
 	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
 	seen := map[string]bool{}
 
@@ -2260,7 +2263,7 @@ func (r *related) supertypes(ts []decl) []decl {
 			}
 		}
 
-		for _, u := range r.withSupers(impl).decls() {
+		for _, u := range r.withSupers(impl, "").decls() {
 			if !seen[key(u)] {
 				seen[key(u)] = true
 				out = append(out, u)

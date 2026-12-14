@@ -689,14 +689,15 @@ func TestReceivers_GoAliases(t *testing.T) {
 		}})
 	})
 	t.Run("an alias in an ignored file, there", func(t *testing.T) {
-		// Go leaves _draft.go out, but its alias's methods are still its
-		// type's.
+		// Go leaves _draft.go out, but reviewed, its alias's methods are
+		// Thing's there, wherever Thing is declared.
 		for _, name := range []string{"app/_draft.go", "app/.draft.go"} {
-			runReceiverCases(t, fakeRepo{"go.mod": "module example.com/m\n"}, []receiverCase{{
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "app/thing.go": "package app\n\ntype Thing struct{}\n"}
+			runReceiverCases(t, repo, []receiverCase{{
 				name: name, path: name,
-				code: "package app\n\ntype Thing struct{}\n\ntype Alias = Thing\n\nfunc (al Alias) Extra() {}\n\nfunc run() {\n\tx := Thing{}\n\tx.Extra()\n}\n",
+				code: "package app\n\ntype Alias = Thing\n\nfunc (al Alias) Extra() {}\n\nfunc run() {\n\tx := Thing{}\n\tx.Extra()\n}\n",
 				from: "func run",
-				keep: []site{{name, 7, "Extra"}},
+				keep: []site{{name, 5, "Extra"}},
 			}})
 		}
 	})
