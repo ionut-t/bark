@@ -665,6 +665,14 @@ func TestReceivers_GoAliases(t *testing.T) {
 			keep: []site{storeLoad}, reject: []site{serverLoad},
 		}})
 	})
+	t.Run("a comment in the parentheses of a struct literal", func(t *testing.T) {
+		repo := with(goScopeRepo, fakeRepo{"app/lit.go": "package app\n\ntype Lit = (/* docs */ struct {\n\tStore\n})\n"})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "embedded", path: "app/use.go",
+			code: "package app\n\nfunc Run(lt Lit) {\n\tlt.Load()\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		}})
+	})
 	t.Run("another package's alias of the name", func(t *testing.T) {
 		// package app_test's Thing isn't package app's, whose alias
 		// declares Extra.
@@ -706,8 +714,10 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 	// Base's own; from an interface, any type's.
 	repo := with(goScopeRepo, fakeRepo{
 		"app/def.go": "package app\n\ntype Base struct {\n\tStore\n}\n\ntype Report Base\n\nfunc (rp Report) Load() {}\n\n" +
-			"type Wrapped Base\n\ntype Again Report\n\ntype Paren (struct {\n\tStore\n})\n",
+			"type Wrapped Base\n\ntype Again Report\n\ntype Paren (struct {\n\tStore\n})\n\n" +
+			"type Noted (/* docs */ struct {\n\tStore\n})\n\ntype Level int\n\nfunc (lv Level) Load() {}\n",
 	})
+	levelLoad := site{"app/def.go", 25, "Load"}
 	reportLoad := site{"app/def.go", 9, "Load"}
 	runReceiverCases(t, repo, []receiverCase{
 		{
@@ -734,6 +744,50 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 			code: "package app\n\nfunc Run(pr Paren) {\n\tpr.Stop()\n}\n",
 			keep: []site{storeStop}, reject: []site{serverStop},
 		},
+		{
+			name: "a comment in the parentheses",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(nt Noted) {\n\tnt.Stop()\n}\n",
+			keep: []site{storeStop}, reject: []site{serverStop},
+		},
+		{
+			name: "defined from a predeclared type",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(lv Level) {\n\tlv.Load()\n}\n",
+			keep: []site{levelLoad}, reject: []site{storeLoad, serverLoad},
+		},
+	})
+	t.Run("from the package's own type of a predeclared name", func(t *testing.T) {
+		// type int struct{ Store } hides the predeclared int, in the file
+		// or in another of the package: Report has what Store promotes.
+		for name, files := range map[string]fakeRepo{
+			"another file":  {"app/def.go": "package app\n\ntype Report int\n", "app/int.go": "package app\n\ntype int struct {\n\tStore\n}\n"},
+			"the same file": {"app/def.go": "package app\n\ntype Report int\n\ntype int struct {\n\tStore\n}\n"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				runReceiverCases(t, with(goScopeRepo, files), []receiverCase{{
+					name: "use", path: "app/use.go",
+					code: "package app\n\nfunc Run(rp Report) {\n\trp.Load()\n}\n",
+					keep: []site{storeLoad},
+				}})
+			})
+		}
+	})
+	t.Run("an underlying type past the search's budget", func(t *testing.T) {
+		// D0's underlying type, an interface, is seven edges away: Outer
+		// may have any type's Load at depth 1, before Store's at depth 2.
+		var b strings.Builder
+		b.WriteString("package app\n\ntype Loader interface{ Load() }\n")
+		for i := range 6 {
+			fmt.Fprintf(&b, "\ntype D%d D%d\n", i, i+1)
+		}
+		b.WriteString("\ntype D6 Loader\n\ntype Mid struct {\n\tStore\n}\n\ntype Outer struct {\n\tD0\n\tMid\n}\n")
+		repo := with(goScopeRepo, fakeRepo{"app/chain.go": b.String()})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/use.go",
+			code: "package app\n\nfunc Run(ou Outer) {\n\tou.Load()\n}\n",
+			keep: []site{storeLoad, serverLoad},
+		}})
 	})
 	t.Run("from an interface", func(t *testing.T) {
 		repo := with(goScopeRepo, fakeRepo{"app/def.go": "package app\n\ntype Loader interface{ Load() }\n\ntype Iface Loader\n\ntype MyErr error\n"})

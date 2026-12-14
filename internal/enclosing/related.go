@@ -2614,7 +2614,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
 					d.goAlias = sp.family == famGo && goNamedAlias(n, t, lang)
-					d.goDefined = sp.family == famGo && goDefinedType(n, t, lang, src)
+					d.goDefined = sp.family == famGo && goDefinedType(n, t, lang)
 					d.implements = tsImplements(sp.family, n, lang, src)
 					if sp.family == famJS && t == "class_declaration" {
 						d.template = readComponentTemplate(n, lang, src, p)

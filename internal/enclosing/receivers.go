@@ -1178,7 +1178,13 @@ func (r *related) withSupers(ds []decl) chain {
 				u, open, ok := r.goUnderlying(d)
 				switch {
 				case !ok:
+					// An underlying type not told (past the budget, not
+					// found) may be an interface: any type's methods, at
+					// this depth.
 					ch.partial = true
+					if ch.openAt < 0 {
+						ch.openAt = depth
+					}
 					continue
 				case open:
 					if ch.openAt < 0 {
@@ -1227,6 +1233,16 @@ func (r *related) goUnderlying(d decl) (decl, bool, bool) {
 			return decl{}, false, false
 		}
 		t := ref{d.supers[0], f}
+		if t.c.qualifier == "" && goPredeclared[t.c.name] {
+			switch {
+			case r.goPackageDeclaresType(f, t.c.name):
+				// The package's own int, which the lookup leaves out.
+				return decl{}, false, false
+			case goInterfaces[t.c.name]:
+				return decl{}, true, true // type MyErr error
+			}
+			return decl{}, false, true // type Level int: no fields
+		}
 		if r.outside(t) {
 			// A predeclared type (error) or an outside package's: an
 			// interface, maybe.
@@ -1522,6 +1538,30 @@ func (r *related) goBuiltinNew(f *parsedFile, at pos) bool {
 		}
 	}
 	return true
+}
+
+// goPackageDeclaresType reports whether a file of f's Go package declares
+// a top-level type named name (type int struct{}), hiding a predeclared
+// type of that name, or whether that can't be told.
+func (r *related) goPackageDeclaresType(f *parsedFile, name string) bool {
+	if f.declaresType(name) {
+		return true
+	}
+	dir := path.Dir(f.path)
+	paths := r.grepDir(name, dir, f.spec.globs)
+	if !slices.Contains(paths, f.path) {
+		return true // f holds the word: the search was cut, or failed
+	}
+	for _, p := range paths {
+		pf := r.file(p, false)
+		if pf == nil {
+			return true
+		}
+		if pf.pkg == f.pkg && pf.declaresType(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // isModule reports whether q is a package, namespace or module f imports:
@@ -2092,9 +2132,11 @@ func goNamedAlias(n *node, t string, lang *gotreesitter.Language) bool {
 
 // goDefinedType reports whether the Go type declaration n, of node type t,
 // defines a type from a named one (type Report Base, type Buf
-// bytes.Buffer), not a predeclared one: its methods are its own, and those
-// its underlying struct's fields promote (see goUnderlying).
-func goDefinedType(n *node, t string, lang *gotreesitter.Language, src []byte) bool {
+// bytes.Buffer, type Level int): its methods are its own, and those its
+// underlying struct's fields promote (see goUnderlying). A predeclared
+// name may be the package's own type (type int struct{ Store }), which
+// only the package's other files tell.
+func goDefinedType(n *node, t string, lang *gotreesitter.Language) bool {
 	if t != "type_spec" {
 		return false
 	}
@@ -2102,14 +2144,28 @@ func goDefinedType(n *node, t string, lang *gotreesitter.Language, src []byte) b
 	if ty == nil {
 		return false
 	}
-	return ty.Type(lang) == "qualified_type" || (ty.Type(lang) == "type_identifier" && !goPredeclared[ty.Text(src)])
+	return ty.Type(lang) == "qualified_type" || ty.Type(lang) == "type_identifier"
 }
 
 // goUnparen returns the Go type ty without the parentheses around it:
-// (struct{ Store }) is a struct.
+// (struct{ Store }) is a struct, and so is (/* docs */ struct{ Store }).
 func goUnparen(ty *node, lang *gotreesitter.Language) *node {
-	for ty != nil && ty.Type(lang) == "parenthesized_type" && ty.NamedChildCount() == 1 {
-		ty = ty.NamedChild(0)
+	for ty != nil && ty.Type(lang) == "parenthesized_type" {
+		var inner *node
+		for i := 0; i < ty.NamedChildCount(); i++ {
+			c := ty.NamedChild(i)
+			if c.Type(lang) == "comment" {
+				continue
+			}
+			if inner != nil {
+				return ty
+			}
+			inner = c
+		}
+		if inner == nil {
+			return ty
+		}
+		ty = inner
 	}
 	return ty
 }
@@ -2124,7 +2180,7 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 	switch fam {
 	case famGo:
 		ty := goUnparen(n.ChildByFieldName("type", lang), lang)
-		if goNamedAlias(n, t, lang) || goDefinedType(n, t, lang, src) {
+		if goNamedAlias(n, t, lang) || goDefinedType(n, t, lang) {
 			// type Alias = Store: Store's methods, *Store's for = *Store.
 			// type Report Base: what Base's fields promote (goUnderlying).
 			if types := classesOf(fam, ty, lang, src); len(types) == 1 {
