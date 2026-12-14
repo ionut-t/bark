@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/odvcencio/gotreesitter"
 )
@@ -89,7 +90,7 @@ var (
 	// templateBlock is a control flow block's opening: @if (, @for (.
 	templateBlock = regexp.MustCompile(`@(?:if|else\s+if|for|switch|case|defer)\s*\(`)
 	// templateLet is @let name = expression;
-	templateLet = regexp.MustCompile(`@let\s+[\w$]+\s*=([^;]*);`)
+	templateLet = regexp.MustCompile(`@let\s+` + identPat + `\s*=([^;]*);`)
 )
 
 // templateRefs returns the lines (1-based) of text, an Angular template,
@@ -100,7 +101,7 @@ var (
 // @let save) can't be told apart: none.
 func templateRefs(text, name string) []int {
 	q := regexp.QuoteMeta(name)
-	local := regexp.MustCompile(`(?:#|\blet-|\bref-|\blet\s+|\bas\s+|@for\s*\(\s*|@let\s+)` + q + `(?:[^\w$]|$)`)
+	local := regexp.MustCompile(`(?:#|\blet-|\bref-|\blet\s+|\bas\s+|@for\s*\(\s*|@let\s+)` + q + `(?:[^` + identChars + `$]|$)`)
 	if local.MatchString(text) {
 		return nil
 	}
@@ -207,11 +208,9 @@ func blankStrings(expr string) string {
 // a member of the component: a whole name, bare or on this, and not a
 // pipe's name or an object's key.
 func isTemplateRef(expr string, i, n int) bool {
-	word := func(c byte) bool {
-		return c == '_' || c == '$' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
-	}
-
-	if (i > 0 && word(expr[i-1])) || (i+n < len(expr) && word(expr[i+n])) {
+	before, _ := utf8.DecodeLastRuneInString(expr[:i])
+	after, _ := utf8.DecodeRuneInString(expr[i+n:])
+	if identRune(before) || identRune(after) {
 		return false
 	}
 	prev := strings.TrimRight(expr[:i], " \t\r\n")
@@ -221,7 +220,8 @@ func isTemplateRef(expr string, i, n int) bool {
 	case strings.HasSuffix(prev, "."):
 		// x.save, x?.save: another value's; this.save is the component's.
 		owner := strings.TrimRight(strings.TrimSuffix(prev, "."), " \t\r\n")
-		return strings.HasSuffix(owner, "this") && (len(owner) == 4 || !word(owner[len(owner)-5]))
+		last, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(owner, "this"))
+		return strings.HasSuffix(owner, "this") && !identRune(last)
 	case strings.HasSuffix(prev, "|") && !strings.HasSuffix(prev, "||"):
 		return false // a pipe
 	case strings.HasPrefix(next, ":") && !strings.HasPrefix(next, "::"):

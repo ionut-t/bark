@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Python module resolution: a name a file imports is looked up in the
@@ -372,3 +373,22 @@ func underPyModule(p, module string) bool {
 	m := "/" + strings.ReplaceAll(module, ".", "/")
 	return strings.Contains("/"+p, m+"/") || strings.HasSuffix("/"+p, m+".py")
 }
+
+// pySpelling returns the name the identifier n is to Python, NFKC
+// normalized (ﬁle is file), and whether that is a keyword; see respell.
+func pySpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, keyword, ok bool) {
+	if n.Type(lang) != "identifier" {
+		return "", false, false
+	}
+	text := n.Text(src)
+	if isASCII(text) {
+		return "", false, false
+	}
+	name = norm.NFKC.String(text)
+	return name, pyKeywords[name], true
+}
+
+// pyKeywords are Python's keywords and soft keywords.
+var pyKeywords = set("False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+	"def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+	"nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type", "_")

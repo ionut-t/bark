@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/odvcencio/gotreesitter"
+	"github.com/odvcencio/gotreesitter/grammars"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // relatedTo returns the labels of the related code for a change of the
@@ -260,4 +263,20 @@ func TestRelated_RustTypes(t *testing.T) {
 		"src/models.rs:1-3 definition of Project",
 		"src/models.rs:5-7 definition of Team",
 	}, relatedTo(t, repo, "src/app.rs", "p.members.len()"))
+}
+
+// A name is capitalised by its first letter, whatever its script: Éclair
+// is, école isn't.
+func TestCapitalisedNames(t *testing.T) {
+	_, ok := typeQualifier(call{qualifier: "école", name: "load", kind: refCall})
+	assert.False(t, ok)
+	q, ok := typeQualifier(call{qualifier: "Éclair", name: "load", kind: refCall})
+	assert.True(t, ok)
+	assert.Equal(t, "Éclair", q.name)
+
+	src := []byte("const a = inject(école);\nconst b = inject(Éclair);\nconst c = new équipe();\n")
+	lang := grammars.DetectLanguage("a.ts").Language()
+	tree, err := gotreesitter.NewParser(lang).Parse(src)
+	require.NoError(t, err)
+	assert.Equal(t, []call{{name: "Éclair", kind: refType}}, injected(tree.RootNode(), lang, src))
 }

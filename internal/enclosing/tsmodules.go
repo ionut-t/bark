@@ -39,7 +39,7 @@ type tsModule struct {
 	// decoded reports whether local names are decoded here (cl\u0069ent
 	// as client), as in a declaration file, whose every name Bark reads
 	// decoded; else as written: a repository file's names were decoded
-	// before it was parsed (decodeTSNames).
+	// before it was parsed (see respell).
 	decoded   bool
 	imports   map[string]tsImport // by local name
 	reexports []tsReexport
@@ -218,8 +218,8 @@ func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte)
 // tsExportName returns the module export name n spells, its escapes
 // decoded: an identifier (d\u0065fault), or a string literal
 // (export { a as "default" }). It reports false for one that isn't a
-// valid name. A string's escapes are decoded only here: decodeTSNames
-// leaves strings as written.
+// valid name. A string's escapes are decoded only here: parse decodes
+// only identifiers.
 func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, bool) {
 	if n == nil {
 		return "", false
@@ -253,70 +253,29 @@ func tsIdent(text string) string {
 	return text
 }
 
-// decodeTSNames returns src with the escapes of its identifiers
-// (R\u0065dis, caf\u{e9}) decoded, and whether there were any: escapes
-// leave the names the same, and only one spelling of each is then read.
-// Escapes in strings, templates and comments stay. An escaped name that
-// spells a keyword (\u0061sync) stays as written, as decoded it may read
-// as the keyword: it isn't a name Bark reads. After a dot (r.g\u0065t()),
-// it is decoded.
-func decodeTSNames(root *node, lang *gotreesitter.Language, src []byte) ([]byte, bool) {
-	if !bytes.Contains(src, []byte(`\u`)) {
-		return nil, false
+// tsSpelling returns the name the identifier n spells, its escapes
+// decoded (R\u0065dis, caf\u{e9}, #c\u0061che), and whether that is a
+// keyword; see respell. Escapes in strings, templates and comments aren't
+// in identifiers, and stay.
+func tsSpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, keyword, ok bool) {
+	if !strings.HasSuffix(n.Type(lang), "identifier") {
+		return "", false, false
 	}
-
-	type span struct {
-		start, end uint32
-		name       string
+	text := n.Text(src)
+	if !strings.Contains(text, `\`) {
+		return "", false, false
 	}
-
-	var spans []span
-	var walk func(n *node)
-	walk = func(n *node) {
-		if n.ChildCount() > 0 {
-			for i := 0; i < n.ChildCount(); i++ {
-				walk(n.Child(i))
-			}
-			return
-		}
-		if !strings.HasSuffix(n.Type(lang), "identifier") {
-			return
-		}
-
-		text := n.Text(src)
-		if !strings.Contains(text, `\`) {
-			return
-		}
-
-		name, ok := jsUnescape(text)
-		bare := strings.TrimPrefix(name, "#") // a private name: #c\u0061che
-		p := n.Parent()
-		member := p != nil && p.Type(lang) == "member_expression" // after a dot, never a keyword
-
-		if ok && isIdent(bare) && (member || !jsKeywords[bare]) {
-			spans = append(spans, span{n.StartByte(), n.EndByte(), name})
-		}
+	name, ok = jsUnescape(text)
+	bare := strings.TrimPrefix(name, "#") // a private name
+	if !ok || !isIdent(bare) {
+		return "", false, false
 	}
-
-	walk(root)
-	if len(spans) == 0 {
-		return nil, false
-	}
-
-	var b bytes.Buffer
-	last := uint32(0)
-	for _, s := range spans {
-		b.Write(src[last:s.start])
-		b.WriteString(s.name)
-		last = s.end
-	}
-
-	b.Write(src[last:])
-	return b.Bytes(), true
+	return name, jsKeywords[bare], true
 }
 
 // jsKeywords are JavaScript's and TypeScript's reserved words and the
-// contextual keywords their grammars read as keywords in some places.
+// contextual keywords their grammars read as keywords in some places:
+// spelled out, an escaped one may change how the code parses.
 var jsKeywords = set("break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
 	"else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof",
 	"new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",

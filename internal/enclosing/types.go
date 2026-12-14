@@ -3,7 +3,6 @@ package enclosing
 import (
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/odvcencio/gotreesitter"
 )
@@ -201,7 +200,7 @@ func typeQualifier(c call) (call, bool) {
 		return call{}, false
 	}
 	q := lastSegment(c.qualifier)
-	if !isName(q) || !unicode.IsUpper(rune(q[0])) {
+	if !isName(q) || !capitalized(q) {
 		return call{}, false
 	}
 	return call{name: q, kind: refType}, true
@@ -813,7 +812,7 @@ func injected(v *node, lang *gotreesitter.Language, src []byte) []call {
 	}
 	var out []call
 	capital := func(n *node) {
-		if n != nil && n.Type(lang) == "identifier" && unicode.IsUpper(rune(n.Text(src)[0])) {
+		if n != nil && n.Type(lang) == "identifier" && capitalized(n.Text(src)) {
 			out = append(out, call{name: n.Text(src), kind: refType})
 		}
 	}

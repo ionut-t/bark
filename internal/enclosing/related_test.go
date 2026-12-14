@@ -41,9 +41,17 @@ func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]s
 	return f.grep("(?i)", word, globs)
 }
 
+// GrepText is Grep for text anywhere, not only as a whole word.
+func (f fakeRepo) GrepText(_ context.Context, text string, globs ...string) ([]string, error) {
+	return f.search(regexp.MustCompile(regexp.QuoteMeta(text)), globs)
+}
+
 func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
 	// As git grep -w: no word character either side, so flag$ is a word.
-	re := regexp.MustCompile(flags + `(?:^|\W)` + regexp.QuoteMeta(word) + `(?:\W|$)`)
+	return f.search(regexp.MustCompile(flags+`(?:^|\W)`+regexp.QuoteMeta(word)+`(?:\W|$)`), globs)
+}
+
+func (f fakeRepo) search(re *regexp.Regexp, globs []string) ([]string, error) {
 	var out []string
 	for p, c := range f {
 		match := false
@@ -2927,11 +2935,11 @@ func TestRelated_NonASCIINames(t *testing.T) {
 		{
 			name: "go, callers, bare and through the package",
 			repo: fakeRepo{"go.mod": gomod,
-				"lib/a.go":  "package lib\n\nfunc Éclair() int {\n\treturn 1\n}\n\nfunc use() int {\n\treturn Éclair()\n}\n",
-				"app/b.go":  "package app\n\nimport \"example.com/m/lib\"\n\nfunc viaPackage() int {\n\treturn lib.Éclair()\n}\n",
-				"app/c.go":  "package app\n\nfunc notIt() int {\n\treturn xÉclair()\n}\n",
-				"app/d.go":  "package app\n\nfunc viaField(v struct{ Éclair func() int }) int {\n\treturn v.Éclair()\n}\n",
-				"app/x.go":  "package app\n\nfunc xÉclair() int {\n\treturn 0\n}\n",
+				"lib/a.go": "package lib\n\nfunc Éclair() int {\n\treturn 1\n}\n\nfunc use() int {\n\treturn Éclair()\n}\n",
+				"app/b.go": "package app\n\nimport \"example.com/m/lib\"\n\nfunc viaPackage() int {\n\treturn lib.Éclair()\n}\n",
+				"app/c.go": "package app\n\nfunc notIt() int {\n\treturn xÉclair()\n}\n",
+				"app/d.go": "package app\n\nfunc viaField(v struct{ Éclair func() int }) int {\n\treturn v.Éclair()\n}\n",
+				"app/x.go": "package app\n\nfunc xÉclair() int {\n\treturn 0\n}\n",
 			},
 			path: "lib/a.go", at: "return 1",
 			want:   []string{"lib/a.go:7-9 use calls Éclair", "app/b.go:5-7 viaPackage calls Éclair"},
@@ -2970,12 +2978,76 @@ func TestRelated_NonASCIINames(t *testing.T) {
 			want: []string{"app/a.py:1-2 definition of café"},
 		},
 		{
-			name: "python, a name NFKC changes",
+			name: "python reads a name as NFKC normalizes it",
+			repo: fakeRepo{"app/__init__.py": "",
+				"app/a.py": "def ﬁnal():\n    return 1\n",
+				"app/b.py": "from app.a import final\n\n\ndef use():\n    return ﬁnal()\n"},
+			path: "app/b.py", at: "return ﬁnal()",
+			want: []string{"app/a.py:1-2 definition of final"},
+		},
+		{
+			name: "python, a parameter NFKC makes the name",
+			repo: fakeRepo{"app/__init__.py": "",
+				"app/a.py": "def final():\n    return 1\n",
+				"app/b.py": "from app.a import final\n\n\ndef use(ﬁnal):\n    return final()\n"},
+			path: "app/b.py", at: "return final()",
+			reject: []string{"definition of final"},
+		},
+		{
+			name: "go doesn't normalize names",
+			repo: fakeRepo{"go.mod": gomod,
+				"app/a.go": "package app\n\nfunc ﬁle() int {\n\treturn 1\n}\n\nfunc file() int {\n\treturn 2\n}\n",
+				"app/b.go": "package app\n\nfunc use() int {\n\treturn ﬁle()\n}\n"},
+			path: "app/b.go", at: "return ﬁle()",
+			want: []string{"app/a.go:3-5 definition of ﬁle"}, reject: []string{"app/a.go:7-9"},
+		},
+		{
+			name: "go, a package function inside a same-named method call",
+			repo: fakeRepo{"go.mod": gomod,
+				"app/a.go": "package app\n\nfunc Foo() int {\n\treturn 1\n}\n\ntype T struct{}\n\nfunc (T) Foo(n int) int {\n\treturn n\n}\n",
+				"app/b.go": "package app\n\nfunc use(v T) int {\n\treturn v.Foo(Foo())\n}\n"},
+			path: "app/a.go", at: "return 1",
+			want: []string{"app/b.go:3-5 use calls Foo"},
+		},
+		{
+			name: "typescript, a call with type arguments outside ASCII",
 			repo: fakeRepo{
-				"app/a.py": "def ﬁle():\n    return 1\n",
-				"app/b.py": "def use():\n    return ﬁle()\n"},
-			path: "app/b.py", at: "return ﬁle()",
-			reject: []string{"definition of ﬁle"},
+				"src/a.ts":   "export function café<T>() {\n  return 1;\n}\n",
+				"src/use.ts": "import { café } from './a';\nimport { Élément } from './b';\n\nexport function f() {\n  return café<Élément>();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			want: []string{"src/use.ts:4-6 f calls café"},
+		},
+		{
+			name: "tsx, a component rendered through a namespace outside ASCII",
+			repo: fakeRepo{
+				"src/badge.tsx": "export function Badge() {\n  return 1;\n}\n",
+				"src/use.tsx":   "import * as équipe from './badge';\n\nexport function F() {\n  return <équipe.Badge />;\n}\n"},
+			path: "src/badge.tsx", at: "return 1",
+			want: []string{"src/use.tsx:3-5 F calls Badge"},
+		},
+		{
+			name: "tsx, components start with a capital, whatever the script",
+			repo: fakeRepo{
+				"src/c.tsx":   "export function Éclair() {\n  return 1;\n}\nexport function école() {\n  return 2;\n}\n",
+				"src/use.tsx": "import { Éclair, école } from './c';\n\nexport function A() {\n  return <Éclair />;\n}\nexport function B() {\n  return <école />;\n}\n"},
+			path: "src/c.tsx", at: "return 1",
+			want: []string{"src/use.tsx:3-5 A calls Éclair"},
+		},
+		{
+			name: "tsx, a lowercase name outside ASCII is an element",
+			repo: fakeRepo{
+				"src/c.tsx":   "export function école() {\n  return 2;\n}\n",
+				"src/use.tsx": "import { école } from './c';\n\nexport function B() {\n  return <école />;\n}\n"},
+			path: "src/c.tsx", at: "return 2",
+			reject: []string{"B calls école"},
+		},
+		{
+			name: "typescript, a join control continues a name",
+			repo: fakeRepo{
+				"src/a.ts":   "export function café() {\n  return 1;\n}\n",
+				"src/use.ts": "function pre\u200ccafé() {\n  return 2;\n}\n\nexport function f() {\n  return pre\u200ccafé();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			reject: []string{"f calls café"},
 		},
 	}
 	for _, tt := range tests {

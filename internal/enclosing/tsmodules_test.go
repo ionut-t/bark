@@ -1021,19 +1021,39 @@ func TestRelated_TypeScriptEscapedNames(t *testing.T) {
 			want: []string{"src/redis.ts:2-4 definition of get"}, reject: []string{"src/other.ts"},
 		},
 		{
-			name: "escapes in strings and comments stay",
-			repo: fakeRepo{"src/redis.ts": redis,
-				"src/use.ts": "import Redis from './redis';\n\n// R\\u0065dis\nexport function f() {\n  return [new Redis(), 'R\\u0065dis'];\n}\n"},
-			path: "src/use.ts", at: "new Redis",
-			want: []string{"src/redis.ts:1-5 definition of Redis"},
-		},
-		{
-			name: "an escaped keyword stays unknown",
+			name: "an escaped contextual keyword called as a name",
 			repo: fakeRepo{
 				"src/a.ts":   "export function async() {\n  return 1;\n}\n",
-				"src/use.ts": "export function f() {\n  return \\u0061sync();\n}\n"},
+				"src/use.ts": "import { async } from './a';\n\nexport function f() {\n  return \\u0061sync();\n}\n"},
 			path: "src/use.ts", at: "return",
-			reject: []string{"definition of async"},
+			want: []string{"src/a.ts:1-3 definition of async"},
+		},
+		{
+			name: "an escaped method named like a keyword",
+			repo: fakeRepo{
+				"src/c.ts":   "export class Cache {\n  d\\u0065fault() {\n    return 1;\n  }\n}\n",
+				"src/use.ts": "import { Cache } from './c';\n\nexport function f(c: Cache) {\n  return c.default();\n}\n"},
+			path: "src/c.ts", at: "return 1",
+			want: []string{"src/use.ts:3-5 f calls default"},
+		},
+		{
+			name: "callers that spell the name only escaped",
+			repo: fakeRepo{
+				"src/a.ts":       "export function refresh() {\n  return 1;\n}\n",
+				"src/plain.ts":   "import { refresh } from './a';\n\nexport function viaPlain() {\n  return refresh();\n}\n",
+				"src/escaped.ts": "import { re\\u0066resh } from './a';\n\nexport function viaEscaped() {\n  return re\\u0066resh();\n}\n",
+				"src/strings.ts": "export function other() {\n  return 're\\u0066resh()';\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			want:   []string{"src/plain.ts:3-5 viaPlain calls refresh", "src/escaped.ts:3-5 viaEscaped calls refresh"},
+			reject: []string{"other calls"},
+		},
+		{
+			name: "a caller that spells the name only escaped, alone",
+			repo: fakeRepo{
+				"src/a.ts":       "export function refresh() {\n  return 1;\n}\n",
+				"src/escaped.ts": "import { re\\u{66}resh } from './a';\n\nexport function viaEscaped() {\n  return re\\u{66}resh();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			want: []string{"src/escaped.ts:3-5 viaEscaped calls refresh"},
 		},
 	}
 	for _, tt := range tests {
@@ -1048,4 +1068,59 @@ func TestRelated_TypeScriptEscapedNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecodeTSNames(t *testing.T) {
+	tests := []struct {
+		name, src, want string
+	}{
+		{name: "no escapes", src: "const a = 'x\\u0041';\n"},
+		{
+			name: "names decoded; strings, templates, regexes and comments kept",
+			src:  "// R\\u0065dis\nconst R\\u0065dis = 'R\\u0065dis' + `R\\u0065dis` + /R\\u0065dis/.source;\nR\\u{65}dis.g\\u0065t();\n",
+			want: "// R\\u0065dis\nconst Redis = 'R\\u0065dis' + `R\\u0065dis` + /R\\u0065dis/.source;\nRedis.get();\n",
+		},
+		{
+			name: "a private name and a method named like a keyword",
+			src:  "class C {\n  #c\\u0061che = 1;\n  d\\u0065fault() {\n    return this.#c\\u0061che;\n  }\n}\n",
+			want: "class C {\n  #cache = 1;\n  default() {\n    return this.#cache;\n  }\n}\n",
+		},
+		{
+			name: "a contextual keyword used as a name",
+			src:  "const x = \\u0061sync(1);\n",
+			want: "const x = async(1);\n",
+		},
+		{
+			name: "a keyword that would read as one stays",
+			src:  "\\u0074his.load();\nconst f = \\u0061sync (x) => x;\nconst a = R\\u0065dis;\n",
+			want: "\\u0074his.load();\nconst f = \\u0061sync (x) => x;\nconst a = Redis;\n",
+		},
+		{
+			name: "a join control in a name",
+			src:  "const pre\\u200ccafé = 1;\n",
+			want: "const pre\u200ccafé = 1;\n",
+		},
+		{name: "an escape that spells no name", src: "const a\\u0020b = 1;\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := parse("a.ts", []byte(tt.src))
+			require.NotNil(t, f)
+			want := cmp.Or(tt.want, tt.src)
+			assert.Equal(t, strings.Split(strings.TrimSuffix(want, "\n"), "\n"), f.lines)
+		})
+	}
+}
+
+// A piece shows the code as written, escapes and all, though Bark reads
+// its names decoded.
+func TestRelated_EscapedNamesShownAsWritten(t *testing.T) {
+	repo := fakeRepo{
+		"src/a.ts":   "export function caf\\u00e9() {\n  return 're\\u0066resh';\n}\n",
+		"src/use.ts": "import { café } from './a';\n\nexport function f() {\n  return café();\n}\n",
+	}
+	got := findRelated(t, repo, addDiff(repo, "src/use.ts", 4, 4), RelatedOptions{})
+	require.Len(t, got, 1)
+	assert.Equal(t, "src/a.ts:1-3 definition of café", labels(got)[0])
+	assert.Equal(t, []string{"export function caf\\u00e9() {", "  return 're\\u0066resh';", "}"}, got[0].Lines)
 }

@@ -537,6 +537,17 @@ func TestReviewDiff_Grep(t *testing.T) {
 		assert.Empty(t, grep(t, review(t, WorkingTreeDiff(false)), "marker"))
 	})
 
+	t.Run("text anywhere", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("re\\u0066resh\n"), 0o644))
+
+		r := review(t, WorkingTreeDiff(false))
+		assert.Empty(t, grep(t, r, `\u`))
+		got, err := r.GrepText(t.Context(), `\u`, "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"feature.txt"}, got)
+	})
+
 	t.Run("staged", func(t *testing.T) {
 		dir := newDivergedRepo(t)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("staged\n"), 0o644))

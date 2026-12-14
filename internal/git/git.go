@@ -1309,15 +1309,20 @@ func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 // as a whole word, at the version of the repository the diff's new side
 // belongs to, among the files matching the glob patterns (e.g. "*.go").
 func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]string, error) {
-	return r.grep(ctx, false, word, globs)
+	return r.grep(ctx, []string{"-w"}, word, globs)
 }
 
 // GrepFold is Grep ignoring case.
 func (r ReviewDiff) GrepFold(ctx context.Context, word string, globs ...string) ([]string, error) {
-	return r.grep(ctx, true, word, globs)
+	return r.grep(ctx, []string{"-w", "-i"}, word, globs)
 }
 
-func (r ReviewDiff) grep(ctx context.Context, fold bool, word string, globs []string) ([]string, error) {
+// GrepText is Grep for text anywhere, not only as a whole word.
+func (r ReviewDiff) GrepText(ctx context.Context, text string, globs ...string) ([]string, error) {
+	return r.grep(ctx, nil, text, globs)
+}
+
+func (r ReviewDiff) grep(ctx context.Context, flags []string, word string, globs []string) ([]string, error) {
 	src, err := r.searchSource(ctx)
 	if err != nil {
 		return nil, err
@@ -1327,10 +1332,7 @@ func (r ReviewDiff) grep(ctx context.Context, fold bool, word string, globs []st
 		return nil, err
 	}
 
-	args := []string{"grep", "-l", "-w", "-F", "--full-name"}
-	if fold {
-		args = append(args, "-i")
-	}
+	args := append([]string{"grep", "-l", "-F", "--full-name"}, flags...)
 	args = append(args, "-e", word)
 	switch src {
 	case "":

@@ -18,7 +18,6 @@ import (
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Repo is the version of a repository a review belongs to.
@@ -402,7 +401,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		if n > budget {
 			continue
 		}
-		lines := r.files[pc.Path].lines
+		lines := r.files[pc.Path].shownLines()
 		pc.Lines = lines[pc.Start-1 : min(pc.End, len(lines))]
 		if tooLong(pc.Lines) {
 			continue
@@ -689,6 +688,10 @@ type related struct {
 	// greps caches grep results by name and globs; a diff calls the same
 	// names from many places, and each search is a git process.
 	greps map[string][]string
+	// escaped are the JavaScript-family files that may spell a name with
+	// escapes (see escapedFiles), once searched for.
+	escaped     []string
+	escapedRead bool
 	// modules caches go.mod module paths by directory (see goModule).
 	modules map[string]string
 	// imported caches resolveImport by file and reference (TypeScript and
@@ -746,8 +749,67 @@ func (r *related) grep(word string, globs []string) []string {
 	if err != nil {
 		paths = nil
 	}
-	paths = r.capGrep(paths)
-	r.greps[key] = paths
+	capped := r.capGrep(paths)
+	if len(capped) > 0 || len(paths) == 0 {
+		capped = r.withEscaped(word, globs, capped)
+	}
+	r.greps[key] = capped
+	return capped
+}
+
+// textGrepper is a Repo that can search for text anywhere, not only as a
+// whole word.
+type textGrepper interface {
+	GrepText(ctx context.Context, text string, globs ...string) ([]string, error)
+}
+
+// escapedFiles returns the JavaScript-family files that hold \u, and so
+// may spell a name with escapes (re\u0066resh), read: a search for the
+// name doesn't find them. None past maxGrepFiles (strings full of escapes):
+// names those spell only escaped stay unknown.
+func (r *related) escapedFiles() []string {
+	if r.escapedRead {
+		return r.escaped
+	}
+	r.escapedRead = true
+	g, ok := r.repo.(textGrepper)
+	if !ok {
+		return nil
+	}
+	paths, err := g.GrepText(r.ctx, `\u`, jsSpec.globs...)
+	if err != nil {
+		return nil
+	}
+	paths = slices.DeleteFunc(paths, r.ignored)
+	if len(paths) > maxGrepFiles {
+		return nil
+	}
+	r.parseAll(paths)
+	r.escaped = paths
+	return paths
+}
+
+// withEscaped adds to paths, a JavaScript-family search's files for word,
+// the escapedFiles that name it once their names are decoded.
+func (r *related) withEscaped(word string, globs []string, paths []string) []string {
+	if !slices.Equal(globs, jsSpec.globs) {
+		return paths
+	}
+	var re *regexp.Regexp
+	for _, p := range r.escapedFiles() {
+		f := r.files[p]
+		if f == nil || slices.Contains(paths, p) {
+			continue
+		}
+		if re == nil {
+			start, end := wordBounds(famJS)
+			re = regexp.MustCompile(start + regexp.QuoteMeta(word) + end)
+		}
+		if slices.ContainsFunc(f.lines, re.MatchString) {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
 	return paths
 }
 
@@ -810,6 +872,9 @@ func (r *related) grepAll(words []string, globs []string) {
 	}
 	for _, w := range todo {
 		paths := r.capGrep(found[w])
+		if len(paths) > 0 || len(found[w]) == 0 {
+			paths = r.withEscaped(w, globs, paths)
+		}
 		slices.Sort(paths)
 		r.greps[w+suffix] = paths
 	}
@@ -1129,7 +1194,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	// The name is the first group: start matches the character before it.
 	pattern := start + `(` + regexp.QuoteMeta(d.name) + `)` + typeArgs(from.spec.family) + `\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
-		pattern += `|<(?:[\w$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
+		pattern += `|<(?:[` + identChars + `$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
 	}
 
 	callRe := regexp.MustCompile(pattern)
@@ -1520,12 +1585,8 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 	importsDir := func(imp string) bool { return r.importsDir(imp, dir) }
 	importsAny := func(imps []string) bool { return slices.ContainsFunc(imps, importsDir) }
 
-	for _, m := range callRe.FindAllStringSubmatchIndex(line, -1) {
-		if m[2] < 0 {
-			continue // a rendered JSX element, not a Go call
-		}
-
-		before := strings.TrimRight(line[:m[2]], " \t")
+	for _, at := range nameMatches(callRe, line) {
+		before := strings.TrimRight(line[:at], " \t")
 		if !strings.HasSuffix(before, ".") {
 			if path.Dir(f.path) == dir || importsAny(f.dotImports) {
 				return true
@@ -1547,6 +1608,27 @@ func (r *related) callsPackageFunc(f *parsedFile, line string, callRe *regexp.Re
 		}
 	}
 	return false
+}
+
+// nameMatches returns where re's first group, a name, starts in each of
+// its matches in line. The next match is looked for from just past a
+// name's start, not past its match: the character before a name is part
+// of its match, and may close the match before it (v.Foo(Foo())).
+func nameMatches(re *regexp.Regexp, line string) []int {
+	var out []int
+	for from := 0; from < len(line); {
+		m := re.FindStringSubmatchIndex(line[from:])
+		if m == nil {
+			break
+		}
+		if m[2] < 0 { // another alternative: a rendered JSX element
+			from += max(m[1], 1)
+			continue
+		}
+		out = append(out, from+m[2])
+		from += m[2] + 1
+	}
+	return out
 }
 
 // otherFunction reports whether the calls of the top-level TypeScript or
@@ -2179,7 +2261,10 @@ type parsedFile struct {
 	path  string
 	spec  spec
 	lines []string
-	decls []decl
+	// written are the lines as the file spells them, when lines respell
+	// its names (see respell); pieces show them.
+	written []string
+	decls   []decl
 	// parents are the nodes whose parent link is wrong: the JavaScript
 	// grammar puts an if's block under a statement node that has no parent.
 	parents map[*node]*node
@@ -2239,6 +2324,87 @@ type parsedFile struct {
 	modules bool
 }
 
+// shownLines returns f's lines as the file spells them.
+func (f *parsedFile) shownLines() []string {
+	if f.written != nil {
+		return f.written
+	}
+	return f.lines
+}
+
+// respell returns src with its names spelled as spell gives them, and its
+// tree, when that changes any: spell returns a leaf's spelling, whether
+// it is a keyword, and whether it is a name to respell at all. A spelling
+// that reads as a keyword may change the syntax (\u0061sync (x) => x):
+// respelled names must leave the tree's shape as it was, or those that
+// spell keywords stay as written; failing that too, none is respelled.
+func respell(tree *gotreesitter.Tree, lang *gotreesitter.Language, src []byte, spell func(*node) (name string, keyword, ok bool)) (*gotreesitter.Tree, []byte, bool) {
+	type span struct {
+		start, end uint32
+		name       string
+		keyword    bool
+	}
+	var spans []span
+	var walk func(n *node)
+	walk = func(n *node) {
+		if n.ChildCount() > 0 {
+			for i := 0; i < n.ChildCount(); i++ {
+				walk(n.Child(i))
+			}
+			return
+		}
+		if name, keyword, ok := spell(n); ok && name != n.Text(src) {
+			spans = append(spans, span{n.StartByte(), n.EndByte(), name, keyword})
+		}
+	}
+	walk(tree.RootNode())
+
+	try := func(keywords bool) (*gotreesitter.Tree, []byte, bool) {
+		var b bytes.Buffer
+		last, changed := uint32(0), false
+		for _, s := range spans {
+			if s.keyword && !keywords {
+				continue
+			}
+			b.Write(src[last:s.start])
+			b.WriteString(s.name)
+			last, changed = s.end, true
+		}
+		if !changed {
+			return nil, nil, false
+		}
+		b.Write(src[last:])
+		out := b.Bytes()
+		t, err := gotreesitter.NewParser(lang).Parse(out)
+		if err != nil || t.RootNode() == nil || !sameShape(tree.RootNode(), t.RootNode(), lang) {
+			return nil, nil, false
+		}
+		return t, out, true
+	}
+
+	if t, out, ok := try(true); ok {
+		return t, out, true
+	}
+	if slices.ContainsFunc(spans, func(s span) bool { return s.keyword }) {
+		return try(false)
+	}
+	return nil, nil, false
+}
+
+// sameShape reports whether trees a and b have the same nodes, of the same
+// types, whatever the text of their leaves.
+func sameShape(a, b *node, lang *gotreesitter.Language) bool {
+	if a.Type(lang) != b.Type(lang) || a.ChildCount() != b.ChildCount() {
+		return false
+	}
+	for i := 0; i < a.ChildCount(); i++ {
+		if !sameShape(a.Child(i), b.Child(i), lang) {
+			return false
+		}
+	}
+	return true
+}
+
 func parse(p string, src []byte) *parsedFile {
 	entry := grammars.DetectLanguage(p)
 	if entry == nil {
@@ -2253,19 +2419,26 @@ func parse(p string, src []byte) *parsedFile {
 	if err != nil || tree.RootNode() == nil {
 		return nil
 	}
-	if sp.family == famJS {
-		// Names written with escapes are read as they spell, so every
-		// spelling of a name matches.
-		if dec, ok := decodeTSNames(tree.RootNode(), lang, src); ok {
-			if tree, err = gotreesitter.NewParser(lang).Parse(dec); err != nil || tree.RootNode() == nil {
-				return nil
-			}
-			src = dec
+	// One spelling of each name, as the language reads it: JavaScript's
+	// escapes decoded (R\u0065dis), Python's names NFKC normalized (ﬁle
+	// is file).
+	var spell func(*node) (string, bool, bool)
+	switch {
+	case sp.family == famJS && bytes.Contains(src, []byte(`\u`)):
+		spell = func(n *node) (string, bool, bool) { return tsSpelling(n, lang, src) }
+	case sp.family == famPython && !isASCII(string(src)):
+		spell = func(n *node) (string, bool, bool) { return pySpelling(n, lang, src) }
+	}
+	var written []string
+	if spell != nil {
+		if t, respelled, ok := respell(tree, lang, src, spell); ok {
+			written = strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
+			tree, src = t, respelled
 		}
 	}
 
 	f := &parsedFile{
-		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"),
+		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"), written: written,
 		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
 		parents: map[*node]*node{}, text: map[int][][2]int{}, goValues: map[int][]call{},
@@ -2733,12 +2906,12 @@ func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Nod
 }
 
 // identChars are the characters a name may hold past its first, other
-// than $: letters of any script (café, école), combining marks, digits
-// and connectors such as _. A name starts with a letter, _ or $; a
-// JavaScript name may hold $ (flag$, $el), no other language's grammar
-// gives one.
+// than $: letters of any script (café, école), combining marks, digits,
+// connectors such as _, and JavaScript's join controls (U+200C, U+200D). A
+// name starts with a letter, _ or $; a JavaScript name may hold $ (flag$,
+// $el), no other language's grammar gives one.
 const (
-	identChars = `\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}`
+	identChars = `\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\x{200C}\x{200D}`
 	identPat   = `[\p{L}\p{Nl}_$][` + identChars + `$]*`
 )
 
@@ -2754,7 +2927,7 @@ var (
 // taken for them; a union or intersection type argument is missed.
 func typeArgs(fam string) string {
 	if fam == famJS {
-		return `\s*(?:<[\w$.,\s\[\]<>]*>\s*)?`
+		return `\s*(?:<[` + identChars + `$.,\s\[\]<>]*>\s*)?`
 	}
 
 	return `\s*(?:\[[^\]]*\]\s*)?`
@@ -2822,17 +2995,28 @@ func (f *parsedFile) usesAlias(n int, aliases []string) bool {
 // isComponent reports whether a JSX element's name is a component's, not
 // an HTML element's: capitalised, or qualified (<UI.Panel>).
 func isComponent(c call) bool {
-	return c.qualifier != "" || (c.name != "" && unicode.IsUpper(rune(c.name[0])))
+	return c.qualifier != "" || capitalized(c.name)
+}
+
+// capitalized reports whether s starts with a capital letter, of any
+// script (Éclair, not école).
+func capitalized(s string) bool {
+	first, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsUpper(first)
+}
+
+// identRune reports whether r may be part of a name (see identChars).
+func identRune(r rune) bool {
+	return r == '$' || r == '\u200c' || r == '\u200d' ||
+		unicode.In(r, unicode.L, unicode.Nl, unicode.Mn, unicode.Mc, unicode.Nd, unicode.Pc)
 }
 
 // isName reports whether s is an identifier worth looking up: at least two
 // characters, so a one-letter variable isn't searched for.
-func isName(s string) bool { return nameRe.MatchString(s) && norm.NFKC.IsNormalString(s) }
+func isName(s string) bool { return nameRe.MatchString(s) }
 
-// isIdent reports whether s is an identifier, one letter included. A name
-// NFKC normalization changes isn't one: Python reads ﬁle as file, so
-// it isn't looked up as spelled.
-func isIdent(s string) bool { return identRe.MatchString(s) && norm.NFKC.IsNormalString(s) }
+// isIdent reports whether s is an identifier, one letter included.
+func isIdent(s string) bool { return identRe.MatchString(s) }
 
 // enclosing returns the innermost declaration around line.
 func (f *parsedFile) enclosing(line int) (decl, bool) {

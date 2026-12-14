@@ -50,6 +50,16 @@ func TestTemplateRefs(t *testing.T) {
 	}
 }
 
+// Names may hold letters outside ASCII: save is not savé or ésave, and a
+// local or @let named café is told as one.
+func TestTemplateRefs_NonASCIINames(t *testing.T) {
+	assert.Nil(t, templateRefs(`<p>{{ savé() + ésave() }}</p>`, "save"))
+	assert.Equal(t, []int{1}, templateRefs(`<p>{{ café() }}</p>`, "café"))
+	assert.Equal(t, []int{2}, templateRefs("@let déjà = 1;\n@let x = café();", "café"))
+	assert.Equal(t, []int{2}, templateRefs("<input #café>\n<p>{{ caf() }}</p>", "caf"), "#café isn't a local caf")
+	assert.Nil(t, templateRefs("<input #café>\n<p>{{ café() }}</p>", "café"))
+}
+
 func TestTemplateRefs_DollarNames(t *testing.T) {
 	assert.Equal(t, []int{1}, templateRefs(`<p *ngIf="items$ | async as items">`, "items$"))
 	assert.Nil(t, templateRefs(`<p *ngIf="items$ | async">`, "items"))
