@@ -98,6 +98,7 @@ func TestForReview(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, got.Text, want)
 		assert.NotContains(t, got.Text, "func other")
+		assert.Equal(t, strings.Split(want, "\n"), got.Code, "the code lines, without headings or prose")
 	})
 
 	t.Run("pull request whose head isn't checked out", func(t *testing.T) {
@@ -126,6 +127,13 @@ func TestForReview(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, got.Text, "## Related code")
 		assert.Contains(t, got.Text, "### app.go:3-5 (definition of greet)\n\n3\tfunc greet() string {\n4\t\treturn \"hello, world\"\n5\t}\n")
+		assert.Contains(t, got.Code, "\treturn \"hello, world\"", "related code's lines, without their numbers")
+		require.Len(t, got.Related, 1, "the related pieces shown, so the check can leave out what the review's prompt holds")
+		assert.Equal(t, "app.go", got.Related[0].Path)
+		assert.Equal(t, 3, got.Related[0].Start)
+		for _, l := range got.Code {
+			assert.NotContains(t, l, "###")
+		}
 	})
 
 	t.Run("diff without a source", func(t *testing.T) {

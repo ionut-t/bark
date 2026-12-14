@@ -12,6 +12,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -85,14 +86,17 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Events: events}, nil
 	}
 
-	system, prompt := System()+git.FormatReviewNotes(in.Notes), Prompt(in, fs)
-	var log *debuglog.Log
-	if startLog != nil {
-		log = startLog(system, prompt)
+	if in.ReviewPrompt == "" || !llm.SharesPrompts(client) {
+		in.ReviewPrompt, in.ReviewCode, in.ReviewRelated = "", nil, nil
 	}
-	resp, err := client.Generate(ctx, system, prompt)
-	log.Write(resp.Content, resp.Usage)
-	log.Finish(err)
+	system := System() + git.FormatReviewNotes(in.Notes)
+	resp, err := call(ctx, client, system, in, fs, startLog)
+	if errors.Is(err, llm.ErrPromptTooLong) {
+		// The review's prompt holds context the check's own layout leaves
+		// out; without it, the check may fit.
+		in.ReviewPrompt, in.ReviewCode, in.ReviewRelated = "", nil, nil
+		resp, err = call(ctx, client, system, in, fs, startLog)
+	}
 	if err != nil {
 		return Result{Usage: resp.Usage}, fmt.Errorf("error checking findings: %w", err)
 	}
@@ -153,6 +157,47 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 	return res, nil
 }
 
+// relatedToSend is in.Related without the pieces ReviewPrompt already shows,
+// when the check sends it; Related itself stays whole, for the evidence.
+func (in Input) relatedToSend() []enclosing.Piece {
+	if in.ReviewPrompt == "" || len(in.ReviewRelated) == 0 {
+		return in.Related
+	}
+	var out []enclosing.Piece
+	for _, pc := range in.Related {
+		if !slices.ContainsFunc(in.ReviewRelated, func(r enclosing.Piece) bool {
+			return r.Path == pc.Path && r.Start == pc.Start && r.End == pc.End && slices.Equal(r.Lines, pc.Lines)
+		}) {
+			out = append(out, pc)
+		}
+	}
+	return out
+}
+
+// call makes the check's call: with in.ReviewPrompt set, as a shared prompt
+// before the check's own (see Input.ReviewPrompt).
+func call(ctx context.Context, client llm.LLM, system string, in Input, fs []findings.Finding, startLog func(system, prompt string) *debuglog.Log) (llm.Response, error) {
+	prompt := Prompt(in, fs)
+	var log *debuglog.Log
+	if startLog != nil {
+		logged := prompt
+		if in.ReviewPrompt != "" {
+			logged = in.ReviewPrompt + "\n" + secondMessage + "\n" + prompt
+		}
+		log = startLog(system, logged)
+	}
+	var resp llm.Response
+	var err error
+	if in.ReviewPrompt != "" {
+		resp, err = llm.GenerateShared(ctx, client, system, in.ReviewPrompt, prompt)
+	} else {
+		resp, err = client.Generate(ctx, system, prompt)
+	}
+	log.Write(resp.Content, resp.Usage)
+	log.Finish(err)
+	return resp, err
+}
+
 // LoadFiles reads every file the findings in events point to with read.
 // Files that can't be read (deleted, binary or out of reach) are left out.
 func LoadFiles(events []findings.Event, read func(path string) ([]byte, error)) map[string]string {
@@ -182,6 +227,21 @@ type Input struct {
 	// Diff is the reviewed diff with new-side line numbers, as the first
 	// pass saw it.
 	Diff string
+	// ReviewPrompt is the prompt the review was sent, which holds Header
+	// and Diff. With a client that shares prompts (see llm.Sharer), Run
+	// sends it whole as the check's first message, so the provider can read
+	// it from the review's prompt cache, and Prompt leaves Header and Diff
+	// out. Otherwise, or when the model can't take it (see
+	// llm.ErrPromptTooLong), Run leaves it out.
+	ReviewPrompt string
+	// ReviewCode is the code in ReviewPrompt's context
+	// (enclosing.Context.Code): when the check is sent ReviewPrompt,
+	// evidence may quote it.
+	ReviewCode []string
+	// ReviewRelated is the related code ReviewPrompt shows
+	// (enclosing.Context.Related): Prompt doesn't send a piece of Related
+	// again that it shows the same.
+	ReviewRelated []enclosing.Piece
 	// Files maps a path to its full new-side content. Files that couldn't be
 	// read are left out; their findings are checked against the diff alone.
 	// Long files are cut to the lines around the findings (see excerpts).
@@ -212,17 +272,34 @@ type Input struct {
 	Threads []Thread
 }
 
-// Prompt builds the user prompt for checking fs.
+// secondMessage separates, in the BARK_DEBUG log, the review's prompt the
+// check was sent first from its own.
+const secondMessage = "===== prompt, second message ====="
+
+// reviewPromptIntro opens the check's own prompt when the review's prompt
+// is sent before it.
+const reviewPromptIntro = "The message above is the prompt the reviewer was given: the author's context, " +
+	"the code context it had and, under \"Code to review\", the change as a diff " +
+	"(every added and context line starts with its line number in the new file). " +
+	"What follows is what you check its findings with.\n"
+
+// Prompt builds the user prompt for checking fs. With in.ReviewPrompt set,
+// it is the second message, after the review's prompt (see
+// Input.ReviewPrompt): the header and diff are already there.
 func Prompt(in Input, fs []findings.Finding) string {
 	var b strings.Builder
-	if h := strings.TrimSpace(in.Header); h != "" {
-		b.WriteString(h)
-		b.WriteString("\n\n")
-	}
-	b.WriteString("## Diff\n\n")
-	b.WriteString(in.Diff)
-	if !strings.HasSuffix(in.Diff, "\n") {
-		b.WriteString("\n")
+	if in.ReviewPrompt != "" {
+		b.WriteString(reviewPromptIntro)
+	} else {
+		if h := strings.TrimSpace(in.Header); h != "" {
+			b.WriteString(h)
+			b.WriteString("\n\n")
+		}
+		b.WriteString("## Diff\n\n")
+		b.WriteString(in.Diff)
+		if !strings.HasSuffix(in.Diff, "\n") {
+			b.WriteString("\n")
+		}
 	}
 
 	if ex := in.excerpts(fs); len(ex) > 0 {
@@ -233,7 +310,7 @@ func Prompt(in Input, fs []findings.Finding) string {
 		}
 	}
 
-	if rel := enclosing.FormatRelated(in.Related); rel != "" {
+	if rel := enclosing.FormatRelated(in.relatedToSend()); rel != "" {
 		b.WriteString("\n")
 		b.WriteString(rel)
 	}
@@ -784,6 +861,11 @@ type Outcome struct {
 // its severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
 	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
+	if len(in.ReviewCode) > 0 {
+		var review corpus
+		review.addMasked(in.ReviewCode)
+		code = code.with(review)
+	}
 	points := priorPoints(in.Prior)
 	out := make([]Outcome, len(fs))
 	for i, f := range fs {
@@ -968,6 +1050,11 @@ type Review struct {
 	ReviewDiff git.ReviewDiff
 	// Diff is the diff as the review saw it, with line numbers.
 	Diff string
+	// ReviewPrompt is the review's prompt, and ReviewCode and ReviewRelated
+	// the code and related code in its context (see Input.ReviewPrompt).
+	ReviewPrompt  string
+	ReviewCode    []string
+	ReviewRelated []enclosing.Piece
 	// Persona, if set, is the reviewer's prompt; Revise then rewrites the
 	// intro and verdict in its voice. Leave it empty when the review's own
 	// intro and verdict have already been shown (streamed output).
@@ -995,26 +1082,34 @@ type Review struct {
 // Run reads the files the findings in events point to and checks them (see
 // the package function Run).
 func (r Review) Run(ctx context.Context, events []findings.Event) (Result, error) {
-	fs := findingsIn(events)
+	return Run(ctx, r.Client, r.input(ctx, findingsIn(events)), events, r.startLog("check"))
+}
+
+// input is the check's input for fs: the review's, with the files fs point
+// to and code related to them.
+func (r Review) input(ctx context.Context, fs []findings.Finding) Input {
 	inDiff := findingsInDiff(fs, r.ReviewDiff.Diff)
 	files := loadFiles(referencedFiles(shownFor(inDiff, r.Threads)), func(path string) ([]byte, error) {
 		return r.ReviewDiff.NewSideFile(ctx, path)
 	})
 	in := Input{
-		Header:       r.ReviewDiff.ContextHeader,
-		Notes:        r.ReviewDiff.Notes,
-		Diff:         r.Diff,
-		Files:        files,
-		Related:      related(ctx, r.ReviewDiff, r.ReviewDiff.Diff, inDiff, files),
-		Prior:        r.Prior,
-		HouseRules:   r.HouseRules,
-		Instructions: r.Instructions,
-		Threads:      r.Threads,
+		Header:        r.ReviewDiff.ContextHeader,
+		Notes:         r.ReviewDiff.Notes,
+		Diff:          r.Diff,
+		ReviewPrompt:  r.ReviewPrompt,
+		ReviewCode:    r.ReviewCode,
+		ReviewRelated: r.ReviewRelated,
+		Files:         files,
+		Related:       related(ctx, r.ReviewDiff, r.ReviewDiff.Diff, inDiff, files),
+		Prior:         r.Prior,
+		HouseRules:    r.HouseRules,
+		Instructions:  r.Instructions,
+		Threads:       r.Threads,
 	}
 	if r.SameLines != nil {
 		in.SameLines = r.SameLines(fs)
 	}
-	return Run(ctx, r.Client, in, events, r.startLog("check"))
+	return in
 }
 
 // findingsInDiff returns the findings in fs whose file the diff changes.

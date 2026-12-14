@@ -40,6 +40,17 @@ func (m *Meter) Generate(ctx context.Context, system, prompt string) (llm.Respon
 	return resp, err
 }
 
+// SharesPrompts reports whether the client it wraps sends a shared prompt
+// on its own (see llm.Sharer).
+func (m *Meter) SharesPrompts() bool { return llm.SharesPrompts(m.LLM) }
+
+// GenerateShared makes the call and counts its cost.
+func (m *Meter) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	resp, err := llm.GenerateShared(ctx, m.LLM, system, shared, prompt)
+	m.add(resp.Usage)
+	return resp, err
+}
+
 // Stream passes the stream on and counts its cost when it ends, before the
 // response channel is closed.
 func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.Response, <-chan error) {

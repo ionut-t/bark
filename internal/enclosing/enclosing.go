@@ -393,7 +393,14 @@ const maxEnclosingLines = 800
 // Context is the context sections for a review's diff, and the enclosing
 // declarations the line cap left out of them.
 type Context struct {
-	Text    string
+	Text string
+	// Code is the lines of code Text shows that a check may quote as
+	// evidence: the enclosing declarations and the related code, without
+	// headings, prose or line numbers. Library code is left out: the check
+	// never takes it as evidence.
+	Code []string
+	// Related is the related code Text shows (see Related).
+	Related []Piece
 	Dropped []Dropped
 }
 
@@ -449,8 +456,13 @@ func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
 		<-lib
 		return Context{}, err
 	}
-	if rel := FormatRelated(Related(ctx, r.Diff, r, RelatedOptions{MaxLines: reviewRelatedLines})); rel != "" {
+	pieces := Related(ctx, r.Diff, r, RelatedOptions{MaxLines: reviewRelatedLines})
+	if rel := FormatRelated(pieces); rel != "" {
 		c.Text += "\n" + rel + "\n"
+		c.Related = pieces
+		for _, pc := range pieces {
+			c.Code = append(c.Code, pc.Lines...)
+		}
 	}
 	if l := <-lib; l != "" {
 		c.Text += "\n" + l + "\n"
@@ -489,11 +501,13 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 
 	var sb strings.Builder
 	var dropped []Dropped
+	var code []string
 	for i, file := range files {
 		var snippets []string
 		for j, b := range perFile[i] {
 			if kept[i][j] {
 				snippets = append(snippets, b.text)
+				code = append(code, strings.Split(b.text, "\n")...)
 			} else {
 				dropped = append(dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed})
 			}
@@ -520,7 +534,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 		}
 	}
 
-	return Context{Text: sb.String(), Dropped: dropped}, nil
+	return Context{Text: sb.String(), Code: code, Dropped: dropped}, nil
 }
 
 // keepDensest reports which of perFile's blocks fit in budget lines. Blocks

@@ -40,6 +40,17 @@ func (c *Client) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 	return c.next.Stream(ctx, system, prompt)
 }
 
+// SharesPrompts reports whether the client it wraps sends a shared prompt
+// on its own (see llm.Sharer).
+func (c *Client) SharesPrompts() bool { return llm.SharesPrompts(c.next) }
+
+// GenerateShared masks the prompts and makes the call (see SharedPrompts).
+func (c *Client) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	system, shared, prompt, matches := SharedPrompts(system, shared, prompt)
+	c.report(matches)
+	return llm.GenerateShared(ctx, c.next, system, shared, prompt)
+}
+
 // Mask returns a call's prompts as the client sends them (see Prompts),
 // warning about the secrets it hasn't warned about before. A dry run uses
 // it to show what would be sent; it doesn't need a client to pass calls on
@@ -58,17 +69,36 @@ const Note = "Note: placeholders such as `[REDACTED:aws-access-key-id]` above st
 	"and never copy a placeholder into code you write."
 
 // Prompts masks the secrets in a call's system prompt and prompt, as
-// Client sends them, and returns what it found. When it masked any, the
-// prompt ends with Note; the system prompt only changes where a secret was,
-// so it can still be cached.
+// Client sends them, and returns what it found. When it masked any in the
+// prompt, the prompt ends with Note; when only the system prompt had
+// secrets, the system prompt does. Each changes only where it had a secret,
+// so a call that shares the prompt sends the same bytes (see
+// SharedPrompts), and an unchanged system prompt can still be cached.
 func Prompts(system, prompt string) (string, string, []Match) {
 	system, inSystem := Mask(system)
 	prompt, inPrompt := Mask(prompt)
-	matches := append(inSystem, inPrompt...)
-	if len(matches) > 0 {
-		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + Note
+	switch {
+	case len(inPrompt) > 0:
+		prompt = withNote(prompt)
+	case len(inSystem) > 0:
+		system = withNote(system)
 	}
-	return system, prompt, matches
+	return system, prompt, append(inSystem, inPrompt...)
+}
+
+func withNote(s string) string {
+	return strings.TrimRight(s, "\n") + "\n\n" + Note
+}
+
+// SharedPrompts masks a call's prompts as Client sends them with a shared
+// prompt (see llm.Sharer). shared is masked as Prompts masks the prompt of
+// the call that sent it whole, Note included, so both send the same bytes
+// and the provider's cache matches. system and prompt are masked as
+// Prompts masks them.
+func SharedPrompts(system, shared, prompt string) (string, string, string, []Match) {
+	_, shared, inShared := Prompts("", shared)
+	system, prompt, matches := Prompts(system, prompt)
+	return system, shared, prompt, append(inShared, matches...)
 }
 
 // report warns about the secrets in matches not warned about before.

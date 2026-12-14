@@ -112,9 +112,12 @@ func TestClientExplainsPlaceholders(t *testing.T) {
 	assert.True(t, strings.HasPrefix(rec.prompts[0], "+key := \"[REDACTED:aws-access-key-id]\"\n"))
 	assert.True(t, strings.HasSuffix(rec.prompts[0], "\n\n"+Note), "prompt = %q", rec.prompts[0])
 
-	// A secret in the system prompt (house rules, say) gets the note too.
+	// A secret in the system prompt (house rules, say) gets the note
+	// there: the prompt stays as it is, so a call that shares it sends the
+	// same bytes (see SharedPrompts).
 	_, _ = c.Generate(ctx, "rules "+awsKeyID, "+x := 1\n")
-	assert.Equal(t, "+x := 1\n\n"+Note, rec.prompts[1])
+	assert.Equal(t, "+x := 1\n", rec.prompts[1])
+	assert.Equal(t, "rules [REDACTED:aws-access-key-id]\n\n"+Note, rec.systems[1])
 
 	// Without a secret, the prompt is sent as it is.
 	_, _ = c.Generate(ctx, "system", "+x := 1\n")
@@ -127,4 +130,60 @@ func TestPrompts(t *testing.T) {
 	assert.Equal(t, "rules", system)
 	assert.Equal(t, "+key := \"[REDACTED:aws-access-key-id]\"\n\n"+Note, prompt)
 	assert.Len(t, matches, 1)
+}
+
+// sharer is a recorder that also takes a shared prompt (see llm.Sharer).
+type sharer struct {
+	recorder
+	shares bool
+	shared []string
+}
+
+func (s *sharer) SharesPrompts() bool { return s.shares }
+
+func (s *sharer) GenerateShared(_ context.Context, system, shared, prompt string) (llm.Response, error) {
+	s.record(system, prompt)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shared = append(s.shared, shared)
+	return llm.Response{Content: "ok"}, nil
+}
+
+// The check's shared prompt is the review's prompt: masked the same way, it
+// is sent byte for byte as the review sent it, so the provider's cache
+// matches.
+func TestClientMasksSharedPromptAsTheCallThatSentItWhole(t *testing.T) {
+	rec := &sharer{shares: true}
+	c := Wrap(rec, nil)
+	review := "+AWS_ACCESS_KEY_ID=" + awsKeyID + "\n"
+
+	_, err := c.Generate(context.Background(), "review system", review)
+	assert.NoError(t, err)
+	_, err = c.GenerateShared(context.Background(), "check system", review, "findings: "+ghToken)
+	assert.NoError(t, err)
+
+	assert.Equal(t, rec.prompts[0], rec.shared[0], "the shared prompt as the review sent it")
+	assert.NotContains(t, rec.prompts[1], ghToken)
+	assert.True(t, strings.HasSuffix(rec.prompts[1], Note), "the check's own prompt had a secret masked")
+	assert.Equal(t, "check system", rec.systems[1])
+}
+
+func TestClientSharesPromptsAsItsClientDoes(t *testing.T) {
+	assert.True(t, llm.SharesPrompts(Wrap(&sharer{shares: true}, nil)))
+	assert.False(t, llm.SharesPrompts(Wrap(&sharer{}, nil)))
+	assert.False(t, llm.SharesPrompts(Wrap(&recorder{}, nil)))
+}
+
+// A secret only in the review's system prompt (its house rules, say)
+// doesn't change the review's prompt, so the check still shares it.
+func TestClientSharedPromptMatchesWithSecretInSystem(t *testing.T) {
+	rec := &sharer{shares: true}
+	c := Wrap(rec, nil)
+
+	_, err := c.Generate(context.Background(), "rules "+awsKeyID, "+x := 1\n")
+	assert.NoError(t, err)
+	_, err = c.GenerateShared(context.Background(), "check system", "+x := 1\n", "findings")
+	assert.NoError(t, err)
+
+	assert.Equal(t, rec.prompts[0], rec.shared[0])
 }

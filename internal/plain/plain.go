@@ -440,15 +440,18 @@ func RunReview(opts ReviewOptions) error {
 	var checkFn func([]findings.Event) ([]findings.Event, int)
 	if checking {
 		checkReview := check.Review{
-			Client:       client,
-			ReviewDiff:   reviewDiff,
-			Diff:         diff,
-			HouseRules:   rules.Text,
-			Instructions: reviewInstructions,
-			LogDir:       opts.Paths.State,
-			Provider:     provider,
-			Model:        model,
-			Pricing:      meter.Pricing(),
+			Client:        client,
+			ReviewDiff:    reviewDiff,
+			Diff:          diff,
+			ReviewPrompt:  promptText,
+			ReviewCode:    enclosingContext.Code,
+			ReviewRelated: enclosingContext.Related,
+			HouseRules:    rules.Text,
+			Instructions:  reviewInstructions,
+			LogDir:        opts.Paths.State,
+			Provider:      provider,
+			Model:         model,
+			Pricing:       meter.Pricing(),
 		}
 
 		if !opts.Stream {

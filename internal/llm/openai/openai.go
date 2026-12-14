@@ -2,7 +2,10 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -27,9 +30,39 @@ func applySystem(params *responses.ResponseNewParams, system string) {
 
 // params builds a request. Only reasoning models (gpt-5, o-series) accept
 // an effort; others may reject the request.
+//
+// The prompt goes as one user message, built as sharedParams builds its
+// first, so a later call that shares it sends the same input up to there.
 func (o *OpenAI) params(system, prompt string) responses.ResponseNewParams {
+	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
+		userMessage(prompt),
+	}})
+}
+
+// sharedParams builds a request whose input is shared, then prompt, each a
+// user message. OpenAI looks for cached prefixes at the ends of messages,
+// so a call whose whole prompt was shared wrote an entry that ends where
+// the first message does. GPT-6.2 and later put the instructions after the
+// input, so the calls' different system prompts don't break the match.
+// Without cache options, the request writes the whole input too (the
+// implicit breakpoint); explicit breakpoints would avoid that, but only
+// GPT-5.6 and later take them.
+func (o *OpenAI) sharedParams(system, shared, prompt string) responses.ResponseNewParams {
+	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
+		userMessage(shared),
+		userMessage(prompt),
+	}})
+}
+
+func userMessage(text string) responses.ResponseInputItemUnionParam {
+	return responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
+		{OfInputText: &responses.ResponseInputTextParam{Text: text}},
+	}, responses.EasyInputMessageRoleUser)
+}
+
+func (o *OpenAI) paramsFor(system string, input responses.ResponseNewParamsInputUnion) responses.ResponseNewParams {
 	params := responses.ResponseNewParams{
-		Input: responses.ResponseNewParamsInputUnion{OfString: openai.String(prompt)},
+		Input: input,
 		Model: openai.ChatModel(o.model),
 	}
 	applySystem(&params, system)
@@ -133,11 +166,55 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 }
 
 func (o *OpenAI) Generate(ctx context.Context, system, prompt string) (llm.Response, error) {
+	return o.generate(ctx, o.params(system, prompt))
+}
+
+// SharesPrompts reports whether the model can read a shared prompt from
+// another call's cache (see llm.Sharer): only one that puts the
+// instructions after the input, which OpenAI's docs say GPT-6.2 and later
+// do. On others the calls' different instructions come first, so sharing
+// would only make the call longer.
+func (o *OpenAI) SharesPrompts() bool { return instructionsAfterInput(o.model) }
+
+// gptVersion reads the version of a "gpt-N" or "gpt-N.M" model name, alone
+// or followed by "-"; any other name, a fine-tuned model's say, is unknown.
+var gptVersion = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-|$)`)
+
+// instructionsAfterInput reports whether model is known to be GPT-6.2 or
+// later.
+func instructionsAfterInput(model string) bool {
+	m := gptVersion.FindStringSubmatch(model)
+	if m == nil {
+		return false
+	}
+	major, err := strconv.Atoi(m[1])
+	if err != nil {
+		return false
+	}
+	minor := 0
+	if m[2] != "" {
+		if minor, err = strconv.Atoi(m[2]); err != nil {
+			return false
+		}
+	}
+	return major > 6 || major == 6 && minor >= 2
+}
+
+// GenerateShared sends shared and prompt as two messages (see sharedParams).
+// A call over the model's context window wraps llm.ErrPromptTooLong.
+func (o *OpenAI) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	resp, err := o.generate(ctx, o.sharedParams(system, shared, prompt))
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) && apiErr.Code == "context_length_exceeded" {
+		err = fmt.Errorf("%w: %w", llm.ErrPromptTooLong, err)
+	}
+	return resp, err
+}
+
+func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParams) (llm.Response, error) {
 	if ctx.Err() != nil {
 		return llm.Response{}, ctx.Err()
 	}
-
-	params := o.params(system, prompt)
 
 	resp, err := o.client.Responses.New(ctx, params)
 	if err != nil {

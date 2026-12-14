@@ -148,3 +148,21 @@ func TestMeterCostRounds(t *testing.T) {
 	assert.Equal(t, 0.3, c.USD, "exact: it is rounded")
 	assert.Equal(t, 0.3, c.Steps[0].USD)
 }
+
+// sharingLLM is a fakeLLM that takes a shared prompt (see llm.Sharer).
+type sharingLLM struct{ fakeLLM }
+
+func (sharingLLM) SharesPrompts() bool { return true }
+
+func (s sharingLLM) GenerateShared(context.Context, string, string, string) (llm.Response, error) {
+	return llm.Response{Content: "ok", Usage: s.usage}, s.err
+}
+
+func TestMeterCountsGenerateShared(t *testing.T) {
+	m := NewMeter(sharingLLM{fakeLLM{usage: &llm.Usage{InputTokens: 1_000_000, OutputTokens: 500_000}}}, testPricing)
+	require.True(t, llm.SharesPrompts(m))
+	_, err := llm.GenerateShared(context.Background(), m, "s", "shared", "p")
+	require.NoError(t, err)
+	assert.InDelta(t, 2.0, m.total, 1e-9)
+	assert.False(t, llm.SharesPrompts(NewMeter(fakeLLM{}, testPricing)))
+}

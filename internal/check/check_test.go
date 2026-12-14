@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
+	"github.com/ionut-t/bark/v2/internal/enclosing"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -851,4 +852,177 @@ func TestReviewRunSendsInstructions(t *testing.T) {
 
 	require.Len(t, prompts, 1)
 	assert.Contains(t, prompts[0], "Flag ignored errors.")
+}
+
+// sharingLLM is a fakeLLM that takes a shared prompt (see llm.Sharer) and
+// records it in shared.
+type sharingLLM struct {
+	fakeLLM
+	shared *string
+}
+
+func (sharingLLM) SharesPrompts() bool { return true }
+
+func (s sharingLLM) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	*s.shared = shared
+	return s.Generate(ctx, system, prompt)
+}
+
+// reviewInput is input() with the review's prompt, as the review sent it:
+// its header, code context and diff.
+func reviewInput() Input {
+	in := input()
+	in.Header = "## PR #7: Add f\n"
+	in.ReviewCode = []string{"func helper() int { return 41 }"}
+	context := "## Related code\n\n### b.go:1-1 (definition of helper)\n\n1\tfunc helper() int { return 41 }\n"
+	in.ReviewPrompt = in.Header + "\n" + context + "**Code to review:**\n" + diff
+	return in
+}
+
+// With a client that shares prompts, the check sends the review's prompt
+// whole, first, so the provider can read it from the review's cache, and
+// leaves the header and diff out of its own prompt.
+func TestRunSendsReviewPromptFirst(t *testing.T) {
+	t.Parallel()
+
+	in := reviewInput()
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
+	var sent [2]string
+	var shared string
+	calls := 0
+	_, err := Run(context.Background(), sharingLLM{fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls, sent: &sent}, &shared}, in, events, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, in.ReviewPrompt, shared)
+	own := sent[1]
+	assert.True(t, strings.HasPrefix(own, reviewPromptIntro), own)
+	assert.NotContains(t, own, "## Diff")
+	assert.NotContains(t, own, "PR #7")
+	assert.NotContains(t, own, "+func f(m map[string]int) {", "the diff is in the review's prompt")
+	assert.Contains(t, own, "### a.go\n\n1\tpackage a\n")
+	assert.Contains(t, own, "## Findings\n\n1. ")
+}
+
+// A client that can't share prompts gets the check's own layout: the
+// review's prompt would only make the call longer.
+func TestRunWithoutSharingSendsDiff(t *testing.T) {
+	t.Parallel()
+
+	in := reviewInput()
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
+	var sent [2]string
+	calls := 0
+	_, err := Run(context.Background(), fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls, sent: &sent}, in, events, nil)
+	require.NoError(t, err)
+
+	plain := in
+	plain.ReviewPrompt, plain.ReviewCode = "", nil
+	assert.Equal(t, Prompt(plain, findingsIn(events)), sent[1])
+	assert.NotContains(t, sent[1], "helper")
+}
+
+// Evidence may quote the code context in the review's prompt when the check
+// was sent it, and not otherwise.
+func TestRunEvidenceFromReviewContext(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Off by one"}}}
+	output := `{"id":1,"verdict":"keep","evidence":"func helper() int { return 41 }","reason":"r"}`
+	var shared string
+
+	calls := 0
+	res, err := Run(context.Background(), sharingLLM{fakeLLM{output: output, calls: &calls}, &shared}, reviewInput(), events, nil)
+	require.NoError(t, err)
+	assert.Empty(t, res.Events[0].Finding.Doubt, "the check was shown the review's context")
+
+	res, err = Run(context.Background(), fakeLLM{output: output, calls: &calls}, reviewInput(), events, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Events[0].Finding.Doubt, "the check wasn't shown the review's context")
+}
+
+// A heading of the review's code context isn't code: quoted alone, it backs
+// nothing.
+func TestRunEvidenceNotFromReviewContextHeadings(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Off by one"}}}
+	output := `{"id":1,"verdict":"keep","evidence":"### b.go:1-1 (definition of helper)","reason":"r"}`
+	var shared string
+	calls := 0
+	res, err := Run(context.Background(), sharingLLM{fakeLLM{output: output, calls: &calls}, &shared}, reviewInput(), events, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Events[0].Finding.Doubt)
+}
+
+// tooLongLLM is a sharingLLM whose shared calls are too long for the model.
+type tooLongLLM struct{ sharingLLM }
+
+func (tooLongLLM) GenerateShared(context.Context, string, string, string) (llm.Response, error) {
+	return llm.Response{}, fmt.Errorf("request: %w", llm.ErrPromptTooLong)
+}
+
+// The review's prompt makes the check longer than its own layout: when the
+// model can't take it, the check is sent in its own layout instead.
+func TestRunTooLongForSharingSendsOwnLayout(t *testing.T) {
+	t.Parallel()
+
+	in := reviewInput()
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
+	var sent [2]string
+	var shared string
+	calls := 0
+	res, err := Run(context.Background(), tooLongLLM{sharingLLM{fakeLLM{output: `{"id":1,"verdict":"keep"}`, calls: &calls, sent: &sent}, &shared}}, in, events, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Checked)
+	assert.Equal(t, 1, calls)
+	assert.True(t, strings.HasPrefix(sent[1], "## PR #7: Add f\n\n## Diff\n\n"), sent[1])
+}
+
+// The check is told what the evidence checker accepts: library code in the
+// review's prompt can inform it but isn't evidence (see Apply).
+func TestSystem_LibraryCodeIsntEvidence(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, System(), "not its library code")
+}
+
+// Related code the review's prompt already shows isn't sent again in the
+// shared layout; the standalone layout still has it, and evidence may
+// quote it either way.
+func TestPromptSharedLeavesOutRelatedInReviewPrompt(t *testing.T) {
+	t.Parallel()
+
+	shown := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 41 }"}}
+	other := enclosing.Piece{Path: "c.go", Start: 5, End: 5, Label: "definition of other", Lines: []string{"func other() {}"}}
+	moved := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 42 }"}}
+	in := reviewInput()
+	in.ReviewRelated = []enclosing.Piece{shown}
+	fs := []findings.Finding{{File: "a.go", Line: 4, Title: "t"}}
+
+	in.Related = []enclosing.Piece{shown, other}
+	got := Prompt(in, fs)
+	assert.NotContains(t, got, "### b.go:1-1")
+	assert.Contains(t, got, "### c.go:5-5 (definition of other)")
+
+	in.Related = []enclosing.Piece{moved}
+	assert.Contains(t, Prompt(in, fs), "return 42", "a piece with other lines is sent")
+
+	in.Related = []enclosing.Piece{shown}
+	assert.NotContains(t, Prompt(in, fs), "## Related code", "no heading over nothing")
+
+	in.ReviewPrompt = ""
+	assert.Contains(t, Prompt(in, fs), "### b.go:1-1 (definition of helper)")
+}
+
+// Everything the review hands over for sharing reaches the check's input.
+func TestReviewInputCarriesReviewPrompt(t *testing.T) {
+	t.Parallel()
+
+	piece := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Lines: []string{"func helper() {}"}}
+	r := Review{ReviewPrompt: "review prompt", ReviewCode: []string{"func helper() {}"}, ReviewRelated: []enclosing.Piece{piece}}
+
+	in := r.input(t.Context(), nil)
+	assert.Equal(t, "review prompt", in.ReviewPrompt)
+	assert.Equal(t, r.ReviewCode, in.ReviewCode)
+	assert.Equal(t, r.ReviewRelated, in.ReviewRelated)
 }
