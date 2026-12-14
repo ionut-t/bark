@@ -77,16 +77,18 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 				add(call{name: c.Text(src), kind: refValue})
 			}
 			return true
-		case "extends_clause":
-			// A class's base is a value: class C extends Base.
-			if v := n.ChildByFieldName("value", lang); v != nil && v.Type(lang) == "identifier" {
-				add(call{name: v.Text(src), kind: refType})
-			}
 		case "class_heritage":
-			// JavaScript's has no extends_clause: the base is its own
-			// expression.
-			if v := n.NamedChild(0); v != nil && v.Type(lang) == "identifier" {
-				add(call{name: v.Text(src), kind: refType})
+			// A class's base is a value: class C extends Base, or
+			// extends ns.Base. Its type arguments are walked on.
+			for _, v := range jsBases(n, lang) {
+				switch {
+				case v != nil && v.Type(lang) == "identifier":
+					add(call{name: v.Text(src), kind: refType})
+				case v != nil && v.Type(lang) == "member_expression":
+					if obj := v.ChildByFieldName("object", lang); obj != nil && obj.Type(lang) == "identifier" {
+						addQualified(obj, v.ChildByFieldName("property", lang), src, add)
+					}
+				}
 			}
 		}
 	case famGo:

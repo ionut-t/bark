@@ -2444,16 +2444,7 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		}
 		for i := 0; i < n.NamedChildCount(); i++ {
 			if h := n.NamedChild(i); h.Type(lang) == "class_heritage" {
-				var bases []*node
-				for _, ec := range descendants(h, lang, "extends_clause") {
-					bases = append(bases, ec.ChildByFieldName("value", lang))
-				}
-				// JavaScript's grammar has no extends_clause: the
-				// heritage holds the base expression itself.
-				if c := h.NamedChild(0); len(bases) == 0 && c != nil && c.Type(lang) != "implements_clause" {
-					bases = append(bases, c)
-				}
-				for _, v := range bases {
+				for _, v := range jsBases(h, lang) {
 					switch {
 					case v != nil && v.Type(lang) == "identifier": // extends Base, extends Base<T>
 						out = append(out, call{name: v.Text(src), kind: refType})
@@ -2472,6 +2463,35 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		}
 	}
 	return out, incomplete
+}
+
+// jsBases returns the base expressions of a class_heritage h: in
+// TypeScript its extends_clause's, in JavaScript (whose grammar has no
+// extends_clause) its own, past any comment. Parentheses around one are
+// dropped: extends (Base) is Base.
+func jsBases(h *node, lang *gotreesitter.Language) []*node {
+	// Direct children: an extends expression's class has its own.
+	var out []*node
+	cs := namedChildren(h)
+	for _, ec := range cs {
+		if ec.Type(lang) == "extends_clause" {
+			out = append(out, ec.ChildByFieldName("value", lang))
+		}
+	}
+	if len(out) == 0 && len(cs) > 0 && cs[0].Type(lang) != "implements_clause" {
+		out = append(out, cs[0])
+	}
+	for i, v := range out {
+		for v != nil && v.Type(lang) == "parenthesized_expression" {
+			cs := namedChildren(v)
+			if len(cs) != 1 {
+				break
+			}
+			v = cs[0]
+		}
+		out[i] = v
+	}
+	return out
 }
 
 // tsImplements returns the types a TypeScript class declaration n
