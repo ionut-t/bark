@@ -1074,8 +1074,11 @@ func checkFindings(r check.Review, events []findings.Event, meter *prices.Meter,
 	}
 
 	// The intro and verdict were written before the check; rewrite them so
-	// they don't demand fixes for doubted findings.
-	revised, ok, err := r.Revise(ctx, res.Events)
+	// they don't demand fixes for doubted findings. The rewrite is a call
+	// of its own, with a timeout of its own.
+	reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
+	defer reviseCancel()
+	revised, ok, err := r.Revise(reviseCtx, res.Events)
 	meter.Mark("verdict rewrite")
 	switch {
 	case err != nil:

@@ -843,6 +843,51 @@ func TestCheckFindingsNoCallForThreadsFixedElsewhereAlone(t *testing.T) {
 	assert.Nil(t, fixed)
 }
 
+// slowLLM answers each call with the next of outputs after the matching
+// delay, or fails once ctx is done first.
+type slowLLM struct {
+	emptyLLM
+	calls   *int
+	delays  []time.Duration
+	outputs []string
+}
+
+func (s slowLLM) Generate(ctx context.Context, _, _ string) (llm.Response, error) {
+	i := *s.calls
+	*s.calls++
+	select {
+	case <-time.After(s.delays[i]):
+		return llm.Response{Content: s.outputs[i]}, nil
+	case <-ctx.Done():
+		return llm.Response{}, ctx.Err()
+	}
+}
+
+// The verdict rewrite is a model call of its own and gets a timeout of its
+// own: a check that takes most of the timeout doesn't leave the rewrite
+// too little time.
+func TestCheckFindingsRewriteGetsItsOwnTimeout(t *testing.T) {
+	events := []findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 1, Severity: findings.Low, Title: "A"}},
+		{Verdict: "Fix A."},
+	}
+	calls := 0
+	r := check.Review{
+		Client: slowLLM{
+			calls:   &calls,
+			delays:  []time.Duration{300 * time.Millisecond, 200 * time.Millisecond},
+			outputs: []string{`{"id":1,"verdict":"drop","reason":"No."}`, `{"type":"verdict","text":"Fine."}`},
+		},
+		Persona: "You are Linus.",
+	}
+	got, checked, _ := checkFindings(r, events, nil, 400*time.Millisecond)
+	assert.Equal(t, 1, checked)
+	assert.Equal(t, 2, calls, "the check and the rewrite")
+	require.Len(t, got, 2)
+	assert.Equal(t, "No.", got[0].Finding.Doubt)
+	assert.Equal(t, "Fine.", got[1].Verdict, "the rewrite finished in its own 400ms")
+}
+
 func TestSkipPost(t *testing.T) {
 	t.Parallel()
 

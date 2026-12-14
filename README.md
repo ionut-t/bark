@@ -635,7 +635,7 @@ bark review --timeout 20m    # this run (also bark commit and bark pr)
 bark config --timeout 20m    # for good, every command
 ```
 
-Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes and the check another 20. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubts a finding, the rewrite of the verdict another 20. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
 
 ---
 
