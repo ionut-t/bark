@@ -1,9 +1,11 @@
 package enclosing
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // pyRepo is a src-layout Python package with three classes named Project:
@@ -298,6 +300,39 @@ func TestRelated_PythonFunctionScopedDottedCalls(t *testing.T) {
 			line := lineOf(t, repo[tt.path], tt.changed)
 			got := findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// Python names are read NFKC normalized, each on its own: one that would
+// read as a keyword stays as written without holding back the others, and
+// Go's stream-safe U+034F, which Python doesn't insert, isn't taken.
+func TestParse_PythonSpellings(t *testing.T) {
+	marks := "x" + strings.Repeat("\u0301", 31)
+	tests := []struct {
+		name, src, want string
+	}{
+		{
+			name: "compatibility forms",
+			src:  "def ﬁnal():\n    return ﬁnal\n",
+			want: "def final():\n    return final\n",
+		},
+		{
+			name: "a keyword stays, a soft keyword is a name",
+			src:  "def ｍatch():\n    pass\n\n\nｍatch()\nｃｌａｓｓ = 1\n",
+			want: "def match():\n    pass\n\n\nmatch()\nｃｌａｓｓ = 1\n",
+		},
+		{
+			name: "no stream-safe insertion",
+			src:  marks + " = 1\nﬁnal = " + marks + "\n",
+			want: marks + " = 1\nfinal = " + marks + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := parse("app/a.py", []byte(tt.src))
+			require.NotNil(t, f)
+			assert.Equal(t, strings.Split(strings.TrimSuffix(tt.want, "\n"), "\n"), f.lines)
 		})
 	}
 }

@@ -1309,20 +1309,28 @@ func (r ReviewDiff) searchSource(ctx context.Context) (string, error) {
 // as a whole word, at the version of the repository the diff's new side
 // belongs to, among the files matching the glob patterns (e.g. "*.go").
 func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]string, error) {
-	return r.grep(ctx, []string{"-w"}, word, globs)
+	return r.grep(ctx, []string{"-w", "-F"}, word, globs, nil)
 }
 
 // GrepFold is Grep ignoring case.
 func (r ReviewDiff) GrepFold(ctx context.Context, word string, globs ...string) ([]string, error) {
-	return r.grep(ctx, []string{"-w", "-i"}, word, globs)
+	return r.grep(ctx, []string{"-w", "-F", "-i"}, word, globs, nil)
 }
 
 // GrepText is Grep for text anywhere, not only as a whole word.
 func (r ReviewDiff) GrepText(ctx context.Context, text string, globs ...string) ([]string, error) {
-	return r.grep(ctx, nil, text, globs)
+	return r.grep(ctx, []string{"-F"}, text, globs, nil)
 }
 
-func (r ReviewDiff) grep(ctx context.Context, flags []string, word string, globs []string) ([]string, error) {
+// GrepNonASCII returns, as Grep does, the text files that hold a byte
+// outside printable ASCII and whitespace: any character outside ASCII.
+func (r ReviewDiff) GrepNonASCII(ctx context.Context, globs ...string) ([]string, error) {
+	// In the C locale, the pattern matches bytes: those of any character
+	// outside ASCII are outside the class.
+	return r.grep(ctx, []string{"-E", "-I"}, `[^ -~[:space:]]`, globs, []string{"LC_ALL=C"})
+}
+
+func (r ReviewDiff) grep(ctx context.Context, flags []string, word string, globs, env []string) ([]string, error) {
 	src, err := r.searchSource(ctx)
 	if err != nil {
 		return nil, err
@@ -1332,7 +1340,7 @@ func (r ReviewDiff) grep(ctx context.Context, flags []string, word string, globs
 		return nil, err
 	}
 
-	args := append([]string{"grep", "-l", "-F", "--full-name"}, flags...)
+	args := append([]string{"grep", "-l", "--full-name"}, flags...)
 	args = append(args, "-e", word)
 	switch src {
 	case "":
@@ -1347,6 +1355,9 @@ func (r ReviewDiff) grep(ctx context.Context, flags []string, word string, globs
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = root
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
 		return nil, nil // no matches

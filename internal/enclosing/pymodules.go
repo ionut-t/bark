@@ -385,6 +385,11 @@ func pySpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 		return "", false, false
 	}
 	name = norm.NFKC.String(text)
+	if strings.Count(name, "\u034f") != strings.Count(text, "\u034f") {
+		// Go's stream-safe form put in a U+034F that Python doesn't: a
+		// name with over 30 combining marks in a row stays as written.
+		return "", false, false
+	}
 	return name, pyKeywords[name], true
 }
 

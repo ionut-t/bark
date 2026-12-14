@@ -58,6 +58,7 @@ func TestTemplateRefs_NonASCIINames(t *testing.T) {
 	assert.Equal(t, []int{2}, templateRefs("@let déjà = 1;\n@let x = café();", "café"))
 	assert.Equal(t, []int{2}, templateRefs("<input #café>\n<p>{{ caf() }}</p>", "caf"), "#café isn't a local caf")
 	assert.Nil(t, templateRefs("<input #café>\n<p>{{ café() }}</p>", "café"))
+	assert.Nil(t, templateRefs(`<p>{{ caf·e() }}</p>`, "caf"))
 }
 
 func TestTemplateRefs_DollarNames(t *testing.T) {

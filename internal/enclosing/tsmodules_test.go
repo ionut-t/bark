@@ -1100,6 +1100,11 @@ func TestDecodeTSNames(t *testing.T) {
 			src:  "const pre\\u200ccafé = 1;\n",
 			want: "const pre\u200ccafé = 1;\n",
 		},
+		{
+			name: "a middle dot in a name",
+			src:  "const caf\\u00b7e = 1;\n",
+			want: "const caf·e = 1;\n",
+		},
 		{name: "an escape that spells no name", src: "const a\\u0020b = 1;\n"},
 	}
 	for _, tt := range tests {

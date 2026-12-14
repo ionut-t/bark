@@ -548,6 +548,16 @@ func TestReviewDiff_Grep(t *testing.T) {
 		assert.Equal(t, []string{"feature.txt"}, got)
 	})
 
+	t.Run("characters outside ASCII", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("def \uFB01nal():\n\tpass\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plain.txt"), []byte("def final():\r\n\tpass\n"), 0o644))
+
+		got, err := review(t, WorkingTreeDiff(false)).GrepNonASCII(t.Context(), "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"feature.txt"}, got)
+	})
+
 	t.Run("staged", func(t *testing.T) {
 		dir := newDivergedRepo(t)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("staged\n"), 0o644))

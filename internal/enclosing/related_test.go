@@ -46,6 +46,11 @@ func (f fakeRepo) GrepText(_ context.Context, text string, globs ...string) ([]s
 	return f.search(regexp.MustCompile(regexp.QuoteMeta(text)), globs)
 }
 
+// GrepNonASCII is Grep for files holding any character outside ASCII.
+func (f fakeRepo) GrepNonASCII(_ context.Context, globs ...string) ([]string, error) {
+	return f.search(regexp.MustCompile(`[^\x00-\x7F]`), globs)
+}
+
 func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
 	// As git grep -w: no word character either side, so flag$ is a word.
 	return f.search(regexp.MustCompile(flags+`(?:^|\W)`+regexp.QuoteMeta(word)+`(?:\W|$)`), globs)
@@ -3034,12 +3039,36 @@ func TestRelated_NonASCIINames(t *testing.T) {
 			want: []string{"src/use.tsx:3-5 A calls Éclair"},
 		},
 		{
-			name: "tsx, a lowercase name outside ASCII is an element",
+			name: "tsx, only an ASCII lowercase tag is an element",
 			repo: fakeRepo{
-				"src/c.tsx":   "export function école() {\n  return 2;\n}\n",
-				"src/use.tsx": "import { école } from './c';\n\nexport function B() {\n  return <école />;\n}\n"},
+				"src/c.tsx":   "export function école() {\n  return 2;\n}\nexport function badge() {\n  return 3;\n}\n",
+				"src/use.tsx": "import { école, badge } from './c';\n\nexport function B() {\n  return <école />;\n}\nexport function C() {\n  return <badge />;\n}\n"},
 			path: "src/c.tsx", at: "return 2",
-			reject: []string{"B calls école"},
+			want: []string{"src/use.tsx:3-5 B calls école"},
+		},
+		{
+			name: "tsx, an ASCII lowercase tag isn't a caller",
+			repo: fakeRepo{
+				"src/c.tsx":   "export function badge() {\n  return 3;\n}\n",
+				"src/use.tsx": "import { badge } from './c';\n\nexport function C() {\n  return <badge />;\n}\n"},
+			path: "src/c.tsx", at: "return 3",
+			reject: []string{"C calls badge"},
+		},
+		{
+			name: "typescript, a middle dot continues a name",
+			repo: fakeRepo{
+				"src/a.ts":   "export function caf() {\n  return 1;\n}\n",
+				"src/use.ts": "function caf·e() {\n  return 2;\n}\n\nexport function f() {\n  return caf·e();\n}\n"},
+			path: "src/a.ts", at: "return 1",
+			reject: []string{"f calls caf"},
+		},
+		{
+			name: "python, a caller spelling the name in a compatibility form",
+			repo: fakeRepo{"app/__init__.py": "",
+				"app/a.py": "def final():\n    return 1\n",
+				"app/b.py": "from app.a import ﬁnal\n\n\ndef use():\n    return ﬁnal()\n"},
+			path: "app/a.py", at: "return 1",
+			want: []string{"app/b.py:4-5 use calls final"},
 		},
 		{
 			name: "typescript, a join control continues a name",
@@ -3062,4 +3091,23 @@ func TestRelated_NonASCIINames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A name's search, with the files that spell it only escaped, is capped
+// as one: more files than maxGrepFiles together give none.
+func TestRelated_RespelledFilesShareTheCap(t *testing.T) {
+	repo := fakeRepo{"src/a.ts": "export function refresh() {\n  return 1;\n}\n"}
+	for i := range 30 {
+		repo[fmt.Sprintf("src/plain%d.ts", i)] = "import { refresh } from './a';\nrefresh();\n"
+		repo[fmt.Sprintf("src/escaped%d.ts", i)] = "import { re\\u0066resh } from './a';\nre\\u0066resh();\n"
+	}
+	r := &related{ctx: t.Context(), repo: repo, files: map[string]*parsedFile{}, greps: map[string][]string{}, ignored: func(string) bool { return false }}
+	assert.Empty(t, r.grep("refresh", jsSpec.globs))
+
+	delete(repo, "src/plain0.ts")
+	for i := range 21 {
+		delete(repo, fmt.Sprintf("src/plain%d.ts", i+1))
+	}
+	r = &related{ctx: t.Context(), repo: repo, files: map[string]*parsedFile{}, greps: map[string][]string{}, ignored: func(string) bool { return false }}
+	assert.Len(t, r.grep("refresh", jsSpec.globs), 8+30+1)
 }
