@@ -3,8 +3,10 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -290,6 +292,12 @@ func TestGenerateRetriesFailedStreams(t *testing.T) {
 			readErrs: map[int]error{0: io.ErrUnexpectedEOF}, wantCalls: 2},
 		{name: "connection reset, then fine", bodies: []string{endedEarly, full},
 			readErrs: map[int]error{0: syscall.ECONNRESET}, wantCalls: 2},
+		// An HTTP/2 stream reset reaches the body as an error no
+		// connection error matches.
+		{name: "stream reset, then fine", bodies: []string{endedEarly, full},
+			readErrs: map[int]error{0: errors.New("stream error: stream ID 3; INTERNAL_ERROR; received from peer")}, wantCalls: 2},
+		{name: "reset before any event, then fine", bodies: []string{"", full},
+			readErrs: map[int]error{0: syscall.ECONNRESET}, wantCalls: 2},
 		{name: "api error twice, then fine", bodies: []string{apiError, apiError, full}, wantCalls: 3},
 		{name: "ended early, then fine", bodies: []string{endedEarly, full}, wantCalls: 2},
 		{name: "overloaded every time", bodies: []string{overloaded}, wantCalls: 3, wantErr: true},
@@ -362,7 +370,11 @@ func TestOutputCapLookupDoesNotBlockOtherCalls(t *testing.T) {
 		_, _ = w.Write([]byte(textStream("ok", "end_turn", 1)))
 	}))
 	defer srv.Close()
-	defer close(release)
+	// Closing, not sending, frees the first lookup even if it has
+	// already given up, and closes once whatever the test does.
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseAll()
 	a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
 		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
 	)}
@@ -387,8 +399,89 @@ func TestOutputCapLookupDoesNotBlockOtherCalls(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the second call waited on the first one's lookup past its own deadline")
 	}
-	release <- struct{}{}
-	<-firstDone
+	releaseAll()
+	select {
+	case <-firstDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first call didn't finish once its lookup was released")
+	}
+}
+
+// A request that never got a response was the SDK's to retry, and it has:
+// Generate doesn't try it again.
+func TestGenerateLeavesUnopenedRequestsToTheSDK(t *testing.T) {
+	var mu sync.Mutex
+	posts := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			posts++
+			mu.Unlock()
+		}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	})}
+	a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(client), option.WithMaxRetries(0),
+	)}
+
+	_, err := a.Generate(t.Context(), "", "prompt")
+	require.Error(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, posts)
+}
+
+// When the lookup fails after another call has cached the model's limit,
+// the cached limit wins over the guess from the model's name.
+func TestOutputCapRechecksTheCacheAfterAFailedLookup(t *testing.T) {
+	var a *Anthropic
+	var mu sync.Mutex
+	var maxTokens []int64
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			// Another call caches the limit while this lookup fails.
+			a.capMu.Lock()
+			a.outputLimit = 32_000
+			a.capMu.Unlock()
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"api_error","message":"down"}}`)),
+				Request:    r,
+			}, nil
+		}
+		var body struct {
+			MaxTokens int64 `json:"max_tokens"`
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		maxTokens = append(maxTokens, body.MaxTokens)
+		mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(textStream("ok", "end_turn", 1))),
+			Request:    r,
+		}, nil
+	})}
+	// The name says 64k; the cached limit says 32k.
+	a = &Anthropic{model: "claude-opus-4-5", client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(client), option.WithMaxRetries(0),
+	)}
+
+	_, err := a.Generate(t.Context(), "", "prompt")
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int64{32_000}, maxTokens)
 }
 
 // The no-text error names the limit the model actually hit, even when a
