@@ -1158,12 +1158,19 @@ func related(ctx context.Context, repo enclosing.Repo, diff string, fs []finding
 	return enclosing.Related(ctx, diff, repo, enclosing.RelatedOptions{MaxLines: relatedLines, Focus: focus, Skip: skip})
 }
 
+// Revises reports whether Revise would call the model for events: there's
+// a persona to write in, and an intro or verdict that may rest on a finding
+// the check doubted (NeedsRevision).
+func (r Review) Revises(events []findings.Event) bool {
+	return r.Persona != "" && NeedsRevision(events)
+}
+
 // Revise rewrites the intro and verdict of a checked review in the
 // persona's voice when the check doubted findings they may rest on (see the
 // package function Revise). It reports whether it did; without a persona,
 // or with nothing doubted, it makes no call.
 func (r Review) Revise(ctx context.Context, events []findings.Event) ([]findings.Event, bool, error) {
-	if r.Persona == "" || !NeedsRevision(events) {
+	if !r.Revises(events) {
 		return events, false, nil
 	}
 	out, err := Revise(ctx, r.Client, r.Persona, events, r.startLog("verdict"))
