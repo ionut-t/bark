@@ -759,7 +759,8 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 	})
 	t.Run("from the package's own type of a predeclared name", func(t *testing.T) {
 		// type int struct{ Store } hides the predeclared int, in the file
-		// or in another of the package: Report has what Store promotes.
+		// or in another of the package: Report has what Store promotes,
+		// and nothing else.
 		for name, files := range map[string]fakeRepo{
 			"another file":  {"app/def.go": "package app\n\ntype Report int\n", "app/int.go": "package app\n\ntype int struct {\n\tStore\n}\n"},
 			"the same file": {"app/def.go": "package app\n\ntype Report int\n\ntype int struct {\n\tStore\n}\n"},
@@ -768,10 +769,32 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 				runReceiverCases(t, with(goScopeRepo, files), []receiverCase{{
 					name: "use", path: "app/use.go",
 					code: "package app\n\nfunc Run(rp Report) {\n\trp.Load()\n}\n",
-					keep: []site{storeLoad},
+					keep: []site{storeLoad}, reject: []site{serverLoad},
 				}})
 			})
 		}
+		t.Run("embedded beside a deeper method", func(t *testing.T) {
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def.go": "package app\n\ntype Level int\n\ntype Mid struct {\n\tStore\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/int.go": "package app\n\ntype int struct{}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{storeLoad}, reject: []site{serverLoad},
+			}})
+		})
+		t.Run("an interface", func(t *testing.T) {
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def.go": "package app\n\ntype Report int\n",
+				"app/int.go": "package app\n\ntype int interface{ Load() }\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use.go",
+				code: "package app\n\nfunc Run(rp Report) {\n\trp.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			}})
+		})
 	})
 	t.Run("an underlying type past the search's budget", func(t *testing.T) {
 		// D0's underlying type, an interface, is seven edges away: Outer

@@ -1233,22 +1233,28 @@ func (r *related) goUnderlying(d decl) (decl, bool, bool) {
 			return decl{}, false, false
 		}
 		t := ref{d.supers[0], f}
-		if t.c.qualifier == "" && goPredeclared[t.c.name] {
+		var ds []decl
+		switch {
+		case t.c.qualifier == "" && goPredeclared[t.c.name]:
+			// The package's own int, which the lookup leaves out, or the
+			// predeclared one.
+			own, ok := r.goPackageTypes(f, t.c.name)
 			switch {
-			case r.goPackageDeclaresType(f, t.c.name):
-				// The package's own int, which the lookup leaves out.
+			case !ok:
 				return decl{}, false, false
+			case len(own) > 0:
+				ds = own
 			case goInterfaces[t.c.name]:
 				return decl{}, true, true // type MyErr error
+			default:
+				return decl{}, false, true // type Level int: no fields
 			}
-			return decl{}, false, true // type Level int: no fields
-		}
-		if r.outside(t) {
-			// A predeclared type (error) or an outside package's: an
-			// interface, maybe.
+		case r.outside(t):
+			// An outside package's type: an interface, maybe.
 			return decl{}, true, true
+		default:
+			ds = r.typeDecls(t)
 		}
-		ds := r.typeDecls(t)
 		if len(ds) != 1 {
 			return decl{}, false, false
 		}
@@ -1540,28 +1546,31 @@ func (r *related) goBuiltinNew(f *parsedFile, at pos) bool {
 	return true
 }
 
-// goPackageDeclaresType reports whether a file of f's Go package declares
-// a top-level type named name (type int struct{}), hiding a predeclared
-// type of that name, or whether that can't be told.
-func (r *related) goPackageDeclaresType(f *parsedFile, name string) bool {
-	if f.declaresType(name) {
-		return true
-	}
+// goPackageTypes returns the top-level types named name that the files of
+// f's Go package declare (type int struct{}), hiding a predeclared type of
+// that name. It reports false when they can't be told.
+func (r *related) goPackageTypes(f *parsedFile, name string) ([]decl, bool) {
 	dir := path.Dir(f.path)
 	paths := r.grepDir(name, dir, f.spec.globs)
 	if !slices.Contains(paths, f.path) {
-		return true // f holds the word: the search was cut, or failed
+		return nil, false // f holds the word: the search was cut, or failed
 	}
+	var out []decl
 	for _, p := range paths {
 		pf := r.file(p, false)
 		if pf == nil {
-			return true
+			return nil, false
 		}
-		if pf.pkg == f.pkg && pf.declaresType(name) {
-			return true
+		if pf.pkg != f.pkg {
+			continue // an external test package beside f's
+		}
+		for _, d := range pf.decls {
+			if d.isType && d.topLevel && d.name == name {
+				out = append(out, d)
+			}
 		}
 	}
-	return false
+	return out, true
 }
 
 // isModule reports whether q is a package, namespace or module f imports:
