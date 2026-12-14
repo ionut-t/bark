@@ -784,6 +784,28 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 				keep: []site{storeLoad}, reject: []site{serverLoad},
 			}})
 		})
+		t.Run("in a file of another build", func(t *testing.T) {
+			// On Windows, Level's int promotes Server's Load at depth 2;
+			// elsewhere it's the predeclared int, and Store's Load, at
+			// depth 3, is the one called.
+			for name, shadow := range map[string]fakeRepo{
+				"a GOOS suffix":   {"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
+				"a GOARCH suffix": {"app/shadow_arm64.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
+				"a build line":    {"app/shadow.go": "//go:build windows\n\npackage app\n\ntype int struct {\n\tServer\n}\n"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					repo := with(goScopeRepo, with(fakeRepo{
+						"app/def.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+							"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+					}, shadow))
+					runReceiverCases(t, repo, []receiverCase{{
+						name: "use", path: "app/use.go",
+						code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+						keep: []site{storeLoad, serverLoad},
+					}})
+				})
+			}
+		})
 		t.Run("an interface", func(t *testing.T) {
 			repo := with(goScopeRepo, fakeRepo{
 				"app/def.go": "package app\n\ntype Report int\n",
@@ -837,6 +859,27 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 		assertCallers(t, repo, "app/store.go", "_ = 1", []string{"viaReport calls Load"}, nil)
 		assertCallers(t, repo, "app/store.go", "_ = 2", nil, []string{"viaReport calls Load"})
 	})
+}
+
+func TestGoBuildConstrained(t *testing.T) {
+	for _, tc := range []struct {
+		path, code string
+		want       bool
+	}{
+		{"app/store_windows.go", "package app\n", true},
+		{"app/store_arm64.go", "package app\n", true},
+		{"app/store_linux_amd64.go", "package app\n", true},
+		{"app/store_windows_test.go", "package app\n", true},
+		{"app/store.go", "//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "// +build windows\n\npackage app\n", true},
+		{"app/linux.go", "package app\n", false},
+		{"app/my_store.go", "package app\n", false},
+		{"app/store_test.go", "package app\n", false},
+		{"app/store.go", "package app\n\n//go:build windows\n", false},
+	} {
+		f := &parsedFile{path: tc.path, lines: strings.Split(tc.code, "\n")}
+		assert.Equal(t, tc.want, goBuildConstrained(f), "%s: %q", tc.path, tc.code)
+	}
 }
 
 func TestReceivers_GoNew(t *testing.T) {

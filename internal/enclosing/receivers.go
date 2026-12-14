@@ -1566,12 +1566,52 @@ func (r *related) goPackageTypes(f *parsedFile, name string) ([]decl, bool) {
 		}
 		for _, d := range pf.decls {
 			if d.isType && d.topLevel && d.name == name {
+				if goBuildConstrained(pf) {
+					// Another build's, maybe: there the name may be
+					// the predeclared type.
+					return nil, false
+				}
 				out = append(out, d)
 			}
 		}
 	}
 	return out, true
 }
+
+// goBuildConstrained reports whether the Go file f is built only for some
+// systems or architectures: a _GOOS or _GOARCH suffix (store_windows.go),
+// or a build line before its package clause.
+func goBuildConstrained(f *parsedFile) bool {
+	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(f.path), ".go"), "_test")
+	if _, after, ok := strings.Cut(name, "_"); ok {
+		parts := strings.Split(after, "_")
+		if last := parts[len(parts)-1]; goKnownOS[last] || goKnownArch[last] {
+			return true
+		}
+	}
+
+	for _, l := range f.lines {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "package ") {
+			break
+		}
+		if strings.HasPrefix(l, "//go:build ") || strings.HasPrefix(l, "// +build ") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// goKnownOS and goKnownArch are the systems and architectures a Go file
+// name's suffix constrains it to, as go/build reads them.
+var (
+	goKnownOS = set("aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux", "nacl",
+		"netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos")
+	goKnownArch = set("386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips", "mipsle", "mips64",
+		"mips64le", "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le", "riscv", "riscv64", "s390", "s390x", "sparc",
+		"sparc64", "wasm")
+)
 
 // isModule reports whether q is a package, namespace or module f imports:
 // a Go import, a TypeScript import (a namespace, or an object a module
