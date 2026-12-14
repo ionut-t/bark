@@ -86,13 +86,26 @@ func (f fakeRepo) search(re *regexp.Regexp, globs []string) ([]string, error) {
 // addDiff returns a diff that adds lines first..last of p's content, as if
 // they were new.
 // pathspecMatch reports whether glob, holding a /, matches p as git
-// pathspecs do, * crossing /.
+// pathspecs do, * crossing /, and a character after \ matching itself.
 func pathspecMatch(glob, p string) bool {
 	if !strings.Contains(glob, "/") && !strings.Contains(p, "/") {
 		return false
 	}
-	re := "^" + strings.ReplaceAll(regexp.QuoteMeta(glob), `\*`, ".*") + "$"
-	return regexp.MustCompile(re).MatchString(p)
+	var re strings.Builder
+	re.WriteString("^")
+	for i := 0; i < len(glob); i++ {
+		switch {
+		case glob[i] == '\\' && i+1 < len(glob):
+			i++
+			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+		case glob[i] == '*':
+			re.WriteString(".*")
+		default:
+			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+		}
+	}
+	re.WriteString("$")
+	return regexp.MustCompile(re.String()).MatchString(p)
 }
 
 func addDiff(repo fakeRepo, p string, first, last int) string {
@@ -443,6 +456,86 @@ func TestRelated_GoUnexportedNamesStayInTheirPackage(t *testing.T) {
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
+}
+
+func TestRelated_GoOneLetterTypes(t *testing.T) {
+	// A one-letter name isn't searched for, but an unqualified Go type is
+	// its own package's: a receiver of one is typed from the package's
+	// directory, not left unknown, so a local named like an import doesn't
+	// reach the package's methods, nor another package's type of the name.
+	const storeGo = "package store\n\ntype Store struct{}\n\nfunc (s *Store) Load() {}\n"
+	const typeT = "type T struct{}\n\nfunc (t T) Load() {}\n"
+	code := func(pkg string) string {
+		return "package " + pkg + "\n\nimport \"example.com/m/store\"\n\nfunc Run() {\n\t_ = store.Store{}\n\tstore := T{}\n\tstore.Load()\n}\n"
+	}
+	tests := []struct {
+		name, path   string
+		repo         fakeRepo
+		keep, reject site
+	}{
+		{
+			name: "a local named like an import",
+			path: "app/use.go",
+			repo: fakeRepo{"store/s.go": storeGo, "app/t.go": "package app\n\n" + typeT},
+			keep: site{"app/t.go", 5, "Load"}, reject: site{"store/s.go", 5, "Load"},
+		},
+		{
+			name: "another package's type of the name",
+			path: "app/use.go",
+			repo: fakeRepo{"other/t.go": "package other\n\n" + typeT, "app/t.go": "package app\n\n" + typeT},
+			keep: site{"app/t.go", 5, "Load"}, reject: site{"other/t.go", 5, "Load"},
+		},
+		{
+			name: "a directory named with glob characters",
+			path: "a[b]/use.go",
+			repo: fakeRepo{"a[b]x/t.go": "package app\n\n" + typeT, "a[b]/t.go": "package app\n\n" + typeT},
+			keep: site{"a[b]/t.go", 5, "Load"}, reject: site{"a[b]x/t.go", 5, "Load"},
+		},
+		{
+			name: "the repository's root",
+			path: "use.go",
+			repo: fakeRepo{"store/s.go": storeGo, "t.go": "package main\n\n" + typeT},
+			keep: site{"t.go", 5, "Load"}, reject: site{"store/s.go", 5, "Load"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pkg := "app"
+			if tt.path == "use.go" {
+				pkg = "main"
+			}
+			runReceiverCases(t, with(tt.repo, fakeRepo{"go.mod": "module example.com/m\n"}), []receiverCase{{
+				name: "use", path: tt.path, code: code(pkg), keep: []site{tt.keep}, reject: []site{tt.reject},
+			}})
+		})
+	}
+	t.Run("an external test package", func(t *testing.T) {
+		// package app_test sees its own T, not package app's: the letter is
+		// in too many files (testing.T) for a search of the repository.
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n", "app/t.go": "package app\n\n" + typeT,
+			"app/helper_test.go": "package app_test\n\n" + typeT,
+		}
+		for i := range maxGrepFiles + 1 {
+			repo[fmt.Sprintf("other/f%d_test.go", i)] = "package other\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {}\n"
+		}
+		// The test package's own methods aren't candidates (a test file's
+		// method isn't looked up), so nothing is shown.
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/x_test.go", code: "package app_test\n\nfunc run() {\n\tx := T{}\n\tx.Load()\n}\n",
+			reject: []site{{"app/t.go", 5, "Load"}},
+		}})
+	})
+	t.Run("a type parameter of the name", func(t *testing.T) {
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n", "app/t.go": "package app\n\n" + typeT,
+			"app/u.go": "package app\n\ntype U struct{}\n\nfunc (u U) Load() {}\n",
+		}
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/use.go", code: "package app\n\nfunc Run[T interface{ Load() }]() {\n\tx := T{}\n\tx.Load()\n}\n",
+			keep: []site{{"app/t.go", 5, "Load"}, {"app/u.go", 5, "Load"}},
+		}})
+	})
 }
 
 func TestRelated_GoPackageVarOfAnOutsideType(t *testing.T) {

@@ -756,6 +756,34 @@ func (r *related) grep(word string, globs []string) []string {
 	return capped
 }
 
+// grepDir is grep in the directory dir only, its subdirectories left out:
+// a word too common to search the whole repository for may be few files
+// there.
+func (r *related) grepDir(word, dir string, globs []string) []string {
+	if dir != "." {
+		in := make([]string, len(globs))
+		for i, g := range globs {
+			in[i] = globDirRe.ReplaceAllString(dir, `\$0`) + "/" + g
+		}
+		globs = in
+	}
+	key := "\x02" + word + "\x00" + dir + "\x00" + strings.Join(globs, "\x00")
+	if paths, ok := r.greps[key]; ok {
+		return paths
+	}
+	paths, err := r.repo.Grep(r.ctx, word, globs...)
+	if err != nil {
+		paths = nil
+	}
+	paths = r.capGrep(slices.DeleteFunc(paths, func(p string) bool { return path.Dir(p) != dir }))
+	r.greps[key] = paths
+	return paths
+}
+
+// globDirRe matches the characters of a path a git pathspec reads as a
+// pattern, or as magic at its start: escaped, they match themselves.
+var globDirRe = regexp.MustCompile(`[\\*?\[\]:]`)
+
 // escapeGrepper is a Repo that can find the files holding a word
 // JavaScript files may write with escapes, a run of word characters, $,
 // \, { and } that holds \u, that keep accepts.
@@ -1032,7 +1060,7 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	if from.spec.builtins[c.name] && (c.kind != refType || from.spec.family != famGo || goPredeclared[c.name]) {
 		return nil
 	}
-	if !isName(c.name) {
+	if !isName(c.name) && !goOwnType(c, from) {
 		return nil // one letter: too common to search for
 	}
 
@@ -1135,14 +1163,30 @@ func goScopedTypes(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 // candidates returns the repository's declarations of c's name, of the
 // kind c names, outside test files. An unexported Go name is its own
 // package's: only from's directory is searched (goTestScope looks in its
-// test files).
+// test files). So is a one-letter Go type of from's package (see
+// goOwnType), searched for in that directory alone: the repository has
+// too many files holding the letter.
 func (r *related) candidates(c call, from *parsedFile) []decl {
+	if from.spec.family == famGo && !isName(c.name) && goOwnType(c, from) {
+		// One letter (T): too common to search the repository for. Of
+		// from's package: not package app's from package app_test.
+		dir := path.Dir(from.path)
+		ds := r.declsIn(c, r.grepDir(c.name, dir, from.spec.globs), func(p string) bool { return path.Dir(p) == dir && !isTestFile(p) })
+		return slices.DeleteFunc(ds, func(d decl) bool { return r.files[d.path].pkg != from.pkg })
+	}
+
 	if from.spec.family == famGo && goUnexported(c) {
 		dir := path.Dir(from.path)
 		return r.declsNamed(c, from, func(p string) bool { return path.Dir(p) == dir && !isTestFile(p) })
 	}
 
 	return r.declsNamed(c, from, func(p string) bool { return !isTestFile(p) })
+}
+
+// goOwnType reports whether c is a Go type that only from's package may
+// declare: unqualified, and no package is imported with ".".
+func goOwnType(c call, from *parsedFile) bool {
+	return from.spec.family == famGo && c.kind == refType && c.qualifier == "" && isIdent(c.name) && len(from.dotImports) == 0
 }
 
 // goUnexported reports whether c names an unexported Go declaration: a
@@ -1155,8 +1199,14 @@ func goUnexported(c call) bool {
 // declsNamed returns the declarations of c's name, of the kind c names, in
 // the files of from's language that keep picks.
 func (r *related) declsNamed(c call, from *parsedFile, keep func(path string) bool) []decl {
+	return r.declsIn(c, r.grep(c.name, from.spec.globs), keep)
+}
+
+// declsIn returns the declarations of c's name, of the kind c names, in the
+// files of paths that keep picks.
+func (r *related) declsIn(c call, paths []string, keep func(path string) bool) []decl {
 	var cands []decl
-	for _, p := range r.grep(c.name, from.spec.globs) {
+	for _, p := range paths {
 		if !keep(p) {
 			continue
 		}
@@ -2267,6 +2317,12 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
+	// pkg is a Go declaration's package name: a directory may hold an
+	// external test package (app_test) beside its own.
+	pkg string
+	// goAlias reports a Go type alias (type Alias = Store), whose supers
+	// are its target.
+	goAlias bool
 	// impl is where a Rust method's impl block starts, qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
 	// type of owner's name, and traitImpl whether it implements a trait.
@@ -2549,6 +2605,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
+					d.goAlias = sp.family == famGo && t == "type_alias"
 					d.implements = tsImplements(sp.family, n, lang, src)
 					if sp.family == famJS && t == "class_declaration" {
 						d.template = readComponentTemplate(n, lang, src, p)
@@ -2705,6 +2762,7 @@ func parse(p string, src []byte) *parsedFile {
 	f.resolveNonlocals()
 	for i, d := range f.decls {
 		f.decls[i].local = d.local && f.boundLocally(d)
+		f.decls[i].pkg = f.pkg
 	}
 	if f.ts != nil {
 		for local, imp := range f.ts.imports {
