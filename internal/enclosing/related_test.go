@@ -526,6 +526,25 @@ func TestRelated_GoOneLetterTypes(t *testing.T) {
 			reject: []site{{"app/t.go", 5, "Load"}},
 		}})
 	})
+	t.Run("a dot import", func(t *testing.T) {
+		// The package's own T is the one: a dot-imported T beside it
+		// wouldn't compile. Declared only by the dot import's package, T
+		// is unknown.
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n", "other/o.go": "package other\n\nfunc Helper() {}\n",
+			"app/u.go": "package app\n\ntype U struct{}\n\nfunc (u U) Load() {}\n",
+		}
+		use := "package app\n\nimport . \"example.com/m/other\"\n\nfunc Run() {\n\tHelper()\n\tx := T{}\n\tx.Load()\n}\n"
+		runReceiverCases(t, with(repo, fakeRepo{"app/t.go": "package app\n\n" + typeT}), []receiverCase{{
+			name: "the package's own", path: "app/use.go", code: use,
+			keep: []site{{"app/t.go", 5, "Load"}}, reject: []site{{"app/u.go", 5, "Load"}},
+		}})
+		repo["other/o.go"] = "package other\n\nfunc Helper() {}\n\n" + typeT
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "the dot import's", path: "app/use.go", code: use,
+			keep: []site{{"other/o.go", 7, "Load"}, {"app/u.go", 5, "Load"}},
+		}})
+	})
 	t.Run("a type parameter of the name", func(t *testing.T) {
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n", "app/t.go": "package app\n\n" + typeT,

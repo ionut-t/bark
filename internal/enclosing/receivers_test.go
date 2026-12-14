@@ -592,6 +592,69 @@ func TestReceivers_GoAliases(t *testing.T) {
 			keep: []site{storeLoad}, reject: []site{{"app/emb.go", 5, "Load"}, serverLoad},
 		}})
 	})
+	t.Run("an alias of an interface is open", func(t *testing.T) {
+		// Neither the alias nor its target declares Load: any type's may
+		// be called, as on the target itself.
+		repo := with(goScopeRepo, fakeRepo{
+			"app/iface.go": "package app\n\ntype Loader interface{ Load() }\n\ntype Same = Loader\n\ntype Other Loader\n\ntype Again = Other\n",
+		})
+		runReceiverCases(t, repo, []receiverCase{
+			{
+				name: "of an interface", path: "app/use.go",
+				code: "package app\n\nfunc Run(sm Same) {\n\tsm.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			},
+			{
+				name: "of a type defined from one", path: "app/use.go",
+				code: "package app\n\nfunc Run(ag Again) {\n\tag.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			},
+		})
+	})
+	t.Run("an alias of a struct literal", func(t *testing.T) {
+		repo := with(goScopeRepo, fakeRepo{"app/lit.go": "package app\n\ntype Lit = struct {\n\tStore\n}\n"})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "embedded", path: "app/use.go",
+			code: "package app\n\nfunc Run(lt Lit) {\n\tlt.Load()\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		}})
+	})
+	t.Run("a long chain of aliases isn't an embedding", func(t *testing.T) {
+		// Outer embeds A0 (= A1 = ... = Store, Load at depth 1) and Mid,
+		// which embeds Inner (Load at depth 2). Past the alias budget the
+		// chain can't be told: Store's Load is kept.
+		var b strings.Builder
+		b.WriteString("package app\n\ntype Inner struct{}\n\nfunc (in *Inner) Load() {}\n\ntype Mid struct {\n\tInner\n}\n\n" +
+			"type Outer struct {\n\tA0\n\tMid\n}\n")
+		for i := range 13 {
+			fmt.Fprintf(&b, "\ntype A%d = A%d\n", i, i+1)
+		}
+		b.WriteString("\ntype A13 = Store\n")
+		repo := fakeRepo{
+			"go.mod":       "module example.com/m\n",
+			"app/types.go": "package app\n\ntype Store struct{}\n\nfunc (st *Store) Load() {}\n",
+			"app/emb.go":   b.String(),
+		}
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "outer", path: "app/use.go",
+			code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+			keep: []site{storeLoad},
+		}})
+	})
+	t.Run("another package's alias of the name", func(t *testing.T) {
+		// package app_test's Thing isn't package app's, whose alias
+		// declares Extra.
+		repo := fakeRepo{
+			"go.mod":             "module example.com/m\n",
+			"app/thing.go":       "package app\n\ntype Thing struct{}\n\ntype Alias = Thing\n\nfunc (al Alias) Extra() {}\n",
+			"app/helper_test.go": "package app_test\n\ntype Thing struct{}\n",
+		}
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/x_test.go",
+			code:   "package app_test\n\nfunc run() {\n\tx := Thing{}\n\tx.Extra()\n}\n",
+			reject: []site{{"app/thing.go", 7, "Extra"}},
+		}})
+	})
 	t.Run("callers", func(t *testing.T) {
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n",
@@ -654,6 +717,12 @@ func TestReceivers_GoNew(t *testing.T) {
 			keep: []site{storeLoad, serverLoad},
 		},
 		{
+			name: "new of a value from outside the repository",
+			path: "app/use.go",
+			code: "package app\n\nimport \"example.org/ext\"\n\nfunc Run() {\n\tst := new(ext.Default)\n\tst.Load()\n}\n",
+			keep: []site{storeLoad, serverLoad},
+		},
+		{
 			name: "new of a type parameter",
 			path: "app/use.go",
 			code: "package app\n\nfunc Run[Store interface{ Load() }]() {\n\tst := new(Store)\n\tst.Load()\n}\n",
@@ -665,6 +734,14 @@ func TestReceivers_GoNew(t *testing.T) {
 			code: "package app\n\nfunc Run() {\n\tst := new(*Store)\n\tst.Load()\n}\n",
 			keep: []site{storeLoad, serverLoad},
 		},
+	})
+	t.Run("an external test package's new", func(t *testing.T) {
+		repo := with(goScopeRepo, fakeRepo{"app/new_test.go": "package app_test\n\nfunc new(any) {}\n"})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/use.go",
+			code: "package app\n\nfunc Run() {\n\tst := new(Store)\n\tst.Load()\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		}})
 	})
 	t.Run("callers", func(t *testing.T) {
 		repo := fakeRepo{

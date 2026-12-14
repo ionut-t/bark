@@ -1172,7 +1172,11 @@ func (r *related) candidates(c call, from *parsedFile) []decl {
 		// from's package: not package app's from package app_test.
 		dir := path.Dir(from.path)
 		ds := r.declsIn(c, r.grepDir(c.name, dir, from.spec.globs), func(p string) bool { return path.Dir(p) == dir && !isTestFile(p) })
-		return slices.DeleteFunc(ds, func(d decl) bool { return r.files[d.path].pkg != from.pkg })
+		ds = slices.DeleteFunc(ds, func(d decl) bool { return r.files[d.path].pkg != from.pkg })
+		if len(ds) == 0 && len(from.dotImports) > 0 {
+			return nil // a dot import's, maybe: unknown
+		}
+		return ds
 	}
 
 	if from.spec.family == famGo && goUnexported(c) {
@@ -1183,10 +1187,11 @@ func (r *related) candidates(c call, from *parsedFile) []decl {
 	return r.declsNamed(c, from, func(p string) bool { return !isTestFile(p) })
 }
 
-// goOwnType reports whether c is a Go type that only from's package may
-// declare: unqualified, and no package is imported with ".".
+// goOwnType reports whether c is an unqualified Go type: one from's
+// package declares, or, when it declares none, a package imported with "."
+// (candidates then leaves it unknown).
 func goOwnType(c call, from *parsedFile) bool {
-	return from.spec.family == famGo && c.kind == refType && c.qualifier == "" && isIdent(c.name) && len(from.dotImports) == 0
+	return from.spec.family == famGo && c.kind == refType && c.qualifier == "" && isIdent(c.name)
 }
 
 // goUnexported reports whether c names an unexported Go declaration: a
@@ -2605,7 +2610,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
-					d.goAlias = sp.family == famGo && t == "type_alias"
+					d.goAlias = sp.family == famGo && goNamedAlias(n, t, lang)
 					d.implements = tsImplements(sp.family, n, lang, src)
 					if sp.family == famJS && t == "class_declaration" {
 						d.template = readComponentTemplate(n, lang, src, p)

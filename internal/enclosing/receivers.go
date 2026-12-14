@@ -1100,11 +1100,13 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 			return receiver{}
 		}
 
-		for _, d := range ds {
+		ch := r.withSupers(ds)
+		// Of the first level: an alias's target is the type too.
+		for _, d := range ch.levels[0] {
 			rc.open = rc.open || d.open
 		}
 
-		rc.chains = append(rc.chains, r.withSupers(ds))
+		rc.chains = append(rc.chains, ch)
 	}
 	return rc
 }
@@ -1127,7 +1129,8 @@ func (r *related) withSupers(ds []decl) chain {
 	for depth := 0; len(ds) > 0; depth++ {
 		// A Go alias and its target are one type: the target's methods,
 		// and the aliases', are at the depth of either.
-		for added, i := ds, 0; len(added) > 0 && i < maxSuperDepth; i++ {
+		added := ds
+		for i := 0; len(added) > 0 && i < maxSuperDepth; i++ {
 			aliases, ok := r.goAliasesOf(added)
 			targets, found := r.goAliasTargets(added)
 			ch.partial = ch.partial || !ok || !found
@@ -1139,6 +1142,11 @@ func (r *related) withSupers(ds []decl) chain {
 			}
 
 			ds = append(slices.Clip(ds), added...)
+		}
+		if len(added) > 0 && ch.openAt < 0 {
+			// Aliases left to follow: a method none of the level
+			// declares may be any type's.
+			ch.openAt = depth
 		}
 
 		ch.levels = append(ch.levels, ds)
@@ -1155,6 +1163,9 @@ func (r *related) withSupers(ds []decl) chain {
 					ch.openAt = depth
 				}
 				continue // an interface's own supertypes add nothing
+			}
+			if d.goAlias {
+				continue // its target is at its depth: goAliasTargets
 			}
 			from := r.files[d.path]
 			for _, s := range d.supers {
@@ -1236,7 +1247,7 @@ func (r *related) goAliasesOf(ts []decl) ([]decl, bool) {
 			}
 
 			for _, d := range f.decls {
-				if d.goAlias && d.topLevel && len(d.supers) == 1 && d.supers[0].qualifier == "" && d.supers[0].name == t.name {
+				if d.goAlias && d.topLevel && d.pkg == t.pkg && len(d.supers) == 1 && d.supers[0].qualifier == "" && d.supers[0].name == t.name {
 					out = append(out, d)
 				}
 			}
@@ -1369,8 +1380,10 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 		if b.goNew && c.qualifier == "" && f.shadows(c.name, b.at.line, b.at.col) {
 			return nil // new(store) with a local store: Go 1.26's new(expr)
 		}
-		if b.goNew && c.qualifier != "" && (f.shadows(c.qualifier, b.at.line, b.at.col) || !r.isModule(f, c.qualifier)) {
-			return nil // new(opts.Store): a field's value, not a package's type
+		if b.goNew && c.qualifier != "" && (f.shadows(c.qualifier, b.at.line, b.at.col) || !r.isModule(f, c.qualifier) || r.outside(ref{c, f})) {
+			// new(opts.Store): a field's value, not a package's type;
+			// new(ext.Default) may be a value too, of any type.
+			return nil
 		}
 
 		if f.spec.family == famGo && c.line == 0 {
@@ -1447,6 +1460,9 @@ func (r *related) goBuiltinNew(f *parsedFile, at pos) bool {
 		pf := r.file(p, false)
 		if pf == nil {
 			return false
+		}
+		if pf.pkg != f.pkg {
+			continue // an external test package beside f's
 		}
 		if len(pf.goVars["new"]) > 0 || slices.ContainsFunc(pf.decls, func(d decl) bool { return d.topLevel && d.owner == "" && d.name == "new" }) {
 			return false
@@ -1989,7 +2005,7 @@ func isOpen(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		if ty == nil {
 			return false
 		}
-		if t == "type_alias" {
+		if goNamedAlias(n, t, lang) {
 			return ty.Type(lang) == "interface_type" || (ty.Type(lang) == "type_identifier" && goInterfaces[ty.Text(src)])
 		}
 		switch ty.Type(lang) {
@@ -2010,6 +2026,17 @@ func isOpen(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 	return false
 }
 
+// goNamedAlias reports whether the Go type declaration n, of node type t,
+// is an alias of a type (type Alias = Store), not of a struct literal
+// (type Alias = struct{ Store }), which is read as a struct.
+func goNamedAlias(n *node, t string, lang *gotreesitter.Language) bool {
+	if t != "type_alias" {
+		return false
+	}
+	ty := n.ChildByFieldName("type", lang)
+	return ty == nil || ty.Type(lang) != "struct_type"
+}
+
 // supers returns the supertypes of the type declaration n whose methods
 // its values have: the types a Go struct embeds, a Go alias's target, the
 // class a TypeScript class extends, a Python class's bases. It reports
@@ -2020,7 +2047,7 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 	switch fam {
 	case famGo:
 		ty := n.ChildByFieldName("type", lang)
-		if t == "type_alias" {
+		if goNamedAlias(n, t, lang) {
 			// type Alias = Store: Store's methods, *Store's for = *Store.
 			if types := classesOf(fam, ty, lang, src); len(types) == 1 {
 				return types, false
