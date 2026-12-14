@@ -641,6 +641,30 @@ func TestReceivers_GoAliases(t *testing.T) {
 			keep: []site{storeLoad},
 		}})
 	})
+	t.Run("a chain of aliases as long as the budget", func(t *testing.T) {
+		// Six alias edges, the last to a struct literal embedding Store:
+		// the search ends with nothing left to follow.
+		var b strings.Builder
+		b.WriteString("package app\n")
+		for i := range 5 {
+			fmt.Fprintf(&b, "\ntype B%d = B%d\n", i, i+1)
+		}
+		b.WriteString("\ntype B5 = Last\n\ntype Last = struct {\n\tStore\n}\n")
+		repo := with(goScopeRepo, fakeRepo{"app/chain.go": b.String()})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "use", path: "app/use.go",
+			code: "package app\n\nfunc Run(bb B0) {\n\tbb.Load()\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		}})
+	})
+	t.Run("an alias of a parenthesized struct literal", func(t *testing.T) {
+		repo := with(goScopeRepo, fakeRepo{"app/lit.go": "package app\n\ntype Lit = (struct {\n\tStore\n})\n"})
+		runReceiverCases(t, repo, []receiverCase{{
+			name: "embedded", path: "app/use.go",
+			code: "package app\n\nfunc Run(lt Lit) {\n\tlt.Load()\n}\n",
+			keep: []site{storeLoad}, reject: []site{serverLoad},
+		}})
+	})
 	t.Run("another package's alias of the name", func(t *testing.T) {
 		// package app_test's Thing isn't package app's, whose alias
 		// declares Extra.
@@ -673,6 +697,68 @@ func TestReceivers_GoAliases(t *testing.T) {
 			"app/use.go":   "package app\n\nfunc viaStore(st *Store) {\n\tst.Extra()\n}\n\nfunc viaCache(ca *Cache) {\n\tca.Extra()\n}\n",
 		}
 		assertCallers(t, repo, "app/alias.go", "_ = 1", []string{"viaStore calls Extra"}, []string{"viaCache calls Extra"})
+	})
+}
+
+func TestReceivers_GoDefinedTypes(t *testing.T) {
+	// A type defined from another (type Report Base) has its own methods
+	// and those its underlying struct's embedded fields promote, not
+	// Base's own; from an interface, any type's.
+	repo := with(goScopeRepo, fakeRepo{
+		"app/def.go": "package app\n\ntype Base struct {\n\tStore\n}\n\ntype Report Base\n\nfunc (rp Report) Load() {}\n\n" +
+			"type Wrapped Base\n\ntype Again Report\n\ntype Paren (struct {\n\tStore\n})\n",
+	})
+	reportLoad := site{"app/def.go", 9, "Load"}
+	runReceiverCases(t, repo, []receiverCase{
+		{
+			name: "its own method",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(rp Report) {\n\trp.Load()\n}\n",
+			keep: []site{reportLoad}, reject: []site{storeLoad, serverLoad},
+		},
+		{
+			name: "promoted by its underlying struct",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(wr Wrapped) {\n\twr.Stop()\n}\n",
+			keep: []site{storeStop}, reject: []site{serverStop},
+		},
+		{
+			name: "defined from a defined type",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(ag Again) {\n\tag.Stop()\n}\n",
+			keep: []site{storeStop}, reject: []site{serverStop},
+		},
+		{
+			name: "a parenthesized struct",
+			path: "app/use.go",
+			code: "package app\n\nfunc Run(pr Paren) {\n\tpr.Stop()\n}\n",
+			keep: []site{storeStop}, reject: []site{serverStop},
+		},
+	})
+	t.Run("from an interface", func(t *testing.T) {
+		repo := with(goScopeRepo, fakeRepo{"app/def.go": "package app\n\ntype Loader interface{ Load() }\n\ntype Iface Loader\n\ntype MyErr error\n"})
+		runReceiverCases(t, repo, []receiverCase{
+			{
+				name: "any type's", path: "app/use.go",
+				code: "package app\n\nfunc Run(ic Iface) {\n\tic.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			},
+			{
+				name: "a predeclared interface", path: "app/use.go",
+				code: "package app\n\nfunc Run(me MyErr) {\n\tme.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			},
+		})
+	})
+	t.Run("callers", func(t *testing.T) {
+		repo := fakeRepo{
+			"go.mod": "module example.com/m\n",
+			"app/store.go": "package app\n\ntype Base struct{}\n\ntype Report Base\n\nfunc (rp Report) Load() {\n\t_ = 1\n}\n\n" +
+				"type Server struct{}\n\nfunc (sv *Server) Load() {\n\t_ = 2\n}\n",
+			"app/use.go": "package app\n\nfunc viaReport(rp Report) {\n\trp.Load()\n}\n",
+		}
+		assertCallers(t, repo, "app/store.go", "_ = 1", []string{"viaReport calls Load"}, nil)
+		assertCallers(t, repo, "app/store.go", "_ = 2", nil, []string{"viaReport calls Load"})
 	})
 }
 
@@ -852,7 +938,8 @@ func TestReceivers_Outside(t *testing.T) {
 func TestReceivers_GoChains(t *testing.T) {
 	// A struct's own method hides the ones it embeds. One that only an
 	// embedded interface has may be any type's. A type defined from another
-	// isn't followed: unknown. An alias is its target (TestReceivers_GoAliases).
+	// has none of its methods (TestReceivers_GoDefinedTypes). An alias is
+	// its target (TestReceivers_GoAliases).
 	repo := with(goScopeRepo, fakeRepo{
 		"app/chain.go": "package app\n\ntype Loader interface{ Fetch() }\n\ntype FileLoader struct{}\n\nfunc (fl *FileLoader) Fetch() {}\n\n" +
 			"type NetLoader struct{}\n\nfunc (nl *NetLoader) Fetch() {}\n",
@@ -882,7 +969,7 @@ func TestReceivers_GoChains(t *testing.T) {
 			name: "a type defined from another",
 			path: "app/use.go",
 			code: "package app\n\ntype Cache Store\n\nfunc Run(ca *Cache, st *Store) {\n\tst.Stop()\n\tca.Load()\n}\n",
-			keep: []site{storeStop, storeLoad, serverLoad}, reject: []site{serverStop},
+			keep: []site{storeStop}, reject: []site{serverStop, storeLoad, serverLoad}, // Store's methods aren't Cache's
 		},
 		{
 			name: "a field holding a function",

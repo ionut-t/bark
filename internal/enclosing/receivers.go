@@ -1144,9 +1144,14 @@ func (r *related) withSupers(ds []decl) chain {
 			ds = append(slices.Clip(ds), added...)
 		}
 		if len(added) > 0 && ch.openAt < 0 {
-			// Aliases left to follow: a method none of the level
-			// declares may be any type's.
-			ch.openAt = depth
+			// The budget spent: aliases left to follow mean a method
+			// none of the level declares may be any type's.
+			aliases, ok := r.goAliasesOf(added)
+			targets, found := r.goAliasTargets(added)
+			left := slices.ContainsFunc(append(aliases, targets...), func(a decl) bool { return !visited[key(a)] })
+			if left || !ok || !found {
+				ch.openAt = depth
+			}
 		}
 
 		ch.levels = append(ch.levels, ds)
@@ -1167,8 +1172,24 @@ func (r *related) withSupers(ds []decl) chain {
 			if d.goAlias {
 				continue // its target is at its depth: goAliasTargets
 			}
-			from := r.files[d.path]
-			for _, s := range d.supers {
+			from, supers := r.files[d.path], d.supers
+			if d.goDefined {
+				// type Report Base: Base's fields' methods, not Base's own.
+				u, open, ok := r.goUnderlying(d)
+				switch {
+				case !ok:
+					ch.partial = true
+					continue
+				case open:
+					if ch.openAt < 0 {
+						ch.openAt = depth
+					}
+					continue
+				}
+				ch.partial = ch.partial || u.incomplete
+				from, supers = r.files[u.path], u.supers
+			}
+			for _, s := range supers {
 				t := ref{s, from}
 				if from == nil {
 					ch.partial = true
@@ -1191,6 +1212,38 @@ func (r *related) withSupers(ds []decl) chain {
 		ds = next
 	}
 	return ch
+}
+
+// goUnderlying returns the struct the Go type d, defined from another
+// (type Report Base), has the fields of, through defined types and
+// aliases: Base's declaration. It reports whether the type may be an
+// interface instead, whose values have any type's methods (an interface,
+// a generic type, a predeclared or outside one), and false when it can't
+// be told.
+func (r *related) goUnderlying(d decl) (decl, bool, bool) {
+	for range maxSuperDepth {
+		f := r.files[d.path]
+		if f == nil || len(d.supers) != 1 {
+			return decl{}, false, false
+		}
+		t := ref{d.supers[0], f}
+		if r.outside(t) {
+			// A predeclared type (error) or an outside package's: an
+			// interface, maybe.
+			return decl{}, true, true
+		}
+		ds := r.typeDecls(t)
+		if len(ds) != 1 {
+			return decl{}, false, false
+		}
+		switch d = ds[0]; {
+		case d.open:
+			return decl{}, true, true
+		case !d.goDefined && !d.goAlias:
+			return d, false, true
+		}
+	}
+	return decl{}, false, false
 }
 
 // goAliasTargets returns the repository types the Go aliases among ts
@@ -1995,24 +2048,24 @@ func (d decl) same(o decl) bool { return o.path == d.path && o.start == d.start 
 
 // isOpen reports whether the type declaration n is open (decl.open): an
 // interface, or a TypeScript type alias, whose methods are other types'. A
-// Go type defined from a repository type isn't followed: it is open too. A
-// Go alias is followed to its target (see supers), and is open only when
-// that is an interface literal or a predeclared one.
+// Go type defined from a generic one isn't followed: it is open too. A Go
+// alias, or a type defined from a named one, is followed to its target
+// (see supers, goUnderlying), and is open here only when that is an
+// interface literal or a predeclared one.
 func isOpen(fam string, n *node, t string, lang *gotreesitter.Language, src []byte) bool {
 	switch fam {
 	case famGo:
-		ty := n.ChildByFieldName("type", lang)
+		ty := goUnparen(n.ChildByFieldName("type", lang), lang)
 		if ty == nil {
 			return false
 		}
-		if goNamedAlias(n, t, lang) {
-			return ty.Type(lang) == "interface_type" || (ty.Type(lang) == "type_identifier" && goInterfaces[ty.Text(src)])
-		}
 		switch ty.Type(lang) {
-		case "interface_type", "qualified_type", "generic_type":
+		case "interface_type":
 			return true
-		case "type_identifier": // type Cache Store, not type Celsius float64
-			return !goPredeclared[ty.Text(src)]
+		case "generic_type": // type Boxes Box[Tag]: its fields may embed type arguments
+			return t == "type_spec"
+		case "type_identifier": // type MyErr error; type Cache Store is followed (goUnderlying)
+			return goInterfaces[ty.Text(src)]
 		}
 	case famJS:
 		return t == "interface_declaration" || t == "type_alias_declaration"
@@ -2033,8 +2086,32 @@ func goNamedAlias(n *node, t string, lang *gotreesitter.Language) bool {
 	if t != "type_alias" {
 		return false
 	}
-	ty := n.ChildByFieldName("type", lang)
+	ty := goUnparen(n.ChildByFieldName("type", lang), lang)
 	return ty == nil || ty.Type(lang) != "struct_type"
+}
+
+// goDefinedType reports whether the Go type declaration n, of node type t,
+// defines a type from a named one (type Report Base, type Buf
+// bytes.Buffer), not a predeclared one: its methods are its own, and those
+// its underlying struct's fields promote (see goUnderlying).
+func goDefinedType(n *node, t string, lang *gotreesitter.Language, src []byte) bool {
+	if t != "type_spec" {
+		return false
+	}
+	ty := goUnparen(n.ChildByFieldName("type", lang), lang)
+	if ty == nil {
+		return false
+	}
+	return ty.Type(lang) == "qualified_type" || (ty.Type(lang) == "type_identifier" && !goPredeclared[ty.Text(src)])
+}
+
+// goUnparen returns the Go type ty without the parentheses around it:
+// (struct{ Store }) is a struct.
+func goUnparen(ty *node, lang *gotreesitter.Language) *node {
+	for ty != nil && ty.Type(lang) == "parenthesized_type" && ty.NamedChildCount() == 1 {
+		ty = ty.NamedChild(0)
+	}
+	return ty
 }
 
 // supers returns the supertypes of the type declaration n whose methods
@@ -2046,9 +2123,10 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 	incomplete := false
 	switch fam {
 	case famGo:
-		ty := n.ChildByFieldName("type", lang)
-		if goNamedAlias(n, t, lang) {
+		ty := goUnparen(n.ChildByFieldName("type", lang), lang)
+		if goNamedAlias(n, t, lang) || goDefinedType(n, t, lang, src) {
 			// type Alias = Store: Store's methods, *Store's for = *Store.
+			// type Report Base: what Base's fields promote (goUnderlying).
 			if types := classesOf(fam, ty, lang, src); len(types) == 1 {
 				return types, false
 			}

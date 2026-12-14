@@ -2325,6 +2325,9 @@ type decl struct {
 	// pkg is a Go declaration's package name: a directory may hold an
 	// external test package (app_test) beside its own.
 	pkg string
+	// goDefined reports a Go type defined from a named one (type Report
+	// Base), whose supers are that type: see goUnderlying.
+	goDefined bool
 	// goAlias reports a Go type alias (type Alias = Store), whose supers
 	// are its target.
 	goAlias bool
@@ -2611,6 +2614,7 @@ func parse(p string, src []byte) *parsedFile {
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
 					d.goAlias = sp.family == famGo && goNamedAlias(n, t, lang)
+					d.goDefined = sp.family == famGo && goDefinedType(n, t, lang, src)
 					d.implements = tsImplements(sp.family, n, lang, src)
 					if sp.family == famJS && t == "class_declaration" {
 						d.template = readComponentTemplate(n, lang, src, p)
