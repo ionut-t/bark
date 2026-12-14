@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // site is a one-line method definition: the file and line it is on.
@@ -687,6 +688,32 @@ func TestReceivers_GoAliases(t *testing.T) {
 			reject: []site{{"app/thing.go", 7, "Extra"}},
 		}})
 	})
+	t.Run("an alias in an ignored file, there", func(t *testing.T) {
+		// Go leaves _draft.go out, but its alias's methods are still its
+		// type's.
+		for _, name := range []string{"app/_draft.go", "app/.draft.go"} {
+			runReceiverCases(t, fakeRepo{"go.mod": "module example.com/m\n"}, []receiverCase{{
+				name: name, path: name,
+				code: "package app\n\ntype Thing struct{}\n\ntype Alias = Thing\n\nfunc (al Alias) Extra() {}\n\nfunc run() {\n\tx := Thing{}\n\tx.Extra()\n}\n",
+				from: "func run",
+				keep: []site{{name, 7, "Extra"}},
+			}})
+		}
+	})
+	t.Run("an alias in a file Go leaves out", func(t *testing.T) {
+		for _, name := range []string{"app/_old.go", "app/.old.go"} {
+			repo := fakeRepo{
+				"go.mod":       "module example.com/m\n",
+				"app/thing.go": "package app\n\ntype Thing struct{}\n",
+				name:           "package app\n\ntype Alias = Thing\n\nfunc (al Alias) Extra() {}\n",
+			}
+			runReceiverCases(t, repo, []receiverCase{{
+				name: name, path: "app/use.go",
+				code:   "package app\n\nfunc run() {\n\tx := Thing{}\n\tx.Extra()\n}\n",
+				reject: []site{{name, 5, "Extra"}},
+			}})
+		}
+	})
 	t.Run("callers", func(t *testing.T) {
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n",
@@ -764,6 +791,13 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 		for name, files := range map[string]fakeRepo{
 			"another file":  {"app/def.go": "package app\n\ntype Report int\n", "app/int.go": "package app\n\ntype int struct {\n\tStore\n}\n"},
 			"the same file": {"app/def.go": "package app\n\ntype Report int\n\ntype int struct {\n\tStore\n}\n"},
+			// Built together, whatever the build.
+			"the same file of another build": {"app/def_windows.go": "package app\n\ntype Report int\n\ntype int struct {\n\tStore\n}\n"},
+			// Linux's int is never built with Windows's Report.
+			"the same file, beside another build's": {
+				"app/def_windows.go": "package app\n\ntype Report int\n\ntype int struct {\n\tStore\n}\n",
+				"app/int_linux.go":   "package app\n\ntype int struct {\n\tServer\n}\n",
+			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				runReceiverCases(t, with(goScopeRepo, files), []receiverCase{{
@@ -789,9 +823,16 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 			// elsewhere it's the predeclared int, and Store's Load, at
 			// depth 3, is the one called.
 			for name, shadow := range map[string]fakeRepo{
-				"a GOOS suffix":   {"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
-				"a GOARCH suffix": {"app/shadow_arm64.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
-				"a build line":    {"app/shadow.go": "//go:build windows\n\npackage app\n\ntype int struct {\n\tServer\n}\n"},
+				"a GOOS suffix":           {"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
+				"a GOARCH suffix":         {"app/shadow_arm64.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
+				"a build line":            {"app/shadow.go": "//go:build windows\n\npackage app\n\ntype int struct {\n\tServer\n}\n"},
+				"a build line with a tab": {"app/shadow.go": "//go:build\twindows\n\npackage app\n\ntype int struct {\n\tServer\n}\n"},
+				"a +build line":           {"app/shadow.go": "//+build windows\n\npackage app\n\ntype int struct {\n\tServer\n}\n"},
+				"a build line past a block comment": {
+					"app/shadow.go": "/*\npackage notes\n*/\n\n//go:build windows\n\npackage app\n\ntype int struct {\n\tServer\n}\n",
+				},
+				"cgo":         {"app/shadow.go": "package app\n\nimport \"C\"\n\ntype int struct {\n\tServer\n}\n"},
+				"a test file": {"app/shadow_test.go": "package app\n\ntype int struct {\n\tServer\n}\n"},
 			} {
 				t.Run(name, func(t *testing.T) {
 					repo := with(goScopeRepo, with(fakeRepo{
@@ -805,6 +846,125 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 					}})
 				})
 			}
+		})
+		t.Run("in a file Go leaves out", func(t *testing.T) {
+			// int is the predeclared one: Store's Load, at depth 3, is
+			// the one called, not the left-out int's Server's.
+			for _, name := range []string{"app/_shadow.go", "app/.shadow.go"} {
+				repo := with(goScopeRepo, fakeRepo{
+					"app/def.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+						"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+					name: "package app\n\ntype int struct {\n\tServer\n}\n",
+				})
+				runReceiverCases(t, repo, []receiverCase{{
+					name: name, path: "app/use.go",
+					code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+					keep: []site{storeLoad}, reject: []site{serverLoad},
+				}})
+			}
+		})
+		t.Run("in a file of a system an explicit tag leaves out", func(t *testing.T) {
+			// -tags=android on freebsd builds def_android.go without
+			// shadow_linux.go: there int is the predeclared one.
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def_android.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow_linux.go": "package app\n\ntype int struct {\n\tServer\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use_android.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			}})
+		})
+		t.Run("in a file of the same build", func(t *testing.T) {
+			// Both are Windows's, so always built together: Level's int
+			// promotes Server's Load at depth 2, before Store's at depth 3.
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def_windows.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use_windows.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{serverLoad}, reject: []site{storeLoad},
+			}})
+		})
+		t.Run("in a file of the same build, beside another build's", func(t *testing.T) {
+			// int_linux.go's int is never built with def_windows.go:
+			// shadow_windows.go's always is, and decides.
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def_windows.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n",
+				"app/int_linux.go":      "package app\n\ntype int struct {\n\tStore\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use_windows.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{serverLoad}, reject: []site{storeLoad},
+			}})
+		})
+		t.Run("in a file of the same build line", func(t *testing.T) {
+			// Both files need windows, so they're built together.
+			for name, lines := range map[string][2]string{
+				"the same line":            {"//go:build windows", "//go:build windows"},
+				"a +build line's spelling": {"//go:build windows", "// +build windows"},
+			} {
+				repo := with(goScopeRepo, fakeRepo{
+					"app/def.go": lines[0] + "\n\npackage app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+						"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+					"app/shadow.go": lines[1] + "\n\npackage app\n\ntype int struct {\n\tServer\n}\n",
+				})
+				runReceiverCases(t, repo, []receiverCase{{
+					name: name, path: "app/use.go",
+					code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+					keep: []site{serverLoad}, reject: []site{storeLoad},
+				}})
+			}
+		})
+		t.Run("in a file of another build line", func(t *testing.T) {
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def.go": "//go:build windows\n\npackage app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow.go": "//go:build windows && amd64\n\npackage app\n\ntype int struct {\n\tServer\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{storeLoad, serverLoad},
+			}})
+		})
+		t.Run("in a cgo file, from another", func(t *testing.T) {
+			// Both are built only with cgo, so always together: Level's
+			// int promotes Server's Load at depth 2, before Store's at
+			// depth 3.
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def.go": "package app\n\nimport \"C\"\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow.go": "package app\n\nimport \"C\"\n\ntype int struct {\n\tServer\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{serverLoad}, reject: []site{storeLoad},
+			}})
+		})
+		t.Run("in a file a +build line doesn't constrain", func(t *testing.T) {
+			// With no blank line after it, Go ignores the +build line:
+			// Level's int, built everywhere, promotes Server's Load at
+			// depth 2, before Store's at depth 3.
+			repo := with(goScopeRepo, fakeRepo{
+				"app/def.go": "package app\n\ntype Level int\n\ntype Inner struct {\n\tStore\n}\n\n" +
+					"type Mid struct {\n\tInner\n}\n\ntype Outer struct {\n\tLevel\n\tMid\n}\n",
+				"app/shadow.go": "// +build windows\npackage app\n\ntype int struct {\n\tServer\n}\n",
+			})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: "use", path: "app/use.go",
+				code: "package app\n\nfunc Run(ou *Outer) {\n\tou.Load()\n}\n",
+				keep: []site{serverLoad}, reject: []site{storeLoad},
+			}})
 		})
 		t.Run("an interface", func(t *testing.T) {
 			repo := with(goScopeRepo, fakeRepo{
@@ -861,7 +1021,7 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 	})
 }
 
-func TestGoBuildConstrained(t *testing.T) {
+func TestGoBuildConstraints(t *testing.T) {
 	for _, tc := range []struct {
 		path, code string
 		want       bool
@@ -876,9 +1036,106 @@ func TestGoBuildConstrained(t *testing.T) {
 		{"app/my_store.go", "package app\n", false},
 		{"app/store_test.go", "package app\n", false},
 		{"app/store.go", "package app\n\n//go:build windows\n", false},
+		{"app/store.go", "//go:build\twindows\n\npackage app\n", true},
+		{"app/store.go", "//+build windows\n\npackage app\n", true},
+		{"app/store.go", "// Copyright\n\n//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "/*\npackage notes\n*/\n//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "/* x */\n//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "\ufeff//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "\ufeff/* x */\n//go:build windows\n\npackage app\n", true},
+		{"app/store.go", "\ufeffpackage app\n", false},
+		{"app/store.go", "/* x */ //go:build windows\n\npackage app\n", false},
+		{"app/store.go", "/*\nx\n*/ //go:build windows\n\npackage app\n", false},
+		{"app/store.go", "/*\n//go:build windows\n*/\n\npackage app\n", false},
+		{"app/store.go", "//go:builder windows\n\npackage app\n", false},
+		// Go applies a +build line only in the leading line comments, with
+		// a blank line after it.
+		{"app/store.go", "// +build windows\npackage app\n", false},
+		{"app/store.go", "// +build windows\n// Package app.\npackage app\n", false},
+		{"app/store.go", "// +build windows\n// Package app.\n\npackage app\n", true},
+		{"app/store.go", "// +build windows\n\n// Package app.\npackage app\n", true},
+		{"app/store.go", "// Copyright\n\n// +build windows\n\npackage app\n", true},
+		{"app/store.go", "\ufeff// +build windows\n\npackage app\n", true},
+		{"app/store.go", "/* x */\n// +build windows\n\npackage app\n", false},
+		{"app/store.go", "// +build windows\n/* x */\n\npackage app\n", false},
+		{"app/store.go", "//go:build windows\npackage app\n", true},
 	} {
-		f := &parsedFile{path: tc.path, lines: strings.Split(tc.code, "\n")}
-		assert.Equal(t, tc.want, goBuildConstrained(f), "%s: %q", tc.path, tc.code)
+		f := parse(tc.path, []byte(tc.code))
+		require.NotNil(t, f)
+		goos, goarch := goFileTarget(tc.path)
+		got := goos != "" || goarch != "" || goBuildDirective(f)
+		assert.Equal(t, tc.want, got, "%s: %q", tc.path, tc.code)
+	}
+}
+
+func TestGoBuildExpr(t *testing.T) {
+	for _, tc := range []struct {
+		code, want string
+		ok         bool
+	}{
+		{"package app\n", "", false},
+		{"//go:build windows\n\npackage app\n", "windows", true},
+		{"// +build windows\n\npackage app\n", "windows", true},
+		{"//go:build windows && !arm64\n\npackage app\n", "windows && !arm64", true},
+		{"// +build foo bar\n\npackage app\n", "foo || bar", true},
+		{"// +build foo\n// +build bar\n\npackage app\n", "foo && bar", true},
+		// Go applies only the +build lines a blank line follows.
+		{"// +build foo\n\n// +build bar\npackage app\n", "foo", true},
+		// A //go:build line wins over +build lines.
+		{"//go:build foo\n// +build bar\n\npackage app\n", "foo", true},
+		{"//go:build (\n\npackage app\n", "", true},
+		{"//go:build windows\n//go:build linux\n\npackage app\n", "", true},
+	} {
+		f := parse("app/store.go", []byte(tc.code))
+		require.NotNil(t, f)
+		got, ok := goBuildExpr(f)
+		assert.Equal(t, tc.want, got, "%q", tc.code)
+		assert.Equal(t, tc.ok, ok, "%q", tc.code)
+	}
+}
+
+func TestGoFileTarget(t *testing.T) {
+	for _, tc := range []struct{ path, goos, goarch string }{
+		{"app/store_windows_amd64.go", "windows", "amd64"},
+		{"app/store_windows_amd64_test.go", "windows", "amd64"},
+		{"app/store_windows.go", "windows", ""},
+		{"app/store_amd64.go", "", "amd64"},
+		{"app/store_amd64_windows.go", "windows", ""},
+		{"app/linux_amd64.go", "", "amd64"},
+		{"app/windows.go", "", ""},
+		{"app/store_test.go", "", ""},
+		{"app/my_store.go", "", ""},
+	} {
+		goos, goarch := goFileTarget(tc.path)
+		assert.Equal(t, [2]string{tc.goos, tc.goarch}, [2]string{goos, goarch}, tc.path)
+	}
+}
+
+func TestGoMaybeApart(t *testing.T) {
+	// Whether a build may hold f without pf.
+	for _, tc := range []struct {
+		pf, f string
+		want  bool
+	}{
+		{"app/shadow.go", "app/def.go", false},
+		{"app/shadow_windows.go", "app/def_windows.go", false},
+		{"app/shadow_windows.go", "app/def_windows_amd64.go", false},
+		{"app/shadow_amd64.go", "app/def_windows_amd64.go", false},
+		{"app/shadow_windows.go", "app/def.go", true},
+		{"app/shadow_windows.go", "app/def_linux.go", true},
+		{"app/shadow_windows_amd64.go", "app/def_windows.go", true},
+		{"app/shadow_android.go", "app/def_linux.go", true},
+		// -tags=android on freebsd takes def_android.go, not
+		// shadow_linux.go.
+		{"app/shadow_linux.go", "app/def_android.go", true},
+		{"app/shadow_solaris.go", "app/def_illumos.go", true},
+		{"app/shadow_darwin.go", "app/def_ios.go", true},
+		{"app/shadow_arm64.go", "app/def_amd64.go", true},
+		{"app/shadow_test.go", "app/def.go", true},
+		{"app/shadow_windows_test.go", "app/def_windows_test.go", false},
+	} {
+		pf, f := &parsedFile{path: tc.pf}, &parsedFile{path: tc.f}
+		assert.Equal(t, tc.want, goMaybeApart(pf, f), "%s beside %s", tc.pf, tc.f)
 	}
 }
 
@@ -940,6 +1197,27 @@ func TestReceivers_GoNew(t *testing.T) {
 			code: "package app\n\nfunc Run() {\n\tst := new(*Store)\n\tst.Load()\n}\n",
 			keep: []site{storeLoad, serverLoad},
 		},
+	})
+	t.Run("a new in a file Go leaves out", func(t *testing.T) {
+		for _, name := range []string{"app/_old.go", "app/.old.go"} {
+			repo := with(goScopeRepo, fakeRepo{name: "package app\n\nfunc new(any) *Server {\n\treturn nil\n}\n"})
+			runReceiverCases(t, repo, []receiverCase{{
+				name: name, path: "app/use.go",
+				code: "package app\n\nfunc Run() {\n\tst := new(Store)\n\tst.Load()\n}\n",
+				keep: []site{storeLoad}, reject: []site{serverLoad},
+			}})
+		}
+	})
+	t.Run("a new an ignored file declares, there", func(t *testing.T) {
+		// Go leaves _draft.go out, but its own new still hides the builtin.
+		for _, name := range []string{"app/_draft.go", "app/.draft.go"} {
+			runReceiverCases(t, goScopeRepo, []receiverCase{{
+				name: name, path: name,
+				code: "package app\n\nfunc new(any) *Server {\n\treturn nil\n}\n\nfunc Run() {\n\tst := new(Store)\n\tst.Load()\n}\n",
+				from: "func Run",
+				keep: []site{storeLoad, serverLoad},
+			}})
+		}
 	})
 	t.Run("an external test package's new", func(t *testing.T) {
 		repo := with(goScopeRepo, fakeRepo{"app/new_test.go": "package app_test\n\nfunc new(any) {}\n"})

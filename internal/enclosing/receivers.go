@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"go/build/constraint"
 	"path"
 	"regexp"
 	"slices"
@@ -1315,6 +1316,9 @@ func (r *related) goAliasesOf(ts []decl) ([]decl, bool) {
 		}
 
 		for _, p := range paths {
+			if p != t.path && goIgnoredFile(p) {
+				continue // the reviewed file is still read, ignored or not
+			}
 			f := r.file(p, false)
 			if f == nil {
 				ok = false
@@ -1532,6 +1536,9 @@ func (r *related) goBuiltinNew(f *parsedFile, at pos) bool {
 		return false // f holds the word: the search was cut, or failed
 	}
 	for _, p := range paths {
+		if p != f.path && goIgnoredFile(p) {
+			continue // f is still read, ignored or not
+		}
 		pf := r.file(p, false)
 		if pf == nil {
 			return false
@@ -1550,13 +1557,23 @@ func (r *related) goBuiltinNew(f *parsedFile, at pos) bool {
 // f's Go package declare (type int struct{}), hiding a predeclared type of
 // that name. It reports false when they can't be told.
 func (r *related) goPackageTypes(f *parsedFile, name string) ([]decl, bool) {
+	isName := func(d decl) bool { return d.isType && d.topLevel && d.name == name }
+	if i := slices.IndexFunc(f.decls, isName); i >= 0 {
+		// Built whenever f is: another file's, in a build with f, would
+		// declare the name twice.
+		return []decl{f.decls[i]}, true
+	}
 	dir := path.Dir(f.path)
 	paths := r.grepDir(name, dir, f.spec.globs)
 	if !slices.Contains(paths, f.path) {
 		return nil, false // f holds the word: the search was cut, or failed
 	}
 	var out []decl
+	maybe := false
 	for _, p := range paths {
+		if goIgnoredFile(p) {
+			continue
+		}
 		pf := r.file(p, false)
 		if pf == nil {
 			return nil, false
@@ -1565,42 +1582,183 @@ func (r *related) goPackageTypes(f *parsedFile, name string) ([]decl, bool) {
 			continue // an external test package beside f's
 		}
 		for _, d := range pf.decls {
-			if d.isType && d.topLevel && d.name == name {
-				if goBuildConstrained(pf) {
-					// Another build's, maybe: there the name may be
-					// the predeclared type.
-					return nil, false
-				}
-				out = append(out, d)
+			if !isName(d) {
+				continue
 			}
+			if goMaybeApart(pf, f) {
+				// Another build's, maybe: there the name may be the
+				// predeclared type, unless a file built whenever f is
+				// declares it.
+				maybe = true
+				continue
+			}
+			out = append(out, d)
 		}
+	}
+	if len(out) == 0 && maybe {
+		return nil, false
 	}
 	return out, true
 }
 
-// goBuildConstrained reports whether the Go file f is built only for some
-// systems or architectures: a _GOOS or _GOARCH suffix (store_windows.go),
-// or a build line before its package clause.
-func goBuildConstrained(f *parsedFile) bool {
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(f.path), ".go"), "_test")
-	if _, after, ok := strings.Cut(name, "_"); ok {
-		parts := strings.Split(after, "_")
-		if last := parts[len(parts)-1]; goKnownOS[last] || goKnownArch[last] {
-			return true
+// goMaybeApart reports whether a build may hold the Go file f without the
+// file pf of its package: pf has a build line, or its name's suffix wants a
+// system or architecture f's doesn't, or it's built only with cgo or only
+// in tests, and f isn't. f's same build expression takes pf along. A suffix
+// is a build tag, which -tags can set: an
+// android build takes _linux files, but -tags=android on freebsd takes
+// _android files and not _linux ones, so only the same suffix goes along.
+func goMaybeApart(pf, f *parsedFile) bool {
+	pos, parch := goFileTarget(pf.path)
+	fos, farch := goFileTarget(f.path)
+	pexpr, pdir := goBuildExpr(pf)
+	fexpr, _ := goBuildExpr(f)
+	return pdir && (pexpr == "" || pexpr != fexpr) ||
+		pos != "" && pos != fos ||
+		parch != "" && parch != farch ||
+		goCgo(pf) && !goCgo(f) ||
+		goTestFile(pf.path) && !goTestFile(f.path)
+}
+
+// goCgo reports whether the Go file f is built only with cgo: it imports
+// "C".
+func goCgo(f *parsedFile) bool {
+	return slices.Contains(f.plainImports, "C")
+}
+
+// goIgnoredFile reports whether the go tool leaves out the Go file at p,
+// whatever the build: its name starts with _ or . (_old.go).
+func goIgnoredFile(p string) bool {
+	return strings.HasPrefix(path.Base(p), "_") || strings.HasPrefix(path.Base(p), ".")
+}
+
+// goTestFile reports whether the Go file at p is built only in tests.
+func goTestFile(p string) bool {
+	return strings.HasSuffix(path.Base(p), "_test.go")
+}
+
+// goFileTarget returns the system and architecture the name of the Go file
+// at p builds it only for, as go/build reads them: windows and amd64 for
+// store_windows_amd64.go, windows for store_windows.go, amd64 for
+// store_amd64.go, and none for windows.go.
+func goFileTarget(p string) (goos, goarch string) {
+	name, _, _ := strings.Cut(path.Base(p), ".")
+	_, after, ok := strings.Cut(name, "_")
+	if !ok {
+		return "", ""
+	}
+	parts := strings.Split(after, "_")
+	if n := len(parts); n > 0 && parts[n-1] == "test" {
+		parts = parts[:n-1]
+	}
+	n := len(parts)
+	switch {
+	case n >= 2 && goKnownOS[parts[n-2]] && goKnownArch[parts[n-1]]:
+		return parts[n-2], parts[n-1]
+	case n >= 1 && goKnownOS[parts[n-1]]:
+		return parts[n-1], ""
+	case n >= 1 && goKnownArch[parts[n-1]]:
+		return "", parts[n-1]
+	}
+	return "", ""
+}
+
+// goBuildDirective reports whether the Go file f has a build line that Go
+// applies before its package clause.
+func goBuildDirective(f *parsedFile) bool {
+	_, ok := goBuildExpr(f)
+	return ok
+}
+
+// goBuildExpr returns the build expression that the Go file f's build
+// lines apply, as constraint prints it, and whether it has any: its
+// //go:build line's, or else what its // +build lines require together. It
+// returns "" for lines that don't parse, or more than one //go:build line,
+// which Go rejects.
+func goBuildExpr(f *parsedFile) (string, bool) {
+	lines := goPlusBuildLines(f.lines)
+	switch gb := goBuildLines(f.lines); {
+	case len(gb) > 1:
+		return "", true
+	case len(gb) == 1:
+		lines = gb
+	}
+	var x constraint.Expr
+	for _, l := range lines {
+		y, err := constraint.Parse(l)
+		if err != nil {
+			return "", true
+		}
+		if x == nil {
+			x = y
+		} else {
+			x = &constraint.AndExpr{X: x, Y: y}
 		}
 	}
+	if x == nil {
+		return "", false
+	}
+	return x.String(), true
+}
 
-	for _, l := range f.lines {
-		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "package ") {
-			break
+// goBuildLines returns the //go:build lines that the lines of a Go file
+// hold before the package clause, outside block comments: Go allows one.
+func goBuildLines(lines []string) []string {
+	var out []string
+	inBlock := false
+	for i, l := range lines {
+		if i == 0 {
+			l = strings.TrimPrefix(l, "\ufeff") // a byte order mark
 		}
-		if strings.HasPrefix(l, "//go:build ") || strings.HasPrefix(l, "// +build ") {
-			return true
+		// A directive after a block comment on its line isn't one.
+		commented := inBlock
+		for {
+			if inBlock {
+				_, after, ok := strings.Cut(l, "*/")
+				if !ok {
+					l = ""
+					break
+				}
+				l, inBlock = after, false
+			}
+			l = strings.TrimSpace(l)
+			if !strings.HasPrefix(l, "/*") {
+				break
+			}
+			l, inBlock, commented = l[2:], true, true
+		}
+		switch {
+		case !commented && constraint.IsGoBuild(l):
+			out = append(out, l)
+		case l != "" && !strings.HasPrefix(l, "//"):
+			return out // the package clause, or code past it
 		}
 	}
+	return out
+}
 
-	return false
+// goPlusBuildLines returns the // +build lines of a Go file that Go
+// applies: in the file's leading line comments, with a blank line after them
+// before anything else. Go doesn't apply one a block comment precedes or
+// follows without a blank line, or one the package clause follows directly.
+func goPlusBuildLines(lines []string) []string {
+	var out, pending []string
+	for i, l := range lines {
+		if i == 0 {
+			l = strings.TrimPrefix(l, "\ufeff") // a byte order mark
+		}
+		switch l = strings.TrimSpace(l); {
+		case l == "":
+			out, pending = append(out, pending...), nil
+		case strings.HasPrefix(l, "//"):
+			if constraint.IsPlusBuild(l) {
+				pending = append(pending, l)
+			}
+		default:
+			return out
+		}
+	}
+	return out
 }
 
 // goKnownOS and goKnownArch are the systems and architectures a Go file
