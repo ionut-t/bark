@@ -1,13 +1,16 @@
 package anthropic
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -41,53 +44,268 @@ func TestNew(t *testing.T) {
 // Every call has room for the thinking a long review takes: at 16,000
 // tokens Claude Sonnet 5.5 spent them all thinking on a 140k-token review
 // and wrote nothing. Generate streams too, as the SDK sends no cap over
-// about 21k without streaming, and CI reviews aren't streamed.
+// about 21k without streaming, and CI reviews aren't streamed. A model
+// whose own limit is lower (Opus 4.1: 32k) gets its limit, looked up once;
+// when the lookup fails, the cap every model took before.
 func TestMaxTokens(t *testing.T) {
-	var mu sync.Mutex
-	var bodies [][]byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		assert.NoError(t, err)
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		if bytes.Contains(body, []byte(`"stream":true`)) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte(
-				"event: message_start\n" +
-					`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n" +
-					"event: content_block_start\n" +
-					`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}` + "\n\n" +
-					"event: content_block_stop\n" +
-					`data: {"type":"content_block_stop","index":0}` + "\n\n" +
-					"event: message_stop\n" +
-					`data: {"type":"message_stop"}` + "\n\n"))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"claude-test",` +
-			`"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
-	}))
-	defer srv.Close()
-	a := &Anthropic{model: "claude-sonnet-5-5", client: anthropic.NewClient(
-		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	tests := []struct {
+		name        string
+		modelStatus int
+		modelLimit  int
+		want        int
+	}{
+		{name: "model allows more", modelStatus: http.StatusOK, modelLimit: 128_000, want: 64_000},
+		{name: "model allows less", modelStatus: http.StatusOK, modelLimit: 32_000, want: 32_000},
+		{name: "model unknown", modelStatus: http.StatusNotFound, want: 16_000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var bodies [][]byte
+			lookups := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					mu.Lock()
+					lookups++
+					mu.Unlock()
+					assert.Equal(t, "/v1/models/claude-test", r.URL.Path)
+					w.WriteHeader(tt.modelStatus)
+					if tt.modelStatus != http.StatusOK {
+						_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"model: claude-test"}}`))
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"id":"claude-test","type":"model","display_name":"Test","created_at":"2026-01-01T00:00:00Z",`+
+						`"max_input_tokens":1000000,"max_tokens":%d,"capabilities":{}}`, tt.modelLimit)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				mu.Lock()
+				bodies = append(bodies, body)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(textStream("ok", "end_turn", 1)))
+			}))
+			defer srv.Close()
+			a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
+				option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+			)}
+
+			_, err := a.Generate(t.Context(), "system", "prompt")
+			require.NoError(t, err)
+			out, errc := a.Stream(t.Context(), "system", "prompt")
+			for range out {
+			}
+			require.NoError(t, <-errc)
+
+			mu.Lock()
+			got, n := slices.Clone(bodies), lookups
+			mu.Unlock()
+			require.Len(t, got, 2)
+			for i, call := range []string{"Generate", "Stream"} {
+				var req struct {
+					MaxTokens int  `json:"max_tokens"`
+					Stream    bool `json:"stream"`
+				}
+				require.NoError(t, json.Unmarshal(got[i], &req))
+				assert.Equal(t, tt.want, req.MaxTokens, call)
+				assert.True(t, req.Stream, call)
+			}
+			if tt.modelStatus == http.StatusOK {
+				assert.Equal(t, 1, n, "the limit is looked up once")
+			}
+		})
+	}
+}
+
+// textStream is a streamed message whose text arrives in deltas, one per
+// word, with output tokens counted only in the final delta.
+func textStream(text, stop string, output int) string {
+	var b strings.Builder
+	b.WriteString("event: message_start\n" +
+		`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}` + "\n\n" +
+		"event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n")
+	for _, word := range strings.SplitAfter(text, " ") {
+		delta, _ := json.Marshal(word)
+		b.WriteString("event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + string(delta) + `}}` + "\n\n")
+	}
+	fmt.Fprintf(&b, "event: content_block_stop\n"+
+		`data: {"type":"content_block_stop","index":0}`+"\n\n"+
+		"event: message_delta\n"+
+		`data: {"type":"message_delta","delta":{"stop_reason":%q},"usage":{"output_tokens":%d}}`+"\n\n"+
+		"event: message_stop\n"+
+		`data: {"type":"message_stop"}`+"\n\n", stop, output)
+	return b.String()
+}
+
+// sseClient returns an HTTP client whose every response is a 200 SSE
+// stream with body.
+func sseClient(body string) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}, nil
+	})}
+}
+
+// Generate puts the answer together from the stream's deltas and takes the
+// output count from its last event, not its first.
+func TestGenerateAssemblesDeltas(t *testing.T) {
+	a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(sseClient(textStream("three word answer", "end_turn", 42))), option.WithMaxRetries(0),
+	)}
+	resp, err := a.Generate(t.Context(), "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "three word answer", resp.Content)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, int64(42), resp.Usage.OutputTokens)
+	assert.Equal(t, int64(10), resp.Usage.InputTokens)
+	assert.False(t, resp.Truncated)
+}
+
+// A stream that ends without message_stop, as when the connection closes
+// cleanly mid-answer, is an error, not a complete answer; Generate's
+// retries end the same way here.
+func TestStreamEndingEarlyIsAnError(t *testing.T) {
+	full := textStream("partial answer", "end_turn", 5)
+	cut := full[:strings.Index(full, "event: content_block_stop")]
+	a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(sseClient(cut)), option.WithMaxRetries(0),
 	)}
 
-	_, err := a.Generate(t.Context(), "system", "prompt")
+	_, err := a.Generate(t.Context(), "", "prompt")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "ended before the answer did")
+
+	out, errc := a.Stream(t.Context(), "", "prompt")
+	for range out {
+	}
+	err = <-errc
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "ended before the answer did")
+}
+
+// sequenceClient answers the model lookup with a 404 and the calls with
+// bodies in turn, as SSE streams; it records each call's request.
+type sequenceClient struct {
+	mu       sync.Mutex
+	bodies   []string
+	requests []*http.Request
+}
+
+func (c *sequenceClient) client() *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"not_found_error","message":"model"}}`)),
+				Request:    r,
+			}, nil
+		}
+		c.mu.Lock()
+		i := len(c.requests)
+		c.requests = append(c.requests, r)
+		body := c.bodies[min(i, len(c.bodies)-1)]
+		c.mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}, nil
+	})}
+}
+
+func (c *sequenceClient) calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.requests)
+}
+
+func sequenceAnthropic(c *sequenceClient) *Anthropic {
+	return &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(c.client()), option.WithMaxRetries(0),
+	)}
+}
+
+// The SDK retries an overloaded request only while it can still see an
+// HTTP status; once the stream has started, an overload arrives as an
+// error event. Generate, which has shown nothing yet, tries again, as the
+// SDK did for the plain request it used to send. A stream that ends early
+// is tried again too.
+func TestGenerateRetriesFailedStreams(t *testing.T) {
+	overloaded := llmtest.StreamErrorEvent
+	apiError := "event: error\n" + `data: {"type":"error","error":{"type":"api_error","message":"boom"}}` + "\n\n"
+	full := textStream("the answer", "end_turn", 5)
+	endedEarly := full[:strings.Index(full, "event: content_block_stop")]
+	invalid := "event: error\n" + `data: {"type":"error","error":{"type":"invalid_request_error","message":"bad"}}` + "\n\n"
+
+	tests := []struct {
+		name      string
+		bodies    []string
+		wantCalls int
+		wantErr   bool
+	}{
+		{name: "overloaded, then fine", bodies: []string{overloaded, full}, wantCalls: 2},
+		{name: "api error twice, then fine", bodies: []string{apiError, apiError, full}, wantCalls: 3},
+		{name: "ended early, then fine", bodies: []string{endedEarly, full}, wantCalls: 2},
+		{name: "overloaded every time", bodies: []string{overloaded}, wantCalls: 3, wantErr: true},
+		{name: "not retried", bodies: []string{invalid, full}, wantCalls: 1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &sequenceClient{bodies: tt.bodies}
+			resp, err := sequenceAnthropic(c).Generate(t.Context(), "", "prompt")
+			assert.Equal(t, tt.wantCalls, c.calls())
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "the answer", resp.Content)
+		})
+	}
+}
+
+// A later message_delta without a stop reason doesn't undo a cut at the
+// output limit, as in Stream (see TestStreamTruncatedSurvivesLaterDelta).
+func TestGenerateTruncatedSurvivesLaterDelta(t *testing.T) {
+	full := textStream("cut answer", "max_tokens", 5)
+	stop := strings.Index(full, "event: message_stop")
+	body := full[:stop] + "event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":5}}` + "\n\n" + full[stop:]
+	resp, err := sequenceAnthropic(&sequenceClient{bodies: []string{body}}).Generate(t.Context(), "", "prompt")
 	require.NoError(t, err)
-	out, errc := a.Stream(t.Context(), "system", "prompt")
+	assert.Equal(t, "cut answer", resp.Content)
+	assert.True(t, resp.Truncated)
+}
+
+// A model older than Claude Sonnet 4.5 rejects a request whose prompt and
+// max_tokens together pass its context window; with this beta it stops at
+// the window instead, which Bark reports as a cut-off answer. Newer models
+// do that without it.
+func TestRequestsStopAtContextWindow(t *testing.T) {
+	c := &sequenceClient{bodies: []string{textStream("ok", "end_turn", 1)}}
+	a := sequenceAnthropic(c)
+	_, err := a.Generate(t.Context(), "", "prompt")
+	require.NoError(t, err)
+	out, errc := a.Stream(t.Context(), "", "prompt")
 	for range out {
 	}
 	require.NoError(t, <-errc)
 
-	require.Len(t, bodies, 2)
+	require.Equal(t, 2, c.calls())
 	for i, call := range []string{"Generate", "Stream"} {
-		var got struct {
-			MaxTokens int  `json:"max_tokens"`
-			Stream    bool `json:"stream"`
-		}
-		require.NoError(t, json.Unmarshal(bodies[i], &got))
-		assert.Equal(t, 64_000, got.MaxTokens, call)
-		assert.True(t, got.Stream, call)
+		assert.Contains(t, c.requests[i].Header.Values("anthropic-beta"), "model-context-window-exceeded-2025-08-26", call)
 	}
 }

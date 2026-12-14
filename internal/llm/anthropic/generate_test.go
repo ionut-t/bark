@@ -89,7 +89,8 @@ func TestGenerateContentBlocks(t *testing.T) {
 
 // messageClient returns an HTTP client that answers every request with
 // message, a Messages API response: as a stream of events when the request
-// asks for one, the content blocks whole in their start events.
+// asks for one, the content blocks whole in their start events. A model
+// lookup gets a 404.
 func messageClient(t *testing.T, message string) *http.Client {
 	t.Helper()
 	var m map[string]json.RawMessage
@@ -126,6 +127,15 @@ func messageClient(t *testing.T, message string) *http.Client {
 	sse.WriteString(event("message_stop", map[string]any{"type": "message_stop"}))
 
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			// The model's output limit: unknown here (see outputCap).
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"not_found_error","message":"model"}}`)),
+				Request:    r,
+			}, nil
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, err
