@@ -1146,6 +1146,47 @@ func TestRelated_JSXElements(t *testing.T) {
 		got := findRelated(t, repo, addDiff(repo, "app/ui.tsx", line, line), RelatedOptions{})
 		assert.Equal(t, []string{"app/page.tsx:3-5 Page calls Badge", "app/page.tsx:7-13 List calls Badge"}, labels(got))
 	})
+	t.Run("a tag only starting with its name isn't a caller", func(t *testing.T) {
+		// <Badge.Icon /> renders Badge's member, <Badge-icon /> a custom
+		// element; a type argument (Array<Badge>) and a comparison
+		// (n <Badge) render nothing.
+		other := `import { Badge, Badge as Tag } from './ui';
+
+export function Icon() {
+  return <Badge.Icon />;
+}
+
+export function Custom() {
+  return <Badge-icon />;
+}
+
+export function Aliased() {
+  return <Tag.Icon />;
+}
+
+export function Typed(list: Array<Badge>, n: number) {
+  return n <Badge;
+}
+`
+		repo := fakeRepo{"app/ui.tsx": uiTSX, "app/page.tsx": pageTSX, "app/other.tsx": other}
+		line := lineOf(t, uiTSX, "<span>")
+		got := findRelated(t, repo, addDiff(repo, "app/ui.tsx", line, line), RelatedOptions{})
+		assert.Equal(t, []string{"app/page.tsx:3-5 Page calls Badge", "app/page.tsx:7-13 List calls Badge"}, labels(got))
+	})
+}
+
+func TestRelated_JSMethodDefinitionIsNoCall(t *testing.T) {
+	// A one-line object literal's method definition reads like a call of
+	// its name (fixtures() {), but defines another function: it isn't a
+	// caller of the imported module's fixtures.
+	repo := fakeRepo{
+		"src/fx.ts":    "export function fixtures() {\n  return 1;\n}\n",
+		"src/api.ts":   "export const api = { fixtures() { return 2; } };\n",
+		"src/class.ts": "export class Api { fixtures() { return 3; } }\n",
+		"src/use.ts":   "import { fixtures } from './fx';\n\nexport function f() {\n  return fixtures();\n}\n",
+	}
+	got := findRelated(t, repo, addDiff(repo, "src/fx.ts", 2, 2), RelatedOptions{})
+	assert.Equal(t, []string{"src/use.ts:3-5 f calls fixtures"}, labels(got))
 }
 
 func TestRelated_ObjectAndFieldFunctions(t *testing.T) {

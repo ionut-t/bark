@@ -1330,7 +1330,11 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
-			named := callRe.MatchString(line) ||
+			// In JavaScript the parsed line must call or render the name:
+			// the pattern also matches tag prefixes (<Badge.Icon />,
+			// <Badge-icon />), type arguments (Array<Badge>), comparisons
+			// and one-line method definitions (api = { fixtures() {} }).
+			named := (callRe.MatchString(line) && (f.spec.family != famJS || f.callsName(n, d.name))) ||
 				(aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
 			if !named || f.signatures[n] {
 				continue // no call of d's name, or a declaration's signature
@@ -3161,6 +3165,12 @@ func (f *parsedFile) usesAlias(n int, aliases []string) bool {
 		}
 	}
 	return false
+}
+
+// callsName reports whether line n calls or renders name, qualified or
+// not, as f's tree has it.
+func (f *parsedFile) callsName(n int, name string) bool {
+	return slices.ContainsFunc(f.uses[n], func(c call) bool { return c.name == name })
 }
 
 // isComponent reports whether a JSX element's name is a component's, not
