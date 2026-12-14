@@ -1817,7 +1817,11 @@ func (r *related) fieldTypes(ts []ref, field string) ([]ref, bool) {
 			}
 			for _, c := range types {
 				if c.kind == refCall { // self.store = Store()
-					out = append(out, r.bindingTypes(binding{types: []call{c}}, from)...)
+					bt := r.bindingTypes(binding{types: []call{c}}, from)
+					if len(bt) == 0 {
+						return nil, false // self.store = y.make(): may hold anything
+					}
+					out = append(out, bt...)
 				} else {
 					out = append(out, ref{c, from})
 				}

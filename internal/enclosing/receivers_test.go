@@ -1476,6 +1476,25 @@ func TestReceivers_PyChains(t *testing.T) {
 			from: "    def run",
 			keep: []site{pyPanelClose, {"app/vl.py", 1, "validate"}}, reject: []site{pyDraftClose},
 		},
+		{
+			// One assignment can't be told: the field may hold anything,
+			// not only the other one's Panel, so its type is unknown and
+			// no save is shown, as with y.make() alone.
+			name: "a field with an assignment that can't be resolved",
+			path: "app/use.py",
+			code: imp + "class Form:\n    def __init__(self):\n        self.s = Panel()\n\n    def reset(self, y):\n        self.s = y.make()\n\n" +
+				"    def run(self, other: Draft):\n        other.close()\n        self.s.save()\n",
+			from: "    def run",
+			keep: []site{pyDraftClose}, reject: []site{pyPanelClose, pyPanelSave, pyDraftSave},
+		},
+		{
+			name: "a field with every assignment resolved",
+			path: "app/use.py",
+			code: imp + "class Form:\n    def __init__(self):\n        self.s = Panel()\n\n    def reset(self):\n        self.s = Panel()\n\n" +
+				"    def run(self, other: Draft):\n        other.close()\n        self.s.save()\n",
+			from: "    def run",
+			keep: []site{pyDraftClose, pyPanelSave}, reject: []site{pyPanelClose, pyDraftSave},
+		},
 	})
 }
 
