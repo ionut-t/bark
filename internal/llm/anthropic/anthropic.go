@@ -1,6 +1,9 @@
 package anthropic
 
 import (
+	"bufio"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -295,42 +298,54 @@ const defaultRetryWait = time.Second
 // retryable reports whether err is a failure Generate tries again: an
 // overload or server error sent as an event once the stream had started,
 // or a stream that ended early, closed or broken. The SDK retried these for the plain request
-// Generate used to send, but can't once a stream's 200 has arrived. An
+// Generate used to send, but can't once a stream's 2xx has arrived. An
 // error with another status was the SDK's to retry, and it has.
 func retryable(err error) bool {
 	if errors.Is(err, errEndedEarly) || errors.Is(err, errDisconnected) {
 		return true
 	}
 	var apiErr *anthropic.Error
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusOK {
+
+	if !errors.As(err, &apiErr) || !success(apiErr.StatusCode) {
 		return false
 	}
 	t := apiErr.Type()
+
 	return t == anthropic.ErrorTypeOverloadedError || t == anthropic.ErrorTypeAPIError
 }
 
+// success reports whether status opens a stream, as the SDK takes it.
+func success(status int) bool { return status >= 200 && status < 300 }
+
 // readFailure reports whether err, from a stream whose response arrived,
-// is the body failing to arrive: anything but an error event or an event
-// that doesn't parse. A broken connection, a reset or an HTTP/2 stream
-// reset each reach the reader as a different error, some unexported, so
-// none is named.
+// is the body failing to arrive, not a response that is wrong and would be
+// wrong again: an error event, an event that doesn't parse, an event line
+// too long to read or a body that doesn't decompress. A broken connection,
+// a reset or an HTTP/2 stream reset each reach the reader as a different
+// error, some unexported, so none is named.
 func readFailure(err error) bool {
 	var apiErr *anthropic.Error
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
-	return !errors.As(err, &apiErr) && !errors.As(err, &syntaxErr) && !errors.As(err, &typeErr)
+	var flateErr flate.CorruptInputError
+	switch {
+	case errors.As(err, &apiErr), errors.As(err, &syntaxErr), errors.As(err, &typeErr), errors.As(err, &flateErr):
+		return false
+	}
+
+	return !errors.Is(err, bufio.ErrTooLong) && !errors.Is(err, gzip.ErrHeader) && !errors.Is(err, gzip.ErrChecksum)
 }
 
 // generateOnce streams the call and puts the message together: see
 // maxTokens. A stream also keeps the connection busy through a long answer.
 func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNewParams) (llm.Response, error) {
-	// opened is whether the request's last attempt got a 200: a failure
+	// opened is whether the request's last attempt got a 2xx: a failure
 	// after it is the body's, which only Generate can retry; one before
 	// it the SDK has retried already.
 	var opened bool
 	recordOpened := option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		resp, err := next(r)
-		opened = err == nil && resp != nil && resp.StatusCode == http.StatusOK
+		opened = err == nil && resp != nil && success(resp.StatusCode)
 		return resp, err
 	})
 

@@ -1,6 +1,9 @@
 package anthropic
 
 import (
+	"bufio"
+	"compress/flate"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -211,6 +214,8 @@ type sequenceClient struct {
 	bodies []string
 	// readErrs, by call, ends that call's body with an error instead of EOF.
 	readErrs map[int]error
+	// status is the calls' status; 0 is 200.
+	status   int
 	requests []*http.Request
 }
 
@@ -245,9 +250,13 @@ func (c *sequenceClient) client() *http.Client {
 		if err := c.readErrs[i]; err != nil {
 			body = erringReader{body, err}
 		}
+		status := c.status
 		c.mu.Unlock()
+		if status == 0 {
+			status = http.StatusOK
+		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
+			StatusCode: status,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       io.NopCloser(body),
 			Request:    r,
@@ -284,8 +293,9 @@ func TestGenerateRetriesFailedStreams(t *testing.T) {
 		name      string
 		bodies    []string
 		readErrs  map[int]error
+		status    int
 		wantCalls int
-		wantErr   bool
+		wantErr   error
 	}{
 		{name: "overloaded, then fine", bodies: []string{overloaded, full}, wantCalls: 2},
 		{name: "connection broken, then fine", bodies: []string{endedEarly, full},
@@ -300,16 +310,30 @@ func TestGenerateRetriesFailedStreams(t *testing.T) {
 			readErrs: map[int]error{0: syscall.ECONNRESET}, wantCalls: 2},
 		{name: "api error twice, then fine", bodies: []string{apiError, apiError, full}, wantCalls: 3},
 		{name: "ended early, then fine", bodies: []string{endedEarly, full}, wantCalls: 2},
-		{name: "overloaded every time", bodies: []string{overloaded}, wantCalls: 3, wantErr: true},
-		{name: "not retried", bodies: []string{invalid, full}, wantCalls: 1, wantErr: true},
+		// Any 2xx opens the stream, as the SDK takes it.
+		{name: "201, connection reset, then fine", bodies: []string{endedEarly, full}, status: http.StatusCreated,
+			readErrs: map[int]error{0: syscall.ECONNRESET}, wantCalls: 2},
+		{name: "201, overloaded, then fine", bodies: []string{overloaded, full}, status: http.StatusCreated, wantCalls: 2},
+		{name: "overloaded every time", bodies: []string{overloaded}, wantCalls: 3, wantErr: errors.New("")},
+		{name: "not retried", bodies: []string{invalid, full}, wantCalls: 1, wantErr: errors.New("")},
+		// A response that is wrong, not cut, would be wrong again.
+		{name: "invalid gzip", bodies: []string{"", full},
+			readErrs: map[int]error{0: gzip.ErrHeader}, wantCalls: 1, wantErr: gzip.ErrHeader},
+		{name: "corrupt compressed data", bodies: []string{endedEarly, full},
+			readErrs: map[int]error{0: flate.CorruptInputError(12)}, wantCalls: 1, wantErr: flate.CorruptInputError(12)},
+		{name: "event line too long", bodies: []string{endedEarly, full},
+			readErrs: map[int]error{0: bufio.ErrTooLong}, wantCalls: 1, wantErr: bufio.ErrTooLong},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &sequenceClient{bodies: tt.bodies, readErrs: tt.readErrs}
+			c := &sequenceClient{bodies: tt.bodies, readErrs: tt.readErrs, status: tt.status}
 			resp, err := sequenceAnthropic(c).Generate(t.Context(), "", "prompt")
 			assert.Equal(t, tt.wantCalls, c.calls())
-			if tt.wantErr {
+			if tt.wantErr != nil {
 				require.Error(t, err)
+				if tt.wantErr.Error() != "" {
+					assert.ErrorIs(t, err, tt.wantErr)
+				}
 				return
 			}
 			require.NoError(t, err)
