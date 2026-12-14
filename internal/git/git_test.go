@@ -683,6 +683,14 @@ func TestReviewDiff_GrepWords(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"feature": {"feature.txt"}}, got)
 
+	// A file git takes for binary is searched as Grep does, and its match
+	// is put under its own path, not run into the next one's.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha\x00\n"), 0o644))
+	got, err = r.GrepWords(t.Context(), []string{"alpha"}, "*.txt")
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"alpha": {"a.txt", "feature.txt"}}, got)
+	require.NoError(t, os.Remove(filepath.Join(dir, "a.txt")))
+
 	// Settings that add fields to git grep's output, or color it, don't
 	// change what it finds.
 	runGit(t, dir, "config", "grep.lineNumber", "true")

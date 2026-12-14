@@ -1397,7 +1397,9 @@ func (r ReviewDiff) grep(ctx context.Context, flags, globs, env []string, stdin 
 }
 
 // grepEach runs git grep -o with flags and calls each with the file and
-// text of every match, reading them as git writes them.
+// text of every match, reading them as git writes them. Flags must hold
+// -a or -I: otherwise git notes a match in a binary file in a line of its
+// own, with no NUL, which would run into the next match's path.
 func (r ReviewDiff) grepEach(ctx context.Context, flags, globs, env []string, stdin io.Reader, each func(path, text string)) error {
 	cmd, src, err := r.grepCmd(ctx, flags, globs, env, stdin)
 	if err != nil {
@@ -1507,11 +1509,12 @@ func (r ReviewDiff) GrepWords(ctx context.Context, words []string, globs ...stri
 		return map[string][]string{}, nil
 	}
 
-	// -o prints each match after its path; patterns come from stdin.
+	// -o prints each match after its path, -a even in a file git takes for
+	// binary, as Grep finds it; patterns come from stdin.
 	stdin := strings.NewReader(strings.Join(words, "\n") + "\n")
 	found := map[string][]string{}
 	seen := map[string]bool{}
-	err := r.grepEach(ctx, []string{"-o", "-w", "-F", "-f", "-"}, globs, nil, stdin, func(path, word string) {
+	err := r.grepEach(ctx, []string{"-o", "-a", "-w", "-F", "-f", "-"}, globs, nil, stdin, func(path, word string) {
 		if key := word + "\x00" + path; !seen[key] {
 			seen[key] = true
 			found[word] = append(found[word], path)
