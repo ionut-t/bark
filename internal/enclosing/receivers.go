@@ -2444,8 +2444,16 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		}
 		for i := 0; i < n.NamedChildCount(); i++ {
 			if h := n.NamedChild(i); h.Type(lang) == "class_heritage" {
+				var bases []*node
 				for _, ec := range descendants(h, lang, "extends_clause") {
-					v := ec.ChildByFieldName("value", lang)
+					bases = append(bases, ec.ChildByFieldName("value", lang))
+				}
+				// JavaScript's grammar has no extends_clause: the
+				// heritage holds the base expression itself.
+				if c := h.NamedChild(0); len(bases) == 0 && c != nil && c.Type(lang) != "implements_clause" {
+					bases = append(bases, c)
+				}
+				for _, v := range bases {
 					switch {
 					case v != nil && v.Type(lang) == "identifier": // extends Base, extends Base<T>
 						out = append(out, call{name: v.Text(src), kind: refType})

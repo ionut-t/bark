@@ -105,6 +105,25 @@ func TestRelated_InferredType(t *testing.T) {
 	assert.Equal(t, []string{"src/app/store.ts:3-5 definition of selected", "src/models/project.ts:1-4 definition of Project"}, labels(got))
 }
 
+// A class's bases are in its signature, followed one step further. In
+// JavaScript the base is the class_heritage's own expression: its grammar
+// has no extends_clause.
+func TestRelated_ClassBase(t *testing.T) {
+	for _, ext := range []string{".ts", ".js"} {
+		t.Run(ext, func(t *testing.T) {
+			repo := fakeRepo{
+				"src/base" + ext: "export class Base {\n  load() {\n    return 1;\n  }\n}\n",
+				"src/sub" + ext:  "import { Base } from './base';\n\nexport class Sub extends Base {}\n",
+				"src/use" + ext:  "import { Sub } from './sub';\n\nexport function viaSub() {\n  const s = new Sub();\n  return s;\n}\n",
+			}
+
+			got := findRelated(t, repo, addDiff(repo, "src/use"+ext, 4, 5), RelatedOptions{})
+
+			assert.Equal(t, []string{"src/sub" + ext + ":3-3 definition of Sub", "src/base" + ext + ":1-5 definition of Base"}, labels(got))
+		})
+	}
+}
+
 // Of a long type, the members the change uses are shown.
 func TestRelated_MembersOfLongTypes(t *testing.T) {
 	var b strings.Builder

@@ -1558,6 +1558,24 @@ func TestReceivers_Callers(t *testing.T) {
 		assertCallers(t, tsRepo, "src/types.ts", "return 1;",
 			[]string{"viaBase calls load", "viaSub2 calls load"}, []string{"viaSub1 calls load"})
 	})
+	// JavaScript's grammar has no extends_clause: the base is the
+	// class_heritage's own expression.
+	jsRepo := fakeRepo{
+		"src/base.js": "export class Base {\n  load() {\n    return 1;\n  }\n}\n",
+		"src/sub.js": "import { Base } from './base';\nimport * as ns from './base';\n\nexport class Sub extends Base {}\n" +
+			"export class NsSub extends ns.Base {}\n",
+		"src/use.js": "import { Sub, NsSub } from './sub';\n\nexport function viaSub() {\n  const s = new Sub();\n  s.load();\n}\n" +
+			"export function viaNsSub() {\n  const s = new NsSub();\n  s.load();\n}\n",
+	}
+	t.Run("js, an inherited method's callers", func(t *testing.T) {
+		assertCallers(t, jsRepo, "src/base.js", "return 1;",
+			[]string{"viaSub calls load", "viaNsSub calls load"}, nil)
+	})
+	t.Run("js, an inherited method's definition", func(t *testing.T) {
+		n := lineOf(t, jsRepo["src/use.js"], "s.load();")
+		got := labels(findRelated(t, jsRepo, addDiff(jsRepo, "src/use.js", n, n), RelatedOptions{}))
+		assert.Contains(t, got, "src/base.js:2-4 definition of load")
+	})
 	t.Run("python, an overridden method", func(t *testing.T) {
 		repo := fakeRepo{
 			"app/types.py": "class Base:\n    def load(self):\n        return 1\n\n\nclass Sub1(Base):\n    def load(self):\n        return 2\n\n\n" +

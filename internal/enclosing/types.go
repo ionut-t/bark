@@ -82,6 +82,12 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 			if v := n.ChildByFieldName("value", lang); v != nil && v.Type(lang) == "identifier" {
 				add(call{name: v.Text(src), kind: refType})
 			}
+		case "class_heritage":
+			// JavaScript's has no extends_clause: the base is its own
+			// expression.
+			if v := n.NamedChild(0); v != nil && v.Type(lang) == "identifier" {
+				add(call{name: v.Text(src), kind: refType})
+			}
 		}
 	case famGo:
 		switch t {
