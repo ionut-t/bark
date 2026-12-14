@@ -306,9 +306,14 @@ func TestRelated_PythonFunctionScopedDottedCalls(t *testing.T) {
 
 // Python names are read NFKC normalized, each on its own: one that would
 // read as a keyword stays as written without holding back the others, and
-// Go's stream-safe U+034F, which Python doesn't insert, isn't taken.
+// Go's stream-safe U+034F, which Python doesn't insert, isn't taken. Past
+// 30 combining marks, a name is normalized when all are of one class, so
+// Python's reordering leaves them as they are, and stays as written when
+// not.
 func TestParse_PythonSpellings(t *testing.T) {
 	marks := "x" + strings.Repeat("\u0301", 31)
+	acutes := strings.Repeat("\u0301", 31)
+	mixed := strings.Repeat("\u0301", 30) + "\u0327"
 	tests := []struct {
 		name, src, want string
 	}{
@@ -326,6 +331,21 @@ func TestParse_PythonSpellings(t *testing.T) {
 			name: "no stream-safe insertion",
 			src:  marks + " = 1\nﬁnal = " + marks + "\n",
 			want: marks + " = 1\nfinal = " + marks + "\n",
+		},
+		{
+			name: "past 30 marks of one class",
+			src:  "ﬁnalx" + acutes + " = 1\n",
+			want: "finalx" + acutes + " = 1\n",
+		},
+		{
+			name: "a short run of mixed marks",
+			src:  "ﬁnax\u0301\u0327x" + acutes + " = 1\n",
+			want: "finax\u0327\u0301x" + acutes + " = 1\n",
+		},
+		{
+			name: "past 30 marks Python reorders",
+			src:  "ﬁnalx" + mixed + " = 1\n",
+			want: "ﬁnalx" + mixed + " = 1\n",
 		},
 	}
 	for _, tt := range tests {

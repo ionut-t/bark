@@ -537,25 +537,43 @@ func TestReviewDiff_Grep(t *testing.T) {
 		assert.Empty(t, grep(t, review(t, WorkingTreeDiff(false)), "marker"))
 	})
 
-	t.Run("text anywhere", func(t *testing.T) {
+	t.Run("file names outside ASCII", func(t *testing.T) {
 		dir := newDivergedRepo(t)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("re\\u0066resh\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "caf\u00e9 x.txt"), []byte("marker\n"), 0o644))
 
-		r := review(t, WorkingTreeDiff(false))
-		assert.Empty(t, grep(t, r, `\u`))
-		got, err := r.GrepText(t.Context(), `\u`, "*.txt")
-		require.NoError(t, err)
-		assert.Equal(t, []string{"feature.txt"}, got)
+		assert.Equal(t, []string{"caf\u00e9 x.txt"}, grep(t, review(t, WorkingTreeDiff(false)), "marker"))
 	})
 
-	t.Run("characters outside ASCII", func(t *testing.T) {
+	t.Run("words holding escapes", func(t *testing.T) {
 		dir := newDivergedRepo(t)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("def \uFB01nal():\n\tpass\n"), 0o644))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "plain.txt"), []byte("def final():\r\n\tpass\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("re\\u0066resh(\"\\u{2014}\")\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "caf\u00e9.txt"), []byte("x = '\\u00e9'\n"), 0o644))
 
-		got, err := review(t, WorkingTreeDiff(false)).GrepNonASCII(t.Context(), "*.txt")
+		got, err := review(t, WorkingTreeDiff(false)).GrepEscapedWords(t.Context(), "*.txt")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"feature.txt"}, got)
+		assert.Equal(t, map[string][]string{
+			"caf\u00e9.txt": {`\u00e9`},
+			"feature.txt":   {`re\u0066resh`, `\u{2014}`},
+		}, got)
+	})
+
+	t.Run("words holding characters outside ASCII", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("def \uFB01nal(): # caf\u00e9\n\tpass\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plain.txt"), []byte("def final():\r\n\tpass # \x1b[0m \x7f\n"), 0o644))
+
+		got, err := review(t, WorkingTreeDiff(false)).GrepNonASCIIWords(t.Context(), "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]string{"feature.txt": {"\uFB01nal", "caf\u00e9"}}, got)
+	})
+
+	t.Run("words at a commit", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		commitFile(t, dir, "feature.txt", "x = caf\u00e9\n")
+
+		got, err := review(t, CommitDiff("HEAD")).GrepNonASCIIWords(t.Context(), "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]string{"feature.txt": {"caf\u00e9"}}, got)
 	})
 
 	t.Run("staged", func(t *testing.T) {
@@ -619,12 +637,13 @@ func TestReviewDiff_GrepWords(t *testing.T) {
 	dir := newDivergedRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("alpha beta\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a:b.txt"), []byte("beta alphas\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "caf\u00e9.txt"), []byte("gamma\n"), 0o644))
 	r, err := GetReviewDiff(t.Context(), WorkingTreeDiff(false))
 	require.NoError(t, err)
 
 	got, err := r.GrepWords(t.Context(), []string{"alpha", "beta", "gamma"}, "*.txt")
 	require.NoError(t, err)
-	assert.Equal(t, map[string][]string{"alpha": {"feature.txt"}, "beta": {"a:b.txt", "feature.txt"}}, got)
+	assert.Equal(t, map[string][]string{"alpha": {"feature.txt"}, "beta": {"a:b.txt", "feature.txt"}, "gamma": {"caf\u00e9.txt"}}, got)
 
 	got, err = r.GrepWords(t.Context(), nil, "*.txt")
 	require.NoError(t, err)

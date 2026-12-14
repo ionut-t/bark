@@ -18,6 +18,7 @@ import (
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Repo is the version of a repository a review belongs to.
@@ -756,18 +757,31 @@ func (r *related) grep(word string, globs []string) []string {
 	return capped
 }
 
-// textGrepper is a Repo that can search for text anywhere, not only as a
-// whole word, and for files holding any character outside ASCII.
-type textGrepper interface {
-	GrepText(ctx context.Context, text string, globs ...string) ([]string, error)
-	GrepNonASCII(ctx context.Context, globs ...string) ([]string, error)
+// escapeGrepper is a Repo that can find the words JavaScript files may
+// write with escapes: by file, the runs of word characters, $, \, { and }
+// that hold \u.
+type escapeGrepper interface {
+	GrepEscapedWords(ctx context.Context, globs ...string) (map[string][]string, error)
 }
+
+// nonASCIIGrepper is a Repo that can find, by file, the runs of word
+// characters that hold one outside ASCII.
+type nonASCIIGrepper interface {
+	GrepNonASCIIWords(ctx context.Context, globs ...string) (map[string][]string, error)
+}
+
+// identRunRe matches a run of characters a name may hold.
+var identRunRe = regexp.MustCompile(`[` + identChars + `]+`)
+
+// escapedIdentRe matches a name JavaScript may write with escapes.
+var escapedIdentRe = regexp.MustCompile(`(?:[$` + identChars + `]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\})+`)
 
 // respelledFiles returns the files of a family whose names parse respells
 // (see respell), read, so a search for a name as the language reads it
-// misses them: JavaScript's holding \u (re\u0066resh), Python's holding
-// any character outside ASCII (ﬁnal). None past maxGrepFiles candidates:
-// names those spell only so stay unknown.
+// misses them: JavaScript's holding a word with an escape that spells a
+// name (re\u0066resh), Python's one outside ASCII that NFKC changes
+// (ﬁnal). None past maxGrepFiles such files: names those spell only so
+// stay unknown.
 func (r *related) respelledFiles(fam string, globs []string) []string {
 	if paths, ok := r.respelled[fam]; ok {
 		return paths
@@ -776,29 +790,56 @@ func (r *related) respelledFiles(fam string, globs []string) []string {
 		r.respelled = map[string][]string{}
 	}
 	r.respelled[fam] = nil
-	g, ok := r.repo.(textGrepper)
-	if !ok {
+	var words map[string][]string
+	var err error
+	var respells func(word string) bool
+	if g, ok := r.repo.(escapeGrepper); ok && fam == famJS {
+		respells = escapeRespells
+		words, err = g.GrepEscapedWords(r.ctx, globs...)
+	}
+	if g, ok := r.repo.(nonASCIIGrepper); ok && fam == famPython {
+		respells = nfkcRespells
+		words, err = g.GrepNonASCIIWords(r.ctx, globs...)
+	}
+	if err != nil || respells == nil {
 		return nil
 	}
 	var paths []string
-	var err error
-	switch fam {
-	case famJS:
-		paths, err = g.GrepText(r.ctx, `\u`, globs...)
-	case famPython:
-		paths, err = g.GrepNonASCII(r.ctx, globs...)
+	for p, ws := range words {
+		if !r.ignored(p) && slices.ContainsFunc(ws, respells) {
+			paths = append(paths, p)
+		}
 	}
-	if err != nil {
-		return nil
-	}
-	paths = slices.DeleteFunc(paths, r.ignored)
 	if len(paths) > maxGrepFiles {
 		return nil
 	}
+	slices.Sort(paths)
 	r.parseAll(paths)
 	paths = slices.DeleteFunc(paths, func(p string) bool { return r.files[p] == nil || r.files[p].written == nil })
 	r.respelled[fam] = paths
 	return paths
+}
+
+// escapeRespells reports whether word, from GrepEscapedWords, holds a
+// name written with an escape: one a string's escape (\u2014) can't be.
+func escapeRespells(word string) bool {
+	for _, m := range escapedIdentRe.FindAllString(word, -1) {
+		if name, ok := jsUnescape(m); ok && strings.Contains(m, `\u`) && isIdent(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// nfkcRespells reports whether word, from GrepNonASCIIWords, holds a name
+// NFKC changes: prose (café) doesn't.
+func nfkcRespells(word string) bool {
+	for _, m := range identRunRe.FindAllString(word, -1) {
+		if !isASCII(m) && !norm.NFKC.IsNormalString(m) {
+			return true
+		}
+	}
+	return false
 }
 
 // withRespelled adds to paths, a JavaScript or Python search's files for

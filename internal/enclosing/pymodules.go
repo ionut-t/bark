@@ -384,13 +384,45 @@ func pySpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 	if isASCII(text) {
 		return "", false, false
 	}
-	name = norm.NFKC.String(text)
-	if strings.Count(name, "\u034f") != strings.Count(text, "\u034f") {
-		// Go's stream-safe form put in a U+034F that Python doesn't: a
-		// name with over 30 combining marks in a row stays as written.
+	name, ok = pyNFKC(text)
+	if !ok {
 		return "", false, false
 	}
 	return name, pyKeywords[name], true
+}
+
+// pyNFKC returns s NFKC normalized as Python does, which, unlike Go, puts
+// no U+034F in a run of over 30 combining marks (the stream-safe form).
+// Without the U+034F Go put in, Go's form is Python's when each such run
+// is of one combining class, which Python's reordering leaves as it is;
+// it reports false when one isn't, or s holds a U+034F of its own.
+func pyNFKC(s string) (string, bool) {
+	name := norm.NFKC.String(s)
+	if !strings.Contains(name, "\u034f") {
+		return name, true
+	}
+	if strings.Contains(s, "\u034f") {
+		return "", false
+	}
+	name = strings.ReplaceAll(name, "\u034f", "")
+	run, mixed := 0, false
+	var class uint8
+	for _, r := range name + "x" {
+		c := norm.NFC.PropertiesString(string(r)).CCC()
+		switch {
+		case c == 0:
+			if run > 30 && mixed {
+				return "", false
+			}
+			run, mixed = 0, false
+		case run == 0:
+			run, class = 1, c
+		default:
+			run++
+			mixed = mixed || c != class
+		}
+	}
+	return name, true
 }
 
 // pyKeywords are Python's keywords and soft keywords.

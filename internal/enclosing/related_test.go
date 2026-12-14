@@ -41,14 +41,25 @@ func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]s
 	return f.grep("(?i)", word, globs)
 }
 
-// GrepText is Grep for text anywhere, not only as a whole word.
-func (f fakeRepo) GrepText(_ context.Context, text string, globs ...string) ([]string, error) {
-	return f.search(regexp.MustCompile(regexp.QuoteMeta(text)), globs)
+// GrepEscapedWords returns, by file, the runs of word characters, $, \,
+// { and } that hold \u.
+func (f fakeRepo) GrepEscapedWords(_ context.Context, globs ...string) (map[string][]string, error) {
+	return f.words(regexp.MustCompile(`[\w$\\{}\x{80}-\x{10FFFF}]*\\u[\w$\\{}\x{80}-\x{10FFFF}]*`), globs)
 }
 
-// GrepNonASCII is Grep for files holding any character outside ASCII.
-func (f fakeRepo) GrepNonASCII(_ context.Context, globs ...string) ([]string, error) {
-	return f.search(regexp.MustCompile(`[^\x00-\x7F]`), globs)
+// GrepNonASCIIWords returns, by file, the runs of word characters that
+// hold one outside ASCII.
+func (f fakeRepo) GrepNonASCIIWords(_ context.Context, globs ...string) (map[string][]string, error) {
+	return f.words(regexp.MustCompile(`[\w\x{80}-\x{10FFFF}]*[^\x00-\x7F][\w\x{80}-\x{10FFFF}]*`), globs)
+}
+
+func (f fakeRepo) words(re *regexp.Regexp, globs []string) (map[string][]string, error) {
+	paths, _ := f.search(re, globs)
+	words := map[string][]string{}
+	for _, p := range paths {
+		words[p] = re.FindAllString(f[p], -1)
+	}
+	return words, nil
 }
 
 func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
@@ -3091,6 +3102,73 @@ func TestRelated_NonASCIINames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Files whose text outside ASCII, or escapes, spell no name differently,
+// such as prose or a string's dash, don't count against maxGrepFiles: one
+// caller spelling the name differently is still found among them.
+func TestRelated_RespelledFilesAmongProse(t *testing.T) {
+	tests := []struct {
+		name, path, at, want string
+		repo                 fakeRepo
+		each                 func(i int) (string, string)
+	}{
+		{
+			name: "python",
+			repo: fakeRepo{"app/__init__.py": "",
+				"app/a.py": "def final():\n    return 1\n",
+				"app/b.py": "from app.a import ﬁnal\n\n\ndef use():\n    return ﬁnal()\n"},
+			each: func(i int) (string, string) {
+				return fmt.Sprintf("app/prose%d.py", i), "# Café, naïve.\nx = 'déjà vu'\n"
+			},
+			path: "app/a.py", at: "return 1",
+			want: "app/b.py:4-5 use calls final",
+		},
+		{
+			name: "typescript",
+			repo: fakeRepo{
+				"src/a.ts":   "export function refresh() {\n  return 1;\n}\n",
+				"src/use.ts": "import { re\\u0066resh } from './a';\n\nexport function f() {\n  return re\\u0066resh();\n}\n"},
+			each: func(i int) (string, string) {
+				return fmt.Sprintf("src/dash%d.ts", i), "export const dash = '\\u2014\\u{1F600}';\n"
+			},
+			path: "src/a.ts", at: "return 1",
+			want: "src/use.ts:3-5 f calls refresh",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i := range maxGrepFiles + 10 {
+				p, c := tt.each(i)
+				tt.repo[p] = c
+			}
+			n := lineOf(t, tt.repo[tt.path], tt.at)
+			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, n, n), RelatedOptions{}))
+			assert.Contains(t, got, tt.want)
+		})
+	}
+}
+
+// escapesOnly is a Repo that can search for escaped words but not for
+// words outside ASCII.
+type escapesOnly struct {
+	Repo
+	f fakeRepo
+}
+
+func (e escapesOnly) GrepEscapedWords(ctx context.Context, globs ...string) (map[string][]string, error) {
+	return e.f.GrepEscapedWords(ctx, globs...)
+}
+
+// A Repo that searches only for escapes still finds JavaScript callers
+// that escape a name.
+func TestRelated_EscapedSearchAlone(t *testing.T) {
+	repo := fakeRepo{
+		"src/a.ts":   "export function refresh() {\n  return 1;\n}\n",
+		"src/use.ts": "import { re\\u0066resh } from './a';\n\nexport function f() {\n  return re\\u0066resh();\n}\n"}
+	n := lineOf(t, repo["src/a.ts"], "return 1")
+	got := Related(t.Context(), addDiff(repo, "src/a.ts", n, n), escapesOnly{repo, repo}, RelatedOptions{MaxLines: 1000})
+	assert.Contains(t, labels(got), "src/use.ts:3-5 f calls refresh")
 }
 
 // A name's search, with the files that spell it only escaped, is capped
