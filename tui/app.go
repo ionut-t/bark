@@ -35,10 +35,7 @@ import (
 
 const (
 	defaultCommitLimit = 25
-	// defaultLLMTimeout is how long a model call may take when
-	// llm_timeout isn't set.
-	defaultLLMTimeout = 5 * time.Minute
-	gitTimeout        = 30 * time.Second
+	gitTimeout         = 30 * time.Second
 )
 
 type view int
@@ -266,12 +263,24 @@ func (m *Model) sizeLists() {
 	}
 }
 
-// llmTimeout is how long one model call may take (llm_timeout).
-func (m *Model) llmTimeout() time.Duration {
+// reviewTimeout is how long a review or its check may take (llm_timeout).
+func (m *Model) reviewTimeout() time.Duration {
+	return m.llmTimeout(config.DefaultLLMTimeout)
+}
+
+// textTimeout is how long a commit message or PR description may take
+// (llm_timeout).
+func (m *Model) textTimeout() time.Duration {
+	return m.llmTimeout(config.DefaultTextTimeout)
+}
+
+// llmTimeout is llm_timeout, or def when it isn't set.
+func (m *Model) llmTimeout(def time.Duration) time.Duration {
 	if m.config == nil {
-		return defaultLLMTimeout
+		return def
 	}
-	return m.config.GetLLMTimeout(defaultLLMTimeout)
+
+	return m.config.GetLLMTimeout(def)
 }
 
 func (m *Model) recordUsage(usage llm.Usage, duration time.Duration) {
@@ -663,7 +672,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.currentView {
 			case viewReview:
 				if m.review.error != nil {
-					ctx, cancel := context.WithTimeout(context.Background(), m.llmTimeout())
+					ctx, cancel := context.WithTimeout(context.Background(), m.reviewTimeout())
 
 					if m.reviewCancelFunc != nil {
 						m.reviewCancelFunc()
@@ -685,7 +694,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			case viewPRDescription:
 				if m.pr.error != nil {
-					ctx, cancel := context.WithTimeout(context.Background(), m.llmTimeout())
+					ctx, cancel := context.WithTimeout(context.Background(), m.textTimeout())
 
 					if m.operationCancelFunc != nil {
 						m.operationCancelFunc()
@@ -989,7 +998,7 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	}
 	reviewPrompt := prompt.FormatReviewContent(msg.contextHeader, msg.stat, msg.commits, diff, msg.enclosingContext.Text)
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.llmTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), m.reviewTimeout())
 
 	if m.reviewCancelFunc != nil {
 		m.reviewCancelFunc()
@@ -1013,7 +1022,7 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	m.review.enclosingCut = msg.enclosingContext.DroppedSummary()
 	m.review.setPricing(m.pricing)
 	if checking {
-		m.review.setCheck(m.llmTimeout(), check.Review{
+		m.review.setCheck(m.reviewTimeout(), check.Review{
 			Client:        m.llm,
 			ReviewDiff:    msg.reviewDiff,
 			Diff:          diff,
@@ -1119,7 +1128,7 @@ func (m *Model) handleCommitDataLoaded(msg commitDataLoadedMsg) (tea.Model, tea.
 
 	commitSystem := prompt.FormatCommitSystem(msg.instructions, m.hint)
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.llmTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), m.textTimeout())
 
 	if m.operationCancelFunc != nil {
 		m.operationCancelFunc()
@@ -1173,7 +1182,7 @@ func (m *Model) handlePRDataLoaded(msg prDataLoadedMsg) (tea.Model, tea.Cmd) {
 		prompt.FormatPRSystem(msg.instructions),
 		msg.content,
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), m.llmTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), m.textTimeout())
 
 	if m.operationCancelFunc != nil {
 		m.operationCancelFunc()

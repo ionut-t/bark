@@ -1266,6 +1266,15 @@ func TestRunCommitAndPR_LLMTimeout(t *testing.T) {
 	}
 }
 
+// Without llm_timeout a review and its check get 10 minutes each: a
+// claude-sonnet-5-5 review of a large PR took over 5. A commit message or PR
+// description is much shorter and keeps 3.
+func TestDefaultLLMTimeouts(t *testing.T) {
+	cfg := config.New("", config.Data{})
+	assert.Equal(t, 10*time.Minute, cfg.GetLLMTimeout(config.DefaultLLMTimeout), "review and check")
+	assert.Equal(t, 3*time.Minute, cfg.GetLLMTimeout(config.DefaultTextTimeout), "commit message and PR description")
+}
+
 func TestDryRun(t *testing.T) {
 	const key = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 	system := "You are a reviewer.\n"

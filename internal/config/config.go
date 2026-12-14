@@ -155,7 +155,7 @@ type Data struct {
 	HouseRules         bool     `toml:"house_rules" comment:"Whether reviews check the change against the repository's house rules (default: true)"`
 	HouseRulesFiles    []string `toml:"house_rules_files" comment:"The house rules files, most important first. A name (AGENTS.md) is also looked for in the folders above changed files; a path (docs/STYLE.md) is read from that place only. Empty means AGENTS.md and CLAUDE.md"`
 	Effort             string   `toml:"effort" comment:"How hard the model thinks before answering: low, medium or high. Mapped to Gemini's thinking level (or budget on Gemini 2.5), OpenAI's reasoning effort and Anthropic's effort with adaptive thinking; Ollama ignores it. Lower is faster and cheaper (default: empty, the model's own default)"`
-	LLMTimeout         string   `toml:"llm_timeout" comment:"How long one model call (a review, the check of its findings, a commit message or a PR description) may take before Bark gives up, as a duration such as 10m or 90s. Raise it for slow models or large diffs (default: empty, 5m for reviews and checks and 3m for commit messages and PR descriptions in plain mode, 5m in the TUI)"`
+	LLMTimeout         string   `toml:"llm_timeout" comment:"How long one model call (a review, the check of its findings, a commit message or a PR description) may take before Bark gives up, as a duration such as 10m or 90s. Raise it for slow models or large diffs (default: empty, 10m for reviews and checks and 3m for commit messages and PR descriptions)"`
 	PreferredReviewers []string `toml:"preferred_reviewers" comment:"Reviewer names a review picks one from at random when neither --as nor .bark/reviewer.md names one (default: empty)"`
 }
 
@@ -647,6 +647,15 @@ func (c *config) SetLLMTimeout(timeout string) error {
 
 	return writeConfig(c.path, c.data)
 }
+
+// How long one model call may take when llm_timeout isn't set.
+const (
+	// DefaultLLMTimeout is for a review and its check. A claude-sonnet-5-5
+	// review of a large PR took over 5 minutes.
+	DefaultLLMTimeout = 10 * time.Minute
+	// DefaultTextTimeout is for a commit message or PR description.
+	DefaultTextTimeout = 3 * time.Minute
+)
 
 func (c *config) GetLLMTimeout(def time.Duration) time.Duration {
 	c.mu.Lock()

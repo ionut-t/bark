@@ -62,7 +62,7 @@ inputs:
     description: |
       How long one model call may take before Bark gives up, as a duration
       such as 10m or 90s. Raise it for slow models or large pull requests
-      (default: 5m, for the review and again for the check of its findings).
+      (default: 10m, for the review and again for the check of its findings).
     required: false
     default: ""
   with-description:

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
@@ -376,4 +377,20 @@ func TestModel_ErrorModelTakesBackgroundColor(t *testing.T) {
 		require.NotPanics(t, func() { updated, _ = m.Update(bg) })
 		assert.Contains(t, updated.(Model).View().Content, git.ErrNotAGitRepository.Error())
 	}
+}
+
+// Without llm_timeout a review and its check get 10 minutes and a commit
+// message or PR description 3, as in plain mode. llm_timeout still wins for
+// every call.
+func TestLLMTimeoutDefaults(t *testing.T) {
+	unset := &Model{config: config.New("", config.Data{})}
+	set := &Model{config: config.New("", config.Data{LLMTimeout: "90s"})}
+
+	assert.Equal(t, 10*time.Minute, (&Model{}).reviewTimeout(), "review, no config")
+	assert.Equal(t, 10*time.Minute, unset.reviewTimeout(), "review, llm_timeout unset")
+	assert.Equal(t, 90*time.Second, set.reviewTimeout(), "review, llm_timeout set")
+
+	assert.Equal(t, 3*time.Minute, (&Model{}).textTimeout(), "text, no config")
+	assert.Equal(t, 3*time.Minute, unset.textTimeout(), "text, llm_timeout unset")
+	assert.Equal(t, 90*time.Second, set.textTimeout(), "text, llm_timeout set")
 }

@@ -628,14 +628,14 @@ A model that can't think may reject the request. Bark doesn't check model names 
 
 ### Timeouts
 
-Bark gives up on a model call that drags on. Defaults: 5 minutes for a review and another 5 for its check; 3 minutes for a commit message or PR description in plain mode, 5 in the TUI. Slow models, high effort and huge diffs may need more:
+Bark gives up on a model call that drags on. Defaults: 10 minutes for a review and another 10 for its check; 3 minutes for a commit message or PR description. Slow models, high effort and huge diffs may need more:
 
 ```bash
-bark review --timeout 10m    # this run (also bark commit and bark pr)
-bark config --timeout 10m    # for good, every command
+bark review --timeout 20m    # this run (also bark commit and bark pr)
+bark config --timeout 20m    # for good, every command
 ```
 
-Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 10m` gives the review 10 minutes and the check another 10. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes and the check another 20. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
 
 ---
 
