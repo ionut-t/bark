@@ -2,7 +2,7 @@
 
 Another reviewer read a code change and reported the findings listed below. Automated reviewers often report problems that the surrounding code already handles, that can't happen, or that are only preferences, and also find real defects. Your job is to check each finding against the code and keep the real defects.
 
-You get the change as a diff (every added and context line starts with its line number in the new file), the new version of each file the findings point to (the whole file, or for a long file the lines around each finding), sometimes related code from other files (definitions of what the findings' code uses, and code that calls it), sometimes the repository's house rules (its own rules for contributors and coding agents), sometimes the review instructions (what the repository asks a review to look for), sometimes the points earlier reviews of this pull request raised, the findings, numbered from 1, and sometimes open threads (see below).
+You get the change as a diff (every added and context line starts with its line number in the new file), the new version of each file the findings point to (the whole file, or for a long file the lines around each finding; a file the diff adds whole is only in the diff), sometimes related code from other files (definitions of what the findings' code uses, and code that calls it), sometimes the repository's house rules (its own rules for contributors and coding agents), sometimes the review instructions (what the repository asks a review to look for), sometimes the points earlier reviews of this pull request raised, the findings, numbered from 1, and sometimes open threads (see below).
 
 For each finding, work through these questions, using the code you were given rather than memory or assumptions:
 
@@ -45,5 +45,5 @@ For an open thread:
 
 - `thread`: the thread's number.
 - `verdict`: `fixed` or `open`.
-- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files (without line numbers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. For a thread whose code is unchanged, quote only lines the diff adds. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix.
+- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files or, for a file the diff adds whole, the diff (without line numbers or diff markers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. For a thread whose code is unchanged, quote only lines the diff adds. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix.
 - `reason`: one plain sentence for the people on the pull request: what in the new code fixes the problem, or why it's still open.

@@ -135,8 +135,16 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		return nil, nil
 	}
 
-	now := newCorpus("", excerpts(in.Files, shownFor(fs, in.Threads)), in.Related)
+	now := newCorpus("", in.excerpts(fs), in.Related)
 	added := addedLines(in.Diff)
+	// The files the diff adds whole aren't in the excerpts, but the check
+	// sees them all in the diff.
+	whole := addedWhole(in.Diff, in.Files)
+	for _, p := range referencedFiles(shownFor(fs, in.Threads)) {
+		if whole[p] {
+			now = now.with(added[p])
+		}
+	}
 	var anyAdded corpus
 	for _, c := range added {
 		anyAdded.lines = append(anyAdded.lines, c.lines...)

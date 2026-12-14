@@ -418,7 +418,7 @@ func TestExcerpts(t *testing.T) {
 			t.Parallel()
 
 			got := map[string][][2]int{}
-			for _, e := range excerpts(tt.files, tt.fs) {
+			for _, e := range excerpts(tt.files, tt.fs, nil) {
 				got[e.path] = e.ranges
 			}
 			assert.Equal(t, tt.want, got)
@@ -437,6 +437,121 @@ func TestPromptShowsWindowsOfLongFiles(t *testing.T) {
 		long, 1000-windowLines, 1000-windowLines))
 	assert.Contains(t, got, fmt.Sprintf("%d\tline %d\n...\n\n## Findings", 1000+windowLines, 1000+windowLines))
 	assert.NotContains(t, got, "\tline 1\n")
+}
+
+// addedFileDiff returns a numbered diff that adds path with the first n of
+// lines (all of them when n is len(lines)), followed by diff's a.go.
+func addedFileDiff(path string, lines []string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
+		path, path, path, len(lines))
+	for i, l := range lines[:n] {
+		fmt.Fprintf(&b, "%6d +%s\n", i+1, l)
+	}
+	return b.String() + diff
+}
+
+// A file the diff adds whole is already shown in full, with line numbers,
+// in the diff; the check isn't sent it a second time. A new file the diff
+// shows only part of (cut by the diff limit) is still sent.
+func TestPromptSkipsFilesTheDiffAddsWhole(t *testing.T) {
+	t.Parallel()
+
+	newFile := []string{"package a", "", "func added() int {", "\treturn 42", "}"}
+	content := strings.Join(newFile, "\n") + "\n"
+	fs := []findings.Finding{
+		{File: "a.go", Line: 4, Title: "t", Body: "b"},
+		{File: "new.go", Line: 4, Title: "t2", Body: "b2"},
+	}
+	tests := []struct {
+		name, diff string
+		sent       bool
+	}{
+		{name: "added whole", diff: addedFileDiff("new.go", newFile, len(newFile))},
+		{name: "added but cut by the diff limit", diff: addedFileDiff("new.go", newFile, 3), sent: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := Input{Diff: tt.diff, Files: map[string]string{"a.go": fileA, "new.go": content}}
+			got := Prompt(in, fs)
+
+			assert.Contains(t, got, "### a.go\n")
+			if tt.sent {
+				assert.Contains(t, got, "### new.go\n\n1\tpackage a\n")
+			} else {
+				assert.NotContains(t, got, "### new.go")
+				assert.Equal(t, 1, strings.Count(got, "return 42"))
+			}
+		})
+	}
+}
+
+func TestAddedWhole(t *testing.T) {
+	t.Parallel()
+
+	newFile := []string{"package a", "", "func added() {}"}
+	content := strings.Join(newFile, "\n") + "\n"
+	tests := []struct {
+		name, diff, content string
+		want                bool
+	}{
+		{name: "new file shown whole", diff: addedFileDiff("new.go", newFile, len(newFile)), content: content, want: true},
+		{name: "new file cut by the diff limit", diff: addedFileDiff("new.go", newFile, 2), content: content},
+		{name: "new file without a final newline", content: "package a",
+			diff: "diff --git a/new.go b/new.go\nnew file mode 100644\n--- /dev/null\n+++ b/new.go\n@@ -0,0 +1 @@\n     1 +package a\n\\ No newline at end of file\n", want: true},
+		{name: "file on disk differs from the diff", diff: addedFileDiff("new.go", newFile, len(newFile)), content: content + "func more() {}\n"},
+		{name: "modified file", content: "package a\n\nfunc g() {}\n",
+			diff: "diff --git a/new.go b/new.go\n--- a/new.go\n+++ b/new.go\n@@ -1,2 +1,3 @@\n     1  package a\n     2\n     3 +func g() {}\n"},
+		{name: "diff without line numbers", content: content,
+			diff: "diff --git a/new.go b/new.go\nnew file mode 100644\n--- /dev/null\n+++ b/new.go\n@@ -0,0 +1,3 @@\n+package a\n+\n+func added() {}\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := addedWhole(tt.diff, map[string]string{"new.go": tt.content, "a.go": fileA})
+			assert.Equal(t, tt.want, got["new.go"])
+			assert.False(t, got["a.go"])
+		})
+	}
+}
+
+// A file the diff adds whole doesn't use up the budget of lines sent from
+// the files: a modified file that wouldn't fit beside it is sent.
+func TestPromptAddedFileLeavesBudgetToOthers(t *testing.T) {
+	t.Parallel()
+
+	newFile := strings.Split(strings.TrimSuffix(longFile(wholeFileLines), "\n"), "\n")
+	files := map[string]string{"new.go": longFile(wholeFileLines)}
+	fs := []findings.Finding{{File: "new.go", Line: 1, Title: "t", Body: "b"}}
+	for _, p := range []string{"x.go", "y.go"} {
+		files[p] = longFile(wholeFileLines)
+		fs = append(fs, findings.Finding{File: p, Line: 1, Title: "t", Body: "b"})
+	}
+	got := Prompt(Input{Diff: addedFileDiff("new.go", newFile, len(newFile)), Files: files}, fs)
+
+	assert.NotContains(t, got, "### new.go")
+	assert.Contains(t, got, "### x.go")
+	assert.Contains(t, got, "### y.go")
+}
+
+// Evidence quoted from a file the diff adds whole backs a finding: the
+// check was shown it in the diff.
+func TestApplyEvidenceFromFileTheDiffAddsWhole(t *testing.T) {
+	t.Parallel()
+
+	newFile := []string{"package a", "", "func added() int {", "\treturn 42", "}"}
+	in := Input{
+		Diff:  addedFileDiff("new.go", newFile, len(newFile)),
+		Files: map[string]string{"new.go": strings.Join(newFile, "\n") + "\n"},
+	}
+	fs := []findings.Finding{{File: "new.go", Line: 4, Title: "t"}}
+
+	out := Apply(in, fs, map[int]Verdict{1: {Verdict: "keep", Evidence: "func added() int {\n\treturn 42", Reason: "r"}})
+
+	assert.True(t, out[0].Kept)
 }
 
 // Evidence must come from what the check was shown: a quote from a part of
@@ -465,7 +580,7 @@ func TestExcerptsLinePastEndOfFile(t *testing.T) {
 	fs := []findings.Finding{{File: "big.go", Line: n + 5000, EndLine: n + 5010, Title: "t"}}
 
 	var ex []excerpt
-	require.NotPanics(t, func() { ex = excerpts(in.Files, fs) })
+	require.NotPanics(t, func() { ex = excerpts(in.Files, fs, nil) })
 	require.Len(t, ex, 1)
 	assert.Equal(t, [][2]int{{n - windowLines, n}}, ex[0].ranges)
 

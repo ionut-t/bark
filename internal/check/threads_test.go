@@ -436,6 +436,25 @@ func TestApplyThreadsFixedInNewHelper(t *testing.T) {
 	}
 }
 
+// A file the diff adds whole isn't sent in the files, but the check sees it
+// in the diff: a fix quoted from it, when a finding points to it, counts as
+// it did when the file was sent.
+func TestApplyThreadsFixedInFileTheDiffAddsWhole(t *testing.T) {
+	t.Parallel()
+
+	newFile := []string{"package a", "", "func guard(m map[string]int) bool {", "\treturn m != nil", "}"}
+	in := threadInput(nilMapThread())
+	in.Diff = addedFileDiff("guard.go", newFile, len(newFile))
+	in.Files["guard.go"] = strings.Join(newFile, "\n") + "\n"
+	fs := []findings.Finding{{File: "guard.go", Line: 4, Title: "t"}}
+	verdicts := parseThreadVerdicts(`{"thread":1,"verdict":"fixed","evidence":"func guard(m map[string]int) bool {\n\treturn m != nil","reason":"Guarded."}`)
+
+	require.NotContains(t, Prompt(in, fs), "### guard.go")
+	fixed, open := applyThreads(in, fs, verdicts, "the check gave no verdict")
+	assert.Equal(t, map[int]string{0: "Guarded."}, fixed)
+	assert.Empty(t, open)
+}
+
 // gemma3:12b gave its thread verdicts in a JSON array too.
 func TestParseThreadVerdictsFromJSONArray(t *testing.T) {
 	t.Parallel()

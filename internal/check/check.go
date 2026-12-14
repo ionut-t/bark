@@ -225,9 +225,9 @@ func Prompt(in Input, fs []findings.Finding) string {
 		b.WriteString("\n")
 	}
 
-	if ex := excerpts(in.Files, shownFor(fs, in.Threads)); len(ex) > 0 {
+	if ex := in.excerpts(fs); len(ex) > 0 {
 		b.WriteString("\n## Files\n\nThe new version of each file the findings point to, with line numbers: " +
-			"the whole file, or for a long file the lines around each finding.\n")
+			"the whole file, or for a long file the lines around each finding. A file the diff adds whole isn't repeated here.\n")
 		for _, e := range ex {
 			e.write(&b)
 		}
@@ -425,16 +425,24 @@ func (e excerpt) write(b *strings.Builder) {
 	}
 }
 
-// excerpts picks what to show of each file the findings point to: the whole
-// file up to wholeFileLines, otherwise windowLines around each finding, all
-// within maxSentLines. Files are taken in path order; one that doesn't fit
-// in what's left of the budget is left out.
-func excerpts(files map[string]string, fs []findings.Finding) []excerpt {
+// excerpts picks what to show of the files fs and in's threads point to
+// (see the package function excerpts), leaving out the files the diff adds
+// whole: the diff already shows them in full, with line numbers.
+func (in Input) excerpts(fs []findings.Finding) []excerpt {
+	return excerpts(in.Files, shownFor(fs, in.Threads), addedWhole(in.Diff, in.Files))
+}
+
+// excerpts picks what to show of each file the findings point to, other
+// than those in skip: the whole file up to wholeFileLines, otherwise
+// windowLines around each finding, all within maxSentLines. Files are taken
+// in path order; one that doesn't fit in what's left of the budget is left
+// out.
+func excerpts(files map[string]string, fs []findings.Finding, skip map[string]bool) []excerpt {
 	var out []excerpt
 	budget := maxSentLines
 	for _, path := range referencedFiles(fs) {
 		content, ok := files[path]
-		if !ok {
+		if !ok || skip[path] {
 			continue
 		}
 		lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
@@ -452,6 +460,54 @@ func excerpts(files map[string]string, fs []findings.Finding) []excerpt {
 		budget -= size
 		out = append(out, excerpt{path: path, lines: lines, ranges: ranges})
 	}
+	return out
+}
+
+// addedWhole returns the paths in files that diff (with line numbers) adds
+// whole: a new file, in one hunk, whose added lines are the file's lines.
+// A new file the diff shows only part of, as when the diff limit cuts it,
+// isn't one.
+func addedWhole(diff string, files map[string]string) map[string]bool {
+	out := map[string]bool{}
+	var (
+		file          string
+		isNew, inHunk bool
+		hunks         int
+		lines         []string
+		whole         = true
+	)
+	done := func() {
+		content, ok := files[file]
+		if ok && isNew && hunks == 1 && whole &&
+			slices.Equal(lines, strings.Split(strings.TrimSuffix(content, "\n"), "\n")) {
+			out[file] = true
+		}
+		file, isNew, inHunk, hunks, lines, whole = "", false, false, 0, nil, true
+	}
+
+	for l := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			done()
+		case !inHunk && l == "--- /dev/null":
+			isNew = true
+		case !inHunk && strings.HasPrefix(l, "+++ "):
+			file = enclosing.NewFilePath(l)
+		case strings.HasPrefix(l, "@@ "):
+			inHunk = true
+			hunks++
+		case !inHunk || l == "" || strings.HasPrefix(l, "\\"):
+			// A header line, the end of the diff, or "\ No newline at end
+			// of file".
+		default:
+			if t := stripLineNumber(l); t != l && strings.HasPrefix(t, "+") {
+				lines = append(lines, t[1:])
+			} else {
+				whole = false
+			}
+		}
+	}
+	done()
 	return out
 }
 
@@ -727,7 +783,7 @@ type Outcome struct {
 // judged sound. A repeat of a dismissed point stays dismissed, whatever
 // its severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
-	code := newCorpus(in.Diff, excerpts(in.Files, shownFor(fs, in.Threads)), in.Related)
+	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
 	points := priorPoints(in.Prior)
 	out := make([]Outcome, len(fs))
 	for i, f := range fs {
