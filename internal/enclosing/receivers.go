@@ -2445,17 +2445,9 @@ func supers(fam string, n *node, t string, lang *gotreesitter.Language, src []by
 		for i := 0; i < n.NamedChildCount(); i++ {
 			if h := n.NamedChild(i); h.Type(lang) == "class_heritage" {
 				for _, v := range jsBases(h, lang) {
-					switch {
-					case v != nil && v.Type(lang) == "identifier": // extends Base, extends Base<T>
-						out = append(out, call{name: v.Text(src), kind: refType})
-					case v != nil && v.Type(lang) == "member_expression": // extends ns.Base
-						obj, prop := v.ChildByFieldName("object", lang), v.ChildByFieldName("property", lang)
-						if obj != nil && prop != nil && obj.Type(lang) == "identifier" {
-							out = append(out, call{qualifier: obj.Text(src), name: prop.Text(src), kind: refType})
-						} else {
-							incomplete = true
-						}
-					default: // extends Mixin(Base)
+					if c, ok := jsBaseRef(v, lang, src); ok {
+						out = append(out, c)
+					} else { // extends Mixin(Base)
 						incomplete = true
 					}
 				}
@@ -2482,16 +2474,39 @@ func jsBases(h *node, lang *gotreesitter.Language) []*node {
 		out = append(out, cs[0])
 	}
 	for i, v := range out {
-		for v != nil && v.Type(lang) == "parenthesized_expression" {
-			cs := namedChildren(v)
-			if len(cs) != 1 {
-				break
-			}
-			v = cs[0]
-		}
-		out[i] = v
+		out[i] = unparen(v, lang)
 	}
 	return out
+}
+
+// jsBaseRef returns the class a base expression v of jsBases names:
+// extends Base, extends ns.Base, extends (ns).Base. It reports false for
+// one that names no class statically, such as extends Mixin(Base).
+func jsBaseRef(v *node, lang *gotreesitter.Language, src []byte) (call, bool) {
+	switch {
+	case v == nil:
+	case v.Type(lang) == "identifier": // extends Base, extends Base<T>
+		return call{name: v.Text(src), kind: refType}, true
+	case v.Type(lang) == "member_expression":
+		obj, prop := unparen(v.ChildByFieldName("object", lang), lang), v.ChildByFieldName("property", lang)
+		if obj != nil && prop != nil && obj.Type(lang) == "identifier" {
+			return call{qualifier: obj.Text(src), name: prop.Text(src), kind: refType}, true
+		}
+	}
+	return call{}, false
+}
+
+// unparen returns the expression parentheses around v hold, past any
+// comment: (Base) is Base.
+func unparen(v *node, lang *gotreesitter.Language) *node {
+	for v != nil && v.Type(lang) == "parenthesized_expression" {
+		cs := namedChildren(v)
+		if len(cs) != 1 {
+			break
+		}
+		v = cs[0]
+	}
+	return v
 }
 
 // tsImplements returns the types a TypeScript class declaration n

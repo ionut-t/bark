@@ -1561,36 +1561,44 @@ func TestReceivers_Callers(t *testing.T) {
 	// A base is read however it's written: in JavaScript the
 	// class_heritage's own expression (its grammar has no extends_clause),
 	// past a comment, a namespace or parentheses. Other's load, which no
-	// subclass inherits, isn't the call's.
+	// subclass inherits, isn't the call's, though where the base is ns's
+	// the bare Base is Other: only the qualified lookup finds Base.
 	for _, ext := range []string{".js", ".ts"} {
-		repo := fakeRepo{
-			"src/base" + ext: "export class Base {\n  load() {\n    return 1;\n  }\n}\n" +
-				"export class Other {\n  load() {\n    return 2;\n  }\n}\n",
-			"src/sub" + ext: "import { Base } from './base';\nimport * as ns from './base';\n\n" +
-				"export class Sub extends Base {}\nexport class NsSub extends ns.Base {}\n" +
-				"export class NotedSub extends /* shared */ Base {}\nexport class ParenSub extends (Base) {}\n",
-		}
-		var vias []string
-		var use strings.Builder
-		use.WriteString("import { Sub, NsSub, NotedSub, ParenSub } from './sub';\n")
-		for _, sub := range []string{"Sub", "NsSub", "NotedSub", "ParenSub"} {
-			fmt.Fprintf(&use, "\nexport function via%s() {\n  const s = new %s();\n  s.load();\n}\n", sub, sub)
-			vias = append(vias, "via"+sub+" calls load")
-		}
-		repo["src/use"+ext] = use.String()
-		t.Run(ext+", an inherited method's callers", func(t *testing.T) {
-			assertCallers(t, repo, "src/base"+ext, "return 1;", vias, nil)
-			assertCallers(t, repo, "src/base"+ext, "return 2;", nil, vias)
-		})
-		t.Run(ext+", an inherited method's definition", func(t *testing.T) {
-			for i, line := range strings.Split(repo["src/use"+ext], "\n") {
-				if strings.TrimSpace(line) != "s.load();" {
-					continue
-				}
-				got := labels(findRelated(t, repo, addDiff(repo, "src/use"+ext, i+1, i+1), RelatedOptions{}))
-				assert.Equal(t, []string{"src/base" + ext + ":2-4 definition of load"}, got, "line %d", i+1)
+		for _, group := range []struct{ imports, subs string }{
+			{"import { Base } from './base';", "Sub extends Base, NotedSub extends /* shared */ Base, ParenSub extends (Base)"},
+			{"import { Other as Base } from './base';\nimport * as ns from './base';", "NsSub extends ns.Base, ParenNsSub extends (ns).Base"},
+		} {
+			sub := group.imports + "\n\n"
+			var names, vias []string
+			for _, decl := range strings.Split(group.subs, ", ") {
+				sub += "export class " + decl + " {}\n"
+				names = append(names, strings.Fields(decl)[0])
 			}
-		})
+			use := "import { " + strings.Join(names, ", ") + " } from './sub';\n"
+			for _, name := range names {
+				use += fmt.Sprintf("\nexport function via%s() {\n  const s = new %s();\n  s.load();\n}\n", name, name)
+				vias = append(vias, "via"+name+" calls load")
+			}
+			repo := fakeRepo{
+				"src/base" + ext: "export class Base {\n  load() {\n    return 1;\n  }\n}\n" +
+					"export class Other {\n  load() {\n    return 2;\n  }\n}\n",
+				"src/sub" + ext: sub,
+				"src/use" + ext: use,
+			}
+			t.Run(ext+" "+names[0]+", an inherited method's callers", func(t *testing.T) {
+				assertCallers(t, repo, "src/base"+ext, "return 1;", vias, nil)
+				assertCallers(t, repo, "src/base"+ext, "return 2;", nil, vias)
+			})
+			t.Run(ext+" "+names[0]+", an inherited method's definition", func(t *testing.T) {
+				for i, line := range strings.Split(use, "\n") {
+					if strings.TrimSpace(line) != "s.load();" {
+						continue
+					}
+					got := labels(findRelated(t, repo, addDiff(repo, "src/use"+ext, i+1, i+1), RelatedOptions{}))
+					assert.Equal(t, []string{"src/base" + ext + ":2-4 definition of load"}, got, "line %d", i+1)
+				}
+			})
+		}
 	}
 	t.Run("python, an overridden method", func(t *testing.T) {
 		repo := fakeRepo{
