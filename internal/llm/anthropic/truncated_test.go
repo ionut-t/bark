@@ -7,7 +7,6 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/ionut-t/bark/v2/internal/llm/llmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,7 +36,7 @@ func TestGenerateTruncated(t *testing.T) {
 			a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
 				option.WithAPIKey("test"),
 				option.WithBaseURL("http://llm.test"),
-				option.WithHTTPClient(llmtest.JSONClient(body)),
+				option.WithHTTPClient(messageClient(t, body)),
 				option.WithMaxRetries(0),
 			)}
 

@@ -11,7 +11,10 @@ import (
 	"github.com/ionut-t/bark/v2/internal/llm"
 )
 
-const maxTokens = 16000
+// maxTokens caps a call's output, thinking included: on a large prompt
+// thinking alone can use 16k and leave nothing for the answer. The SDK
+// sends no cap over about 21k without streaming, so Generate streams too.
+const maxTokens = 64_000
 
 type Anthropic struct {
 	model string
@@ -151,12 +154,20 @@ func (a *Anthropic) Generate(ctx context.Context, system, prompt string) (llm.Re
 		return llm.Response{}, ctx.Err()
 	}
 
-	params := a.params(system, prompt)
-
-	resp, err := a.client.Messages.New(ctx, params)
-	if err != nil {
+	// Streamed, then put together: see maxTokens. A stream also keeps
+	// the connection busy through a long answer.
+	stream := a.client.Messages.NewStreaming(ctx, a.params(system, prompt))
+	defer func() { _ = stream.Close() }()
+	var message anthropic.Message
+	for stream.Next() {
+		if err := message.Accumulate(stream.Current()); err != nil {
+			return llm.Response{}, fmt.Errorf("anthropic response: %w", err)
+		}
+	}
+	if err := stream.Err(); err != nil {
 		return llm.Response{}, fmt.Errorf("anthropic request failed: %w", err)
 	}
+	resp := &message
 
 	// Thinking blocks can come before the text, and the text can be split
 	// across several blocks, so join every text block.

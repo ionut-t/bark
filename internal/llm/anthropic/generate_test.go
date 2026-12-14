@@ -1,11 +1,14 @@
 package anthropic
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/ionut-t/bark/v2/internal/llm/llmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,7 +67,7 @@ func TestGenerateContentBlocks(t *testing.T) {
 			a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
 				option.WithAPIKey("test"),
 				option.WithBaseURL("http://llm.test"),
-				option.WithHTTPClient(llmtest.JSONClient(body)),
+				option.WithHTTPClient(messageClient(t, body)),
 				option.WithMaxRetries(0),
 			)}
 
@@ -83,3 +86,63 @@ func TestGenerateContentBlocks(t *testing.T) {
 		})
 	}
 }
+
+// messageClient returns an HTTP client that answers every request with
+// message, a Messages API response: as a stream of events when the request
+// asks for one, the content blocks whole in their start events.
+func messageClient(t *testing.T, message string) *http.Client {
+	t.Helper()
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(message), &m))
+	var blocks []json.RawMessage
+	require.NoError(t, json.Unmarshal(m["content"], &blocks))
+	var usage struct {
+		OutputTokens int64 `json:"output_tokens"`
+	}
+	require.NoError(t, json.Unmarshal(m["usage"], &usage))
+
+	start := map[string]json.RawMessage{}
+	for k, v := range m {
+		start[k] = v
+	}
+	start["content"] = json.RawMessage(`[]`)
+	start["stop_reason"] = json.RawMessage(`null`)
+	event := func(name string, data any) string {
+		b, err := json.Marshal(data)
+		require.NoError(t, err)
+		return "event: " + name + "\ndata: " + string(b) + "\n\n"
+	}
+	var sse strings.Builder
+	sse.WriteString(event("message_start", map[string]any{"type": "message_start", "message": start}))
+	for i, b := range blocks {
+		sse.WriteString(event("content_block_start", map[string]any{"type": "content_block_start", "index": i, "content_block": b}))
+		sse.WriteString(event("content_block_stop", map[string]any{"type": "content_block_stop", "index": i}))
+	}
+	sse.WriteString(event("message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]json.RawMessage{"stop_reason": m["stop_reason"]},
+		"usage": map[string]int64{"output_tokens": usage.OutputTokens},
+	}))
+	sse.WriteString(event("message_stop", map[string]any{"type": "message_stop"}))
+
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		contentType, payload := "application/json", message
+		if strings.Contains(string(body), `"stream":true`) {
+			contentType, payload = "text/event-stream", sse.String()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{contentType}},
+			Body:       io.NopCloser(strings.NewReader(payload)),
+			Request:    r,
+		}, nil
+	})}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
