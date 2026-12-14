@@ -18,7 +18,6 @@ import (
 
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Repo is the version of a repository a review belongs to.
@@ -757,17 +756,17 @@ func (r *related) grep(word string, globs []string) []string {
 	return capped
 }
 
-// escapeGrepper is a Repo that can find the words JavaScript files may
-// write with escapes: by file, the runs of word characters, $, \, { and }
-// that hold \u.
+// escapeGrepper is a Repo that can find the files holding a word
+// JavaScript files may write with escapes, a run of word characters, $,
+// \, { and } that holds \u, that keep accepts.
 type escapeGrepper interface {
-	GrepEscapedWords(ctx context.Context, globs ...string) (map[string][]string, error)
+	GrepEscapedWords(ctx context.Context, keep func(word string) bool, globs ...string) ([]string, error)
 }
 
-// nonASCIIGrepper is a Repo that can find, by file, the runs of word
-// characters that hold one outside ASCII.
+// nonASCIIGrepper is a Repo that can find the files holding a run of word
+// characters that holds one outside ASCII that keep accepts.
 type nonASCIIGrepper interface {
-	GrepNonASCIIWords(ctx context.Context, globs ...string) (map[string][]string, error)
+	GrepNonASCIIWords(ctx context.Context, keep func(word string) bool, globs ...string) ([]string, error)
 }
 
 // identRunRe matches a run of characters a name may hold.
@@ -790,30 +789,22 @@ func (r *related) respelledFiles(fam string, globs []string) []string {
 		r.respelled = map[string][]string{}
 	}
 	r.respelled[fam] = nil
-	var words map[string][]string
+	var found []string
 	var err error
-	var respells func(word string) bool
 	if g, ok := r.repo.(escapeGrepper); ok && fam == famJS {
-		respells = escapeRespells
-		words, err = g.GrepEscapedWords(r.ctx, globs...)
-	}
-	if g, ok := r.repo.(nonASCIIGrepper); ok && fam == famPython {
-		respells = nfkcRespells
-		words, err = g.GrepNonASCIIWords(r.ctx, globs...)
-	}
-	if err != nil || respells == nil {
+		found, err = g.GrepEscapedWords(r.ctx, escapeRespells, globs...)
+	} else if g, ok := r.repo.(nonASCIIGrepper); ok && fam == famPython {
+		found, err = g.GrepNonASCIIWords(r.ctx, nfkcRespells, globs...)
+	} else {
 		return nil
 	}
-	var paths []string
-	for p, ws := range words {
-		if !r.ignored(p) && slices.ContainsFunc(ws, respells) {
-			paths = append(paths, p)
-		}
+	if err != nil {
+		return nil
 	}
+	paths := slices.DeleteFunc(found, r.ignored)
 	if len(paths) > maxGrepFiles {
 		return nil
 	}
-	slices.Sort(paths)
 	r.parseAll(paths)
 	paths = slices.DeleteFunc(paths, func(p string) bool { return r.files[p] == nil || r.files[p].written == nil })
 	r.respelled[fam] = paths
@@ -832,10 +823,10 @@ func escapeRespells(word string) bool {
 }
 
 // nfkcRespells reports whether word, from GrepNonASCIIWords, holds a name
-// NFKC changes: prose (café) doesn't.
+// Python's NFKC changes (see pyNFKC): prose (café) doesn't.
 func nfkcRespells(word string) bool {
 	for _, m := range identRunRe.FindAllString(word, -1) {
-		if !isASCII(m) && !norm.NFKC.IsNormalString(m) {
+		if name, ok := pyNFKC(m); ok && !isASCII(m) && name != m {
 			return true
 		}
 	}

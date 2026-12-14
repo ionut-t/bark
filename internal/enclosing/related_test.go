@@ -41,25 +41,23 @@ func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]s
 	return f.grep("(?i)", word, globs)
 }
 
-// GrepEscapedWords returns, by file, the runs of word characters, $, \,
-// { and } that hold \u.
-func (f fakeRepo) GrepEscapedWords(_ context.Context, globs ...string) (map[string][]string, error) {
-	return f.words(regexp.MustCompile(`[\w$\\{}\x{80}-\x{10FFFF}]*\\u[\w$\\{}\x{80}-\x{10FFFF}]*`), globs)
+// GrepEscapedWords returns the files holding a run of word characters,
+// $, \, { and } that holds \u and that keep accepts.
+func (f fakeRepo) GrepEscapedWords(_ context.Context, keep func(string) bool, globs ...string) ([]string, error) {
+	return f.words(regexp.MustCompile(`[\w$\\{}\x{80}-\x{10FFFF}]*\\u[\w$\\{}\x{80}-\x{10FFFF}]*`), keep, globs)
 }
 
-// GrepNonASCIIWords returns, by file, the runs of word characters that
-// hold one outside ASCII.
-func (f fakeRepo) GrepNonASCIIWords(_ context.Context, globs ...string) (map[string][]string, error) {
-	return f.words(regexp.MustCompile(`[\w\x{80}-\x{10FFFF}]*[^\x00-\x7F][\w\x{80}-\x{10FFFF}]*`), globs)
+// GrepNonASCIIWords returns the files holding a run of word characters
+// that holds one outside ASCII and that keep accepts.
+func (f fakeRepo) GrepNonASCIIWords(_ context.Context, keep func(string) bool, globs ...string) ([]string, error) {
+	return f.words(regexp.MustCompile(`[\w\x{80}-\x{10FFFF}]*[^\x00-\x7F][\w\x{80}-\x{10FFFF}]*`), keep, globs)
 }
 
-func (f fakeRepo) words(re *regexp.Regexp, globs []string) (map[string][]string, error) {
+func (f fakeRepo) words(re *regexp.Regexp, keep func(string) bool, globs []string) ([]string, error) {
 	paths, _ := f.search(re, globs)
-	words := map[string][]string{}
-	for _, p := range paths {
-		words[p] = re.FindAllString(f[p], -1)
-	}
-	return words, nil
+	paths = slices.DeleteFunc(paths, func(p string) bool { return !slices.ContainsFunc(re.FindAllString(f[p], -1), keep) })
+	slices.Sort(paths)
+	return paths, nil
 }
 
 func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
@@ -3105,7 +3103,9 @@ func TestRelated_NonASCIINames(t *testing.T) {
 }
 
 // Files whose text outside ASCII, or escapes, spell no name differently,
-// such as prose or a string's dash, don't count against maxGrepFiles: one
+// such as prose, a name Python's NFKC leaves as it is though Go's
+// stream-safe form wouldn't, or a string's dash, don't count against
+// maxGrepFiles: one
 // caller spelling the name differently is still found among them.
 func TestRelated_RespelledFilesAmongProse(t *testing.T) {
 	tests := []struct {
@@ -3120,6 +3120,17 @@ func TestRelated_RespelledFilesAmongProse(t *testing.T) {
 				"app/b.py": "from app.a import ﬁnal\n\n\ndef use():\n    return ﬁnal()\n"},
 			each: func(i int) (string, string) {
 				return fmt.Sprintf("app/prose%d.py", i), "# Café, naïve.\nx = 'déjà vu'\n"
+			},
+			path: "app/a.py", at: "return 1",
+			want: "app/b.py:4-5 use calls final",
+		},
+		{
+			name: "python names past 30 marks of one class",
+			repo: fakeRepo{"app/__init__.py": "",
+				"app/a.py": "def final():\n    return 1\n",
+				"app/b.py": "from app.a import ﬁnal\n\n\ndef use():\n    return ﬁnal()\n"},
+			each: func(i int) (string, string) {
+				return fmt.Sprintf("app/marks%d.py", i), "x" + strings.Repeat("\u0301", 31) + " = 1\n"
 			},
 			path: "app/a.py", at: "return 1",
 			want: "app/b.py:4-5 use calls final",
@@ -3156,8 +3167,8 @@ type escapesOnly struct {
 	f fakeRepo
 }
 
-func (e escapesOnly) GrepEscapedWords(ctx context.Context, globs ...string) (map[string][]string, error) {
-	return e.f.GrepEscapedWords(ctx, globs...)
+func (e escapesOnly) GrepEscapedWords(ctx context.Context, keep func(string) bool, globs ...string) ([]string, error) {
+	return e.f.GrepEscapedWords(ctx, keep, globs...)
 }
 
 // A Repo that searches only for escapes still finds JavaScript callers

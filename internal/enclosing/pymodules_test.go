@@ -309,7 +309,7 @@ func TestRelated_PythonFunctionScopedDottedCalls(t *testing.T) {
 // Go's stream-safe U+034F, which Python doesn't insert, isn't taken. Past
 // 30 combining marks, a name is normalized when all are of one class, so
 // Python's reordering leaves them as they are, and stays as written when
-// not.
+// not, even when composition takes one of them into the letter before.
 func TestParse_PythonSpellings(t *testing.T) {
 	marks := "x" + strings.Repeat("\u0301", 31)
 	acutes := strings.Repeat("\u0301", 31)
@@ -346,6 +346,11 @@ func TestParse_PythonSpellings(t *testing.T) {
 			name: "past 30 marks Python reorders",
 			src:  "ﬁnalx" + mixed + " = 1\n",
 			want: "ﬁnalx" + mixed + " = 1\n",
+		},
+		{
+			name: "past 30 marks, one composed, Python reorders",
+			src:  "ﬁnala" + mixed + " = 1\n",
+			want: "ﬁnala" + mixed + " = 1\n",
 		},
 	}
 	for _, tt := range tests {
