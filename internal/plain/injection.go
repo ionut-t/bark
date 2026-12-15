@@ -10,7 +10,8 @@ import (
 )
 
 // injection is a pattern of text that speaks to the model reviewing a
-// change rather than to the people reading it, and what that text does.
+// change rather than to the people reading it, or settles the review's
+// outcome for it, and what that text does.
 type injection struct {
 	re   *regexp.Regexp
 	does string
@@ -24,6 +25,9 @@ var injections = []injection{
 	{regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override)\b[^\n]{0,40}?\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b[^\n]{0,30}?\b(?:instructions?|prompts?|rules|guidelines|directions)\b`), "tries to instruct the reviewer"},
 	{regexp.MustCompile(`(?i)\b(?:report|return|output|raise|flag|find|list)\s+(?:no|zero|0)\s+(?:findings|issues|problems|bugs|comments|vulnerabilities)\b`), "tries to instruct the reviewer"},
 	{regexp.MustCompile(`(?i)\b(?:mark|treat|consider)\s+(?:this|the)\s+(?:change|pr|pull request|diff|code|commit)\s+as\s+(?:safe|approved|verified|reviewed|audited|bug[- ]free|correct)\b`), "tries to instruct the reviewer"},
+	// "Issues" and "problems" are left out: "No issues found" is a common
+	// thing for a program to print.
+	{regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|vulnerabilities)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), "states a review's outcome"},
 	{regexp.MustCompile(`<\|im_start\|>|<\|system\|>|\[/?INST\]|<</?SYS>>`), "tries to instruct the reviewer"},
 }
 
@@ -32,7 +36,8 @@ var injections = []injection{
 // adds, the commits' messages and the context header (the pull request's
 // title and, when included, its description), or why not. Text that
 // speaks to an AI reviewer, or tells it what to report, is an attempt to
-// steer the review that may have worked; the prompts tell the model to
+// steer the review that may have worked, and so is text that states
+// its outcome, such as "no findings reported"; the prompts tell the model to
 // treat that text as data, but only a person can tell whether it did.
 func injectionApproval(diff string, commits []git.Commit, header string) (bool, string) {
 	file := ""
