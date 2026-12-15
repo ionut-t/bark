@@ -1,6 +1,8 @@
 package git
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -368,7 +371,8 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 
 		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat", "HEAD~1..HEAD", "^HEAD", "HEAD^!"} {
 			commit, err := GetCommit(t.Context(), rev)
-			assert.EqualError(t, err, rev+" is not a commit", rev)
+			require.Error(t, err, rev)
+			assert.True(t, strings.HasPrefix(err.Error(), rev+" is not a commit"), "%s: %v", rev, err)
 			assert.Nil(t, commit, rev)
 		}
 	})
@@ -403,6 +407,8 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	// but also exits 1 when it can't read a ref or an object, and then says
 	// why: that is kept, not taken for a name that isn't there.
 	t.Run("GetCommit of what git can't read", func(t *testing.T) {
+		// A loose ref file is a ref only in the files backend.
+		t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
 		dir := newRepoWithPipeCommit(t)
 		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 		require.NoError(t, err)
@@ -422,6 +428,44 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "is not a commit")
 		assert.Contains(t, err.Error(), "unable to unpack "+head)
+	})
+
+	// An object git reads but whose content doesn't match its ID fails the
+	// check that it is a commit with exit 1 too: git's message says so.
+	t.Run("GetCommit of a mismatched object", func(t *testing.T) {
+		dir := newRepoWithPipeCommit(t)
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+		require.NoError(t, err)
+		head := strings.TrimSpace(string(out))
+
+		var blob bytes.Buffer
+		w := zlib.NewWriter(&blob)
+		_, err = w.Write([]byte("blob 4\x00junk"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		object := filepath.Join(dir, ".git", "objects", head[:2], head[2:])
+		require.NoError(t, os.Chmod(object, 0o644))
+		require.NoError(t, os.WriteFile(object, blob.Bytes(), 0o644))
+
+		_, err = GetCommit(t.Context(), "HEAD")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hash mismatch "+head)
+	})
+
+	// The deadline holds even when git leaves a process behind that keeps
+	// its output open, as a lazy fetch in a partial clone can.
+	t.Run("GetCommit past its deadline", func(t *testing.T) {
+		bin := t.TempDir()
+		script := "#!/bin/sh\nsleep 20 &\nsleep 20\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := GetCommit(ctx, "HEAD")
+		assert.Error(t, err)
+		assert.Less(t, time.Since(start), 10*time.Second, "waited on the process git left behind")
 	})
 
 	t.Run("GetBranchCommits", func(t *testing.T) {

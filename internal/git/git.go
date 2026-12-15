@@ -17,9 +17,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/github"
 )
+
+// gitWaitDelay is how long a git command's output is waited for once ctx
+// has killed it: a process git started, such as a lazy fetch in a partial
+// clone, can keep it open past the deadline.
+const gitWaitDelay = time.Second
 
 var (
 	ErrNotAGitRepository     = errors.New("not a git repository")
@@ -118,8 +124,12 @@ func GetCommit(ctx context.Context, rev string) (*Commit, error) {
 	if err == nil {
 		object, err = verifyRev(ctx, object+"^{commit}")
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil {
-			// The object is there, git read it: it says, on stderr, that
-			// it is no commit.
+			// The object is there but isn't a commit as git reads it: a
+			// tree, say, or one whose content doesn't match its ID. Git's
+			// message says which.
+			if msg := strings.TrimSpace(string(exitErr.Stderr)); msg != "" {
+				return nil, fmt.Errorf("%s is not a commit: %s", rev, msg)
+			}
 			err = errNoSuchRev
 		}
 	}
@@ -131,6 +141,7 @@ func GetCommit(ctx context.Context, rev string) (*Commit, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, "git", "show", "-s", "-z", commitFormat, object)
+	cmd.WaitDelay = gitWaitDelay
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get commit %s: %w", rev, gitError(err))
@@ -151,7 +162,9 @@ var errNoSuchRev = errors.New("no such revision")
 // git rev-parse --verify, which takes no ranges.
 func verifyRev(ctx context.Context, args ...string) (string, error) {
 	args = append([]string{"rev-parse", "--verify", "--quiet"}, args...)
-	output, err := exec.CommandContext(ctx, "git", args...).Output()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.WaitDelay = gitWaitDelay
+	output, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil &&
 		len(bytes.TrimSpace(exitErr.Stderr)) == 0 {
 		// --quiet exits 1, silently, when the revision names no object.
