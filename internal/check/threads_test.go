@@ -185,16 +185,17 @@ func TestApplyThreadsFixedElsewhereNumberedBlank(t *testing.T) {
      1  package a
      2 +const limit = 1000
 `
-	threads := []Thread{elsewhereThread(), elsewhereThread()}
+	threads := []Thread{elsewhereThread(), elsewhereThread(), elsewhereThread()}
 	verdicts := parseThreadVerdicts(strings.Join([]string{
 		`{"thread":1,"verdict":"fixed","evidence":"100\t","reason":"A numbered blank."}`,
 		`{"thread":2,"verdict":"fixed","evidence":"100  \n","reason":"A numbered blank."}`,
+		`{"thread":3,"verdict":"fixed","evidence":"100\t\r\n","reason":"A numbered blank."}`,
 	}, "\n"))
 
 	in := Input{Diff: diff, Files: map[string]string{"b.go": fileB}, Threads: threads}
 	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
 	assert.Empty(t, fixed)
-	assert.Len(t, open, 2)
+	assert.Len(t, open, 3)
 }
 
 func TestRunWithOnlyThreads(t *testing.T) {

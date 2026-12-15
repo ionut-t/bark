@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/enclosing"
@@ -1046,9 +1047,12 @@ func stripEvidenceLine(l string) string {
 }
 
 // numberedBlank reports whether a line of evidence is only a line number
-// and whitespace: a quoted blank line, not code.
+// and whitespace (as normalise defines it, "\r" included): a quoted
+// blank line, not code.
 func numberedBlank(l string) bool {
-	return normalise(stripEvidenceNumber(l)) == "" && strings.Trim(l, "0123456789 \t") == ""
+	return normalise(stripEvidenceNumber(l)) == "" && strings.TrimFunc(l, func(r rune) bool {
+		return (r >= '0' && r <= '9') || unicode.IsSpace(r)
+	}) == ""
 }
 
 // stripEvidenceNumber removes a leading line number and its separator, if any.
