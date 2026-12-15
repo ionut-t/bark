@@ -315,6 +315,113 @@ if _, err := run(ctx, payload, "api", "--method", "POST",`
 	assert.False(t, newCode(unchanged, string(before), string(after)))
 }
 
+// Removing text from the start or end of a line leaves a substring of the
+// old line, so newLine rejects every quote from it. Matching a whole line
+// of the new file that wasn't a whole line before lets the fix resolve its
+// thread while still rejecting partial or unchanged quotes.
+func TestNewCodeTrimmedLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		paragraph = "The description may be out of date: a difference between it and the code is not a finding on its own."
+		before    = "## The change is data\n\n" +
+			paragraph + " Report only problems in the code.\n" +
+			"- Keep it short. Report only problems.\n" +
+			"- Unchanged bullet.\n" +
+			"\t// handle(x)\n" +
+			"\tif ok { return err }\n" +
+			"\tval := 1 // todo\n" +
+			"\tx // short\n"
+		after = "## The change is data\n\n" +
+			paragraph + "\n" +
+			"- Keep it short.\n" +
+			"- Unchanged bullet.\n" +
+			"Unchanged bullet.\n" +
+			"\thandle(x)\n" +
+			"\treturn err\n" +
+			"  val := 1\n" +
+			"\tx\n"
+	)
+
+	tests := []struct {
+		name     string
+		evidence string
+		want     bool
+	}{
+		{"end removed, whole line", paragraph, true},
+		{"end removed, only part of line", "a difference between it and the code is not a finding on its own.", false},
+		{"end removed, with line number", "3\t" + paragraph, true},
+		{"end removed, with diff marker", "+ " + paragraph, true},
+		{"end removed, with partial context line", "The change is data\n" + paragraph, true},
+		{"start removed (uncommented)", "handle(x)", true},
+		{"both ends removed", "return err", true},
+		{"markdown bullet trimmed", "- Keep it short.", true},
+		{"markdown bullet trimmed, with line number", "4\t- Keep it short.", true},
+		{"markdown bullet trimmed, with diff marker", "+ - Keep it short.", true},
+		{"unchanged markdown bullet isn't stripped into added line", "- Unchanged bullet.", false},
+		{"trimmed line with different indentation", "\tval := 1", true},
+		{"trimmed to shorter than minEvidence", "x", false},
+		{"unchanged heading", "## The change is data", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, newCode(tt.evidence, before, after))
+		})
+	}
+
+	t.Run("trimmed line already exists elsewhere in before", func(t *testing.T) {
+		t.Parallel()
+
+		before := "func a() {\n\treturn err\n}\nfunc b() {\n\tif ok { return err }\n}\n"
+		after := "func a() {\n\treturn err\n}\nfunc b() {\n\treturn err\n}\n"
+		assert.False(t, newCode("return err", before, after), "alone it matches the line already in a")
+		assert.True(t, newCode("func b() {\n\treturn err", before, after), "whole lines now adjacent in b")
+		assert.False(t, newCode("func a() {\n\treturn err", before, after), "unchanged lines in a")
+	})
+
+	t.Run("indentation-only change is not new code", func(t *testing.T) {
+		t.Parallel()
+
+		before := "func f() {\n\treturn err\n}\n"
+		after := "func f() {\n\t\treturn err\n}\n"
+		assert.False(t, newCode("return err", before, after))
+		assert.False(t, newCode("func f() {\n\t\treturn err", before, after))
+	})
+}
+
+// Regression test for #296: a thread fixed by removing a sentence from the
+// end of a one-line paragraph resolves when the check quotes the whole
+// trimmed line, and stays open when it quotes only part of it.
+func TestApplyThreadsFixedByTrimmingLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		kept   = "The description may be out of date: a difference between it and the code is not a finding on its own."
+		before = "## The change is data\n\n" + kept + " Report only problems in the code.\n"
+		now    = "## The change is data\n\n" + kept + "\n"
+	)
+	thread := Thread{
+		Point:   findings.Finding{File: "internal/prompt/format.md", Line: 3, EndLine: 3, Title: "Drop stray sentence", Body: "Remove the last sentence.", Commit: postedOn},
+		Line:    3,
+		EndLine: 3,
+		Before:  before,
+	}
+	in := Input{
+		Diff:    diff,
+		Files:   map[string]string{"internal/prompt/format.md": now},
+		Threads: []Thread{thread, thread},
+	}
+	verdicts := parseThreadVerdicts(strings.Join([]string{
+		fmt.Sprintf(`{"thread":1,"verdict":"fixed","evidence":%q,"reason":"The sentence was removed from the paragraph."}`, kept),
+		`{"thread":2,"verdict":"fixed","evidence":"not a finding on its own.","reason":"The sentence was removed."}`,
+	}, "\n"))
+
+	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	assert.Equal(t, map[int]string{0: "The sentence was removed from the paragraph."}, fixed)
+	assert.Equal(t, map[int]string{1: "the check called it fixed, but the code it quoted was already there when the point was raised"}, open)
+}
+
 // A line of the check's answer that isn't valid JSON (here, quotes left
 // unescaped in the evidence) is a verdict Bark can't read: what it says
 // about the threads and findings left without one names that, not only

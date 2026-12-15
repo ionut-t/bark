@@ -253,34 +253,81 @@ func withoutRepeated(fixed, open map[int]string, in Input, fs []findings.Finding
 }
 
 // newCode reports whether evidence shows code that changed since before:
-// a line that wasn't there (newLine), or two or more lines that are
-// together in now but weren't in before, as when a fix reorders code or
-// removes a line. Lines elided with "..." split the evidence into parts,
-// each judged on its own.
+// a line that wasn't part of before (newLine), a whole line of now that
+// wasn't a whole line of before (as when a fix trims a line's start or
+// end), or two or more lines that are together in now but weren't in
+// before (as when a fix reorders code or removes a line). Lines elided
+// with "..." split the evidence into parts, each judged on its own.
 func newCode(evidence, before, now string) bool {
 	if newLine(evidence, before) {
 		return true
 	}
+
 	old, cur := codeLines(before), codeLines(now)
-	var part []string
-	judge := func() bool {
-		ok := len(part) >= 2 && slices.ContainsFunc(part, func(l string) bool { return len(l) >= minEvidence }) &&
-			together(part, cur) && !together(part, old)
+	var part, whole []string
+	judgePart := func() bool {
+		ok := len(part) >= 2 && hasLongLine(part) && together(part, cur) && !together(part, old)
 		part = part[:0]
 		return ok
 	}
-	for l := range strings.SplitSeq(evidence, "\n") {
-		l = normalise(stripEvidenceLine(l))
+
+	judgeWhole := func() bool {
+		ok := len(whole) >= 2 && hasLongLine(whole) && exactLines(whole, cur) && !exactLines(whole, old)
+		whole = whole[:0]
+		return ok
+	}
+
+	for raw := range strings.SplitSeq(evidence, "\n") {
+		l := normalise(stripEvidenceLine(raw))
 		switch {
 		case elided(l):
-			if judge() {
+			if judgePart() || judgeWhole() {
 				return true
 			}
 		case l != "":
 			part = append(part, l)
+			if wl, ok := wholeLine(raw, cur); ok {
+				if len(wl) >= minEvidence && !slices.Contains(old, wl) {
+					return true
+				}
+				whole = append(whole, wl)
+			} else if judgeWhole() {
+				return true
+			}
 		}
 	}
-	return judge()
+
+	return judgePart() || judgeWhole()
+}
+
+func hasLongLine(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool { return len(l) >= minEvidence })
+}
+
+// wholeLine returns the normalised line of cur that raw matches whole,
+// trying raw as written before stripping any line number or diff marker
+// so a line starting with "- " (such as a Markdown bullet) or a number
+// still matches itself.
+func wholeLine(raw string, cur []string) (string, bool) {
+	for _, s := range []string{raw, stripEvidenceNumber(raw), stripEvidenceLine(raw)} {
+		if l := normalise(s); l != "" && slices.Contains(cur, l) {
+			return l, true
+		}
+	}
+
+	return "", false
+}
+
+// exactLines reports whether part appears in lines one after the other,
+// each matching its whole line.
+func exactLines(part, lines []string) bool {
+	for i := 0; i+len(part) <= len(lines); i++ {
+		if slices.Equal(lines[i:i+len(part)], part) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // codeLines returns the lines of file that aren't blank, normalised.

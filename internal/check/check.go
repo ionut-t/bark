@@ -1021,21 +1021,24 @@ func stripLineNumber(l string) string {
 // stripEvidenceLine removes a line number or diff marker the model copied
 // along with the code despite being asked not to.
 func stripEvidenceLine(l string) string {
+	t := strings.TrimLeft(stripEvidenceNumber(l), " \t")
+	if len(t) > 1 && (t[0] == '+' || t[0] == '-') && (t[1] == ' ' || t[1] == '\t') {
+		t = t[1:]
+	}
+	return t
+}
+
+// stripEvidenceNumber removes a leading line number and its separator, if any.
+func stripEvidenceNumber(l string) string {
 	t := strings.TrimLeft(l, " ")
 	i := 0
 	for i < len(t) && t[i] >= '0' && t[i] <= '9' {
 		i++
 	}
 	if i > 0 && i < len(t) && strings.ContainsRune("\t:| ", rune(t[i])) {
-		t = t[i+1:]
-	} else {
-		t = l
+		return t[i+1:]
 	}
-	t = strings.TrimLeft(t, " \t")
-	if len(t) > 1 && (t[0] == '+' || t[0] == '-') && (t[1] == ' ' || t[1] == '\t') {
-		t = t[1:]
-	}
-	return t
+	return l
 }
 
 // normalise collapses runs of whitespace so indentation and spacing
