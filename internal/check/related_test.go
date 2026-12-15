@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestPromptIncludesRelatedCode(t *testing.T) {
 func TestApplyEvidenceFromRelatedCode(t *testing.T) {
 	t.Parallel()
 
-	fs := []findings.Finding{{File: "a.go", Line: 4}}
+	fs := []findings.Finding{{File: "a.go", Line: 6}}
 	keep := map[int]Verdict{1: {ID: 1, Verdict: "keep", Evidence: "if l == nil {", Reason: "r"}}
 
 	without := Apply(input(), fs, keep)
@@ -59,6 +60,21 @@ func (r repo) NewSideFile(_ context.Context, p string) ([]byte, error) {
 
 func (r repo) RepoFile(ctx context.Context, p string) ([]byte, error) { return r.NewSideFile(ctx, p) }
 
+// ListFiles lists the files whose names match globs.
+func (r repo) ListFiles(_ context.Context, globs ...string) ([]string, error) {
+	var out []string
+	for p := range r {
+		for _, g := range globs {
+			if ok, _ := path.Match(g, path.Base(p)); ok {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 func (r repo) Grep(_ context.Context, word string, _ ...string) ([]string, error) {
 	var out []string
 	for p, c := range r {
@@ -77,11 +93,12 @@ func TestRelated(t *testing.T) {
 	t.Parallel()
 
 	files := repo{
-		"a.go":       "package a\n\nfunc run(l *log.Log) {\n\tl.Write(\"x\")\n}\n",
+		"go.mod":     "module example.com/m\n",
+		"a.go":       "package a\n\nimport \"example.com/m/log\"\n\nfunc run(l *log.Log) {\n\tl.Write(\"x\")\n}\n",
 		"log/log.go": "package log\n\ntype Log struct{}\n\nfunc (l *Log) Write(s string) {\n\tif l == nil {\n\t\treturn\n\t}\n}\n",
 		"b.go":       "package a\n\nfunc other() { run(nil) }\n",
 	}
-	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -4,0 +4 @@\n+\tl.Write(\"x\")\n"
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -6,0 +6 @@\n+\tl.Write(\"x\")\n"
 
 	tests := []struct {
 		name  string
@@ -89,8 +106,8 @@ func TestRelated(t *testing.T) {
 		shown map[string]string
 		want  []string
 	}{
-		{"definitions and callers", []findings.Finding{{File: "a.go", Line: 4}}, nil, []string{"log/log.go definition of Log", "log/log.go definition of Write", "b.go other calls run"}},
-		{"files already shown are left out", []findings.Finding{{File: "a.go", Line: 4}}, map[string]string{"log/log.go": ""}, []string{"b.go other calls run"}},
+		{"definitions and callers", []findings.Finding{{File: "a.go", Line: 6}}, nil, []string{"log/log.go definition of Log", "log/log.go definition of Write", "b.go other calls run"}},
+		{"files already shown are left out", []findings.Finding{{File: "a.go", Line: 6}}, map[string]string{"log/log.go": ""}, []string{"b.go other calls run"}},
 		{"findings without a line", []findings.Finding{{File: "a.go"}}, nil, nil},
 	}
 	for _, tt := range tests {

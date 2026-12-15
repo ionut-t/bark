@@ -8,10 +8,10 @@ import (
 )
 
 // Type lookups: the types a change uses, the types in the signatures of
-// the functions it changes, the types of the fields it reads through this,
-// self or a Go receiver, and the members of long type definitions that it
-// uses. Like calls, they are found by name; TypeScript also follows imports
-// (see tsmodules.go).
+// the functions it changes, the types of the fields it reads through this
+// or self, and the members of long type definitions that it uses. Like
+// calls, they are found by name; TypeScript also follows imports (see
+// tsmodules.go). Go's come from go/types instead (see gorelated.go).
 
 type node = gotreesitter.Node
 
@@ -94,17 +94,6 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 					add(c)
 				}
 			}
-		}
-	case famGo:
-		switch t {
-		case "type_identifier":
-			if !isDeclName(n, lang, "type_spec", "type_alias", "type_parameter_declaration") {
-				add(call{name: n.Text(src), kind: refType})
-			}
-			return true
-		case "qualified_type":
-			addQualified(n.ChildByFieldName("package", lang), n.ChildByFieldName("name", lang), src, add)
-			return true
 		}
 	case famRust:
 		switch t {
@@ -260,29 +249,6 @@ func signature(fam string, n *node, t string, lang *gotreesitter.Language, src [
 		case "type_alias_declaration":
 			return refs("value")
 		}
-	case famGo:
-		switch t {
-		case "function_declaration", "method_declaration":
-			return refs("result")
-		case "type_alias":
-			return refs("type")
-		case "type_spec":
-			ty := n.ChildByFieldName("type", lang)
-			if ty == nil {
-				return nil
-			}
-			if ty.Type(lang) != "struct_type" {
-				return typeRefs(fam, ty, lang, src)
-			}
-			// Embedded fields.
-			var out []call
-			for _, fd := range structFields(ty, lang) {
-				if fd.ChildByFieldName("name", lang) == nil {
-					out = append(out, typeRefs(fam, fd.ChildByFieldName("type", lang), lang, src)...)
-				}
-			}
-			return out
-		}
 	case famRust:
 		switch t {
 		case "function_item":
@@ -315,31 +281,9 @@ func signature(fam string, n *node, t string, lang *gotreesitter.Language, src [
 }
 
 // results returns the classes of the function n's results, by position:
-// a Go function's each, a TypeScript or Python function's one.
+// a TypeScript or Python function's one.
 func results(fam string, n *node, t string, lang *gotreesitter.Language, src []byte) [][]call {
 	switch fam {
-	case famGo:
-		res := n.ChildByFieldName("result", lang)
-		if res == nil {
-			return nil
-		}
-		if res.Type(lang) != "parameter_list" {
-			return [][]call{classesOf(fam, res, lang, src)}
-		}
-		var out [][]call
-		for _, p := range namedChildren(res) {
-			cs := classesOf(fam, p.ChildByFieldName("type", lang), lang, src)
-			names := 0
-			for i := 0; i < p.ChildCount(); i++ {
-				if p.FieldNameForChild(i, lang) == "name" {
-					names++
-				}
-			}
-			for range max(names, 1) { // (a, b *Store) is two results
-				out = append(out, cs)
-			}
-		}
-		return out
 	case famJS:
 		rt := n.ChildByFieldName("return_type", lang)
 		if v := n.ChildByFieldName("value", lang); t == "variable_declarator" && v != nil {
@@ -357,7 +301,7 @@ func results(fam string, n *node, t string, lang *gotreesitter.Language, src []b
 // parameters the change uses.
 func params(fam string, n *node, lang *gotreesitter.Language, src []byte) map[string][]call {
 	out := map[string][]call{}
-	lists := []*node{n.ChildByFieldName("parameters", lang), n.ChildByFieldName("receiver", lang)}
+	lists := []*node{n.ChildByFieldName("parameters", lang)}
 	if v := n.ChildByFieldName("value", lang); v != nil { // const f = (p: P) => ...
 		lists = append(lists, v.ChildByFieldName("parameters", lang))
 	}
@@ -370,13 +314,6 @@ func params(fam string, n *node, lang *gotreesitter.Language, src []byte) map[st
 			case famJS, famRust:
 				if pat := p.ChildByFieldName("pattern", lang); pat != nil && pat.Type(lang) == "identifier" {
 					names = []string{pat.Text(src)}
-				}
-				ty = p.ChildByFieldName("type", lang)
-			case famGo:
-				for j := 0; j < p.ChildCount(); j++ {
-					if p.FieldNameForChild(j, lang) == "name" {
-						names = append(names, p.Child(j).Text(src))
-					}
 				}
 				ty = p.ChildByFieldName("type", lang)
 			case famPython:
@@ -460,23 +397,6 @@ func classesKnown(fam string, ty *node, lang *gotreesitter.Language, src []byte)
 	outside := []call{{name: outsideType, kind: refType}}
 	t := ty.Type(lang)
 	switch fam {
-	case famGo:
-		switch t {
-		case "type_identifier":
-			return []call{{name: ty.Text(src), kind: refType}}, true
-		case "qualified_type":
-			var out []call
-			addQualified(ty.ChildByFieldName("package", lang), ty.ChildByFieldName("name", lang), src, func(c call) { out = append(out, c) })
-			return out, len(out) > 0
-		case "pointer_type", "parenthesized_type":
-			if ty.NamedChildCount() == 1 {
-				return classesKnown(fam, ty.NamedChild(0), lang, src)
-			}
-		case "generic_type":
-			return classesKnown(fam, ty.ChildByFieldName("type", lang), lang, src)
-		case "map_type", "slice_type", "array_type", "channel_type", "function_type":
-			return outside, true
-		}
 	case famJS:
 		switch t {
 		case "type_annotation", "parenthesized_type", "union_type", "intersection_type":
@@ -605,28 +525,6 @@ func typeParams(fam string, n *node, lang *gotreesitter.Language, src []byte) ma
 				out[tp.Text(src)] = true
 			}
 		}
-		if fam == famGo && p.Type(lang) == "method_declaration" {
-			for _, g := range descendants(p.ChildByFieldName("receiver", lang), lang, "generic_type") {
-				for _, id := range descendants(g.ChildByFieldName("type_arguments", lang), lang, "type_identifier") {
-					out[id.Text(src)] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
-// structFields returns a Go struct type's field declarations.
-func structFields(st *node, lang *gotreesitter.Language) []*node {
-	var out []*node
-	for i := 0; i < st.NamedChildCount(); i++ {
-		if l := st.NamedChild(i); l.Type(lang) == "field_declaration_list" {
-			for j := 0; j < l.NamedChildCount(); j++ {
-				if fd := l.NamedChild(j); fd.Type(lang) == "field_declaration" {
-					out = append(out, fd)
-				}
-			}
-		}
 	}
 	return out
 }
@@ -747,27 +645,6 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 						}
 					}
 				}
-			}
-		}
-	case famGo:
-		ty := n.ChildByFieldName("type", lang)
-		if ty == nil || ty.Type(lang) != "struct_type" {
-			return out
-		}
-		for _, fd := range structFields(ty, lang) {
-			types := typeRefs(fam, fd.ChildByFieldName("type", lang), lang, src)
-			exact := classesOf(fam, fd.ChildByFieldName("type", lang), lang, src)
-			named := false
-			for j := 0; j < fd.ChildCount(); j++ {
-				if fd.FieldNameForChild(j, lang) == "name" {
-					named = true
-					add(fd.Child(j).Text(src), fd, types)
-					setExact(out, fd.Child(j).Text(src), exact)
-				}
-			}
-			if !named && len(exact) == 1 && exact[0].name != outsideType {
-				add(exact[0].name, fd, types) // embedded: Box for Box[Tag]
-				setExact(out, exact[0].name, exact)
 			}
 		}
 	case famRust:
@@ -958,10 +835,9 @@ func access(fam string, n *node, t string, lang *gotreesitter.Language) (obj, na
 	field := map[string][2]string{
 		famJS:     {"object", "property"},
 		famPython: {"object", "attribute"},
-		famGo:     {"operand", "field"},
 		famRust:   {"value", "field"},
 	}[fam]
-	want := map[string]string{famJS: "member_expression", famPython: "attribute", famGo: "selector_expression", famRust: "field_expression"}[fam]
+	want := map[string]string{famJS: "member_expression", famPython: "attribute", famRust: "field_expression"}[fam]
 	if t != want {
 		return nil, nil
 	}
@@ -997,8 +873,8 @@ func accessQualifier(fam string, obj *node, lang *gotreesitter.Language, src []b
 	return ""
 }
 
-// isSelf reports whether obj is this, self, or the Go receiver recv.
-func isSelf(fam string, obj *node, lang *gotreesitter.Language, src []byte, recv string) bool {
+// isSelf reports whether obj is this or self.
+func isSelf(fam string, obj *node, lang *gotreesitter.Language, src []byte) bool {
 	switch fam {
 	case famJS:
 		return obj.Type(lang) == "this"
@@ -1006,8 +882,6 @@ func isSelf(fam string, obj *node, lang *gotreesitter.Language, src []byte, recv
 		return obj.Type(lang) == "identifier" && obj.Text(src) == "self"
 	case famRust:
 		return obj.Type(lang) == "self"
-	case famGo:
-		return recv != "" && obj.Type(lang) == "identifier" && obj.Text(src) == recv
 	}
 	return false
 }

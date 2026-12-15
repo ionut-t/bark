@@ -3,6 +3,7 @@ package enclosing
 import (
 	"context"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -40,7 +41,7 @@ func LibraryCalls(ctx context.Context, diff string, repo Repo) []LibraryCall {
 
 func newLibraryLookup(ctx context.Context, diff string, repo Repo) *related {
 	return &related{
-		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, modules: map[string]string{},
+		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
 		packageJSONs: map[string]*packageJSON{},
 		ignored:      func(string) bool { return false },
@@ -66,6 +67,7 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 	sort.Strings(paths)
 
 	var out []LibraryCall
+	goTargets := map[string]map[int]bool{}
 	for _, p := range paths {
 		f := r.file(p, true)
 		if f == nil {
@@ -84,6 +86,11 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 			}
 		}
 
+		if f.spec.family == famGo {
+			goTargets[p] = lines
+			continue
+		}
+
 		for _, l := range sortedLines(lines) {
 			for _, c := range f.uses[l] {
 				if c.kind != refCall {
@@ -96,6 +103,23 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 			}
 		}
 	}
+
+	if len(goTargets) > 0 {
+		dirs, tests := goTargetDirs(goTargets)
+
+		if g := r.goTypesFor(dirs, tests); g != nil {
+			for _, p := range slices.Sorted(maps.Keys(goTargets)) {
+				out = append(out, goLibraryCalls(g, p, goTargets[p])...)
+			}
+		}
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].Line < out[j].Line
+	})
 
 	return out
 }
@@ -122,13 +146,6 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 	case f.py != nil:
 		if module, ok := r.pyOutsideModule(c, f); ok {
 			return LibraryCall{Call: written, Lang: "python", Package: module, Method: c.qualifier != "" && r.methodCall(f, c, c.line)}, true
-		}
-	case f.spec.family == famGo:
-		if imp, ok := f.imports[c.qualifier]; ok && c.qualifier != "" && !f.shadowsQualifier(c) && !r.methodCall(f, c, c.line) {
-			if r.inRepo(imp, f) {
-				return LibraryCall{}, false
-			}
-			return LibraryCall{Call: written, Lang: "go", Package: imp}, true
 		}
 	default:
 		return LibraryCall{}, false
@@ -183,11 +200,6 @@ func (r *related) typePackage(t ref) string {
 		if imp, ok := t.from.py.imported(name); ok {
 			return imp.module
 		}
-	case t.from.spec.family == famGo:
-		if t.c.qualifier == "" {
-			return "" // a predeclared type
-		}
-		return t.from.imports[t.c.qualifier]
 	}
 
 	return ""
@@ -197,9 +209,7 @@ func langOf(f *parsedFile) string {
 	switch {
 	case f.ts != nil:
 		return "ts"
-	case f.py != nil:
-		return "python"
 	default:
-		return "go"
+		return "python"
 	}
 }

@@ -1417,6 +1417,13 @@ func (r ReviewDiff) Grep(ctx context.Context, word string, globs ...string) ([]s
 	return r.grepFiles(ctx, []string{"-w", "-F"}, word, globs)
 }
 
+// ListFiles returns the text files matching the glob patterns in the
+// version of the repository Grep searches: an empty file, holding no
+// line, isn't one.
+func (r ReviewDiff) ListFiles(ctx context.Context, globs ...string) ([]string, error) {
+	return r.grepFiles(ctx, []string{"-I"}, "", globs)
+}
+
 // GrepFold is Grep ignoring case.
 func (r ReviewDiff) GrepFold(ctx context.Context, word string, globs ...string) ([]string, error) {
 	return r.grepFiles(ctx, []string{"-w", "-F", "-i"}, word, globs)

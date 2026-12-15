@@ -253,16 +253,18 @@ func TestRelated_GoTypes(t *testing.T) {
 		{
 			name: "a field read through the receiver",
 			repo: fakeRepo{
+				"go.mod":            "module example.com/x\n",
 				"models/project.go": project("models"),
-				"app/store.go":      "package app\n\ntype Store struct {\n\tp models.Project\n}\n",
+				"app/store.go":      "package app\n\nimport \"example.com/x/models\"\n\ntype Store struct {\n\tp models.Project\n}\n",
 				"app/run.go":        "package app\n\nfunc (s *Store) Names() []string {\n\treturn s.p.Members\n}\n",
 			},
 			file: "app/run.go", change: "s.p.Members",
-			want: []string{"app/store.go:3-5 definition of Store", "models/project.go:3-5 definition of Project"},
+			want: []string{"app/store.go:5-7 definition of Store", "models/project.go:3-5 definition of Project"},
 		},
 		{
 			name: "a type through an import alias",
 			repo: fakeRepo{
+				"go.mod":            "module example.com/x\n",
 				"models/project.go": project("models"),
 				"other/project.go":  project("other"),
 				"third/project.go":  project("third"),

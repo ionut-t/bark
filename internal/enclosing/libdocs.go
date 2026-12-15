@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 )
 
 // Library code: the declarations and doc comments of the functions and
@@ -866,7 +868,7 @@ func fileImport(f *ast.File, name string) (string, bool) {
 			}
 			continue
 		}
-		if assumedPackageName(p) == name {
+		if golang.AssumedPackageName(p) == name {
 			return p, true
 		}
 	}

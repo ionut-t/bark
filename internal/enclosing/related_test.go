@@ -36,6 +36,11 @@ func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]strin
 	return f.grep("", word, globs)
 }
 
+// ListFiles lists the files matching globs.
+func (f fakeRepo) ListFiles(_ context.Context, globs ...string) ([]string, error) {
+	return f.search(regexp.MustCompile(``), globs)
+}
+
 // GrepFold is Grep ignoring case.
 func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]string, error) {
 	return f.grep("(?i)", word, globs)
@@ -194,7 +199,7 @@ func (s *Store) Load(key string) string {
 `
 
 func TestRelated_Definitions(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	run := lineOf(t, appGo, "func Run")
 
 	got := findRelated(t, repo, addDiff(repo, "app/app.go", run, run+4), RelatedOptions{})
@@ -210,7 +215,7 @@ func TestRelated_Definitions(t *testing.T) {
 }
 
 func TestRelated_OnlyAddedLinesAreSearchedForCalls(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	line := lineOf(t, appGo, "helper(v, n)")
 
 	got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
@@ -219,30 +224,25 @@ func TestRelated_OnlyAddedLinesAreSearchedForCalls(t *testing.T) {
 }
 
 func TestRelated_SameNamedDefinitions(t *testing.T) {
+	// Rust's names are looked up by name (Go's by type, see gotypes.go).
 	load := func(pkg string) string {
-		return "package " + pkg + "\n\nfunc Load() string {\n\treturn \"" + pkg + "\"\n}\n"
+		return "pub fn load() -> &'static str {\n    \"" + pkg + "\"\n}\n"
 	}
-	caller := func(call string) string {
-		return "package app\n\nfunc Run() {\n\t" + call + "\n}\n"
-	}
-
 	tests := []struct {
 		name string
-		call string
 		pkgs []string
 		want []string
 	}{
-		{"a package qualifier picks its directory", "store.Load()", []string{"store", "cache", "disk"}, []string{"store/f.go:3-5 definition of Load"}},
-		{"two candidates are both shown", "x.Load()", []string{"store", "cache"}, []string{"cache/f.go:3-5 definition of Load", "store/f.go:3-5 definition of Load"}},
-		{"more candidates are too ambiguous", "x.Load()", []string{"store", "cache", "disk"}, nil},
+		{"two candidates are both shown", []string{"store", "cache"}, []string{"cache/f.rs:1-3 definition of load", "store/f.rs:1-3 definition of load"}},
+		{"more candidates are too ambiguous", []string{"store", "cache", "disk"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := fakeRepo{"app/app.go": caller(tt.call)}
+			repo := fakeRepo{"app/app.rs": "fn run() {\n    load();\n}\n"}
 			for _, p := range tt.pkgs {
-				repo[p+"/f.go"] = load(p)
+				repo[p+"/f.rs"] = load(p)
 			}
-			got := findRelated(t, repo, addDiff(repo, "app/app.go", 4, 4), RelatedOptions{})
+			got := findRelated(t, repo, addDiff(repo, "app/app.rs", 2, 2), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
@@ -310,8 +310,8 @@ func TestRelated_GoQualifiedCallKinds(t *testing.T) {
 			body: "_ = github.New().PullRef()",
 			// The struct comes in as the method's result type.
 			want: []string{
-				"github/github.go:13-15 definition of PullRef", "github/github.go:9-11 definition of New",
-				"github/github.go:3-5 definition of PullRef", "github/github.go:7-7 definition of Client",
+				"github/github.go:9-11 definition of New", "github/github.go:13-15 definition of PullRef",
+				"github/github.go:7-7 definition of Client", "github/github.go:3-5 definition of PullRef",
 			},
 		},
 	}
@@ -387,23 +387,6 @@ func TestRelated_GoQualifierNotNamedByItsImportPath(t *testing.T) {
 
 			assert.Equal(t, tt.want, labels(got))
 		})
-	}
-}
-
-func TestAssumedPackageName(t *testing.T) {
-	tests := map[string]string{
-		"time":                        "time",
-		"example.com/m/store":         "store",
-		"k8s.io/klog/v2":              "klog",
-		"github.com/go-chi/chi/v5":    "chi",
-		"gopkg.in/ini.v1":             "ini",
-		"github.com/mattn/go-sqlite3": "sqlite3",
-		"github.com/x/go-":            "go-",
-		"v2":                          "v2",
-		"example.com/m/v":             "v",
-	}
-	for importPath, want := range tests {
-		assert.Equal(t, want, assumedPackageName(importPath), importPath)
 	}
 }
 
@@ -529,7 +512,7 @@ func TestRelated_GoOneLetterTypes(t *testing.T) {
 	t.Run("a dot import", func(t *testing.T) {
 		// The package's own T is the one: a dot-imported T beside it
 		// wouldn't compile. Declared only by the dot import's package, T
-		// is unknown.
+		// is that package's.
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n", "other/o.go": "package other\n\nfunc Helper() {}\n",
 			"app/u.go": "package app\n\ntype U struct{}\n\nfunc (u U) Load() {}\n",
@@ -542,17 +525,20 @@ func TestRelated_GoOneLetterTypes(t *testing.T) {
 		repo["other/o.go"] = "package other\n\nfunc Helper() {}\n\n" + typeT
 		runReceiverCases(t, repo, []receiverCase{{
 			name: "the dot import's", path: "app/use.go", code: use,
-			keep: []site{{"other/o.go", 7, "Load"}, {"app/u.go", 5, "Load"}},
+			keep: []site{{"other/o.go", 7, "Load"}}, reject: []site{{"app/u.go", 5, "Load"}},
 		}})
 	})
 	t.Run("a type parameter of the name", func(t *testing.T) {
+		// A call through a type parameter's constraint is an interface's
+		// call: its declaration, here in the change, and no method of
+		// the name.
 		repo := fakeRepo{
 			"go.mod": "module example.com/m\n", "app/t.go": "package app\n\n" + typeT,
 			"app/u.go": "package app\n\ntype U struct{}\n\nfunc (u U) Load() {}\n",
 		}
 		runReceiverCases(t, repo, []receiverCase{{
 			name: "use", path: "app/use.go", code: "package app\n\nfunc Run[T interface{ Load() }]() {\n\tx := T{}\n\tx.Load()\n}\n",
-			keep: []site{{"app/t.go", 5, "Load"}, {"app/u.go", 5, "Load"}},
+			reject: []site{{"app/t.go", 5, "Load"}, {"app/u.go", 5, "Load"}},
 		}})
 	})
 }
@@ -1276,33 +1262,39 @@ func TestRelated_Callers(t *testing.T) {
 	storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"
 
 	t.Run("production callers", func(t *testing.T) {
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
 		got := findRelated(t, repo, addDiff(repo, "store/store.go", storeLoad, storeLoad), RelatedOptions{})
 		// The change reads s.data, a field of Store.
 		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "app/app.go:5-9 Run calls Load"}, labels(got))
 	})
 
 	t.Run("a test when nothing else calls it", func(t *testing.T) {
-		repo := fakeRepo{"store/store.go": storeGo, "store/store_test.go": storeTest}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": storeGo, "store/store_test.go": storeTest}
 		got := findRelated(t, repo, addDiff(repo, "store/store.go", storeLoad, storeLoad), RelatedOptions{})
 		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "store/store_test.go:3-5 TestLoad calls Load"}, labels(got))
 	})
 
-	t.Run("too many call sites", func(t *testing.T) {
-		repo := fakeRepo{"store/store.go": storeGo}
+	t.Run("many call sites", func(t *testing.T) {
+		// Typed, no call is a same-named method's: past maxCallSites they
+		// are still callers.
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": storeGo}
 		for i := range maxCallSites + 1 {
-			repo[fmt.Sprintf("app/f%d.go", i)] = fmt.Sprintf("package app\n\nfunc F%d(s *store.Store) {\n\ts.Load(\"k\")\n}\n", i)
+			repo[fmt.Sprintf("app/f%02d.go", i)] = fmt.Sprintf("package app\n\nimport \"example.com/m/store\"\n\nfunc F%d(s *store.Store) {\n\ts.Load(\"k\")\n}\n", i)
 		}
 		got := findRelated(t, repo, addDiff(repo, "store/store.go", storeLoad, storeLoad), RelatedOptions{})
-		assert.Equal(t, []string{"store/store.go:3-5 definition of Store"}, labels(got))
+		want := []string{"store/store.go:3-5 definition of Store"}
+		for i := range maxCallers {
+			want = append(want, fmt.Sprintf("app/f%02d.go:5-7 F%d calls Load; %d of %d callers", i, i, maxCallers, maxCallSites+1))
+		}
+		assert.Equal(t, want, labels(got))
 	})
 
 	t.Run("a long caller shows the lines around the call", func(t *testing.T) {
-		long := "package app\n\nfunc Long(s *store.Store) {\n" + strings.Repeat("\t_ = 1\n", 30) + "\ts.Load(\"k\")\n" + strings.Repeat("\t_ = 2\n", 30) + "}\n"
-		repo := fakeRepo{"store/store.go": storeGo, "app/long.go": long}
+		long := "package app\n\nimport \"example.com/m/store\"\n\nfunc Long(s *store.Store) {\n" + strings.Repeat("\t_ = 1\n", 30) + "\ts.Load(\"k\")\n" + strings.Repeat("\t_ = 2\n", 30) + "}\n"
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": storeGo, "app/long.go": long}
 		got := findRelated(t, repo, addDiff(repo, "store/store.go", storeLoad, storeLoad), RelatedOptions{})
 		call := lineOf(t, long, "s.Load")
-		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", fmt.Sprintf("app/long.go:%d-%d Long calls Load; lines around the call, Long is lines 3-65", call-callerWindow, call+callerWindow)}, labels(got))
+		assert.Equal(t, []string{"store/store.go:3-5 definition of Store", fmt.Sprintf("app/long.go:%d-%d Long calls Load; lines around the call, Long is lines 5-67", call-callerWindow, call+callerWindow)}, labels(got))
 	})
 }
 
@@ -1494,7 +1486,7 @@ func TestRelated_LongDefinitionIsCut(t *testing.T) {
 }
 
 func TestRelated_Budget(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	run := lineOf(t, appGo, "func Run")
 
 	// Store (3 lines) fits, Load (6) doesn't, helper (3) does.
@@ -1525,7 +1517,7 @@ func TestRelated_CallersTakeTurns(t *testing.T) {
 }
 
 func TestRelated_Skip(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	run := lineOf(t, appGo, "func Run")
 
 	got := findRelated(t, repo, addDiff(repo, "app/app.go", run, run+4), RelatedOptions{Skip: map[string]bool{"store/store.go": true}})
@@ -1535,7 +1527,7 @@ func TestRelated_Skip(t *testing.T) {
 
 // A definition the diff changes is shown by the diff itself.
 func TestRelated_DefinitionInTheDiff(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo}
 	diff := addDiff(repo, "app/app.go", lineOf(t, appGo, "helper(v, n)"), lineOf(t, appGo, "helper(v, n)")) +
 		addDiff(repo, "app/helper.go", 4, 4)
 
@@ -1543,7 +1535,7 @@ func TestRelated_DefinitionInTheDiff(t *testing.T) {
 }
 
 func TestRelated_Focus(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	// The diff only touches helper's body; the finding is on Run.
 	diff := addDiff(repo, "app/helper.go", 4, 4)
 	run := lineOf(t, appGo, "return helper")
@@ -1556,7 +1548,7 @@ func TestRelated_Focus(t *testing.T) {
 }
 
 func TestRelated_FocusCallers(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
 	diff := addDiff(repo, "app/helper.go", 4, 4)
 
 	got := findRelated(t, repo, diff, RelatedOptions{Focus: map[string][]int{"store/store.go": {lineOf(t, storeGo, "return s.data")}}})
@@ -1637,51 +1629,54 @@ func (r ignoringRepo) IgnoredFiles(context.Context) func(string) bool {
 
 func TestRelated_SameNamedDefinitionsInIgnoredFiles(t *testing.T) {
 	load := func(pkg string) string {
-		return "package " + pkg + "\n\nfunc Load() string {\n\treturn \"" + pkg + "\"\n}\n"
+		return "pub fn load() -> &'static str {\n    \"" + pkg + "\"\n}\n"
 	}
 	tests := []struct {
 		name string
-		call string
 		pkgs []string
 		want []string
 	}{
-		{"ignored files don't make a name ambiguous", "x.Load()", []string{"store", "gen1", "gen2"}, []string{"store/f.go:3-5 definition of Load"}},
-		{"a qualifier still picks an ignored directory", "gen1.Load()", []string{"store", "gen1", "gen2"}, []string{"gen1/f.go:3-5 definition of Load"}},
-		{"two candidates are both shown, ignored or not", "x.Load()", []string{"store", "gen1"}, []string{"gen1/f.go:3-5 definition of Load", "store/f.go:3-5 definition of Load"}},
-		{"a definition only in an ignored file is shown", "x.Load()", []string{"gen1"}, []string{"gen1/f.go:3-5 definition of Load"}},
-		{"too many ignored candidates stay ambiguous", "x.Load()", []string{"gen1", "gen2", "gen3"}, nil},
-		{"too many others stay ambiguous", "x.Load()", []string{"store", "cache", "disk", "gen1"}, nil},
+		{"ignored files don't make a name ambiguous", []string{"store", "gen1", "gen2"}, []string{"store/f.rs:1-3 definition of load"}},
+		{"two candidates are both shown, ignored or not", []string{"store", "gen1"}, []string{"gen1/f.rs:1-3 definition of load", "store/f.rs:1-3 definition of load"}},
+		{"a definition only in an ignored file is shown", []string{"gen1"}, []string{"gen1/f.rs:1-3 definition of load"}},
+		{"too many ignored candidates stay ambiguous", []string{"gen1", "gen2", "gen3"}, nil},
+		{"too many others stay ambiguous", []string{"store", "cache", "disk", "gen1"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := ignoringRepo{fakeRepo{"app/app.go": "package app\n\nfunc Run() {\n\t" + tt.call + "\n}\n"}, []string{"gen1", "gen2", "gen3"}}
+			repo := ignoringRepo{fakeRepo{"app/app.rs": "fn run() {\n    load();\n}\n"}, []string{"gen1", "gen2", "gen3"}}
 			for _, p := range tt.pkgs {
-				repo.fakeRepo[p+"/f.go"] = load(p)
+				repo.fakeRepo[p+"/f.rs"] = load(p)
 			}
-			got := Related(t.Context(), addDiff(repo.fakeRepo, "app/app.go", 4, 4), repo, RelatedOptions{MaxLines: 1000})
+			got := Related(t.Context(), addDiff(repo.fakeRepo, "app/app.rs", 2, 2), repo, RelatedOptions{MaxLines: 1000})
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
 }
 
 func TestRelated_IgnoredFilesDontCountTowardsTooCommon(t *testing.T) {
-	repo := ignoringRepo{fakeRepo{"app/app.go": "package app\n\nfunc Run() {\n\thelper()\n}\n", "app/helper.go": helperGo}, []string{"gen"}}
+	repo := ignoringRepo{fakeRepo{"app/app.rs": "fn run() {\n    helper();\n}\n", "app/helper.rs": rustHelper}, []string{"gen"}}
 	for i := range maxGrepFiles {
-		repo.fakeRepo[fmt.Sprintf("gen/f%d.go", i)] = "package gen\n\n// helper\n"
+		repo.fakeRepo[fmt.Sprintf("gen/f%d.rs", i)] = "// helper\n"
 	}
 
-	got := Related(t.Context(), addDiff(repo.fakeRepo, "app/app.go", 4, 4), repo, RelatedOptions{MaxLines: 1000})
-	assert.Equal(t, []string{"app/helper.go:3-5 definition of helper"}, labels(got))
+	got := Related(t.Context(), addDiff(repo.fakeRepo, "app/app.rs", 2, 2), repo, RelatedOptions{MaxLines: 1000})
+	assert.Equal(t, []string{"app/helper.rs:1-3 definition of helper"}, labels(got))
 }
 
+const rustHelper = "fn helper(v: &str) -> &str {\n    v\n}\n"
+
 func TestRelated_SearchesAllNamesAtOnce(t *testing.T) {
-	repo := fakeRepo{"app/app.go": appGo, "app/helper.go": helperGo, "store/store.go": storeGo}
-	run := lineOf(t, appGo, "func Run")
+	repo := fakeRepo{
+		"app/app.rs":    "fn run(s: &Store) -> String {\n    let v = s.load(\"key\");\n    helper(&v).to_owned()\n}\n",
+		"app/helper.rs": rustHelper,
+		"app/store.rs":  "struct Store {}\n",
+	}
 	batches := 0
 
-	got := Related(t.Context(), addDiff(repo, "app/app.go", run, run+4), batchGrep{repo, &batches}, RelatedOptions{MaxLines: 1000})
+	got := Related(t.Context(), addDiff(repo, "app/app.rs", 1, 3), batchGrep{repo, &batches}, RelatedOptions{MaxLines: 1000})
 
-	assert.Equal(t, []string{"store/store.go:3-5 definition of Store", "store/store.go:8-13 definition of Load", "app/helper.go:3-5 definition of helper"}, labels(got))
+	assert.Equal(t, []string{"app/store.rs:1-1 definition of Store", "app/helper.rs:1-3 definition of helper"}, labels(got))
 	assert.Equal(t, 1, batches)
 }
 
@@ -1716,12 +1711,12 @@ func (b batchGrep) GrepWords(ctx context.Context, words []string, globs ...strin
 }
 
 func TestRelated_TooCommonNames(t *testing.T) {
-	repo := fakeRepo{"app/app.go": "package app\n\nfunc Run() {\n\thelper()\n}\n", "app/helper.go": helperGo}
+	repo := fakeRepo{"app/app.rs": "fn run() {\n    helper();\n}\n", "app/helper.rs": rustHelper}
 	for i := range maxGrepFiles {
-		repo[fmt.Sprintf("other/f%d.go", i)] = "package other\n\n// helper\n"
+		repo[fmt.Sprintf("other/f%d.rs", i)] = "// helper\n"
 	}
 
-	assert.Empty(t, findRelated(t, repo, addDiff(repo, "app/app.go", 4, 4), RelatedOptions{}))
+	assert.Empty(t, findRelated(t, repo, addDiff(repo, "app/app.rs", 2, 2), RelatedOptions{}))
 }
 
 func TestRelated_MethodSignaturesAreNotCallers(t *testing.T) {
@@ -1735,6 +1730,7 @@ func TestRelated_MethodSignaturesAreNotCallers(t *testing.T) {
 		{
 			name: "go interface",
 			repo: fakeRepo{
+				"go.mod":         "module example.com/m\n",
 				"app/app.go":     appGo,
 				"store/store.go": storeGo,
 				"app/loader.go":  "package app\n\ntype Loader interface {\n\tLoad(key string) string\n}\n",
@@ -1786,6 +1782,7 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 		{
 			name: "go",
 			repo: fakeRepo{
+				"go.mod":         "module example.com/m\n",
 				"app/app.go":     appGo,
 				"store/store.go": storeGo,
 				"app/report.go": "package app\n\nimport \"example.com/m/store\"\n\nfunc Report(s *store.Store) string {\n" +
@@ -1855,7 +1852,7 @@ func TestRelated_CallersShownElsewhere(t *testing.T) {
 	// the cut to maxCallers, so it doesn't take another caller's place.
 	t.Run("a production caller the diff shows leaves the test", func(t *testing.T) {
 		storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": storeGo, "store/store_test.go": storeTest}
 		storeLoad := lineOf(t, storeGo, "return s.data[key]")
 		appRun := lineOf(t, appGo, "n := len(v)")
 		diff := addDiff(repo, "store/store.go", storeLoad, storeLoad) + addDiff(repo, "app/app.go", appRun, appRun)
@@ -1947,26 +1944,26 @@ func TestRelated_DeletionAboveADeclaration(t *testing.T) {
 	}
 
 	t.Run("a declaration deleted above it", func(t *testing.T) {
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": store}
 		diff := deleteDiff(repo, "store/store.go", load, "func (s *Store) Old() {", "}", "")
 		assert.Empty(t, callers(t, repo, diff))
 	})
 
 	t.Run("its doc comment deleted", func(t *testing.T) {
 		// Documentation changes neither what it does nor how it is called.
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": store}
 		diff := deleteDiff(repo, "store/store.go", load, "// Load is nil-safe.")
 		assert.Empty(t, callers(t, repo, diff))
 	})
 
 	t.Run("a line deleted inside it", func(t *testing.T) {
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": store}
 		diff := deleteDiff(repo, "store/store.go", load+1, "\tif s == nil {", "\t\treturn \"\"", "\t}")
 		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
 	})
 
 	t.Run("a line deleted before its closing brace", func(t *testing.T) {
-		repo := fakeRepo{"app/app.go": appGo, "store/store.go": store}
+		repo := fakeRepo{"go.mod": "module example.com/m\n", "app/app.go": appGo, "store/store.go": store}
 		diff := deleteDiff(repo, "store/store.go", lineOf(t, store, "\treturn s.data")+1, "\t_ = 2")
 		assert.Equal(t, []string{"app/app.go:5-9 Run calls Load"}, callers(t, repo, diff))
 	})
@@ -2394,7 +2391,7 @@ func TestRelated_GoFunctionCallers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := fakeRepo{"cmd/root.go": rootGo, tt.path: tt.caller}
+			repo := fakeRepo{"go.mod": "module example.com/m\n", "cmd/root.go": rootGo, tt.path: tt.caller}
 			got := findRelated(t, repo, addDiff(repo, "cmd/root.go", change, change), RelatedOptions{})
 			assert.Equal(t, tt.want, labels(got))
 		})
@@ -2581,7 +2578,11 @@ func TestRelated_GoFunctionValues(t *testing.T) {
 		{
 			name: "an interface's method",
 			body: "fetch := s.Fixtures",
-			want: []string{"app/app.go:10-12 definition of Source"},
+			// The interface's declaration, then what implements it.
+			want: []string{
+				"app/app.go:10-12 definition of Source",
+				"client/client.go:7-9 Client.Fixtures implements Source.Fixtures", "other/other.go:5-7 Other.Fixtures implements Source.Fixtures",
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -3507,4 +3508,62 @@ func TestRelated_LongBaseMembersHiddenBySubclass(t *testing.T) {
 
 		assert.Contains(t, got, "app/base.py:2-3 definition of load")
 	})
+}
+
+// pathspecRepo is a fakeRepo whose ListFiles matches globs as git
+// pathspecs do: against the whole path, * crossing /, and a glob without
+// one naming that path only (go.mod is the root's).
+type pathspecRepo struct{ fakeRepo }
+
+func (r pathspecRepo) ListFiles(_ context.Context, globs ...string) ([]string, error) {
+	var out []string
+	for p := range r.fakeRepo {
+		for _, g := range globs {
+			re := "^" + strings.ReplaceAll(regexp.QuoteMeta(g), `\*`, ".*") + "$"
+			if regexp.MustCompile(re).MatchString(p) {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func TestRelated_GoNestedModule(t *testing.T) {
+	// A module nested in the repository is its own: an import of its path
+	// is its directory's package, not an outside one.
+	app := "package app\n\nimport \"example.org/kv\"\n\nfunc Run(s *kv.Session) {\n\t_, _ = s.Insert(1)\n}\n"
+	repo := pathspecRepo{fakeRepo{
+		"go.mod":            "module example.com/m\n",
+		"lib/kv/go.mod":     "module example.org/kv\n",
+		"lib/kv/session.go": "package kv\n\ntype Session struct{}\n\nfunc (s *Session) Insert(v any) (int, error) {\n\treturn 0, nil\n}\n",
+		"app/app.go":        app,
+	}}
+	line := lineOf(t, app, "s.Insert")
+
+	got := Related(t.Context(), addDiff(repo.fakeRepo, "app/app.go", line, line), repo, RelatedOptions{MaxLines: 1000})
+
+	assert.Equal(t, []string{
+		"lib/kv/session.go:3-3 definition of Session",
+		"lib/kv/session.go:5-7 definition of Insert",
+	}, labels(got))
+}
+
+func TestRelated_GoLongInterfaceShowsTheMethodCalled(t *testing.T) {
+	// An interface too long to show whole shows the method the change
+	// calls through it.
+	var b strings.Builder
+	b.WriteString("package store\n\ntype Store interface {\n")
+	for i := range 70 {
+		fmt.Fprintf(&b, "\tM%d()\n", i)
+	}
+	b.WriteString("\tLoad(key string) string\n}\n")
+	app := "package app\n\nimport \"example.com/m/store\"\n\nfunc Run(s store.Store) {\n\t_ = s.Load(\"k\")\n}\n"
+	repo := fakeRepo{"go.mod": "module example.com/m\n", "store/store.go": b.String(), "app/app.go": app}
+	line := lineOf(t, app, "s.Load")
+
+	got := findRelated(t, repo, addDiff(repo, "app/app.go", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{"store/store.go:74-74 Load in Store, lines 3-75"}, labels(got))
 }
