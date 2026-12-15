@@ -1392,6 +1392,15 @@ func TestReceivers_GoChains(t *testing.T) {
 			code: "package app\n\nimport (\n\t. \"example.com/m/alt\"\n\t. \"example.com/m/lib\"\n)\n\nfunc Run(st *Store) {\n\tst.Load()\n}\n",
 			keep: []site{{"lib/store.go", 5, "Load"}, {"alt/store.go", 5, "Load"}},
 		},
+		{
+			// A nearer type's method hides both declarations' past it.
+			name: "an override before a type name with two declarations",
+			path: "app/use.go",
+			code: "package app\n\nimport (\n\t. \"example.com/m/alt\"\n\t. \"example.com/m/lib\"\n)\n\ntype Wrap struct {\n\tStore\n}\n\nfunc (w *Wrap) Load() {}\n\n" +
+				"func Run(w *Wrap) {\n\tw.Load()\n}\n",
+			from: "func Run",
+			keep: []site{{"app/use.go", 12, "Load"}}, reject: []site{{"lib/store.go", 5, "Load"}, {"alt/store.go", 5, "Load"}},
+		},
 	})
 }
 
@@ -1435,7 +1444,8 @@ func TestReceivers_PyChains(t *testing.T) {
 	// __getattr__, may supply any method.
 	repo := with(pyScopeRepo, fakeRepo{
 		"app/mro.py": "class Root:\n    def load(self): pass\n\n\nclass Left(Root):\n    pass\n\n\nclass Right:\n    def load(self): pass\n\n\n" +
-			"class Child(Left, Right):\n    pass\n\n\nclass Other:\n    def load(self): pass\n",
+			"class Child(Left, Right):\n    pass\n\n\nclass Other:\n    def load(self): pass\n\n\nclass Mid(Child):\n    def load(self): pass\n\n\n" +
+			"class Leaf(Mid):\n    pass\n\n\nclass Both(Left, Right):\n    def load(self): pass\n",
 		"app/repo.py": "from typing import Generic, TypeVar\n\nTT = TypeVar(\"TT\")\n\n\nclass BaseRepo(Generic[TT]):\n    def save(self): pass\n\n\n" +
 			"class UserRepo(BaseRepo[int]):\n    pass\n",
 		"app/vl.py": "def validate(): pass\n",
@@ -1447,6 +1457,27 @@ func TestReceivers_PyChains(t *testing.T) {
 			path: "app/use.py",
 			code: "from app.mro import Child\n\n\ndef run(ch: Child):\n    ch.load()\n",
 			keep: []site{{"app/mro.py", 2, "load"}, {"app/mro.py", 10, "load"}}, reject: []site{{"app/mro.py", 18, "load"}},
+		},
+		{
+			// A class comes before its bases in any lookup order: its own
+			// method, or a nearer single-base class's, hides the bases'
+			// past it.
+			name: "an override before multiple bases",
+			path: "app/use.py",
+			code: "from app.mro import Mid\n\n\ndef run(md: Mid):\n    md.load()\n",
+			keep: []site{{"app/mro.py", 22, "load"}}, reject: []site{{"app/mro.py", 2, "load"}, {"app/mro.py", 10, "load"}},
+		},
+		{
+			name: "an inherited override before multiple bases",
+			path: "app/use.py",
+			code: "from app.mro import Leaf\n\n\ndef run(lf: Leaf):\n    lf.load()\n",
+			keep: []site{{"app/mro.py", 22, "load"}}, reject: []site{{"app/mro.py", 2, "load"}, {"app/mro.py", 10, "load"}},
+		},
+		{
+			name: "an override in the class with multiple bases",
+			path: "app/use.py",
+			code: "from app.mro import Both\n\n\ndef run(bt: Both):\n    bt.load()\n",
+			keep: []site{{"app/mro.py", 30, "load"}}, reject: []site{{"app/mro.py", 2, "load"}, {"app/mro.py", 10, "load"}},
 		},
 		{
 			name: "a generic base",
@@ -1570,7 +1601,7 @@ func TestReceivers_Callers(t *testing.T) {
 		} {
 			sub := group.imports + "\n\n"
 			var names, vias []string
-			for _, decl := range strings.Split(group.subs, ", ") {
+			for decl := range strings.SplitSeq(group.subs, ", ") {
 				sub += "export class " + decl + " {}\n"
 				names = append(names, strings.Fields(decl)[0])
 			}

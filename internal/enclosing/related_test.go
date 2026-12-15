@@ -3353,3 +3353,68 @@ func TestRelated_RespelledFilesShareTheCap(t *testing.T) {
 	r = &related{ctx: t.Context(), repo: repo, files: map[string]*parsedFile{}, greps: map[string][]string{}, ignored: func(string) bool { return false }}
 	assert.Len(t, r.grep("refresh", jsSpec.globs), 8+30+1)
 }
+
+// A long supertype brought in by its subtype shows the members the change
+// uses, but not those the subtype declares itself: they hide them.
+func TestRelated_LongBaseMembersHiddenBySubclass(t *testing.T) {
+	var py, gb strings.Builder
+	py.WriteString("class Base:\n    def load(self):\n        pass\n\n    def save(self):\n        pass\n")
+	gb.WriteString("package app\n\ntype Base struct {\n\tName string\n\tLoad func()\n")
+	for i := range 70 {
+		fmt.Fprintf(&py, "\n    def pad%d(self):\n        pass\n", i)
+		fmt.Fprintf(&gb, "\tpad%d string\n", i)
+	}
+	gb.WriteString("}\n")
+	tests := []struct {
+		name, path string
+		repo       fakeRepo
+		keep       []string
+		hidden     string
+	}{
+		{
+			name: "a Python subclass",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def load(self):\n        pass\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.load()\n    s.save()\n",
+			},
+			keep:   []string{"app/sub.py:4-6 definition of Sub", "app/base.py:5-6 definition of save"},
+			hidden: "load in Base",
+		},
+		{
+			// Not even its first lines.
+			name: "a Python subclass hiding every member used",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def load(self):\n        pass\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.load()\n    return s\n",
+			},
+			keep:   []string{"app/sub.py:4-6 definition of Sub"},
+			hidden: "app/base.py",
+		},
+		{
+			name: "a Go embedding struct",
+			path: "app/use.go",
+			repo: fakeRepo{
+				"go.mod":      "module example.com/m\n",
+				"app/base.go": gb.String(),
+				"app/sub.go":  "package app\n\ntype Sub struct {\n\tBase\n\tLoad func()\n}\n",
+				"app/use.go":  "package app\n\nfunc Run(s Sub) {\n\ts.Load()\n\t_ = s.Name\n}\n",
+			},
+			keep:   []string{"app/sub.go:3-6 definition of Sub", "app/base.go:4-4 Name in Base, lines 3-76"},
+			hidden: "Load in Base",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, 4, 6), RelatedOptions{}))
+
+			for _, k := range tt.keep {
+				assert.Contains(t, got, k)
+			}
+			assert.NotContains(t, strings.Join(got, "\n"), tt.hidden)
+		})
+	}
+}

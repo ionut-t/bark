@@ -907,11 +907,13 @@ type chain struct {
 	// be told (one not found, a mixin, an abstract class): a method none
 	// declares may still be the repository's.
 	partial bool
-	// noHiding reports whether a nearer method doesn't hide farther ones,
-	// as far as can be told: a Python class with more than one base, whose
-	// lookup order isn't followed, or a type name with more than one
-	// declaration.
-	noHiding bool
+	// noHidingAt is the depth from which a nearer method no longer hides
+	// farther ones, as far as can be told, -1 for none: past a Python
+	// class with more than one base, whose lookup order isn't followed,
+	// or at a type name with more than one declaration. A class comes
+	// before its bases in any lookup order: a method nearer than that
+	// depth still hides the rest.
+	noHidingAt int
 }
 
 // onlyOutside reports whether the receiver is known to have only types
@@ -978,7 +980,7 @@ func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool
 				found = true
 			}
 
-			if found && !ch.noHiding {
+			if found && (ch.noHidingAt < 0 || depth < ch.noHidingAt) {
 				break
 			}
 		}
@@ -1122,7 +1124,17 @@ const maxSuperDepth = 6
 // the file of the call they type, if any: its aliases count even if Go
 // leaves it out (see goAliasesOf).
 func (r *related) withSupers(ds []decl, from string) chain {
-	ch := chain{openAt: -1, noHiding: len(ds) > 1}
+	ch := chain{openAt: -1, noHidingAt: -1}
+	noHiding := func(depth int) {
+		if ch.noHidingAt < 0 {
+			ch.noHidingAt = depth // depths only grow: the first is nearest
+		}
+	}
+
+	if len(ds) > 1 {
+		noHiding(0)
+	}
+
 	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
 	visited := map[string]bool{} // by declaration: two may share a name
 	for _, d := range ds {
@@ -1165,7 +1177,10 @@ func (r *related) withSupers(ds []decl, from string) chain {
 		var next []decl
 		for _, d := range ds {
 			ch.partial = ch.partial || d.incomplete
-			ch.noHiding = ch.noHiding || (d.supers != nil && r.files[d.path].spec.family == famPython && len(d.supers) > 1)
+			if d.supers != nil && r.files[d.path].spec.family == famPython && len(d.supers) > 1 {
+				noHiding(depth + 1)
+			}
+
 			if d.open && depth > 0 {
 				if ch.openAt < 0 {
 					ch.openAt = depth
@@ -1207,9 +1222,13 @@ func (r *related) withSupers(ds []decl, from string) chain {
 				if r.outside(t) {
 					continue
 				}
+
 				sds := r.typeDecls(t)
 				ch.partial = ch.partial || len(sds) == 0
-				ch.noHiding = ch.noHiding || len(sds) > 1
+				if len(sds) > 1 {
+					noHiding(depth + 1)
+				}
+
 				for _, sd := range sds {
 					if !visited[key(sd)] {
 						visited[key(sd)] = true

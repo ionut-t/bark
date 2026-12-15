@@ -309,6 +309,10 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	var typeDefs, callDefs, deeper []Piece
 	var next []ref
 	var nextIsType []bool
+	// nextAccessed are the members the change uses of each next type: of
+	// a supertype, those its subtype doesn't declare itself, which hide
+	// them.
+	var nextAccessed []map[string]bool
 	var defs []decl
 	for _, ds := range found {
 		for _, d := range ds {
@@ -316,6 +320,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			for _, c := range d.sig {
 				next = append(next, ref{c, r.files[d.path]})
 				nextIsType = append(nextIsType, false)
+				nextAccessed = append(nextAccessed, notHiddenBy(d, c, accessed))
 			}
 		}
 	}
@@ -326,16 +331,25 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 					// Qualified by the imports of the type's file.
 					next = append(next, ref{c, r.files[cls.path]})
 					nextIsType = append(nextIsType, true)
+					nextAccessed = append(nextAccessed, accessed)
 				}
 			}
 		}
 	}
-	addDefs := func(out *[]Piece, ds []decl) {
+
+	addDefs := func(out *[]Piece, ds []decl, uses map[string]bool) {
 		for _, d := range ds {
 			if skip(d.path, d.start, d.end) {
 				continue
 			}
-			for _, pc := range definitionPieces(d, accessed) {
+
+			if d.end-d.start+1 > maxDefinitionLines && usesMember(d, accessed) && !usesMember(d, uses) {
+				// A long type whose members the change uses are all
+				// hidden: none of it, not its first lines.
+				continue
+			}
+
+			for _, pc := range definitionPieces(d, uses) {
 				if !skip(pc.Path, pc.Start, pc.End) {
 					add(out, pc)
 				}
@@ -344,9 +358,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 	for i, ds := range found {
 		if i < len(types) {
-			addDefs(&typeDefs, ds)
+			addDefs(&typeDefs, ds, accessed)
 		} else {
-			addDefs(&callDefs, ds)
+			addDefs(&callDefs, ds, accessed)
 		}
 	}
 
@@ -358,9 +372,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 
 	for i, ds := range r.lookupAll(next, nil) {
 		if nextIsType[i] {
-			addDefs(&typeDefs, ds)
+			addDefs(&typeDefs, ds, nextAccessed[i])
 		} else {
-			addDefs(&deeper, ds)
+			addDefs(&deeper, ds, nextAccessed[i])
 		}
 	}
 
@@ -416,6 +430,33 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 
 	return out
+}
+
+// notHiddenBy returns accessed, the members the change uses, without
+// those d declares itself when c, a type in its signature, is one of its
+// supertypes: d's own members hide the supertype's.
+func notHiddenBy(d decl, c call, accessed map[string]bool) map[string]bool {
+	if !d.isType || !slices.ContainsFunc(d.supers, func(s call) bool { return s.name == c.name && s.qualifier == c.qualifier }) {
+		return accessed
+	}
+
+	out := maps.Clone(accessed)
+	for name := range d.members {
+		delete(out, name)
+	}
+
+	return out
+}
+
+// usesMember reports whether d has a member accessed names.
+func usesMember(d decl, accessed map[string]bool) bool {
+	for name := range d.members {
+		if accessed[name] {
+			return true
+		}
+	}
+
+	return false
 }
 
 // tooLong reports whether a piece's lines are over maxPieceChars bytes
