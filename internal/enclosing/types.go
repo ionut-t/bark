@@ -46,6 +46,15 @@ type member struct {
 	// the class or a function: this.select(...), computed(() => ...),
 	// toSignal(this.items$). Not inject(T), signal(0) or new T().
 	derived bool
+	// instance reports a Python instance field (self.name = ...): it
+	// hides a base's member of its name, except a property, which still
+	// handles self.name. validated reports a field a validator names,
+	// which the class doesn't declare: it hides nothing.
+	instance, validated bool
+	// property reports a Python property (@property, @name.setter,
+	// name = property(...)): a data descriptor, which an instance field
+	// doesn't hide.
+	property bool
 }
 
 // lang families, from spec.family.
@@ -635,6 +644,18 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 	}
 
 	add := func(name string, at *node, types []call) { addKind(name, at, types, false) }
+	// last returns the member just added of a name.
+	last := func(name string) *member {
+		ms := out[name]
+		if len(ms) == 0 {
+			return &member{}
+		}
+		return &ms[len(ms)-1]
+	}
+	addInstance := func(name string, at *node, types []call) {
+		add(name, at, types)
+		last(name).instance = true
+	}
 	text := func(n *node) string {
 		if n == nil {
 			return ""
@@ -691,17 +712,28 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 				if l := m.ChildByFieldName("left", lang); l != nil && l.Type(lang) == "identifier" {
 					add(l.Text(src), m, typeRefs(fam, m.ChildByFieldName("type", lang), lang, src))
 					setExact(out, l.Text(src), pyValueClass(m, lang, src))
+					// name = property(get_name, set_name)
+					if r := m.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "call" {
+						fn := r.ChildByFieldName("function", lang)
+						last(l.Text(src)).property = fn != nil && fn.Type(lang) == "identifier" && fn.Text(src) == "property"
+					}
 				}
 			case "function_definition":
 				add(text(m.ChildByFieldName("name", lang)), m, nil)
-				pyInstanceFields(m, lang, src, add, func(name string, exact []call) { setExact(out, name, exact) })
+				pyInstanceFields(m, lang, src, addInstance, func(name string, exact []call) { setExact(out, name, exact) })
 			case "decorated_definition":
 				def := m.ChildByFieldName("definition", lang)
 				if def == nil || def.Type(lang) != "function_definition" {
 					continue
 				}
-				add(text(def.ChildByFieldName("name", lang)), m, nil)
-				pyInstanceFields(def, lang, src, add, func(name string, exact []call) { setExact(out, name, exact) })
+				name := text(def.ChildByFieldName("name", lang))
+				add(name, m, nil)
+				for j := 0; j < m.NamedChildCount(); j++ {
+					if d := m.NamedChild(j); d.Type(lang) == "decorator" && pyPropertyDecorator(d, lang, src) {
+						last(name).property = true
+					}
+				}
+				pyInstanceFields(def, lang, src, addInstance, func(name string, exact []call) { setExact(out, name, exact) })
 				// A validator: @field_validator('team_members').
 				for j := 0; j < m.NamedChildCount(); j++ {
 					d := m.NamedChild(j)
@@ -711,6 +743,7 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 					for _, s := range descendants(d, lang, "string_content") {
 						if isName(s.Text(src)) {
 							add(s.Text(src), m, nil)
+							last(s.Text(src)).validated = true
 						}
 					}
 				}
@@ -933,6 +966,35 @@ func access(fam string, n *node, t string, lang *gotreesitter.Language) (obj, na
 		return nil, nil
 	}
 	return n.ChildByFieldName(field[0], lang), n.ChildByFieldName(field[1], lang)
+}
+
+// pyPropertyDecorator reports whether d, a Python decorator, makes a
+// property: @property, @name.setter, @name.getter or @name.deleter.
+func pyPropertyDecorator(d *node, lang *gotreesitter.Language, src []byte) bool {
+	if d.NamedChildCount() == 0 {
+		return false
+	}
+	switch e := d.NamedChild(0); e.Type(lang) {
+	case "identifier":
+		return e.Text(src) == "property"
+	case "attribute":
+		a := e.ChildByFieldName("attribute", lang)
+		return a != nil && slices.Contains([]string{"setter", "getter", "deleter"}, a.Text(src))
+	}
+	return false
+}
+
+// accessQualifier returns what obj, the object of a member access, names
+// last: Base for s.Base.Name or Base.Name, "" for anything else. A call
+// through super (super().load()) is resolved as a call instead.
+func accessQualifier(fam string, obj *node, lang *gotreesitter.Language, src []byte) string {
+	if obj.Type(lang) == "identifier" {
+		return obj.Text(src)
+	}
+	if _, name := access(fam, obj, obj.Type(lang), lang); name != nil {
+		return name.Text(src)
+	}
+	return ""
 }
 
 // isSelf reports whether obj is this, self, or the Go receiver recv.

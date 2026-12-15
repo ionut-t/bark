@@ -3355,21 +3355,28 @@ func TestRelated_RespelledFilesShareTheCap(t *testing.T) {
 }
 
 // A long supertype brought in by its subtype shows the members the change
-// uses, but not those the subtype declares itself: they hide them.
+// uses, but not those the subtype declares itself: they hide them. Not
+// when the change reaches that member through the supertype (s.Base.Load),
+// and not by a validator's field name; a Python instance field hides all
+// but a property, which still handles self.name. A super call resolves as
+// a call: an unrelated one keeps nothing.
 func TestRelated_LongBaseMembersHiddenBySubclass(t *testing.T) {
 	var py, gb strings.Builder
-	py.WriteString("class Base:\n    def load(self):\n        pass\n\n    def save(self):\n        pass\n")
+	py.WriteString("class Base:\n    def load(self):\n        pass\n\n    def save(self):\n        pass\n\n" +
+		"    @property\n    def name(self):\n        return ''\n\n    title: str = ''\n")
 	gb.WriteString("package app\n\ntype Base struct {\n\tName string\n\tLoad func()\n")
 	for i := range 70 {
 		fmt.Fprintf(&py, "\n    def pad%d(self):\n        pass\n", i)
 		fmt.Fprintf(&gb, "\tpad%d string\n", i)
 	}
+	py.WriteString("\n    label = property(lambda self: '', lambda self, v: None)\n")
 	gb.WriteString("}\n")
 	tests := []struct {
 		name, path string
 		repo       fakeRepo
 		keep       []string
-		hidden     string
+		// shown and hidden are parts of labels, if any.
+		shown, hidden string
 	}{
 		{
 			name: "a Python subclass",
@@ -3406,15 +3413,98 @@ func TestRelated_LongBaseMembersHiddenBySubclass(t *testing.T) {
 			keep:   []string{"app/sub.go:3-6 definition of Sub", "app/base.go:4-4 Name in Base, lines 3-76"},
 			hidden: "Load in Base",
 		},
+		{
+			name: "a Go embedded struct named",
+			path: "app/use.go",
+			repo: fakeRepo{
+				"go.mod":      "module example.com/m\n",
+				"app/base.go": gb.String(),
+				"app/sub.go":  "package app\n\ntype Sub struct {\n\tBase\n\tLoad func()\n}\n",
+				"app/use.go":  "package app\n\nfunc Run(s Sub) {\n\ts.Load()\n\t_ = s.Base.Load\n}\n",
+			},
+			keep: []string{"app/base.go:5-5 Load in Base, lines 3-76"},
+		},
+		{
+			name: "a Python instance field",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def __init__(self):\n        self.name = 'x'\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.save()\n    return s.name\n",
+			},
+			shown: "name in Base",
+		},
+		{
+			name: "a Python instance field over a property assigned",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def __init__(self):\n        self.label = 'x'\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.save()\n    return s.label\n",
+			},
+			shown: "label in Base",
+		},
+		{
+			name: "a Python instance field over a class attribute",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def __init__(self):\n        self.title = 'x'\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.save()\n    return s.title\n",
+			},
+			keep:   []string{"app/base.py:5-6 definition of save"},
+			hidden: "title in Base",
+		},
+		{
+			name: "an unrelated super",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def load(self):\n        pass\n",
+				"app/use.py": "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.load()\n    s.save()\n\n\n" +
+					"class Other(Thing):\n    def load(self):\n        return super().load()\n",
+			},
+			keep:   []string{"app/base.py:5-6 definition of save"},
+			hidden: "app/base.py:2-3", // load in Base, or its definition
+		},
+		{
+			name: "a Python validator's field name",
+			path: "app/use.py",
+			repo: fakeRepo{
+				"app/base.py": py.String(),
+				"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    @validator('title')\n    def check(cls, v):\n        return v\n",
+				"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.save()\n    return s.title\n",
+			},
+			shown: "title in Base",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, 4, 6), RelatedOptions{}))
+			n := strings.Count(tt.repo[tt.path], "\n")
+			got := labels(findRelated(t, tt.repo, addDiff(tt.repo, tt.path, 4, n), RelatedOptions{}))
 
 			for _, k := range tt.keep {
 				assert.Contains(t, got, k)
 			}
-			assert.NotContains(t, strings.Join(got, "\n"), tt.hidden)
+			if tt.shown != "" {
+				assert.Contains(t, strings.Join(got, "\n"), tt.shown)
+			}
+			if tt.hidden != "" {
+				assert.NotContains(t, strings.Join(got, "\n"), tt.hidden)
+			}
 		})
 	}
+
+	// The subtype's own super call reaches the base's method.
+	t.Run("the subtype's super call", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/base.py": py.String(),
+			"app/sub.py":  "from app.base import Base\n\n\nclass Sub(Base):\n    def load(self):\n        return super().load()\n",
+			"app/use.py":  "from app.sub import Sub\n\n\ndef run(s: Sub):\n    s.load()\n",
+		}
+
+		got := labels(findRelated(t, repo, addDiff(repo, "app/sub.py", 6, 6)+addDiff(repo, "app/use.py", 5, 5), RelatedOptions{}))
+
+		assert.Contains(t, got, "app/base.py:2-3 definition of load")
+	})
 }

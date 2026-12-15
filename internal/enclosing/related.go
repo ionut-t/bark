@@ -181,6 +181,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	var pending []selfUse // fields read through a Go or Rust receiver
 	var fields []Piece    // derived TypeScript fields read through this
 	accessed := map[string]bool{}
+	// through are the members the change reads with what their object
+	// names last: Base.Name for s.Base.Name.
+	through := map[string]bool{}
 
 	for _, p := range paths {
 		f := r.file(p, true)
@@ -282,6 +285,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			for _, name := range f.props[l] {
 				accessed[name] = true
 			}
+			for _, q := range f.quals[l] {
+				through[q] = true
+			}
 			for _, field := range f.selfs[l] {
 				if cls, ok := f.enclosingType(l); ok {
 					for _, m := range cls.members[field] {
@@ -309,10 +315,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	var typeDefs, callDefs, deeper []Piece
 	var next []ref
 	var nextIsType []bool
-	// nextAccessed are the members the change uses of each next type: of
-	// a supertype, those its subtype doesn't declare itself, which hide
-	// them.
-	var nextAccessed []map[string]bool
+	// nextSubs are the subtypes whose signature brought each next type
+	// in, as its supertype: their members hide its own (see hides).
+	var nextSubs []*decl
 	var defs []decl
 	for _, ds := range found {
 		for _, d := range ds {
@@ -320,7 +325,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			for _, c := range d.sig {
 				next = append(next, ref{c, r.files[d.path]})
 				nextIsType = append(nextIsType, false)
-				nextAccessed = append(nextAccessed, notHiddenBy(d, c, accessed))
+				nextSubs = append(nextSubs, subtypeVia(&d, c))
 			}
 		}
 	}
@@ -331,22 +336,34 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 					// Qualified by the imports of the type's file.
 					next = append(next, ref{c, r.files[cls.path]})
 					nextIsType = append(nextIsType, true)
-					nextAccessed = append(nextAccessed, accessed)
+					nextSubs = append(nextSubs, nil)
 				}
 			}
 		}
 	}
 
-	addDefs := func(out *[]Piece, ds []decl, uses map[string]bool) {
+	addDefs := func(out *[]Piece, ds []decl, sub *decl) {
 		for _, d := range ds {
 			if skip(d.path, d.start, d.end) {
 				continue
 			}
 
-			if d.end-d.start+1 > maxDefinitionLines && usesMember(d, accessed) && !usesMember(d, uses) {
-				// A long type whose members the change uses are all
-				// hidden: none of it, not its first lines.
-				continue
+			uses := accessed
+			if sub != nil && d.end-d.start+1 > maxDefinitionLines {
+				used := false
+				uses = map[string]bool{}
+				for name := range d.members {
+					used = used || accessed[name]
+					if accessed[name] && (through[d.name+"."+name] || !hides(sub.members[name], d.members[name])) {
+						uses[name] = true
+					}
+				}
+
+				if used && len(uses) == 0 {
+					// A long type whose members the change uses are all
+					// hidden: none of it, not its first lines.
+					continue
+				}
 			}
 
 			for _, pc := range definitionPieces(d, uses) {
@@ -358,9 +375,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 	for i, ds := range found {
 		if i < len(types) {
-			addDefs(&typeDefs, ds, accessed)
+			addDefs(&typeDefs, ds, nil)
 		} else {
-			addDefs(&callDefs, ds, accessed)
+			addDefs(&callDefs, ds, nil)
 		}
 	}
 
@@ -372,9 +389,9 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 
 	for i, ds := range r.lookupAll(next, nil) {
 		if nextIsType[i] {
-			addDefs(&typeDefs, ds, nextAccessed[i])
+			addDefs(&typeDefs, ds, nextSubs[i])
 		} else {
-			addDefs(&deeper, ds, nextAccessed[i])
+			addDefs(&deeper, ds, nextSubs[i])
 		}
 	}
 
@@ -432,31 +449,26 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	return out
 }
 
-// notHiddenBy returns accessed, the members the change uses, without
-// those d declares itself when c, a type in its signature, is one of its
-// supertypes: d's own members hide the supertype's.
-func notHiddenBy(d decl, c call, accessed map[string]bool) map[string]bool {
+// subtypeVia returns d when c, a type in its signature, is one of its
+// supertypes, else nil.
+func subtypeVia(d *decl, c call) *decl {
 	if !d.isType || !slices.ContainsFunc(d.supers, func(s call) bool { return s.name == c.name && s.qualifier == c.qualifier }) {
-		return accessed
+		return nil
 	}
 
-	out := maps.Clone(accessed)
-	for name := range d.members {
-		delete(out, name)
-	}
-
-	return out
+	return d
 }
 
-// usesMember reports whether d has a member accessed names.
-func usesMember(d decl, accessed map[string]bool) bool {
-	for name := range d.members {
-		if accessed[name] {
-			return true
-		}
-	}
+// hides reports whether a subtype's members of a name, sub, hide its
+// supertype's, base: the subtype declares the name itself, or a Python
+// instance field holds it and base's isn't a property. A field a
+// validator names hides nothing.
+func hides(sub, base []member) bool {
+	property := slices.ContainsFunc(base, func(m member) bool { return m.property })
 
-	return false
+	return slices.ContainsFunc(sub, func(m member) bool {
+		return !m.validated && (!m.instance || !property)
+	})
 }
 
 // tooLong reports whether a piece's lines are over maxPieceChars bytes
@@ -2425,9 +2437,10 @@ type parsedFile struct {
 	// line.
 	uses, types map[int][]call
 	// props are the names of the members the file reads (x.name), selfs
-	// those it reads through this, self or a Go receiver, and idents the
-	// identifiers, by line.
-	props, selfs, idents map[int][]string
+	// those it reads through this, self or a Go receiver, idents the
+	// identifiers, and quals the reads with what their object names last
+	// (Base.Name for s.Base.Name), by line.
+	props, selfs, idents, quals map[int][]string
 	// aliases maps names imported under an alias to the names they import:
 	// P to Project for import { Project as P }.
 	aliases map[string]string
@@ -2625,7 +2638,7 @@ func parse(p string, src []byte) *parsedFile {
 
 	f := &parsedFile{
 		path: p, spec: sp, lines: strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"), written: written,
-		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{},
+		uses: map[int][]call{}, types: map[int][]call{}, props: map[int][]string{}, selfs: map[int][]string{}, idents: map[int][]string{}, quals: map[int][]string{},
 		signatures: map[int]bool{}, imports: map[string]string{}, aliases: map[string]string{},
 		parents: map[*node]*node{}, text: map[int][][2]int{}, goValues: map[int][]call{},
 	}
@@ -2691,6 +2704,9 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if obj, name := access(sp.family, n, t, lang); obj != nil && name != nil {
 			f.props[row] = append(f.props[row], name.Text(src))
+			if q := accessQualifier(sp.family, obj, lang, src); q != "" {
+				f.quals[row] = append(f.quals[row], q+"."+name.Text(src))
+			}
 			if isSelf(sp.family, obj, lang, src, recv) {
 				f.selfs[row] = append(f.selfs[row], name.Text(src))
 			}
