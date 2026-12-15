@@ -491,8 +491,9 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		require.NoError(t, statErr, "the stand-in never started the child that holds its output")
 
 		require.Error(t, err)
-		// Only output still held open after the kill makes GetCommit wait
-		// out gitWaitDelay past the deadline.
+		// Returning sooner than gitWaitDelay past the deadline means nothing
+		// held the output open after the kill. Taking that long is only a
+		// sign that something did: a slow runner could take it too.
 		assert.GreaterOrEqual(t, elapsed, deadline+gitWaitDelay, "returned without waiting on the output, so nothing held it open")
 		assert.Less(t, elapsed, deadline+5*time.Second, "waited on the child holding the output past the deadline")
 	})
