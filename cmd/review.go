@@ -30,13 +30,13 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().String("as", "", "Specify the reviewer to use directly")
 	cmd.Flags().StringP("model", "m", "", "Model to use (overrides config)")
 	cmd.Flags().StringP("provider", "P", "", "Model provider to use (overrides config; by default inferred from the model name): "+strings.Join(config.SupportedProviders(), ", "))
-	cmd.Flags().BoolP("commit", "t", false, "Select commit to review")
+	cmd.Flags().BoolP("commit", "t", false, "Pick the commit to review from a list of recent ones (TUI only; use --hash to name one)")
 	cmd.Flags().BoolP("changes", "c", false, "Review current changes")
 	cmd.Flags().StringArrayP("instructions", "i", nil, "Custom instructions to guide the reviewer's feedback: a saved instruction name, file path or raw text (repeat to combine several)")
 	cmd.Flags().StringP("branch", "b", "", "Provide a branch name to diff against the current branch")
 	cmd.Flags().BoolP("staged", "s", false, "Review only staged changes")
 	cmd.Flags().BoolP("skip-instruction", "k", false, "Skip the instructions selection step")
-	cmd.Flags().String("hash", "", "Specify a commit hash to review")
+	cmd.Flags().String("hash", "", "Review the commit named by a hash, tag or any git revision, such as HEAD~2 (TUI and plain mode)")
 	cmd.Flags().BoolP("stream", "S", false, "Stream the review output in real-time (only for plain mode)")
 	cmd.Flags().StringP("pr", "p", "", "Review a GitHub pull request by number, or by URL for one in another repository (requires gh CLI)")
 	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
@@ -241,20 +241,6 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		})
 	}
 
-	// TUI mode
-	var reviewOption tui.ReviewOption
-	if changes {
-		reviewOption = tui.ReviewOptionCurrentChanges
-	} else if staged {
-		reviewOption = tui.ReviewOptionStagedChanges
-	} else if commit {
-		reviewOption = tui.ReviewOptionCommit
-	} else if branch != "" {
-		reviewOption = tui.ReviewOptionBranch
-	} else if pr != "" {
-		reviewOption = tui.ReviewPR
-	}
-
 	return runTUI(tui.Options{
 		Task:              tui.TaskReview,
 		Paths:             dirs,
@@ -265,11 +251,31 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		Config:            cfg,
 		StagedOnly:        staged,
 		SkipInstruction:   skipInstruction,
-		ReviewOption:      reviewOption,
+		ReviewOption:      tuiReviewOption(changes, staged, commit, hash, branch, pr),
 		PR:                pr,
 		WithPRDescription: withDescription,
 		OtherRepository:   otherRepository,
+		Hash:              hash,
 	})
+}
+
+// tuiReviewOption is the review option the source flags pick in the TUI,
+// or tui.ReviewOptionNone to ask: --hash reviews its commit as if --commit
+// had picked it.
+func tuiReviewOption(changes, staged, commit bool, hash, branch, pr string) tui.ReviewOption {
+	switch {
+	case changes:
+		return tui.ReviewOptionCurrentChanges
+	case staged:
+		return tui.ReviewOptionStagedChanges
+	case commit, hash != "":
+		return tui.ReviewOptionCommit
+	case branch != "":
+		return tui.ReviewOptionBranch
+	case pr != "":
+		return tui.ReviewPR
+	}
+	return tui.ReviewOptionNone
 }
 
 // useOwnConfigForOtherRepository reports whether pull request pr is in

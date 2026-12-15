@@ -361,6 +361,18 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		assert.Equal(t, wantMessage, commit.Message)
 	})
 
+	// Only a commit is one: git show prints a tree or a file too, which
+	// must not parse as a commit.
+	t.Run("GetCommit of something else", func(t *testing.T) {
+		newRepoWithPipeCommit(t)
+
+		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat"} {
+			commit, err := GetCommit(t.Context(), rev)
+			assert.Error(t, err, rev)
+			assert.Nil(t, commit, rev)
+		}
+	})
+
 	t.Run("GetBranchCommits", func(t *testing.T) {
 		newRepoWithPipeCommit(t)
 

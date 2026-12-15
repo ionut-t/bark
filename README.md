@@ -65,7 +65,7 @@ That's the whole tool. Everything below is for when you want it to behave a cert
 | `-s`, `--staged`        | Only staged changes                                                                                     |
 | `-b`, `--branch <name>` | The current branch compared with `<name>`                                                               |
 | `-t`, `--commit`        | A commit you pick from a list of recent ones (TUI only)                                                 |
-| `--hash <commit>`       | A specific commit                                                                                       |
+| `--hash <commit>`       | The commit you name: a hash, a tag or any git revision, such as `HEAD~2`                                |
 | `-p`, `--pr <number>`   | A GitHub pull request, or its URL for another repository's (needs the [gh CLI](https://cli.github.com)) |
 | nothing                 | Bark asks you in the TUI                                                                                |
 

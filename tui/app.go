@@ -74,6 +74,7 @@ type Model struct {
 	commits        commitsModel
 	selectedCommit *git.Commit
 	selectCommit   bool
+	hash           string
 
 	stagedOnly bool
 
@@ -155,6 +156,9 @@ type Options struct {
 	// checked-out one, so its .bark/reviewer.md and .bark/review.md don't
 	// apply.
 	OtherRepository bool
+	// Hash names the commit to review, as if picked from the list
+	// SelectCommit shows; ReviewOption is ReviewOptionCommit with it.
+	Hash string
 }
 
 func New(options Options) *Model {
@@ -202,6 +206,7 @@ func New(options Options) *Model {
 		config:               options.Config,
 		paths:                options.Paths,
 		selectCommit:         options.SelectCommit,
+		hash:                 options.Hash,
 		reviewerName:         options.ReviewerName,
 		instructionValues:    options.Instructions,
 		branch:               options.Branch,
@@ -433,6 +438,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.commits.setStyles(m.styles, m.isDarkMode)
 		m.currentView = viewCommits
 
+	case commitResolvedMsg:
+		m.hash = ""
+		if msg.err != nil {
+			m.error = msg.err
+			return m, nil
+		}
+
+		return m, utils.DispatchMsg(commitSelectedMsg{commit: msg.commit})
+
 	case commitSelectedMsg:
 		m.selectedCommit = &msg.commit
 		return m, utils.DispatchMsg(listReviewersMsg{})
@@ -590,6 +604,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selectedReviewer = nil
 
 		if m.selectCommit {
+			if len(m.commits.list.Items()) == 0 {
+				// The commit came from --hash: show the list to pick another.
+				return m, utils.DispatchMsg(listCommitsMsg{})
+			}
 			m.currentView = viewCommits
 		} else if m.branch != "" {
 			m.currentView = viewBranchInput
@@ -916,6 +934,10 @@ func (m *Model) handleSelectedReviewOption(option ReviewOption) (tea.Model, tea.
 	case ReviewOptionCurrentChanges, ReviewOptionStagedChanges:
 		return m, utils.DispatchMsg(listReviewersMsg{})
 	case ReviewOptionCommit:
+		if m.hash != "" {
+			return m, resolveCommitCmd(m.hash)
+		}
+
 		return m, utils.DispatchMsg(listCommitsMsg{})
 	case ReviewOptionBranch:
 		m.currentView = viewBranchInput

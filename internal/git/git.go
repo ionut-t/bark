@@ -106,17 +106,21 @@ func GetCommits(ctx context.Context, limit int) ([]Commit, error) {
 	return parseCommits(output), nil
 }
 
-// GetCommit returns a single commit.
+// GetCommit returns the commit hash names, and fails when it names none:
+// a tree or a file isn't one, and a tag gives the commit it points at.
 func GetCommit(ctx context.Context, hash string) (*Commit, error) {
-	cmd := exec.CommandContext(ctx, "git", "show", "-s", "-z", commitFormat, hash)
+	cmd := exec.CommandContext(ctx, "git", "show", "-s", "-z", commitFormat, "--end-of-options", hash+"^{commit}")
 	output, err := cmd.Output()
 	if err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); ok && ctx.Err() == nil {
+			return nil, fmt.Errorf("%s is not a commit", hash)
+		}
 		return nil, fmt.Errorf("failed to get commit %s: %w", hash, err)
 	}
 
 	commits := parseCommits(output)
 	if len(commits) == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("%s is not a commit", hash)
 	}
 
 	return &commits[0], nil

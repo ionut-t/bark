@@ -3,7 +3,9 @@ package tui
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,6 +198,64 @@ func TestReviewOptionSetsStagedOnly(t *testing.T) {
 			assert.Equal(t, tt.want, asModel(m).stagedOnly)
 		})
 	}
+}
+
+// bark review --hash reviews that commit, as if it was picked from the
+// list, and going back from the reviewers shows the list to pick another.
+func TestReviewHash(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"},
+	} {
+		require.NoError(t, exec.Command("git", args...).Run())
+	}
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+
+	newModel := func(hash string) tea.Model {
+		return Model{
+			config:               config.New("", config.Data{}),
+			width:                80,
+			height:               24,
+			currentView:          viewInit,
+			reviewOptions:        newReviewOptionsModel(styles.New(true), true),
+			selectedReviewOption: ReviewOptionCommit,
+			hash:                 hash,
+			individualTask:       true,
+		}
+	}
+	// update runs msg and the messages its commands send in turn, up to
+	// listing the reviewers, which needs a reviewers directory.
+	update := func(m tea.Model, msg tea.Msg) tea.Model {
+		for {
+			var cmd tea.Cmd
+			m, cmd = m.Update(msg)
+			msgs := cmdMsgs(t, cmd)
+			if len(msgs) == 0 {
+				return m
+			}
+			if _, ok := msgs[0].(listReviewersMsg); ok {
+				return m
+			}
+			msg = msgs[0]
+		}
+	}
+
+	m := update(newModel(string(head[:7])), taskSelectedMsg{task: TaskReview})
+	require.NoError(t, asModel(m).error)
+	require.NotNil(t, asModel(m).selectedCommit)
+	assert.Equal(t, strings.TrimSpace(string(head)), asModel(m).selectedCommit.Hash)
+	assert.True(t, asModel(m).selectCommit)
+
+	m = update(m, cancelReviewerSelectionMsg{})
+	assert.Equal(t, viewCommits, asModel(m).currentView)
+	assert.Len(t, asModel(m).commits.list.Items(), 1, "the commit list to pick another")
+
+	m = update(newModel("no-such-commit"), taskSelectedMsg{task: TaskReview})
+	require.Error(t, asModel(m).error)
+	assert.Contains(t, asModel(m).error.Error(), "no-such-commit is not a commit")
+	assert.Nil(t, asModel(m).selectedCommit)
 }
 
 // Going back from the review options to the task list must not leave a

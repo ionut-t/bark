@@ -33,6 +33,26 @@ func loadCommitsCmd(limit int) tea.Cmd {
 	}
 }
 
+type commitResolvedMsg struct {
+	commit git.Commit
+	err    error
+}
+
+// resolveCommitCmd finds the commit hash names, for --hash.
+func resolveCommitCmd(hash string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+
+		commit, err := git.GetCommit(ctx, hash)
+		if err != nil {
+			return commitResolvedMsg{err: fmt.Errorf("--hash: %w", err)}
+		}
+
+		return commitResolvedMsg{commit: *commit}
+	}
+}
+
 type reviewersLoadedMsg struct {
 	reviewers    []reviewers.Reviewer
 	reviewersErr error

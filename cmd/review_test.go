@@ -11,6 +11,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/plain"
+	"github.com/ionut-t/bark/v2/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -137,6 +138,20 @@ func TestPlainSourceError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each source flag starts the TUI on its review option; --hash on the
+// commit one, as if --commit had picked it, not on the options to pick.
+func TestTUIReviewOption(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, tui.ReviewOptionNone, tuiReviewOption(false, false, false, "", "", ""))
+	assert.Equal(t, tui.ReviewOptionCurrentChanges, tuiReviewOption(true, false, false, "", "", ""))
+	assert.Equal(t, tui.ReviewOptionStagedChanges, tuiReviewOption(false, true, false, "", "", ""))
+	assert.Equal(t, tui.ReviewOptionCommit, tuiReviewOption(false, false, true, "", "", ""))
+	assert.Equal(t, tui.ReviewOptionCommit, tuiReviewOption(false, false, false, "abc1234", "", ""))
+	assert.Equal(t, tui.ReviewOptionBranch, tuiReviewOption(false, false, false, "", "main", ""))
+	assert.Equal(t, tui.ReviewPR, tuiReviewOption(false, false, false, "", "", "7"))
 }
 
 // A pull request in another repository is reviewed with the user's own
