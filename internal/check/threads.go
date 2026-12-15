@@ -350,10 +350,11 @@ func hasNewExactSubrange(whole, cur, old []string) bool {
 // appears in cur so a literal marker (such as "- " on a Markdown bullet)
 // isn't reinterpreted or lost.
 func matchLine(raw string, cur []string) (text string, whole, ok bool) {
-	numStripped := stripEvidenceNumber(raw)
-	if normalise(numStripped) == "" && strings.Trim(raw, "0123456789 \t") == "" {
+	if numberedBlank(raw) {
 		return "", false, false
 	}
+
+	numStripped := stripEvidenceNumber(raw)
 
 	candidates := []string{raw, numStripped, stripAddedMarker(numStripped)}
 	var prev string

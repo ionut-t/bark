@@ -972,7 +972,7 @@ func (c corpus) contains(evidence string) bool {
 	found := false
 	for raw := range strings.SplitSeq(evidence, "\n") {
 		rawNorm := normalise(raw)
-		if rawNorm == "" || elided(rawNorm) {
+		if rawNorm == "" || elided(rawNorm) || numberedBlank(raw) {
 			continue
 		}
 
@@ -1043,6 +1043,12 @@ func stripEvidenceLine(l string) string {
 		t = t[1:]
 	}
 	return t
+}
+
+// numberedBlank reports whether a line of evidence is only a line number
+// and whitespace: a quoted blank line, not code.
+func numberedBlank(l string) bool {
+	return normalise(stripEvidenceNumber(l)) == "" && strings.Trim(l, "0123456789 \t") == ""
 }
 
 // stripEvidenceNumber removes a leading line number and its separator, if any.

@@ -173,6 +173,30 @@ func TestApplyThreadsFixedElsewhere(t *testing.T) {
 	assert.Equal(t, map[int]string{1: notAdded, 2: notAdded, 3: notAdded, 4: notAdded}, open)
 }
 
+// A numbered blank line quotes no code, even when its number is part of
+// an added line.
+func TestApplyThreadsFixedElsewhereNumberedBlank(t *testing.T) {
+	t.Parallel()
+
+	const diff = `diff --git a/c.go b/c.go
+--- a/c.go
++++ b/c.go
+@@ -1,1 +1,2 @@
+     1  package a
+     2 +const limit = 1000
+`
+	threads := []Thread{elsewhereThread(), elsewhereThread()}
+	verdicts := parseThreadVerdicts(strings.Join([]string{
+		`{"thread":1,"verdict":"fixed","evidence":"100\t","reason":"A numbered blank."}`,
+		`{"thread":2,"verdict":"fixed","evidence":"100  \n","reason":"A numbered blank."}`,
+	}, "\n"))
+
+	in := Input{Diff: diff, Files: map[string]string{"b.go": fileB}, Threads: threads}
+	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	assert.Empty(t, fixed)
+	assert.Len(t, open, 2)
+}
+
 func TestRunWithOnlyThreads(t *testing.T) {
 	t.Parallel()
 
