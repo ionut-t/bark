@@ -215,3 +215,21 @@ func TestChecker_CallersInLegacyIgnoredFiles(t *testing.T) {
 
 	assert.Empty(t, c.Callers("store/store.go", "F", 3, 3, []string{"store/gen.go"}))
 }
+
+func TestChecker_CallersOfATestFakeFromAnExternalTest(t *testing.T) {
+	// An external test that doesn't import its package calls the fake
+	// its package's test files declare, through an interface.
+	fake := "package app\n\ntype Fake struct{}\n\nfunc (Fake) On() bool {\n\treturn true\n}\n"
+	repo := memRepo{
+		"go.mod":             "module example.com/m\n",
+		"flags/flags.go":     "package flags\n\ntype Flags interface {\n\tOn() bool\n}\n",
+		"app/app.go":         "package app\n",
+		"app/export_test.go": fake,
+		"app/x_test.go":      "package app_test\n\nimport \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n",
+	}
+	c := newCheckerWithTests(t, repo, []string{"app"})
+
+	got := c.Callers("app/export_test.go", "On", 5, 5, []string{"app/x_test.go"})
+
+	assert.Equal(t, []CallSite{{Path: "app/x_test.go", Line: 6, Through: "Flags"}}, got)
+}

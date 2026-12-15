@@ -204,3 +204,17 @@ func TestChecker_PlatformExternalTestPackage(t *testing.T) {
 	require.NotNil(t, tf)
 	assert.Equal(t, "example.com/m/app_test", tf.pkg.Path())
 }
+
+func TestChecker_PlatformExternalTestOfAPlatformPackage(t *testing.T) {
+	// The package is Windows' alone: its external test is still app_test.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"app/app_windows.go":    "package app\n",
+		"app/x_windows_test.go": "package app_test\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	tf := c.fileOf("app/x_windows_test.go")
+	require.NotNil(t, tf)
+	assert.Equal(t, "example.com/m/app_test", tf.pkg.Path())
+}

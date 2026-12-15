@@ -637,13 +637,15 @@ func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, 
 	}
 
 	// The test's own package, checked with its test files; from an
-	// external test, the package it tests, with its test files too,
-	// whether it imports it or not: its test files may hand the test a
-	// fake.
+	// external test of the default build, the package it tests, with its
+	// test files too, whether it imports it or not: its test files may
+	// hand the test a fake. Another build's are of another build (see
+	// builds.go).
 	if fromTest && tf != nil && tf.pkg != nil {
 		pkgs = append(pkgs, tf.pkg)
 
-		if tested := c.testPkgs[c.importPath(path.Dir(from))]; tested != nil && tested != tf.pkg {
+		tested := c.testPkgs[c.importPath(path.Dir(from))]
+		if tf.build == nil && tested != nil && tested != tf.pkg {
 			pkgs = append(pkgs, tested)
 		}
 	}

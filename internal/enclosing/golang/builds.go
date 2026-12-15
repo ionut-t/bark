@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -277,6 +278,9 @@ func buildExpr(src []byte) constraint.Expr {
 	var plus, group []constraint.Expr
 	inBlock := false
 
+	// go/build reads past a byte order mark.
+	src = bytes.TrimPrefix(src, []byte("\ufeff"))
+
 	for line := range bytes.Lines(src) {
 		l := strings.TrimSpace(string(line))
 
@@ -350,7 +354,7 @@ func (c *Checker) matchFile(b *build.Context, p string) bool {
 	}
 
 	for _, is := range s.file.Imports {
-		if strings.Trim(is.Path.Value, "`\"") == "C" {
+		if importPathOf(is) == "C" {
 			return false
 		}
 	}
@@ -596,4 +600,15 @@ func sizesOf(b *build.Context) types.Sizes {
 	}
 
 	return sz
+}
+
+// importPathOf returns the path is imports, its literal unquoted: "\x43"
+// is C.
+func importPathOf(is *ast.ImportSpec) string {
+	ip, err := strconv.Unquote(is.Path.Value)
+	if err != nil {
+		return strings.Trim(is.Path.Value, "`\"")
+	}
+
+	return ip
 }

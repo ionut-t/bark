@@ -472,3 +472,22 @@ func TestChecker_ExternalTestsReachFakesTheyDontImport(t *testing.T) {
 
 	assert.Contains(t, defLabels(got.Deeper), "app/export_test.go:5 On (Fake.On implements Flags.On)")
 }
+
+func TestChecker_PlatformTestsDontReachDefaultBuildFakes(t *testing.T) {
+	// Fake implements Flags for Linux tests only: a Windows test's call
+	// doesn't reach it.
+	repo := memRepo{
+		"go.mod":                 "module example.com/m\n",
+		"flags/flags.go":         "package flags\n\ntype Flags interface {\n\tOn() bool\n\tOff() bool\n}\n",
+		"app/app.go":             "package app\n",
+		"app/fake_test.go":       "package app\n\ntype Fake struct{}\n\nfunc (Fake) On() bool {\n\treturn true\n}\n",
+		"app/fake_linux_test.go": "package app\n\nfunc (Fake) Off() bool {\n\treturn false\n}\n",
+		"app/a_test.go":          "package app\n",
+		"app/x_windows_test.go":  "package app_test\n\nimport \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n",
+	}
+	c := newCheckerWithTests(t, repo, []string{"app"})
+
+	got := c.Definitions(map[string]map[int]bool{"app/x_windows_test.go": {6: true}})
+
+	assert.NotContains(t, defLabels(got.Deeper), "app/fake_test.go:5 On (Fake.On implements Flags.On)")
+}

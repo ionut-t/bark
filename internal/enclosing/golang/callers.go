@@ -68,7 +68,7 @@ func (c *Checker) Callers(p, name string, start, end int, files []string) []Call
 			}
 
 			if c.key(obj) != want {
-				through, ok := c.callThrough(tf, s, recv, want)
+				through, ok := c.callThrough(tf, q, s, recv, want)
 				if !ok {
 					return true
 				}
@@ -113,7 +113,7 @@ func (c *Checker) funcAt(p, name string, start, end int) *types.Func {
 // ReadCloser of Reader's Read reaches only what implements ReadCloser.
 // Nor is it any method of recv's name: as tf's build takes it, recv may
 // have another (File's Read of file_linux.go, not file_windows.go's).
-func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named, want string) (string, bool) {
+func (c *Checker) callThrough(tf *file, q string, s *types.Selection, recv *types.Named, want string) (string, bool) {
 	if recv == nil || s == nil {
 		return "", false
 	}
@@ -123,7 +123,7 @@ func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named, w
 		return "", false
 	}
 
-	r := c.receiverIn(tf, recv)
+	r := c.receiverIn(tf, q, recv)
 	if r == nil || !c.implements(r, iface) {
 		return "", false
 	}
@@ -168,12 +168,20 @@ func callee(fun ast.Expr) *ast.Ident {
 	return nil
 }
 
-// receiverIn returns recv, a package-level type, as the file tf sees it:
-// through its package or an import (see asIn), else as the build tf was
-// checked for takes recv's package; nil when that build has no such type.
-func (c *Checker) receiverIn(tf *file, recv *types.Named) *types.Named {
+// receiverIn returns recv, a package-level type, as the file tf, q, sees
+// it: through its package or an import (see asIn); for a test of the
+// default build, as recv's package is with its test files (a fake an
+// external test doesn't import); else as the build tf was checked for
+// takes recv's package. Nil when that build has no such type.
+func (c *Checker) receiverIn(tf *file, q string, recv *types.Named) *types.Named {
 	if r, ok := asIn(tf.pkg, recv); ok {
 		return r
+	}
+
+	if tested := c.testPkgs[recv.Obj().Pkg().Path()]; IsTest(q) && tf.build == nil && tested != nil {
+		if r, ok := lookupNamed(tested, recv); ok {
+			return r
+		}
 	}
 
 	pkg, _ := c.importerFor(tf.build).ImportFrom(recv.Obj().Pkg().Path(), "", 0)

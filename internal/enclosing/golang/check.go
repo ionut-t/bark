@@ -664,7 +664,7 @@ func (c *Checker) placeholders(files []*ast.File) {
 func (c *Checker) importedStubs(f *ast.File) map[string]*types.Package {
 	out := map[string]*types.Package{}
 	for _, is := range f.Imports {
-		ip := strings.Trim(is.Path.Value, "`\"")
+		ip := importPathOf(is)
 		if ip == "C" || ip == "unsafe" || c.dirOf(ip) != "" {
 			continue
 		}
@@ -847,9 +847,15 @@ func (c *Checker) variant(p string) *file {
 
 	c.placeholders(files)
 
-	// An external test is a package of its own (app_test).
+	// An external test is a package of its own (app_test): of the
+	// package of the build it's checked for.
+	own, _ := c.files(dir, false)
+	if b != nil {
+		own, _ = c.filesFor(b, dir, false)
+	}
+
 	ip := c.importPath(dir)
-	if own, _ := c.files(dir, false); IsTest(p) && len(own) > 0 && s.file.Name.Name == own[0].Name.Name+"_test" {
+	if IsTest(p) && len(own) > 0 && s.file.Name.Name == own[0].Name.Name+"_test" {
 		ip += "_test"
 	}
 
