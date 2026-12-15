@@ -1,5 +1,38 @@
 # Changelog
 
+## [2.45.0](https://github.com/ionut-t/bark/compare/v2.44.2...v2.45.0) (2026-12-15)
+
+
+### Features
+
+* **enclosing:** show Go library code from the module cache ([#265](https://github.com/ionut-t/bark/issues/265)) ([689810c](https://github.com/ionut-t/bark/commit/689810c6c9b82b855864b97a58067ac3515fb63e))
+* **enclosing:** show TypeScript and Python library code ([#268](https://github.com/ionut-t/bark/issues/268)) ([306e5c7](https://github.com/ionut-t/bark/commit/306e5c7049442cde9f71d7e154df6f0dc8f27eba))
+* **review:** loosen reporting guidance when check is enabled ([#269](https://github.com/ionut-t/bark/issues/269)) ([90990cf](https://github.com/ionut-t/bark/commit/90990cfe18ca3f6fad078faa66daa1b68130e608))
+
+
+### Bug Fixes
+
+* **actions:** fetch yarn packages per project and refine wheel selection ([#275](https://github.com/ionut-t/bark/issues/275)) ([80ec667](https://github.com/ionut-t/bark/commit/80ec6678dc78df7ff5e02f60a57745d6b4aa9b29))
+* **actions:** harden library package installation script ([#276](https://github.com/ionut-t/bark/issues/276)) ([4c832e0](https://github.com/ionut-t/bark/commit/4c832e03b89db0400fb2b1d19a27c50ced8b7b3c))
+* **actions:** harden package install isolation and unpack limits ([#274](https://github.com/ionut-t/bark/issues/274)) ([01eab34](https://github.com/ionut-t/bark/commit/01eab34a750b138ac08aac05a18745742445ebf0))
+* **anthropic:** give every call room for thinking and the answer ([#284](https://github.com/ionut-t/bark/issues/284)) ([c3462b5](https://github.com/ionut-t/bark/commit/c3462b51e11f8484b2f1409d6181aa34e4f05336))
+* **check:** don't send files the diff adds whole twice ([#282](https://github.com/ionut-t/bark/issues/282)) ([4da52b1](https://github.com/ionut-t/bark/commit/4da52b1498113fe1483b89aceddd9541997a6a3e))
+* **check:** parse verdicts returned as JSON arrays ([#267](https://github.com/ionut-t/bark/issues/267)) ([8ce66ec](https://github.com/ionut-t/bark/commit/8ce66eca133ac9d7754d093b569af68e76a64fdd))
+* **check:** read the review's prompt from OpenAI's prompt cache ([#283](https://github.com/ionut-t/bark/issues/283)) ([5295380](https://github.com/ionut-t/bark/commit/5295380c63bffed0a714518baf734a00f8971781))
+* **check:** resolve threads fixed by trimming the start or end of a line ([#297](https://github.com/ionut-t/bark/issues/297)) ([937f03b](https://github.com/ionut-t/bark/commit/937f03b6d5bf3f1587f95705909c8f7a8df0c40f))
+* **config:** drop the default model ([#298](https://github.com/ionut-t/bark/issues/298)) ([30dd4b0](https://github.com/ionut-t/bark/commit/30dd4b09fb3721ed2d83b128655617b1bda308bc))
+* **enclosing:** correct TS default export and Python overload handling ([#273](https://github.com/ionut-t/bark/issues/273)) ([a569aa9](https://github.com/ionut-t/bark/commit/a569aa997c793fed0aae69f2bf86255fe930b853))
+* **enclosing:** count only real JS calls and renders as callers ([#279](https://github.com/ionut-t/bark/issues/279)) ([76e80db](https://github.com/ionut-t/bark/commit/76e80dbd7b68ca4c5fdf1eabbf4aee18927a2404))
+* **enclosing:** read JavaScript class bases without an extends_clause ([#281](https://github.com/ionut-t/bark/issues/281)) ([efdee60](https://github.com/ionut-t/bark/commit/efdee601885df01b669b7c35833f0d019553bd69))
+* **enclosing:** resolve package pins by install path and env metadata ([#272](https://github.com/ionut-t/bark/issues/272)) ([fa1a8f9](https://github.com/ionut-t/bark/commit/fa1a8f9cee3e5000324f13ddf84a18f8c33ef012))
+* **enclosing:** strip docs of every package a change may re-pin ([#271](https://github.com/ionut-t/bark/issues/271)) ([871cb6d](https://github.com/ionut-t/bark/commit/871cb6d72e32bf1761bd135131ea83aeb40f882e))
+* **enclosing:** support Unicode identifiers and escaped JS names ([#277](https://github.com/ionut-t/bark/issues/277)) ([b2dac48](https://github.com/ionut-t/bark/commit/b2dac48a4175e9d6f6421fab86049e3731211fd1))
+* **enclosing:** treat a Python field as unknown when an assignment can't be resolved ([#280](https://github.com/ionut-t/bark/issues/280)) ([304a89f](https://github.com/ionut-t/bark/commit/304a89f4ece27923d5b45eb35ea52410fb236569))
+* **enclosing:** type Go aliases, new(T) and one-letter receiver types ([#278](https://github.com/ionut-t/bark/issues/278)) ([05bd325](https://github.com/ionut-t/bark/commit/05bd325cf9353977b0e7fb9cc2a371c226ace123))
+* **prompt:** don't take claims the change makes about itself as facts ([#295](https://github.com/ionut-t/bark/issues/295)) ([5bdae3f](https://github.com/ionut-t/bark/commit/5bdae3f7048eb9a2b0bdd34513092af7949024ea))
+* **review:** review the --hash commit in the TUI ([#293](https://github.com/ionut-t/bark/issues/293)) ([1995b97](https://github.com/ionut-t/bark/commit/1995b975c790f52c4751bd1942adc962e103f18e))
+* **timeout:** give reviews 10 minutes and text calls 3 everywhere ([#285](https://github.com/ionut-t/bark/issues/285)) ([805ec01](https://github.com/ionut-t/bark/commit/805ec0148e4305376fb32cb7865f8a8c1352578d))
+
 ## [2.44.2](https://github.com/ionut-t/bark/compare/v2.44.1...v2.44.2) (2026-12-11)
 
 
