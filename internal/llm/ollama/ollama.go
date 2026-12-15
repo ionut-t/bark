@@ -30,8 +30,8 @@ type Ollama struct {
 	host   string
 	client *http.Client
 
-	showOnce   sync.Once
-	maxContext int // the model's context length; 0 if unknown
+	showMu     sync.Mutex // guards the lookup and maxContext
+	maxContext int        // the model's context length; 0 if unknown
 }
 
 func New(model string) *Ollama {
@@ -74,31 +74,35 @@ func (o *Ollama) numCtx(ctx context.Context, system, prompt string) (int, error)
 	return n, nil
 }
 
-// contextLength asks the server once for the model's context length. It is
-// 0 if the server doesn't say.
+// contextLength caches a known limit. If the lookup fails or the server
+// doesn't report a positive limit, the next call tries again.
 func (o *Ollama) contextLength(ctx context.Context) int {
-	o.showOnce.Do(func() {
-		body, _ := json.Marshal(map[string]string{"model": o.model})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.host+"/api/show", bytes.NewReader(body))
-		if err != nil {
-			return
-		}
-		resp, err := o.client.Do(req)
-		if err != nil {
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-		var show struct {
-			ModelInfo map[string]any `json:"model_info"`
-		}
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&show) != nil {
-			return
-		}
-		arch, _ := show.ModelInfo["general.architecture"].(string)
-		if n, ok := show.ModelInfo[arch+".context_length"].(float64); ok {
-			o.maxContext = int(n)
-		}
-	})
+	o.showMu.Lock()
+	defer o.showMu.Unlock()
+	if o.maxContext > 0 {
+		return o.maxContext
+	}
+
+	body, _ := json.Marshal(map[string]string{"model": o.model})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.host+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var show struct {
+		ModelInfo map[string]any `json:"model_info"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&show) != nil {
+		return 0
+	}
+	arch, _ := show.ModelInfo["general.architecture"].(string)
+	if n, ok := show.ModelInfo[arch+".context_length"].(float64); ok && int(n) > 0 {
+		o.maxContext = int(n)
+	}
 	return o.maxContext
 }
 
