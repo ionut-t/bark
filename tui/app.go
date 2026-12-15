@@ -428,7 +428,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, loadCommitsCmd(defaultCommitLimit)
 
 	case commitsLoadedMsg:
-		if msg.err != nil {
+		if msg.err != nil && m.hashCommit == nil {
 			m.error = msg.err
 			return m, nil
 		}
@@ -438,7 +438,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.commits.setStyles(m.styles, m.isDarkMode)
 
 		if m.hashCommit != nil {
-			// The list is there to go back to, to pick another.
+			// The list is only there to go back to, to pick another, so
+			// the review goes on without it if it failed to load.
 			commit := *m.hashCommit
 			m.hashCommit = nil
 			return m, utils.DispatchMsg(commitSelectedMsg{commit: commit})

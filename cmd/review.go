@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
@@ -268,6 +269,10 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 	})
 }
 
+// hashTimeout bounds resolving --hash, as tui's gitTimeout does its git
+// calls.
+const hashTimeout = 30 * time.Second
+
 // hashCommit is the commit --hash names, or nil without one. It is
 // resolved before either mode starts, so one that names no commit fails
 // the command, which the TUI's exit status can't, and the review reads
@@ -276,6 +281,10 @@ func hashCommit(ctx context.Context, hash string) (*git.Commit, error) {
 	if hash == "" {
 		return nil, nil
 	}
+	// Bounded, as the TUI's git calls are: a message search (:/text) walks
+	// the whole history before anything shows.
+	ctx, cancel := context.WithTimeout(ctx, hashTimeout)
+	defer cancel()
 	commit, err := git.GetCommit(ctx, hash)
 	if err != nil {
 		return nil, fmt.Errorf("--hash: %w", err)

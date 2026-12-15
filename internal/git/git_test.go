@@ -366,7 +366,7 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	t.Run("GetCommit of something else", func(t *testing.T) {
 		newRepoWithPipeCommit(t)
 
-		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat", "HEAD~1..HEAD"} {
+		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat", "HEAD~1..HEAD", "^HEAD", "HEAD^!"} {
 			commit, err := GetCommit(t.Context(), rev)
 			assert.EqualError(t, err, rev+" is not a commit", rev)
 			assert.Nil(t, commit, rev)

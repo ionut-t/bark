@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -245,6 +246,26 @@ func TestReviewHash(t *testing.T) {
 	assert.Nil(t, cmd, "nothing left to load")
 	assert.Equal(t, viewCommits, asModel(m).currentView)
 	assert.Len(t, asModel(m).commits.list.Items(), 1, "the commit list to pick another")
+}
+
+// The commit list is only there to go back to: failing to load it must not
+// stop the review of the commit --hash named.
+func TestReviewHashWithoutCommitList(t *testing.T) {
+	commit := &git.Commit{Hash: "abc1234def5678"}
+	var m tea.Model = Model{
+		config:               config.New("", config.Data{}),
+		width:                80,
+		height:               24,
+		currentView:          viewInit,
+		selectedReviewOption: ReviewOptionCommit,
+		selectCommit:         true,
+		hashCommit:           commit,
+		individualTask:       true,
+	}
+
+	m, cmd := m.Update(commitsLoadedMsg{err: errors.New("git log timed out")})
+	require.NoError(t, asModel(m).error)
+	assert.Equal(t, commitSelectedMsg{commit: *commit}, runCmd(t, cmd))
 }
 
 // Going back from the review options to the task list must not leave a
