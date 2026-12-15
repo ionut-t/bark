@@ -74,7 +74,7 @@ type Model struct {
 	commits        commitsModel
 	selectedCommit *git.Commit
 	selectCommit   bool
-	hash           string
+	hashCommit     *git.Commit
 
 	stagedOnly bool
 
@@ -156,9 +156,9 @@ type Options struct {
 	// checked-out one, so its .bark/reviewer.md and .bark/review.md don't
 	// apply.
 	OtherRepository bool
-	// Hash names the commit to review, as if picked from the list
+	// Commit is the commit to review, as if picked from the list
 	// SelectCommit shows; ReviewOption is ReviewOptionCommit with it.
-	Hash string
+	Commit *git.Commit
 }
 
 func New(options Options) *Model {
@@ -206,7 +206,7 @@ func New(options Options) *Model {
 		config:               options.Config,
 		paths:                options.Paths,
 		selectCommit:         options.SelectCommit,
-		hash:                 options.Hash,
+		hashCommit:           options.Commit,
 		reviewerName:         options.ReviewerName,
 		instructionValues:    options.Instructions,
 		branch:               options.Branch,
@@ -436,16 +436,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.commits = newCommitsModel(msg.commits)
 		m.commits.setSize(m.width, m.height)
 		m.commits.setStyles(m.styles, m.isDarkMode)
-		m.currentView = viewCommits
 
-	case commitResolvedMsg:
-		m.hash = ""
-		if msg.err != nil {
-			m.error = msg.err
-			return m, nil
+		if m.hashCommit != nil {
+			// The list is there to go back to, to pick another.
+			commit := *m.hashCommit
+			m.hashCommit = nil
+			return m, utils.DispatchMsg(commitSelectedMsg{commit: commit})
 		}
 
-		return m, utils.DispatchMsg(commitSelectedMsg{commit: msg.commit})
+		m.currentView = viewCommits
 
 	case commitSelectedMsg:
 		m.selectedCommit = &msg.commit
@@ -604,10 +603,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selectedReviewer = nil
 
 		if m.selectCommit {
-			if len(m.commits.list.Items()) == 0 {
-				// The commit came from --hash: show the list to pick another.
-				return m, utils.DispatchMsg(listCommitsMsg{})
-			}
 			m.currentView = viewCommits
 		} else if m.branch != "" {
 			m.currentView = viewBranchInput
@@ -934,10 +929,6 @@ func (m *Model) handleSelectedReviewOption(option ReviewOption) (tea.Model, tea.
 	case ReviewOptionCurrentChanges, ReviewOptionStagedChanges:
 		return m, utils.DispatchMsg(listReviewersMsg{})
 	case ReviewOptionCommit:
-		if m.hash != "" {
-			return m, resolveCommitCmd(m.hash)
-		}
-
 		return m, utils.DispatchMsg(listCommitsMsg{})
 	case ReviewOptionBranch:
 		m.currentView = viewBranchInput

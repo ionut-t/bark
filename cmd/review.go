@@ -200,6 +200,15 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		pickedReviewer = reviewerName != ""
 	}
 
+	namedCommit, err := hashCommit(cmd.Context(), hash)
+	if err != nil {
+		return err
+	}
+
+	if namedCommit != nil {
+		hash = namedCommit.Hash
+	}
+
 	// Posting and failing on findings run in plain mode: the TUI has no
 	// step for posting, and its exit status means nothing. A dry run prints
 	// prompts, and JSON is for programs, neither of which the TUI shows.
@@ -255,8 +264,23 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		PR:                pr,
 		WithPRDescription: withDescription,
 		OtherRepository:   otherRepository,
-		Hash:              hash,
+		Commit:            namedCommit,
 	})
+}
+
+// hashCommit is the commit --hash names, or nil without one. It is
+// resolved before either mode starts, so one that names no commit fails
+// the command, which the TUI's exit status can't, and the review reads
+// that commit even if hash names it by a message search (:/text).
+func hashCommit(ctx context.Context, hash string) (*git.Commit, error) {
+	if hash == "" {
+		return nil, nil
+	}
+	commit, err := git.GetCommit(ctx, hash)
+	if err != nil {
+		return nil, fmt.Errorf("--hash: %w", err)
+	}
+	return commit, nil
 }
 
 // tuiReviewOption is the review option the source flags pick in the TUI,

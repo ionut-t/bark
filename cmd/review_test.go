@@ -154,6 +154,33 @@ func TestTUIReviewOption(t *testing.T) {
 	assert.Equal(t, tui.ReviewPR, tuiReviewOption(false, false, false, "", "", "7"))
 }
 
+// --hash is resolved before the review starts, so a hash that names no
+// commit fails the command, which the TUI's exit status can't do, and the
+// review reads the commit it names, not a range.
+func TestHashCommit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"},
+	} {
+		require.NoError(t, exec.Command("git", args...).Run())
+	}
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+
+	commit, err := hashCommit(t.Context(), "")
+	require.NoError(t, err)
+	assert.Nil(t, commit, "no --hash")
+
+	commit, err = hashCommit(t.Context(), string(head[:7]))
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	assert.Equal(t, strings.TrimSpace(string(head)), commit.Hash)
+
+	_, err = hashCommit(t.Context(), "no-such-commit")
+	assert.EqualError(t, err, "--hash: no-such-commit is not a commit")
+}
+
 // A pull request in another repository is reviewed with the user's own
 // config, not the checked-out repository's .bark/config.toml.
 func TestUseOwnConfigForOtherRepository(t *testing.T) {

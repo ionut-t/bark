@@ -366,11 +366,37 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	t.Run("GetCommit of something else", func(t *testing.T) {
 		newRepoWithPipeCommit(t)
 
-		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat"} {
+		for _, rev := range []string{"HEAD^{tree}", "HEAD:pipe.txt", "no-such-commit", "--stat", "HEAD~1..HEAD"} {
 			commit, err := GetCommit(t.Context(), rev)
-			assert.Error(t, err, rev)
+			assert.EqualError(t, err, rev+" is not a commit", rev)
 			assert.Nil(t, commit, rev)
 		}
+	})
+
+	// Any one revision is read as git reads it: a message search takes the
+	// rest of its argument, so nothing may be appended to it.
+	t.Run("GetCommit of a message search", func(t *testing.T) {
+		newRepoWithPipeCommit(t)
+
+		commit, err := GetCommit(t.Context(), ":/fix: a")
+		require.NoError(t, err)
+		require.NotNil(t, commit)
+		assert.Equal(t, wantMessage, commit.Message)
+	})
+
+	// A repository git can't read is not a bad revision: git says why.
+	t.Run("GetCommit in a broken repository", func(t *testing.T) {
+		dir := newRepoWithPipeCommit(t)
+		f, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString("[core\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		_, err = GetCommit(t.Context(), "HEAD")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "is not a commit")
+		assert.Contains(t, err.Error(), "bad config")
 	})
 
 	t.Run("GetBranchCommits", func(t *testing.T) {
