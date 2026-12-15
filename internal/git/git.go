@@ -2,6 +2,7 @@ package git
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -116,6 +117,11 @@ func GetCommit(ctx context.Context, rev string) (*Commit, error) {
 	object, err := verifyRev(ctx, "--end-of-options", rev)
 	if err == nil {
 		object, err = verifyRev(ctx, object+"^{commit}")
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil {
+			// The object is there, git read it: it says, on stderr, that
+			// it is no commit.
+			err = errNoSuchRev
+		}
 	}
 	if errors.Is(err, errNoSuchRev) {
 		return nil, fmt.Errorf("%s is not a commit", rev)
@@ -146,8 +152,11 @@ var errNoSuchRev = errors.New("no such revision")
 func verifyRev(ctx context.Context, args ...string) (string, error) {
 	args = append([]string{"rev-parse", "--verify", "--quiet"}, args...)
 	output, err := exec.CommandContext(ctx, "git", args...).Output()
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil &&
+		len(bytes.TrimSpace(exitErr.Stderr)) == 0 {
 		// --quiet exits 1, silently, when the revision names no object.
+		// It exits 1 too when it can't read a ref or an object, but then
+		// says why, which gitError keeps.
 		return "", errNoSuchRev
 	}
 	if err != nil {

@@ -399,6 +399,31 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		assert.Contains(t, err.Error(), "bad config")
 	})
 
+	// git rev-parse --quiet exits 1 silently for a name that isn't there,
+	// but also exits 1 when it can't read a ref or an object, and then says
+	// why: that is kept, not taken for a name that isn't there.
+	t.Run("GetCommit of what git can't read", func(t *testing.T) {
+		dir := newRepoWithPipeCommit(t)
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+		require.NoError(t, err)
+		head := strings.TrimSpace(string(out))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "refs", "heads", "broken"), []byte("garbage\n"), 0o644))
+
+		_, err = GetCommit(t.Context(), "broken")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "is not a commit")
+		assert.Contains(t, err.Error(), "ignoring broken ref refs/heads/broken")
+
+		object := filepath.Join(dir, ".git", "objects", head[:2], head[2:])
+		require.NoError(t, os.Chmod(object, 0o644))
+		require.NoError(t, os.WriteFile(object, []byte("junk\n"), 0o644))
+
+		_, err = GetCommit(t.Context(), "HEAD~0")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "is not a commit")
+		assert.Contains(t, err.Error(), "unable to unpack "+head)
+	})
+
 	t.Run("GetBranchCommits", func(t *testing.T) {
 		newRepoWithPipeCommit(t)
 
