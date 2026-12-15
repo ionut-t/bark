@@ -272,28 +272,54 @@ func newCode(evidence, before, now string) bool {
 	}
 
 	judgeWhole := func() bool {
-		ok := len(whole) >= 2 && hasLongLine(whole) && exactLines(whole, cur) && !exactLines(whole, old)
+		ok := hasNewExactSubrange(whole, cur, old)
 		whole = whole[:0]
 		return ok
 	}
 
 	for raw := range strings.SplitSeq(evidence, "\n") {
-		l := normalise(stripEvidenceLine(raw))
-		switch {
-		case elided(l):
+		rawNorm := normalise(raw)
+		if rawNorm == "" {
+			continue
+		}
+
+		if elided(rawNorm) {
 			if judgePart() || judgeWhole() {
 				return true
 			}
-		case l != "":
-			part = append(part, l)
-			if wl, ok := wholeLine(raw, cur); ok {
-				if len(wl) >= minEvidence && !slices.Contains(old, wl) {
-					return true
-				}
-				whole = append(whole, wl)
-			} else if judgeWhole() {
+			continue
+		}
+
+		if wl, ok := wholeLine(raw, cur); ok {
+			if len(wl) >= minEvidence && !slices.Contains(old, wl) {
 				return true
 			}
+			whole = append(whole, wl)
+			part = append(part, wl)
+			continue
+		}
+
+		if containsSubstr(cur, rawNorm) {
+			if judgeWhole() {
+				return true
+			}
+			part = append(part, rawNorm)
+			continue
+		}
+
+		l := normalise(stripEvidenceLine(raw))
+		if elided(l) {
+			if judgePart() || judgeWhole() {
+				return true
+			}
+			continue
+		}
+
+		if l != "" {
+			if judgeWhole() {
+				return true
+			}
+			part = append(part, l)
 		}
 	}
 
@@ -304,18 +330,71 @@ func hasLongLine(lines []string) bool {
 	return slices.ContainsFunc(lines, func(l string) bool { return len(l) >= minEvidence })
 }
 
-// wholeLine returns the normalised line of cur that raw matches whole,
-// trying raw as written before stripping any line number or diff marker
-// so a line starting with "- " (such as a Markdown bullet) or a number
-// still matches itself.
+// hasNewExactSubrange reports whether any contiguous subrange of at least
+// two whole lines in whole appears consecutively in cur and not in old.
+func hasNewExactSubrange(whole, cur, old []string) bool {
+	for i := range whole {
+		for j := i + 2; j <= len(whole); j++ {
+			sub := whole[i:j]
+			if !exactLines(sub, cur) {
+				break
+			}
+
+			if hasLongLine(sub) && !exactLines(sub, old) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// wholeLine returns the normalised line of cur that raw matches whole.
+// It tries raw as written before stripping a line number or an added-line
+// diff marker ("+ "), stopping before stripping whenever the current form
+// already appears as part of a line of cur so a partial quote isn't
+// reinterpreted as a marker.
 func wholeLine(raw string, cur []string) (string, bool) {
-	for _, s := range []string{raw, stripEvidenceNumber(raw), stripEvidenceLine(raw)} {
-		if l := normalise(s); l != "" && slices.Contains(cur, l) {
+	numStripped := stripEvidenceNumber(raw)
+	candidates := []string{raw, numStripped, stripAddedMarker(numStripped)}
+	var prev string
+	for _, s := range candidates {
+		l := normalise(s)
+		if l == "" || l == prev {
+			continue
+		}
+
+		prev = l
+
+		if slices.Contains(cur, l) {
 			return l, true
+		}
+
+		if containsSubstr(cur, l) {
+			return "", false
 		}
 	}
 
 	return "", false
+}
+
+func stripAddedMarker(l string) string {
+	t := strings.TrimLeft(l, " \t")
+
+	if len(t) > 1 && t[0] == '+' && (t[1] == ' ' || t[1] == '\t') {
+		return t[1:]
+	}
+
+	return t
+}
+
+func containsSubstr(lines []string, s string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // exactLines reports whether part appears in lines one after the other,

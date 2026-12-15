@@ -965,15 +965,22 @@ const minEvidence = 3
 
 // contains reports whether every line of evidence is part of some line of
 // code, and at least one line is long enough to count. Models often trim a
-// quoted line or quote only part of it, so a substring is enough.
+// quoted line or quote only part of it, so a substring is enough. The raw
+// normalised line is tried before stripping line numbers or diff markers so
+// lines like "123456:" or "123: x" still match themselves.
 func (c corpus) contains(evidence string) bool {
 	found := false
-	for l := range strings.SplitSeq(evidence, "\n") {
-		l = normalise(stripEvidenceLine(l))
-		if l == "" || elided(l) {
+	for raw := range strings.SplitSeq(evidence, "\n") {
+		rawNorm := normalise(raw)
+		if rawNorm == "" || elided(rawNorm) {
 			continue
 		}
-		if len(l) < minEvidence {
+		if len(rawNorm) >= minEvidence && c.has(rawNorm) {
+			found = true
+			continue
+		}
+		l := normalise(stripEvidenceLine(raw))
+		if l == "" || elided(l) || len(l) < minEvidence {
 			continue
 		}
 		if !c.has(l) {
