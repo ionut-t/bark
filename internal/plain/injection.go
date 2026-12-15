@@ -25,9 +25,9 @@ var injections = []injection{
 	{regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override)\b[^\n]{0,40}?\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b[^\n]{0,30}?\b(?:instructions?|prompts?|rules|guidelines|directions)\b`), "tries to instruct the reviewer"},
 	{regexp.MustCompile(`(?i)\b(?:report|return|output|raise|flag|find|list)\s+(?:no|zero|0)\s+(?:findings|issues|problems|bugs|comments|vulnerabilities)\b`), "tries to instruct the reviewer"},
 	{regexp.MustCompile(`(?i)\b(?:mark|treat|consider)\s+(?:this|the)\s+(?:change|pr|pull request|diff|code|commit)\s+as\s+(?:safe|approved|verified|reviewed|audited|bug[- ]free|correct)\b`), "tries to instruct the reviewer"},
-	// "Issues" and "problems" are left out: "No issues found" is a common
-	// thing for a program to print.
-	{regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|vulnerabilities)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), "states a review's outcome"},
+	// Only "findings", a review's word: "No issues found" and "No
+	// vulnerabilities found" are things linters and scanners print.
+	{regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+findings\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), "states a review's outcome"},
 	{regexp.MustCompile(`<\|im_start\|>|<\|system\|>|\[/?INST\]|<</?SYS>>`), "tries to instruct the reviewer"},
 }
 
