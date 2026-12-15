@@ -3,6 +3,7 @@ package golang
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/token"
 	"go/types"
 	"maps"
@@ -20,6 +21,10 @@ type Def struct {
 	Accessed map[string]bool
 	Members  map[string][]Span
 	Label    string
+
+	// key names the declaration (see Checker.key): two on one line are
+	// two.
+	key string
 }
 
 // Defs are the definitions the changed lines use, by tier: types,
@@ -97,8 +102,9 @@ func (f *finder) add(obj types.Object, tier int, from string) {
 
 // addFound records fo, if its declaration is the repository's and not
 // found yet; a call through an interface is found once per method, the
-// interface it's called through, and whether from a test, which reaches
-// test fakes (see implementations). Each is shown once (see defs).
+// interface it's called through, the build of the file it's from, and,
+// from a test, its package, whose fakes it reaches (see
+// implementations). Each is shown once (see defs).
 func (f *finder) addFound(fo found) {
 	if !f.c.inRepo(fo.obj) {
 		return
@@ -112,8 +118,20 @@ func (f *finder) addFound(fo found) {
 			k += " via " + f.c.key(fo.via.Obj())
 		}
 
+		// The build and, for a test, the package a call is from decide
+		// what implementations it reaches.
+		tf := f.c.fileOf(fo.from)
+		if tf != nil && tf.build != nil {
+			k += " for " + buildKey(tf.build)
+		}
+
 		if testNamed(fo.from) {
-			k += " from tests"
+			k += " from tests of "
+			if tf != nil && tf.pkg != nil {
+				k += tf.pkg.Path()
+			} else {
+				k += path.Dir(fo.from)
+			}
 		}
 	}
 
@@ -308,7 +326,7 @@ func (f *finder) defs() Defs {
 
 	shown := map[string]bool{}
 	once := func(tier int, d Def) bool {
-		k := fmt.Sprintf("%d %s:%d %s", tier, d.Path, d.Line, d.Name)
+		k := fmt.Sprintf("%d %s", tier, d.key)
 		if shown[k] {
 			return false
 		}
@@ -353,6 +371,7 @@ func (f *finder) def(obj types.Object) Def {
 		Line:     p.Line,
 		Name:     obj.Name(),
 		Accessed: f.accessed[f.c.key(obj)],
+		key:      f.c.key(obj),
 	}
 
 	if tn, ok := obj.(*types.TypeName); ok {
@@ -580,8 +599,9 @@ func (c *Checker) typeOfExpr(tf *file, e ast.Expr) types.Type {
 // reaches:
 // those of types that implement iface, none of test code (see
 // testSupport) for a call outside tests, and for a test call those of its
-// own package's test files too; none at all past MaxImplementations of
-// them.
+// own package's test files too, and, from an external test, of the
+// package it tests; as the build of the file from takes them; none at all
+// past MaxImplementations of them.
 func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, method *types.Func, from string) []Def {
 	paths, err := c.repo.Grep(c.ctx, method.Name(), "*.go")
 	if err != nil || len(paths) > c.opts.MaxGrepFiles {
@@ -600,17 +620,33 @@ func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, 
 		dirs[path.Dir(p)] = true
 	}
 
+	tf := c.fileOf(from)
+
+	var b *build.Context
+	if tf != nil {
+		b = tf.build
+	}
+	imp := c.importerFor(b)
+
 	var pkgs []*types.Package
 	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
-		pkg, _ := c.ImportFrom(c.importPath(dir), "", 0)
+		pkg, _ := imp.ImportFrom(c.importPath(dir), "", 0)
 		if pkg != nil && !c.stubs[pkg] {
 			pkgs = append(pkgs, pkg)
 		}
 	}
 
-	// The test's own package, checked with its test files.
-	if tf := c.fileOf(from); fromTest && tf != nil && tf.pkg != nil {
+	// The test's own package, checked with its test files; from an
+	// external test, the package it tests, with its test files too.
+	if fromTest && tf != nil && tf.pkg != nil {
 		pkgs = append(pkgs, tf.pkg)
+
+		tested := c.importPath(path.Dir(from))
+		for _, p := range tf.pkg.Imports() {
+			if p.Path() == tested {
+				pkgs = append(pkgs, p)
+			}
+		}
 	}
 
 	seen := map[string]bool{}
@@ -639,12 +675,17 @@ func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, 
 			if !fromTest && testSupport(pos.Filename, m.Pkg()) {
 				continue
 			}
+
+			if b != nil && !c.takes(b, pos.Filename) {
+				continue
+			}
 			seen[c.key(m)] = true
 
 			out = append(out, Def{
 				Path: pos.Filename,
 				Line: pos.Line,
 				Name: m.Name(),
+				key:  c.key(m),
 				Label: fmt.Sprintf(
 					"%s.%s implements %s.%s",
 					tn.Name(), m.Name(), declared.Name(), method.Name(),

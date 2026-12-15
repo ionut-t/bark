@@ -196,8 +196,8 @@ func TestChecker_TestAndProductionCallsOfOneMethod(t *testing.T) {
 }
 
 func TestChecker_DefinitionsOfAPlatformFile(t *testing.T) {
-	// A Windows file is checked with its Windows siblings; what another
-	// package's Linux files declare isn't in its build.
+	// A Windows file is checked with its Windows siblings, and the
+	// packages it imports as Windows takes them.
 	repo := memRepo{
 		"go.mod":                "module example.com/m\n",
 		"sys/sys.go":            "package sys\n",
@@ -211,7 +211,7 @@ func TestChecker_DefinitionsOfAPlatformFile(t *testing.T) {
 
 	got := c.Definitions(map[string]map[int]bool{"sys/use_windows.go": {6: true, 7: true}})
 
-	assert.Equal(t, []string{"sys/helper_windows.go:3 helper"}, defLabels(got.Calls))
+	assert.Equal(t, []string{"sys/helper_windows.go:3 helper", "disk/open_windows.go:3 Open"}, defLabels(got.Calls))
 }
 
 func TestChecker_DefinitionsOfAPackageNamedLikeATest(t *testing.T) {
@@ -252,4 +252,131 @@ func TestChecker_InterfacesEmbeddingKnownContracts(t *testing.T) {
 			assert.Equal(t, []string{"store/store.go:14 Close (Disk.Close implements Store.Close)"}, defLabels(got.Deeper))
 		})
 	}
+}
+
+func TestChecker_DefinitionsOfAPlatformFileThroughAnImport(t *testing.T) {
+	// A Windows file's imports are checked for Windows: there Handle has
+	// its own Close, not Common's.
+	repo := memRepo{
+		"go.mod":                 "module example.com/m\n",
+		"disk/common.go":         "package disk\n\ntype Common struct{}\n\nfunc (Common) Close() {}\n",
+		"disk/handle_linux.go":   "package disk\n\ntype Handle struct {\n\tCommon\n}\n",
+		"disk/handle_windows.go": "package disk\n\ntype Handle struct{}\n\nfunc (Handle) Close() {}\n",
+		"app/app.go":             "package app\n",
+		"app/use_windows.go":     "package app\n\nimport \"example.com/m/disk\"\n\nfunc Use(h disk.Handle) {\n\th.Close()\n}\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/use_windows.go": {6: true}})
+
+	assert.Equal(t, []string{"disk/handle_windows.go:5 Close"}, defLabels(got.Calls))
+}
+
+func TestChecker_ImplementationsForAPlatformFile(t *testing.T) {
+	// A Windows call reaches Windows implementations, of an interface
+	// declared for Windows alone too.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"disk/store_windows.go": "package disk\n\ntype Store interface {\n\terror\n\tClose()\n}\n",
+		"disk/file_linux.go":    "package disk\n\ntype File struct{}\n\nfunc (File) Error() string {\n\treturn \"\"\n}\n\nfunc (File) Close() {}\n",
+		"disk/file_windows.go":  "package disk\n\ntype File struct{}\n\nfunc (File) Error() string {\n\treturn \"\"\n}\n\nfunc (File) Close() {}\n",
+		"disk/disk.go":          "package disk\n",
+		"app/app.go":            "package app\n",
+		"app/use_windows.go":    "package app\n\nimport \"example.com/m/disk\"\n\nfunc Use(s disk.Store) {\n\ts.Close()\n}\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/use_windows.go": {6: true}})
+
+	assert.Equal(t, []string{"disk/store_windows.go:3 Store"}, defLabels(got.Calls))
+	assert.Equal(t, []string{"disk/file_windows.go:9 Close (File.Close implements Store.Close)"}, defLabels(got.Deeper))
+}
+
+func TestChecker_ExternalTestsReachTheirPackagesFakes(t *testing.T) {
+	// package app_test sees what app's test files export.
+	repo := fakeFlagsRepo("package app\n", "package app\n")
+	delete(repo, "app/fake_test.go")
+	repo["app/export_test.go"] = "package app\n\ntype Fake struct{}\n\nfunc (Fake) On() bool {\n\treturn true\n}\n"
+	repo["app/x_test.go"] = "package app_test\n\nimport (\n\t\"example.com/m/app\"\n\t\"example.com/m/flags\"\n)\n\nvar _ flags.Flags = app.Fake{}\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n"
+	c := newCheckerWithTests(t, repo, []string{"app"})
+	c.opts.MaxImplementations = 3
+
+	got := c.Definitions(map[string]map[int]bool{"app/x_test.go": {11: true}})
+
+	assert.ElementsMatch(t, []string{
+		"flags/manager.go:5 On (Manager.On implements Flags.On)",
+		"support/test_helpers.go:5 On (FakeFlags.On implements Flags.On)",
+		"app/export_test.go:5 On (Fake.On implements Flags.On)",
+	}, defLabels(got.Deeper))
+}
+
+func TestChecker_TestCallsOfTwoPackages(t *testing.T) {
+	// Each test call reaches its own package's fakes.
+	call := "import \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n"
+	fake := "\n\ntype fake struct{}\n\nfunc (fake) On() bool {\n\treturn true\n}\n"
+	repo := memRepo{
+		"go.mod":         "module example.com/m\n",
+		"flags/flags.go": "package flags\n\ntype Flags interface {\n\tOn() bool\n}\n",
+		"a/a.go":         "package a\n",
+		"a/a_test.go":    "package a\n\n" + call,
+		"a/fake_test.go": "package a" + fake,
+		"b/b.go":         "package b\n",
+		"b/b_test.go":    "package b\n\n" + call,
+		"b/fake_test.go": "package b" + fake,
+	}
+	c := newCheckerWithTests(t, repo, []string{"a", "b"})
+
+	got := c.Definitions(map[string]map[int]bool{
+		"a/a_test.go": {6: true},
+		"b/b_test.go": {6: true},
+	})
+
+	assert.ElementsMatch(t, []string{
+		"a/fake_test.go:5 On (fake.On implements Flags.On)",
+		"b/fake_test.go:5 On (fake.On implements Flags.On)",
+	}, defLabels(got.Deeper))
+}
+
+func TestChecker_DefinitionsOfATaggedFile(t *testing.T) {
+	// A file is checked for a build its build line asks for, with the
+	// siblings of that build.
+	tests := map[string]string{
+		"a negated tag":      "integration && !legacy",
+		"an alternative":     "e2e || (windows && never)",
+		"a tag and a system": "linux && integration",
+	}
+
+	for name, expr := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := memRepo{
+				"go.mod":                      "module example.com/m\n",
+				"store/store.go":              "package store\n",
+				"store/use.go":                "//go:build " + expr + "\n\npackage store\n\nfunc use() {\n\thelper()\n}\n",
+				"store/helper_integration.go": "//go:build integration || e2e\n\npackage store\n\nfunc helper() {}\n",
+			}
+			c := newChecker(t, repo, "store")
+
+			got := c.Definitions(map[string]map[int]bool{"store/use.go": {6: true}})
+
+			assert.Equal(t, []string{"store/helper_integration.go:5 helper"}, defLabels(got.Calls))
+		})
+	}
+}
+
+func TestChecker_ImplementationsOnOneLine(t *testing.T) {
+	// Two methods on one line are two implementations.
+	repo := memRepo{
+		"go.mod":         "module example.com/m\n",
+		"flags/flags.go": "package flags\n\ntype Flags interface {\n\tOn() bool\n}\n",
+		"flags/impl.go":  "package flags\n\ntype A struct{}\n\ntype B struct{}\n\nfunc (A) On() bool { return true }; func (B) On() bool { return true }\n",
+		"app/app.go":     "package app\n\nimport \"example.com/m/flags\"\n\nfunc Run(f flags.Flags) {\n\tf.On()\n}\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/app.go": {6: true}})
+
+	assert.ElementsMatch(t, []string{
+		"flags/impl.go:7 On (A.On implements Flags.On)",
+		"flags/impl.go:7 On (B.On implements Flags.On)",
+	}, defLabels(got.Deeper))
 }

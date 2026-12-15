@@ -123,3 +123,64 @@ func TestChecker_CallersInFilesNoBuildTakes(t *testing.T) {
 		{Path: "store/use_windows.go", Line: 4},
 	}, got)
 }
+
+func TestChecker_CallersOfOneBuildsMethod(t *testing.T) {
+	// File declares Read for Linux and for Windows: a call in the Linux
+	// build reaches the Linux one only.
+	rw := "package rw\n\ntype Reader interface {\n\tRead()\n}\n"
+	file := "package rw\n\ntype File struct{}\n\nfunc (f *File) Read() {}\n"
+	repo := memRepo{
+		"go.mod":             "module example.com/m\n",
+		"rw/rw.go":           rw,
+		"rw/file_linux.go":   file,
+		"rw/file_windows.go": file,
+		"rw/use.go":          "package rw\n\nfunc a(r Reader) {\n\tr.Read()\n}\n",
+	}
+	c := newChecker(t, repo, "rw")
+
+	assert.Empty(t, c.Callers("rw/file_windows.go", "Read", 5, 5, []string{"rw/use.go"}))
+	assert.Equal(t, []CallSite{{Path: "rw/use.go", Line: 4, Through: "Reader"}},
+		c.Callers("rw/file_linux.go", "Read", 5, 5, []string{"rw/use.go"}))
+}
+
+func TestChecker_CallersInFilesOfOtherBuilds(t *testing.T) {
+	// A file some build takes calls, though none of the builds tried
+	// takes it; one no build takes doesn't.
+	call := "package store\n\nfunc a() {\n\tF()\n}\n"
+	repo := memRepo{
+		"go.mod":                  "module example.com/m\n",
+		"store/store.go":          "package store\n\nfunc F() {}\n",
+		"store/use_linux_mips.go": call,
+		"store/fast.go":           "//go:build amd64.v3\n\n" + call,
+		"store/gen.go":            "//go:build ignore\n\n" + call,
+	}
+	c := newChecker(t, repo, "store")
+
+	files := []string{"store/fast.go", "store/gen.go", "store/use_linux_mips.go"}
+	got := c.Callers("store/store.go", "F", 3, 3, files)
+
+	assert.Equal(t, []CallSite{
+		{Path: "store/fast.go", Line: 6},
+		{Path: "store/use_linux_mips.go", Line: 4},
+	}, got)
+}
+
+func TestChecker_CallersPastAnOutsideEmbeddingReachedTwice(t *testing.T) {
+	// S is embedded at depth 1 and, through Long, at depth 2: by the
+	// shorter path the outside type it holds is as deep as Run.
+	app := "package app\n\n" +
+		"import \"github.com/x/ext\"\n\n" +
+		"type Repo struct{}\n\nfunc (Repo) Run() {}\n\n" +
+		"type Mid struct {\n\tRepo\n}\n\n" +
+		"type Inner struct {\n\tMid\n}\n\n" +
+		"type T struct {\n\text.Base\n}\n\n" +
+		"type S struct {\n\tT\n}\n\n" +
+		"type Long struct {\n\tS\n}\n\n" +
+		"type Outer struct {\n\tLong\n\tS\n\tInner\n}\n\n" +
+		"func use(o Outer) {\n\to.Run()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	l := lineOf(t, app, "func (Repo) Run")
+	assert.Empty(t, c.Callers("app/app.go", "Run", l, l, []string{"app/app.go"}))
+}

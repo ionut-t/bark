@@ -68,7 +68,7 @@ func (c *Checker) Callers(p, name string, start, end int, files []string) []Call
 			}
 
 			if c.key(obj) != want {
-				through, ok := c.callThrough(tf, s, recv)
+				through, ok := c.callThrough(tf, s, recv, want)
 				if !ok {
 					return true
 				}
@@ -108,16 +108,28 @@ func (c *Checker) funcAt(p, name string, start, end int) *types.Func {
 
 // callThrough returns the name of the repository interface a call in tf
 // of the method s selects goes through (see viaInterface), when recv, the
-// changed method's receiver type, implements it. It's not the interface
-// declaring the method: a call on a ReadCloser of Reader's Read reaches
-// only what implements ReadCloser.
-func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named) (string, bool) {
+// changed method's receiver type, implements it with the changed method,
+// want. It's not the interface declaring the method: a call on a
+// ReadCloser of Reader's Read reaches only what implements ReadCloser.
+// Nor is it any method of recv's name: as tf's build takes it, recv may
+// have another (File's Read of file_linux.go, not file_windows.go's).
+func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named, want string) (string, bool) {
 	if recv == nil || s == nil {
 		return "", false
 	}
 
 	iface, _ := viaInterface(s)
-	if iface == nil || !c.inRepo(iface.Obj()) || !c.implements(as(tf.pkg, recv), iface) {
+	if iface == nil || !c.inRepo(iface.Obj()) {
+		return "", false
+	}
+
+	r := as(tf.pkg, recv)
+	if !c.implements(r, iface) {
+		return "", false
+	}
+
+	m, _, _ := types.LookupFieldOrMethod(types.NewPointer(r), true, s.Obj().Pkg(), s.Obj().Name())
+	if fn, ok := m.(*types.Func); !ok || c.key(fn) != want {
 		return "", false
 	}
 

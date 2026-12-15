@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
-	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -100,8 +99,11 @@ type Checker struct {
 	// specs indexes a file's type declarations by their name's offset.
 	specs map[string]map[int]*ast.TypeSpec
 
-	// taken caches whether a build of a variant takes a file (see takes).
-	taken map[buildFile]bool
+	// taken caches whether a build of a variant takes a file (see takes),
+	// and builds the importers of the builds variants are checked for, by
+	// buildKey (see importerFor).
+	taken  map[buildFile]bool
+	builds map[string]*buildImporter
 }
 
 type buildFile struct {
@@ -126,7 +128,8 @@ type file struct {
 	info *types.Info
 
 	// build is the build the file was checked for, when not the default
-	// (see variant), and unbuilt reports one no build takes.
+	// (see variant), and unbuilt reports one the go tool ignores (see
+	// unbuilt).
 	build   *build.Context
 	unbuilt bool
 }
@@ -136,65 +139,6 @@ const (
 	targetOS   = "linux"
 	targetArch = "amd64"
 )
-
-// everyBuildTargets are builds that between them leave out any file
-// whose name or build line asks for a system or architecture: a file all
-// of them take is in every build.
-var everyBuildTargets = [][2]string{
-	{"linux", "amd64"},
-	{"windows", "arm64"},
-	{"darwin", "386"},
-	{"js", "wasm"},
-	{"plan9", "arm"},
-}
-
-// variantTargets are the builds a file the default build leaves out is
-// checked for: the first that takes it (see buildOf).
-var variantTargets = [][2]string{
-	{"linux", "amd64"},
-	{"windows", "amd64"},
-	{"darwin", "arm64"},
-	{"linux", "arm64"},
-	{"freebsd", "amd64"},
-	{"openbsd", "amd64"},
-	{"netbsd", "amd64"},
-	{"dragonfly", "amd64"},
-	{"solaris", "amd64"},
-	{"illumos", "amd64"},
-	{"aix", "ppc64"},
-	{"android", "arm64"},
-	{"ios", "arm64"},
-	{"js", "wasm"},
-	{"wasip1", "wasm"},
-	{"plan9", "amd64"},
-	{"zos", "s390x"},
-	{"linux", "386"},
-	{"linux", "arm"},
-	{"linux", "riscv64"},
-	{"linux", "ppc64le"},
-	{"linux", "s390x"},
-	{"linux", "mips64le"},
-	{"linux", "loong64"},
-	{"windows", "386"},
-	{"windows", "arm64"},
-}
-
-// archTags are the feature tags of each architecture's default level, as
-// the go command sets them: amd64.v1, arm64.v8.0.
-var archTags = map[string][]string{
-	"386":      {"386.sse2"},
-	"amd64":    {"amd64.v1"},
-	"arm":      {"arm.5", "arm.6", "arm.7"},
-	"arm64":    {"arm64.v8.0"},
-	"mips":     {"mips.hardfloat"},
-	"mipsle":   {"mipsle.hardfloat"},
-	"mips64":   {"mips64.hardfloat"},
-	"mips64le": {"mips64le.hardfloat"},
-	"ppc64":    {"ppc64.power8"},
-	"ppc64le":  {"ppc64le.power8"},
-	"riscv64":  {"riscv64.rva20u64"},
-	"wasm":     {"wasm.satconv", "wasm.signext"},
-}
 
 // New returns the Checker of repo, or an error when its files can't be
 // listed.
@@ -217,6 +161,7 @@ func New(ctx context.Context, repo Repo, opts Options) (*Checker, error) {
 		infos:  map[string]*file{},
 		specs:  map[string]map[int]*ast.TypeSpec{},
 		taken:  map[buildFile]bool{},
+		builds: map[string]*buildImporter{},
 	}
 	c.bctx = c.buildContext()
 
@@ -269,23 +214,6 @@ func (c *Checker) buildContext() build.Context {
 	}
 
 	return withTarget(bctx, targetOS, targetArch)
-}
-
-// withTarget returns b for the system goos and the architecture goarch,
-// with that architecture's feature tags: the host's describe the machine
-// Bark runs on.
-func withTarget(b build.Context, goos, goarch string) build.Context {
-	b.GOOS, b.GOARCH = goos, goarch
-
-	var tags []string
-	for _, t := range build.Default.ToolTags {
-		if strings.HasPrefix(t, "goexperiment.") {
-			tags = append(tags, t)
-		}
-	}
-	b.ToolTags = append(tags, archTags[goarch]...)
-
-	return b
 }
 
 // modulePath returns the module path a go.mod declares, or "".
@@ -399,10 +327,16 @@ func (c *Checker) dirOf(ip string) string {
 	return ""
 }
 
-// files returns the parsed Go files of dir the build takes: the
+// files returns the parsed Go files of dir the default build takes: the
 // package's, and with tests its test files and, apart, the external test
 // package's.
 func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
+	return c.filesFor(&c.bctx, dir, tests)
+}
+
+// filesFor returns the parsed Go files of dir the build b takes (see
+// files).
+func (c *Checker) filesFor(b *build.Context, dir string, tests bool) (pkg, xtest []*ast.File) {
 	var names []string
 	for _, n := range c.dirs[dir] {
 		if tests || !IsTest(n) {
@@ -411,7 +345,7 @@ func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
 	}
 	slices.Sort(names)
 
-	srcs := c.matching(dir, names)
+	srcs := c.matching(b, dir, names)
 
 	// One package clause wins: a directory may hold a file another build
 	// ignores (package main with //go:build ignore is left out above).
@@ -437,9 +371,9 @@ func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
 	return pkg, xtest
 }
 
-// matching parses, in parallel, the files names of dir the build takes;
+// matching parses, in parallel, the files names of dir the build b takes;
 // the others are nil.
-func (c *Checker) matching(dir string, names []string) []*source {
+func (c *Checker) matching(b *build.Context, dir string, names []string) []*source {
 	srcs := make([]*source, len(names))
 	sem := make(chan struct{}, 8)
 
@@ -449,7 +383,7 @@ func (c *Checker) matching(dir string, names []string) []*source {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			if ok, err := c.bctx.MatchFile(dir, n); err == nil && ok {
+			if ok, err := b.MatchFile(dir, n); err == nil && ok {
 				srcs[i] = c.source(path.Join(dir, n))
 			}
 		})
@@ -843,11 +777,13 @@ func (c *Checker) fileOf(p string) *file {
 	return tf
 }
 
-// variant checks the Go file p, which the default build leaves out, with
-// the files of its package a build that takes it takes too (see buildOf),
-// or, when none does (_draft.go, //go:build ignore), those every build
-// takes (see everyBuildTargets): what it uses from them is told, what it
-// uses from its siblings of another build is unknown.
+// variant checks the Go file p, which the default build leaves out, for a
+// build that takes it (see buildOf): with the files of its package that
+// build takes, importing the packages as that build takes them (see
+// importerFor). When none of the builds tried does (_draft.go,
+// //go:build ignore), with those every build takes (see
+// everyBuildTargets): what it uses from them is told, what it uses from
+// its siblings of another build is unknown.
 func (c *Checker) variant(p string) *file {
 	s := c.source(p)
 	if s == nil {
@@ -882,7 +818,7 @@ func (c *Checker) variant(p string) *file {
 	c.placeholders(files)
 
 	info := fullInfo()
-	conf := c.config(true)
+	conf := c.configWith(c.importerFor(b), true)
 	pkg, _ := conf.Check(c.importPath(dir), c.fset, files, info)
 
 	return &file{
@@ -890,140 +826,8 @@ func (c *Checker) variant(p string) *file {
 		pkg:     pkg,
 		info:    info,
 		build:   b,
-		unbuilt: b == nil,
+		unbuilt: b == nil && c.unbuilt(p),
 	}
-}
-
-// buildOf returns the first of variantTargets that takes the Go file p,
-// with cgo or without, with no tags or the tags its build line names, or
-// nil when none does.
-func (c *Checker) buildOf(p string) *build.Context {
-	if Ignored(p) {
-		return nil
-	}
-
-	tagSets := [][]string{nil}
-	if tags := c.buildTags(p); len(tags) > 0 {
-		tagSets = append(tagSets, tags)
-	}
-
-	for _, t := range variantTargets {
-		for _, cgo := range []bool{true, false} {
-			for _, tags := range tagSets {
-				b := withTarget(c.bctx, t[0], t[1])
-				b.CgoEnabled = cgo
-				b.BuildTags = tags
-
-				if ok, err := b.MatchFile(path.Dir(p), path.Base(p)); err == nil && ok {
-					return &b
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-// buildTags returns the tags the build line of the Go file p names that
-// a build may be asked for: not a system, an architecture, cgo, a
-// toolchain's or ignore, which marks a file no build takes.
-func (c *Checker) buildTags(p string) []string {
-	s := c.source(p)
-	if s == nil {
-		return nil
-	}
-
-	var tags []string
-	for _, cg := range s.file.Comments {
-		if cg.Pos() > s.file.Package {
-			break
-		}
-
-		for _, cm := range cg.List {
-			if !constraint.IsGoBuild(cm.Text) {
-				continue
-			}
-
-			expr, err := constraint.Parse(cm.Text)
-			if err != nil {
-				continue
-			}
-
-			expr.Eval(func(tag string) bool {
-				if askable(tag) && !slices.Contains(tags, tag) {
-					tags = append(tags, tag)
-				}
-				return false
-			})
-		}
-	}
-
-	return tags
-}
-
-// askable reports whether a build may be asked for tag with -tags: not a
-// system, an architecture, cgo, a Go version, a feature tag (amd64.v2),
-// a toolchain's (gc, unix) or ignore.
-func askable(tag string) bool {
-	switch {
-	case knownOS[tag], knownArch[tag]:
-		return false
-	case strings.HasPrefix(tag, "go1."), strings.Contains(tag, "."):
-		return false
-	}
-
-	switch tag {
-	case "cgo", "gc", "gccgo", "unix", "ignore":
-		return false
-	}
-
-	return true
-}
-
-// knownOS and knownArch are the systems and architectures a build line
-// may name, as go/build knows them.
-var (
-	knownOS = map[string]bool{
-		"aix": true, "android": true, "darwin": true, "dragonfly": true,
-		"freebsd": true, "hurd": true, "illumos": true, "ios": true,
-		"js": true, "linux": true, "nacl": true, "netbsd": true,
-		"openbsd": true, "plan9": true, "solaris": true, "wasip1": true,
-		"windows": true, "zos": true,
-	}
-	knownArch = map[string]bool{
-		"386": true, "amd64": true, "amd64p32": true, "arm": true,
-		"armbe": true, "arm64": true, "arm64be": true, "loong64": true,
-		"mips": true, "mipsle": true, "mips64": true, "mips64le": true,
-		"mips64p32": true, "mips64p32le": true, "ppc": true, "ppc64": true,
-		"ppc64le": true, "riscv": true, "riscv64": true, "s390": true,
-		"s390x": true, "sparc": true, "sparc64": true, "wasm": true,
-	}
-)
-
-// everyBuild reports whether every build takes the file name of dir.
-func (c *Checker) everyBuild(dir, name string) bool {
-	for _, t := range everyBuildTargets {
-		b := withTarget(c.bctx, t[0], t[1])
-
-		if ok, err := b.MatchFile(dir, name); err != nil || !ok {
-			return false
-		}
-	}
-
-	return true
-}
-
-// Ignored reports whether the go tool ignores the Go file p wherever it
-// builds: in a directory, or named, starting with _ or ., or under a
-// testdata directory.
-func Ignored(p string) bool {
-	for el := range strings.SplitSeq(p, "/") {
-		if el == "testdata" || strings.HasPrefix(el, "_") || strings.HasPrefix(el, ".") && el != "." && el != ".." {
-			return true
-		}
-	}
-
-	return false
 }
 
 // IsTest reports whether p is a Go test file.

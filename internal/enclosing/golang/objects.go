@@ -389,18 +389,19 @@ func (c *Checker) shadowed(s *types.Selection) bool {
 		return false
 	}
 
-	return c.unknownEmbedded(s.Recv(), 1, depth, map[types.Type]bool{})
+	return c.unknownEmbedded(s.Recv(), 1, depth, map[types.Type]int{})
 }
 
 // unknownEmbedded reports whether the struct t, whose embedded fields'
 // members are at level, or a struct it embeds, down to depth, embeds a
-// type whose members are unknown.
-func (c *Checker) unknownEmbedded(t types.Type, level, depth int, seen map[types.Type]bool) bool {
+// type whose members are unknown. A type reached again is looked into
+// again when by a shorter path, whose depth left reaches further.
+func (c *Checker) unknownEmbedded(t types.Type, level, depth int, seen map[types.Type]int) bool {
 	if n := named(t); n != nil {
-		if seen[n] {
+		if at, ok := seen[n]; ok && at <= level {
 			return false
 		}
-		seen[n] = true
+		seen[n] = level
 	}
 
 	st, ok := underlyingStruct(t)
@@ -707,7 +708,9 @@ func (c *Checker) resolveTypeIdent(tn *types.TypeName, ts *ast.TypeSpec, id *ast
 		}
 	}
 
-	return pkg.Scope().Lookup(id.Name)
+	// The package's, else a predeclared name's (error).
+	_, obj := pkg.Scope().LookupParent(id.Name, token.NoPos)
+	return obj
 }
 
 // typeParamNamed reports whether ts declares a type parameter name.
