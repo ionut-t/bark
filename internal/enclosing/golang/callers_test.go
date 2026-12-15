@@ -233,3 +233,19 @@ func TestChecker_CallersOfATestFakeFromAnExternalTest(t *testing.T) {
 
 	assert.Equal(t, []CallSite{{Path: "app/x_test.go", Line: 6, Through: "Flags"}}, got)
 }
+
+func TestChecker_CallersOfATestFakeFromAnotherPackagesTest(t *testing.T) {
+	// app's test files aren't in other's test build: other's test can't
+	// call app's fake.
+	repo := memRepo{
+		"go.mod":             "module example.com/m\n",
+		"flags/flags.go":     "package flags\n\ntype Flags interface {\n\tOn() bool\n}\n",
+		"app/app.go":         "package app\n",
+		"app/export_test.go": "package app\n\ntype Fake struct{}\n\nfunc (Fake) On() bool {\n\treturn true\n}\n",
+		"other/other.go":     "package other\n",
+		"other/x_test.go":    "package other_test\n\nimport \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n",
+	}
+	c := newCheckerWithTests(t, repo, []string{"app", "other"})
+
+	assert.Empty(t, c.Callers("app/export_test.go", "On", 5, 5, []string{"other/x_test.go"}))
+}

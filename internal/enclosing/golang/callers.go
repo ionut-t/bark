@@ -3,6 +3,7 @@ package golang
 import (
 	"go/ast"
 	"go/types"
+	"path"
 )
 
 // CallSite is a call of a function: where it is, and the interface it's
@@ -169,16 +170,18 @@ func callee(fun ast.Expr) *ast.Ident {
 }
 
 // receiverIn returns recv, a package-level type, as the file tf, q, sees
-// it: through its package or an import (see asIn); for a test of the
-// default build, as recv's package is with its test files (a fake an
-// external test doesn't import); else as the build tf was checked for
-// takes recv's package. Nil when that build has no such type.
+// it: through its package or an import (see asIn); for a test of recv's
+// package's directory, of the default build, as the package is with its
+// test files (a fake an external test doesn't import), which no other
+// package's test sees; else as the build tf was checked for takes recv's
+// package. Nil when that build has no such type.
 func (c *Checker) receiverIn(tf *file, q string, recv *types.Named) *types.Named {
 	if r, ok := asIn(tf.pkg, recv); ok {
 		return r
 	}
 
-	if tested := c.testPkgs[recv.Obj().Pkg().Path()]; IsTest(q) && tf.build == nil && tested != nil {
+	ip := recv.Obj().Pkg().Path()
+	if tested := c.testPkgs[ip]; IsTest(q) && tf.build == nil && tested != nil && c.dirOf(ip) == path.Dir(q) {
 		if r, ok := lookupNamed(tested, recv); ok {
 			return r
 		}

@@ -218,3 +218,18 @@ func TestChecker_PlatformExternalTestOfAPlatformPackage(t *testing.T) {
 	require.NotNil(t, tf)
 	assert.Equal(t, "example.com/m/app_test", tf.pkg.Path())
 }
+
+func TestChecker_ExternalTestOfABuildWithNoPackageFiles(t *testing.T) {
+	// The Windows build takes no file of package app: its external test
+	// is still app_test.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"app/app_linux.go":      "package app\n",
+		"app/x_windows_test.go": "package app_test\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	tf := c.fileOf("app/x_windows_test.go")
+	require.NotNil(t, tf)
+	assert.Equal(t, "example.com/m/app_test", tf.pkg.Path())
+}

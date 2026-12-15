@@ -847,15 +847,8 @@ func (c *Checker) variant(p string) *file {
 
 	c.placeholders(files)
 
-	// An external test is a package of its own (app_test): of the
-	// package of the build it's checked for.
-	own, _ := c.files(dir, false)
-	if b != nil {
-		own, _ = c.filesFor(b, dir, false)
-	}
-
 	ip := c.importPath(dir)
-	if IsTest(p) && len(own) > 0 && s.file.Name.Name == own[0].Name.Name+"_test" {
+	if IsTest(p) && c.externalTest(dir, s.file, b) {
 		ip += "_test"
 	}
 
@@ -875,4 +868,17 @@ func (c *Checker) variant(p string) *file {
 // IsTest reports whether p is a Go test file.
 func IsTest(p string) bool {
 	return strings.HasSuffix(p, "_test.go")
+}
+
+// externalTest reports whether f, a test file of dir, is of the external
+// test package (app_test): as the build b takes the directory's files,
+// or, for nil, as its package of the default build is named.
+func (c *Checker) externalTest(dir string, f *ast.File, b *build.Context) bool {
+	if b != nil {
+		_, xtest := c.filesFor(b, dir, true)
+		return slices.Contains(xtest, f)
+	}
+
+	own, _ := c.files(dir, false)
+	return len(own) > 0 && f.Name.Name == own[0].Name.Name+"_test"
 }
