@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -407,8 +409,10 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	// but also exits 1 when it can't read a ref or an object, and then says
 	// why: that is kept, not taken for a name that isn't there.
 	t.Run("GetCommit of what git can't read", func(t *testing.T) {
-		// A loose ref file is a ref only in the files backend.
+		// A loose ref file is a ref only in the files backend; git's
+		// messages are matched in English.
 		t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
+		t.Setenv("LC_ALL", "C")
 		dir := newRepoWithPipeCommit(t)
 		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 		require.NoError(t, err)
@@ -433,6 +437,7 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	// An object git reads but whose content doesn't match its ID fails the
 	// check that it is a commit with exit 1 too: git's message says so.
 	t.Run("GetCommit of a mismatched object", func(t *testing.T) {
+		t.Setenv("LC_ALL", "C") // git's message is matched in English
 		dir := newRepoWithPipeCommit(t)
 		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 		require.NoError(t, err)
@@ -455,17 +460,37 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	// The deadline holds even when git leaves a process behind that keeps
 	// its output open, as a lazy fetch in a partial clone can.
 	t.Run("GetCommit past its deadline", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the stand-in git is a shell script")
+		}
 		bin := t.TempDir()
-		script := "#!/bin/sh\nsleep 20 &\nsleep 20\n"
+		pidFile := filepath.Join(bin, "holder.pid")
+		// The stand-in starts a child that holds its output open, writes
+		// the child's pid, and waits to be killed by the deadline.
+		script := "#!/bin/sh\nsleep 20 &\necho $! > '" + pidFile + "'\nexec sleep 20\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		const deadline = 500 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), deadline)
 		defer cancel()
 		start := time.Now()
 		_, err := GetCommit(ctx, "HEAD")
-		assert.Error(t, err)
-		assert.Less(t, time.Since(start), 10*time.Second, "waited on the process git left behind")
+		elapsed := time.Since(start)
+
+		pid, readErr := os.ReadFile(pidFile)
+		require.NoError(t, readErr, "the stand-in never started the child that holds its output")
+		t.Cleanup(func() {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(pid))); err == nil {
+				if p, err := os.FindProcess(n); err == nil {
+					_ = p.Kill()
+				}
+			}
+		})
+
+		require.Error(t, err)
+		assert.GreaterOrEqual(t, elapsed, deadline, "failed before the deadline, so nothing held the output open")
+		assert.Less(t, elapsed, deadline+5*time.Second, "waited on the child holding the output past the deadline")
 	})
 
 	t.Run("GetBranchCommits", func(t *testing.T) {
