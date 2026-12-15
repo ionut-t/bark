@@ -290,20 +290,16 @@ func newCode(evidence, before, now string) bool {
 			continue
 		}
 
-		if wl, ok := wholeLine(raw, cur); ok {
-			if len(wl) >= minEvidence && !slices.Contains(old, wl) {
+		if text, isWhole, ok := matchLine(raw, cur); ok {
+			if isWhole {
+				if len(text) >= minEvidence && !slices.Contains(old, text) {
+					return true
+				}
+				whole = append(whole, text)
+			} else if judgeWhole() {
 				return true
 			}
-			whole = append(whole, wl)
-			part = append(part, wl)
-			continue
-		}
-
-		if containsSubstr(cur, rawNorm) {
-			if judgeWhole() {
-				return true
-			}
-			part = append(part, rawNorm)
+			part = append(part, text)
 			continue
 		}
 
@@ -333,29 +329,32 @@ func hasLongLine(lines []string) bool {
 // hasNewExactSubrange reports whether any contiguous subrange of at least
 // two whole lines in whole appears consecutively in cur and not in old.
 func hasNewExactSubrange(whole, cur, old []string) bool {
-	for i := range whole {
-		for j := i + 2; j <= len(whole); j++ {
-			sub := whole[i:j]
-			if !exactLines(sub, cur) {
-				break
-			}
+	for i := 0; i+2 <= len(whole); i++ {
+		curLen := longestExactPrefix(whole[i:], cur)
+		if curLen < 2 || !hasLongLine(whole[i:i+curLen]) {
+			continue
+		}
 
-			if hasLongLine(sub) && !exactLines(sub, old) {
-				return true
-			}
+		if longestExactPrefix(whole[i:i+curLen], old) < curLen {
+			return true
 		}
 	}
 
 	return false
 }
 
-// wholeLine returns the normalised line of cur that raw matches whole.
-// It tries raw as written before stripping a line number or an added-line
-// diff marker ("+ "), stopping before stripping whenever the current form
-// already appears as part of a line of cur so a partial quote isn't
-// reinterpreted as a marker.
-func wholeLine(raw string, cur []string) (string, bool) {
+// matchLine resolves raw against cur, returning the matched normalised
+// text, whether it matched a whole line of cur, and whether it matched
+// at all. It tries raw as written before stripping a line number or an
+// added-line diff marker ("+ "), stopping at the first candidate that
+// appears in cur so a literal marker (such as "- " on a Markdown bullet)
+// isn't reinterpreted or lost.
+func matchLine(raw string, cur []string) (text string, whole, ok bool) {
 	numStripped := stripEvidenceNumber(raw)
+	if normalise(numStripped) == "" && strings.Trim(raw, "0123456789 \t") == "" {
+		return "", false, false
+	}
+
 	candidates := []string{raw, numStripped, stripAddedMarker(numStripped)}
 	var prev string
 	for _, s := range candidates {
@@ -366,16 +365,20 @@ func wholeLine(raw string, cur []string) (string, bool) {
 
 		prev = l
 
+		if elided(l) {
+			return "", false, false
+		}
+
 		if slices.Contains(cur, l) {
-			return l, true
+			return l, true, true
 		}
 
 		if containsSubstr(cur, l) {
-			return "", false
+			return l, false, true
 		}
 	}
 
-	return "", false
+	return "", false, false
 }
 
 func stripAddedMarker(l string) string {
@@ -397,16 +400,25 @@ func containsSubstr(lines []string, s string) bool {
 	return false
 }
 
-// exactLines reports whether part appears in lines one after the other,
-// each matching its whole line.
-func exactLines(part, lines []string) bool {
-	for i := 0; i+len(part) <= len(lines); i++ {
-		if slices.Equal(lines[i:i+len(part)], part) {
-			return true
+// longestExactPrefix returns the length of the longest prefix of part
+// that appears consecutively in lines.
+func longestExactPrefix(part, lines []string) int {
+	best := 0
+	for i := 0; i+best < len(lines); i++ {
+		k := 0
+		for k < len(part) && i+k < len(lines) && lines[i+k] == part[k] {
+			k++
+		}
+
+		if k > best {
+			best = k
+			if best == len(part) {
+				return best
+			}
 		}
 	}
 
-	return false
+	return best
 }
 
 // codeLines returns the lines of file that aren't blank, normalised.

@@ -413,6 +413,23 @@ func TestNewCodeTrimmedLine(t *testing.T) {
 		assert.True(t, newCode("alpha beta", before, after))
 	})
 
+	t.Run("numbered partial quote keeps literal marker in adjacency check", func(t *testing.T) {
+		t.Parallel()
+
+		before := "header alpha\npayload value\n---\nother header\n- payload value extra\n"
+		after := "header alpha\npayload value\n---\nheader alpha\n- payload value extra\n"
+		assert.True(t, newCode("4\theader alpha\n5\t- payload value", before, after))
+		assert.False(t, newCode("4\theader alpha\n5\t- payload value", before, before))
+	})
+
+	t.Run("numbered blank line doesn't break adjacency", func(t *testing.T) {
+		t.Parallel()
+
+		before := "const limit = 100\na()\nb()\nc()\n"
+		after := "const limit = 100\na()\n\nc()\n"
+		assert.True(t, newCode("2\ta()\n10\t\n4\tc()", before, after))
+	})
+
 	t.Run("indentation-only change is not new code", func(t *testing.T) {
 		t.Parallel()
 
@@ -424,16 +441,16 @@ func TestNewCodeTrimmedLine(t *testing.T) {
 }
 
 // Regression test for #296: a thread fixed by removing a sentence from the
-// end of a one-line paragraph (or trimming a numeric key whose stripped form
-// is empty) resolves when the check quotes the whole trimmed line, and stays
+// end of a one-line paragraph (or trimming a numeric key or numbered short
+// bullet) resolves when the check quotes the whole trimmed line, and stays
 // open when it quotes only part of it.
 func TestApplyThreadsFixedByTrimmingLine(t *testing.T) {
 	t.Parallel()
 
 	const (
 		kept   = "Cache entries expire after one hour unless refreshed by a newer snapshot."
-		before = "## Cache layout\n\n" + kept + " Stale rows are cleared on reload.\n12345678901234567890: obsolete\n"
-		now    = "## Cache layout\n\n" + kept + "\n12345678901234567890:\n"
+		before = "## Cache layout\n\n" + kept + " Stale rows are cleared on reload.\n12345678901234567890: obsolete\n- x obsolete\n"
+		now    = "## Cache layout\n\n" + kept + "\n12345678901234567890:\n- x\n"
 	)
 	thread := Thread{
 		Point:   findings.Finding{File: "docs/cache.md", Line: 3, EndLine: 3, Title: "Drop stray sentence", Body: "Remove the last sentence.", Commit: postedOn},
@@ -444,18 +461,20 @@ func TestApplyThreadsFixedByTrimmingLine(t *testing.T) {
 	in := Input{
 		Diff:    diff,
 		Files:   map[string]string{"docs/cache.md": now},
-		Threads: []Thread{thread, thread, thread},
+		Threads: []Thread{thread, thread, thread, thread},
 	}
 	verdicts := parseThreadVerdicts(strings.Join([]string{
 		fmt.Sprintf(`{"thread":1,"verdict":"fixed","evidence":%q,"reason":"The sentence was removed from the paragraph."}`, kept),
 		`{"thread":2,"verdict":"fixed","evidence":"unless refreshed by a newer snapshot.","reason":"The sentence was removed."}`,
 		`{"thread":3,"verdict":"fixed","evidence":"12345678901234567890:","reason":"The obsolete suffix was removed."}`,
+		`{"thread":4,"verdict":"fixed","evidence":"5\t- x","reason":"The obsolete text was removed from the bullet."}`,
 	}, "\n"))
 
 	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{
 		0: "The sentence was removed from the paragraph.",
 		2: "The obsolete suffix was removed.",
+		3: "The obsolete text was removed from the bullet.",
 	}, fixed)
 	assert.Equal(t, map[int]string{1: "the check called it fixed, but the code it quoted was already there when the point was raised"}, open)
 }
