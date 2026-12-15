@@ -17,12 +17,14 @@ import (
 // fakeOllama is an Ollama server that records the context size each chat
 // request asks for.
 type fakeOllama struct {
-	contextLength int // reported by /api/show; 0 makes /api/show fail
+	contextLength int                       // reported by /api/show; 0 makes /api/show fail
+	firstShow     func(http.ResponseWriter) // optional response for the first lookup
 	chat          func(w http.ResponseWriter, stream bool)
 
 	mu     sync.Mutex
 	numCtx []int
 	paths  []string
+	shows  int
 }
 
 func (f *fakeOllama) serve(t *testing.T) {
@@ -33,6 +35,14 @@ func (f *fakeOllama) serve(t *testing.T) {
 		f.mu.Unlock()
 		switch r.URL.Path {
 		case "/api/show":
+			f.mu.Lock()
+			f.shows++
+			first := f.shows == 1
+			f.mu.Unlock()
+			if first && f.firstShow != nil {
+				f.firstShow(w)
+				return
+			}
 			if f.contextLength == 0 {
 				http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 				return
@@ -239,6 +249,39 @@ func TestTruncated(t *testing.T) {
 			}
 			require.NoError(t, <-errc)
 			assert.Equal(t, tt.truncated, truncated)
+		})
+	}
+}
+
+func TestContextLengthRetriesUntilKnown(t *testing.T) {
+	tests := []struct {
+		name  string
+		first func(http.ResponseWriter)
+	}{
+		{"unavailable", func(w http.ResponseWriter) {
+			http.Error(w, "still starting", http.StatusServiceUnavailable)
+		}},
+		{"missing context length", func(w http.ResponseWriter) {
+			_, _ = fmt.Fprintln(w, `{"model_info":{"general.architecture":"gemma3"}}`)
+		}},
+		{"zero context length", func(w http.ResponseWriter) {
+			_, _ = fmt.Fprintln(w, `{"model_info":{"general.architecture":"gemma3","gemma3.context_length":0}}`)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeOllama{contextLength: 4096, firstShow: tt.first, chat: reply}
+			f.serve(t)
+			o := New("gemma3")
+			for range 3 {
+				_, err := o.Generate(t.Context(), "", "prompt")
+				require.NoError(t, err)
+			}
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			assert.Equal(t, []int{16384, 4096, 4096}, f.numCtx)
+			assert.Equal(t, 2, f.shows)
 		})
 	}
 }
