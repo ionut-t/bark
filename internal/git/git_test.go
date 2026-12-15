@@ -464,13 +464,14 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		}
 		bin := t.TempDir()
 		started := filepath.Join(bin, "holder.started")
-		// The stand-in writes a marker, starts a child that holds its output
-		// open while the marker exists (20s at most), and waits to be killed
-		// by the deadline. The path comes in through the environment so it
-		// stays data, whatever characters the temp dir has.
+		// The stand-in starts a child that, once it has inherited the output,
+		// writes a marker and holds the output open while the marker exists
+		// (20s at most), then waits to be killed by the deadline. Sleeps are
+		// whole seconds, all POSIX sleep promises. The path comes in through
+		// the environment so it stays data, whatever characters the temp dir
+		// has.
 		script := "#!/bin/sh\n" +
-			": > \"$HOLDER_STARTED\"\n" +
-			"(i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done) &\n" +
+			"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
 			"exec sleep 20\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -490,7 +491,9 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		require.NoError(t, statErr, "the stand-in never started the child that holds its output")
 
 		require.Error(t, err)
-		assert.GreaterOrEqual(t, elapsed, deadline, "failed before the deadline, so nothing held the output open")
+		// Only output still held open after the kill makes GetCommit wait
+		// out gitWaitDelay past the deadline.
+		assert.GreaterOrEqual(t, elapsed, deadline+gitWaitDelay, "returned without waiting on the output, so nothing held it open")
 		assert.Less(t, elapsed, deadline+5*time.Second, "waited on the child holding the output past the deadline")
 	})
 
