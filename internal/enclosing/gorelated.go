@@ -189,6 +189,10 @@ func (r *related) goCallerDirs(changed []decl, dirs, tests map[string]bool) map[
 		files[d.name] = paths
 
 		for _, p := range paths {
+			if golang.Ignored(p) {
+				continue // no build takes it: it calls nothing
+			}
+
 			dirs[path.Dir(p)] = true
 
 			if golang.IsTest(p) {

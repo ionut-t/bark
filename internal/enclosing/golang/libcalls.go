@@ -60,7 +60,7 @@ func (c *Checker) libraryLiteral(tf *file, lit *ast.CompositeLit, lines map[int]
 		return LibraryCall{}, false
 	}
 
-	line := c.fset.Position(sel.Sel.Pos()).Line
+	line := c.pos(sel.Sel.Pos()).Line
 	if !lines[line] {
 		return LibraryCall{}, false
 	}
@@ -81,11 +81,19 @@ func (c *Checker) libraryLiteral(tf *file, lit *ast.CompositeLit, lines map[int]
 // outside package's function, pkg.F(), or a method of a value whose type
 // is an outside package's.
 func (c *Checker) libraryCall(tf *file, call *ast.CallExpr, lines map[int]bool) (LibraryCall, bool) {
+	// pkg.F[T](): an instance of a function, when the brackets hold types;
+	// pkg.Handlers["k"]() calls a value of a map or a slice.
 	fun := ast.Unparen(call.Fun)
 	switch f := fun.(type) {
 	case *ast.IndexExpr:
+		if !c.allTypes(tf, f.Index) {
+			return LibraryCall{}, false
+		}
 		fun = f.X
 	case *ast.IndexListExpr:
+		if !c.allTypes(tf, f.Indices...) {
+			return LibraryCall{}, false
+		}
 		fun = f.X
 	}
 
@@ -94,7 +102,7 @@ func (c *Checker) libraryCall(tf *file, call *ast.CallExpr, lines map[int]bool) 
 		return LibraryCall{}, false
 	}
 
-	line := c.fset.Position(sel.Sel.Pos()).Line
+	line := c.pos(sel.Sel.Pos()).Line
 	if !lines[line] {
 		return LibraryCall{}, false
 	}
@@ -152,4 +160,15 @@ func (c *Checker) stubOf(tf *file, x ast.Expr) *types.Package {
 	}
 
 	return pn.Imported()
+}
+
+// allTypes reports whether each of exprs, in tf, is a type.
+func (c *Checker) allTypes(tf *file, exprs ...ast.Expr) bool {
+	for _, e := range exprs {
+		if c.typeOfExpr(tf, e) == nil {
+			return false
+		}
+	}
+
+	return true
 }

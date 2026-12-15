@@ -90,3 +90,166 @@ func TestChecker_TestHelpersImplementNothingForProductionCalls(t *testing.T) {
 
 	assert.Equal(t, []string{"flags/manager.go:5 On (Manager.On implements Flags.On)"}, defLabels(got.Deeper))
 }
+
+func TestChecker_ImplementationsOfTheSelectedInterface(t *testing.T) {
+	// A call on a ReadCloser of a method Reader declares shows Reader, and
+	// what implements ReadCloser, not what implements only Reader.
+	rw := "package rw\n\n" +
+		"type Reader interface {\n\tRead()\n}\n\n" +
+		"type ReadCloser interface {\n\tReader\n\tClose()\n}\n\n" +
+		"type file struct{}\n\nfunc (f *file) Read() {}\n\n" +
+		"type conn struct{}\n\nfunc (c *conn) Read() {}\n\nfunc (c *conn) Close() {}\n"
+	app := "package app\n\nimport \"example.com/m/rw\"\n\nfunc Run(rc rw.ReadCloser) {\n\trc.Read()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "rw/rw.go": rw, "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/app.go": {6: true}})
+
+	assert.Equal(t, []string{"rw/rw.go:3 Reader"}, defLabels(got.Calls))
+	assert.Equal(t, []string{
+		"rw/rw.go:" + strconv.Itoa(lineOf(t, rw, "func (c *conn) Read")) + " Read (conn.Read implements Reader.Read)",
+		"rw/rw.go:3 Reader",
+	}, defLabels(got.Deeper))
+}
+
+func TestChecker_DefinitionsInGeneratedFiles(t *testing.T) {
+	// A //line directive names another file's lines: definitions are
+	// where the file itself has them.
+	gen := "package store\n\n//line store.proto:100\nfunc Open() {}\n"
+	app := "package app\n\nimport \"example.com/m/store\"\n\n//line app.tmpl:1\nfunc Run() {\n\tstore.Open()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "store/gen.go": gen, "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/app.go": {7: true}})
+
+	assert.Equal(t, []string{"store/gen.go:4 Open"}, defLabels(got.Calls))
+}
+
+func TestChecker_DefinitionsPastAnOutsideEmbedding(t *testing.T) {
+	// A promoted method an outside type, embedded no deeper, may shadow is
+	// unknown.
+	app := "package app\n\n" +
+		"import \"github.com/x/ext\"\n\n" +
+		"type Repo struct{}\n\nfunc (Repo) Run() {}\n\n" +
+		"type Inner struct {\n\tRepo\n}\n\n" +
+		"type Outer struct {\n\tInner\n\text.Base\n}\n\n" +
+		"func use(o Outer) {\n\to.Run()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/app.go": {lineOf(t, app, "o.Run()"): true}})
+
+	assert.Empty(t, got.Calls)
+}
+
+// fakeFlagsRepo is a repository with an interface, a production
+// implementation and test fakes: one in a test helper file of another
+// package, one in a test file of the caller's.
+func fakeFlagsRepo(app, appTest string) memRepo {
+	return memRepo{
+		"go.mod":                  "module example.com/m\n",
+		"flags/flags.go":          "package flags\n\ntype Flags interface {\n\tOn() bool\n}\n",
+		"flags/manager.go":        "package flags\n\ntype Manager struct{}\n\nfunc (m *Manager) On() bool {\n\treturn true\n}\n",
+		"support/test_helpers.go": "package support\n\ntype FakeFlags struct{}\n\nfunc (f *FakeFlags) On() bool {\n\treturn true\n}\n",
+		"app/fake_test.go":        "package app\n\ntype fakeFlags struct{}\n\nfunc (f fakeFlags) On() bool {\n\treturn true\n}\n",
+		"app/app.go":              app,
+		"app/app_test.go":         appTest,
+	}
+}
+
+func TestChecker_TestFakesImplementForTestCalls(t *testing.T) {
+	// A test call reaches test fakes: those of test helper files, and of
+	// its own package's test files.
+	appTest := "package app\n\nimport \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n"
+	repo := fakeFlagsRepo("package app\n", appTest)
+	c := newCheckerWithTests(t, repo, []string{"app"})
+	c.opts.MaxImplementations = 3
+
+	got := c.Definitions(map[string]map[int]bool{"app/app_test.go": {6: true}})
+
+	assert.ElementsMatch(t, []string{
+		"flags/manager.go:5 On (Manager.On implements Flags.On)",
+		"support/test_helpers.go:5 On (FakeFlags.On implements Flags.On)",
+		"app/fake_test.go:5 On (fakeFlags.On implements Flags.On)",
+	}, defLabels(got.Deeper))
+}
+
+func TestChecker_TestAndProductionCallsOfOneMethod(t *testing.T) {
+	// The same interface method called from production and from a test:
+	// the interface is shown once, and the test call reaches the fakes.
+	call := "import \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n"
+	repo := fakeFlagsRepo("package app\n\n"+call, "package app\n\n"+call)
+	c := newCheckerWithTests(t, repo, []string{"app"})
+	c.opts.MaxImplementations = 3
+
+	got := c.Definitions(map[string]map[int]bool{
+		"app/app.go":      {6: true},
+		"app/app_test.go": {6: true},
+	})
+
+	assert.Equal(t, []string{"flags/flags.go:3 Flags"}, defLabels(got.Calls))
+	assert.ElementsMatch(t, []string{
+		"flags/manager.go:5 On (Manager.On implements Flags.On)",
+		"support/test_helpers.go:5 On (FakeFlags.On implements Flags.On)",
+		"app/fake_test.go:5 On (fakeFlags.On implements Flags.On)",
+	}, defLabels(got.Deeper))
+}
+
+func TestChecker_DefinitionsOfAPlatformFile(t *testing.T) {
+	// A Windows file is checked with its Windows siblings; what another
+	// package's Linux files declare isn't in its build.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"sys/sys.go":            "package sys\n",
+		"sys/use_windows.go":    "package sys\n\nimport \"example.com/m/disk\"\n\nfunc Use() {\n\thelper()\n\tdisk.Open()\n}\n",
+		"sys/helper_windows.go": "package sys\n\nfunc helper() {}\n",
+		"sys/helper_linux.go":   "package sys\n\nfunc helper() {}\n",
+		"disk/open_linux.go":    "package disk\n\nfunc Open() {}\n",
+		"disk/open_windows.go":  "package disk\n\nfunc Open() {}\n",
+	}
+	c := newChecker(t, repo, "sys")
+
+	got := c.Definitions(map[string]map[int]bool{"sys/use_windows.go": {6: true, 7: true}})
+
+	assert.Equal(t, []string{"sys/helper_windows.go:3 helper"}, defLabels(got.Calls))
+}
+
+func TestChecker_DefinitionsOfAPackageNamedLikeATest(t *testing.T) {
+	// fixtures.go, no test file, may declare package fixtures_test.
+	repo := memRepo{
+		"go.mod":               "module example.com/m\n",
+		"fixtures/fixtures.go": "package fixtures_test\n\nfunc Load() {}\n",
+		"app/app.go":           "package app\n\nimport fixtures \"example.com/m/fixtures\"\n\nfunc Run() {\n\tfixtures.Load()\n}\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/app.go": {6: true}})
+
+	assert.Equal(t, []string{"fixtures/fixtures.go:3 Load"}, defLabels(got.Calls))
+}
+
+func TestChecker_InterfacesEmbeddingKnownContracts(t *testing.T) {
+	// error and an inline interface declare all their methods: an
+	// interface embedding them is complete.
+	tests := map[string]string{
+		"error":            "error",
+		"inline interface": "interface{ Error() string }",
+	}
+
+	for name, embed := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := memRepo{
+				"go.mod": "module example.com/m\n",
+				"store/store.go": "package store\n\n" +
+					"type Store interface {\n\t" + embed + "\n\tClose()\n}\n\n" +
+					"type Disk struct{}\n\nfunc (d *Disk) Error() string {\n\treturn \"\"\n}\n\nfunc (d *Disk) Close() {}\n",
+				"app/app.go": "package app\n\nimport \"example.com/m/store\"\n\nfunc Run(s store.Store) {\n\ts.Close()\n}\n",
+			}
+			c := newChecker(t, repo, "app")
+
+			got := c.Definitions(map[string]map[int]bool{"app/app.go": {6: true}})
+
+			assert.Equal(t, []string{"store/store.go:14 Close (Disk.Close implements Store.Close)"}, defLabels(got.Deeper))
+		})
+	}
+}

@@ -3,6 +3,7 @@ package golang
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/token"
 	"go/types"
 	"path"
@@ -57,13 +58,20 @@ func (c *Checker) key(obj types.Object) string {
 		obj = f.Origin()
 	}
 
-	p := c.fset.Position(obj.Pos())
+	p := c.pos(obj.Pos())
 	return fmt.Sprintf("%s:%d:%d", p.Filename, p.Line, p.Column)
 }
 
 // position returns where obj's name is declared.
 func (c *Checker) position(obj types.Object) token.Position {
-	return c.fset.Position(obj.Pos())
+	return c.pos(obj.Pos())
+}
+
+// pos returns where p is in its file, by the file's own lines: not those
+// a //line directive names (a generated file's template), which the diff
+// and the repository know nothing of.
+func (c *Checker) pos(p token.Pos) token.Position {
+	return c.fset.PositionFor(p, false)
 }
 
 // interfaceOf returns the named interface fn, an interface's method, is
@@ -234,6 +242,11 @@ func (c *Checker) complete(tn types.Object, seen map[types.Object]bool) bool {
 	}
 	seen[tn] = true
 
+	// error declares Error() string, and nothing else.
+	if tn == types.Universe.Lookup("error") {
+		return true
+	}
+
 	name, ok := tn.(*types.TypeName)
 	if !ok || !c.inRepo(tn) {
 		return false
@@ -255,9 +268,23 @@ func (c *Checker) complete(tn types.Object, seen map[types.Object]bool) bool {
 		return c.complete(c.resolveTypeIdent(name, ts, id), seen)
 	}
 
+	return c.completeLiteral(name, ts, it, seen)
+}
+
+// completeLiteral reports whether the interface it, written in the
+// declaration ts of tn, declares all its methods: each it embeds is
+// complete, or an interface written in place whose own are.
+func (c *Checker) completeLiteral(tn *types.TypeName, ts *ast.TypeSpec, it *ast.InterfaceType, seen map[types.Object]bool) bool {
 	for _, fd := range it.Methods.List {
 		if len(fd.Names) > 0 {
 			continue // a method
+		}
+
+		if inline, ok := ast.Unparen(fd.Type).(*ast.InterfaceType); ok {
+			if !c.completeLiteral(tn, ts, inline, seen) {
+				return false
+			}
+			continue
 		}
 
 		id := typeIdent(fd.Type)
@@ -265,7 +292,7 @@ func (c *Checker) complete(tn types.Object, seen map[types.Object]bool) bool {
 			return false // a union or an inline constraint
 		}
 
-		if !c.complete(c.resolveTypeIdent(name, ts, id), seen) {
+		if !c.complete(c.resolveTypeIdent(tn, ts, id), seen) {
 			return false
 		}
 	}
@@ -315,15 +342,159 @@ func testNamed(p string) bool {
 	return IsTest(p) || strings.HasPrefix(path.Base(p), "test_")
 }
 
-// visibleFrom reports whether obj may be what a name in the file p
+// visibleFrom reports whether obj may be what a name in tf, the file p,
 // means: a declaration of a test file only to a test file, as the go
-// tool builds them.
-func (c *Checker) visibleFrom(obj types.Object, p string) bool {
-	if !obj.Pos().IsValid() || IsTest(p) {
+// tool builds them, and, in a file checked for a build of its own (see
+// variant), one of a file that build takes. A package it imports is
+// checked for the default build, and may declare the name in a file of
+// that build alone.
+func (c *Checker) visibleFrom(obj types.Object, tf *file, p string) bool {
+	if !obj.Pos().IsValid() {
 		return true
 	}
 
-	return !IsTest(c.position(obj).Filename)
+	decl := c.position(obj).Filename
+	if !IsTest(p) && IsTest(decl) {
+		return false
+	}
+
+	if tf.build == nil || !c.inRepo(obj) {
+		return true
+	}
+
+	return c.takes(tf.build, decl)
+}
+
+// takes reports whether the build b takes the Go file p.
+func (c *Checker) takes(b *build.Context, p string) bool {
+	k := buildFile{build: b, path: p}
+	if ok, found := c.taken[k]; found {
+		return ok
+	}
+
+	ok, err := b.MatchFile(path.Dir(p), path.Base(p))
+	c.taken[k] = err == nil && ok
+
+	return c.taken[k]
+}
+
+// shadowed reports whether s, a field or method promoted through embedded
+// fields, may not be what Go selects: a type from outside the repository,
+// whose members are unknown (see placeholders), or one that couldn't be
+// told, is embedded no deeper than s is found; a member of it of the
+// name would be selected instead, or make the selection ambiguous.
+func (c *Checker) shadowed(s *types.Selection) bool {
+	depth := len(s.Index()) - 1
+	if depth == 0 {
+		return false
+	}
+
+	return c.unknownEmbedded(s.Recv(), 1, depth, map[types.Type]bool{})
+}
+
+// unknownEmbedded reports whether the struct t, whose embedded fields'
+// members are at level, or a struct it embeds, down to depth, embeds a
+// type whose members are unknown.
+func (c *Checker) unknownEmbedded(t types.Type, level, depth int, seen map[types.Type]bool) bool {
+	if n := named(t); n != nil {
+		if seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+
+	st, ok := underlyingStruct(t)
+	if !ok {
+		return false
+	}
+
+	for f := range st.Fields() {
+		if !f.Embedded() {
+			continue
+		}
+
+		if invalid(f.Type()) {
+			return true
+		}
+
+		if n := named(f.Type()); n != nil && c.stubs[n.Obj().Pkg()] {
+			return true
+		}
+
+		if level < depth && c.unknownEmbedded(f.Type(), level+1, depth, seen) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// viaInterface returns the named interface a call of the method s selects
+// goes through: the type it's selected on, the embedded field it's
+// promoted from, or a type parameter's constraint; ok reports a call
+// through an interface, though nil when that one has no name.
+func viaInterface(s *types.Selection) (iface *types.Named, ok bool) {
+	t := s.Recv()
+
+	idx := s.Index()
+	for _, x := range idx[:len(idx)-1] {
+		st, isStruct := underlyingStruct(t)
+		if !isStruct || x >= st.NumFields() {
+			return nil, false
+		}
+		t = st.Field(x).Type()
+	}
+
+	if tp, isParam := types.Unalias(t).(*types.TypeParam); isParam {
+		t = tp.Constraint()
+	}
+
+	if !types.IsInterface(t) {
+		return nil, false
+	}
+
+	return named(t), true
+}
+
+// as returns the named type n as the package pkg sees it, its own or one
+// it imports: the Checker may check a package more than once (with its
+// test files, for another build), and the types of one check aren't
+// identical to another's. Past what can be told, n itself.
+func as(pkg *types.Package, n *types.Named) *types.Named {
+	if pkg == nil || n == nil || n.Obj().Pkg() == nil {
+		return n
+	}
+
+	own := n.Obj().Pkg()
+	if n.Obj().Parent() != own.Scope() || n.TypeArgs().Len() > 0 {
+		return n // a local type, or an instance
+	}
+
+	seen := pkg
+	if pkg.Path() != own.Path() {
+		seen = nil
+		for _, imp := range pkg.Imports() {
+			if imp.Path() == own.Path() {
+				seen = imp
+				break
+			}
+		}
+	}
+
+	if seen == nil || seen == own {
+		return n
+	}
+
+	tn, ok := seen.Scope().Lookup(n.Obj().Name()).(*types.TypeName)
+	if !ok {
+		return n
+	}
+
+	if m := named(tn.Type()); m != nil {
+		return m
+	}
+
+	return n
 }
 
 // typeSignature returns the types the declaration of tn names that a
@@ -411,7 +582,7 @@ func (c *Checker) members(tn *types.TypeName) map[string][]Span {
 	}
 
 	line := func(p token.Pos) int {
-		return c.fset.Position(p).Line
+		return c.pos(p).Line
 	}
 
 	out := map[string][]Span{}
@@ -477,7 +648,7 @@ func (c *Checker) indexTypeSpecs(p string) map[int]*ast.TypeSpec {
 
 	ast.Inspect(s.file, func(n ast.Node) bool {
 		if ts, ok := n.(*ast.TypeSpec); ok {
-			idx[c.fset.Position(ts.Name.Pos()).Offset] = ts
+			idx[c.pos(ts.Name.Pos()).Offset] = ts
 		}
 
 		return true

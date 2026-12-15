@@ -33,3 +33,20 @@ func TestChecker_LibraryCalls(t *testing.T) {
 		{Line: 11, Call: "klog.Options", Package: "k8s.io/klog/v2"},
 	}, got)
 }
+
+func TestChecker_LibraryCallsOfIndexedValues(t *testing.T) {
+	// pkg.F[int]() instantiates a library function; pkg.Handlers["k"]()
+	// calls a value of a map, which isn't one.
+	app := "package app\n\n" +
+		"import \"github.com/x/hooks\"\n\n" +
+		"func Run() {\n" +
+		"\thooks.Get[int]()\n" +
+		"\thooks.Handlers[\"start\"]()\n" +
+		"}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	got := c.LibraryCalls("app/app.go", map[int]bool{6: true, 7: true})
+
+	assert.Equal(t, []LibraryCall{{Line: 6, Call: "hooks.Get", Package: "github.com/x/hooks"}}, got)
+}

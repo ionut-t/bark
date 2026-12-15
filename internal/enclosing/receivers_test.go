@@ -845,8 +845,8 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 			})
 		}
 		t.Run("a changed file another build takes", func(t *testing.T) {
-			// Checked with the files every build takes: Outer, declared
-			// only for Windows, is unknown there.
+			// Checked with the files its build, Windows, takes: there int
+			// is Level's, and Server's Load comes first.
 			repo := with(goScopeRepo, fakeRepo{
 				"app/def_windows.go":    def,
 				"app/shadow_windows.go": "package app\n\ntype int struct {\n\tServer\n}\n",
@@ -854,8 +854,8 @@ func TestReceivers_GoDefinedTypes(t *testing.T) {
 			runReceiverCases(t, repo, []receiverCase{{
 				name: "use", path: "app/use_windows.go",
 				code:   "package app\n\nfunc Run(ou *Outer, st *Store) {\n\tst.Stop()\n\tou.Load()\n}\n",
-				keep:   []site{storeStop},
-				reject: []site{storeLoad, serverLoad},
+				keep:   []site{storeStop, serverLoad},
+				reject: []site{storeLoad},
 			}})
 		})
 		t.Run("an interface", func(t *testing.T) {

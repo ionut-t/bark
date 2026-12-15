@@ -42,8 +42,11 @@ type found struct {
 	obj  types.Object
 	tier int
 
-	// method is the interface method called, when obj is the interface.
+	// method is the interface method called, when obj is the interface
+	// declaring it, and via the interface it's called through, nil when
+	// that one has no name (see viaInterface).
 	method *types.Func
+	via    *types.Named
 
 	// from is the file of the use.
 	from string
@@ -87,16 +90,31 @@ func (c *Checker) Definitions(targets map[string]map[int]bool) Defs {
 	return f.defs()
 }
 
-// add records obj, if the repository's and not found yet; a call through
-// an interface is found once per method.
-func (f *finder) add(obj types.Object, tier int, method *types.Func, from string) {
-	if !f.c.inRepo(obj) {
+// add records obj, if the repository's and not found yet.
+func (f *finder) add(obj types.Object, tier int, from string) {
+	f.addFound(found{obj: obj, tier: tier, from: from})
+}
+
+// addFound records fo, if its declaration is the repository's and not
+// found yet; a call through an interface is found once per method, the
+// interface it's called through, and whether from a test, which reaches
+// test fakes (see implementations). Each is shown once (see defs).
+func (f *finder) addFound(fo found) {
+	if !f.c.inRepo(fo.obj) {
 		return
 	}
 
-	k := f.c.key(obj)
-	if method != nil {
-		k += "." + method.Name()
+	k := f.c.key(fo.obj)
+	if fo.method != nil {
+		k += "." + fo.method.Name()
+
+		if fo.via != nil {
+			k += " via " + f.c.key(fo.via.Obj())
+		}
+
+		if testNamed(fo.from) {
+			k += " from tests"
+		}
 	}
 
 	if f.seen[k] {
@@ -104,8 +122,7 @@ func (f *finder) add(obj types.Object, tier int, method *types.Func, from string
 	}
 	f.seen[k] = true
 
-	fo := found{obj: obj, tier: tier, method: method, from: from}
-	if tier == tierDeeper {
+	if fo.tier == tierDeeper {
 		f.next = append(f.next, fo)
 	} else {
 		f.first = append(f.first, fo)
@@ -115,7 +132,7 @@ func (f *finder) add(obj types.Object, tier int, method *types.Func, from string
 // addTypes records the declared types t is spelled with.
 func (f *finder) addTypes(t types.Type, tier int, from string) {
 	eachNamed(t, func(tn *types.TypeName) {
-		f.add(tn, tier, nil, from)
+		f.add(tn, tier, from)
 	})
 }
 
@@ -147,7 +164,7 @@ func (f *finder) scan(p string, lines map[int]bool) {
 	var params []types.Object
 	ast.Inspect(tf.file, func(n ast.Node) bool {
 		id, ok := n.(*ast.Ident)
-		if !ok || !lines[c.fset.Position(id.Pos()).Line] {
+		if !ok || !lines[c.pos(id.Pos()).Line] {
 			return true
 		}
 
@@ -156,17 +173,26 @@ func (f *finder) scan(p string, lines map[int]bool) {
 			obj = c.unchecked(tf, id, sels[id], inType[id])
 		}
 
-		if obj != nil && !c.visibleFrom(obj, p) {
+		if obj != nil && !c.visibleFrom(obj, tf, p) {
+			return true
+		}
+
+		var s *types.Selection
+		if sel := sels[id]; sel != nil {
+			s = tf.info.Selections[sel]
+		}
+
+		if s != nil && c.shadowed(s) {
 			return true
 		}
 
 		switch o := obj.(type) {
 		case *types.TypeName:
 			if _, isParam := o.Type().(*types.TypeParam); !isParam {
-				f.add(o, tierTypes, nil, p)
+				f.add(o, tierTypes, p)
 			}
 		case *types.Func:
-			f.useFunc(o.Origin(), p)
+			f.useFunc(o.Origin(), s, p)
 		case *types.Var:
 			fn := innermostFunc(funcs, id.Pos())
 			if o.IsField() {
@@ -185,17 +211,30 @@ func (f *finder) scan(p string, lines map[int]bool) {
 	}
 }
 
-// useFunc records a call of fn from the file p: through an interface, the
-// interface with the method read.
-func (f *finder) useFunc(fn *types.Func, p string) {
+// useFunc records a call of fn, selected by s if by a selector, from the
+// file p: through an interface, the interface declaring the method, with
+// the method read, and the one it's called through, whose
+// implementations it reaches.
+func (f *finder) useFunc(fn *types.Func, s *types.Selection, p string) {
 	iface := interfaceOf(fn)
 	if iface == nil {
-		f.add(fn, tierCalls, nil, p)
+		f.add(fn, tierCalls, p)
 		return
 	}
 
+	via := iface
+	if s != nil {
+		via, _ = viaInterface(s)
+	}
+
 	f.access(iface.Obj(), fn.Name())
-	f.add(iface.Obj(), tierCalls, fn, p)
+	f.addFound(found{
+		obj:    iface.Obj(),
+		tier:   tierCalls,
+		method: fn,
+		via:    via,
+		from:   p,
+	})
 }
 
 // useField records a read of the field v, selected by sel, in the
@@ -221,7 +260,7 @@ func (f *finder) useField(tf *file, v *types.Var, sel *ast.SelectorExpr, fn ast.
 	}
 
 	if n := named(recv.Type()); n != nil {
-		f.add(n.Obj(), tierTypes, nil, p)
+		f.add(n.Obj(), tierTypes, p)
 	}
 
 	f.addTypes(v.Type(), tierTypes, p)
@@ -236,7 +275,7 @@ func (f *finder) followFirst() {
 
 	for _, fo := range f.first {
 		addNext := func(tn *types.TypeName) {
-			f.add(tn, tierDeeper, nil, fo.from)
+			f.add(tn, tierDeeper, fo.from)
 		}
 
 		switch o := fo.obj.(type) {
@@ -245,8 +284,10 @@ func (f *finder) followFirst() {
 
 		case *types.TypeName:
 			if fo.method != nil {
-				impls := c.implementations(o, fo.method, fo.from)
-				f.impls = append(f.impls, impls...)
+				if fo.via != nil {
+					impls := c.implementations(o, fo.via, fo.method, fo.from)
+					f.impls = append(f.impls, impls...)
+				}
 
 				eachResult(fo.method, addNext)
 				continue
@@ -259,11 +300,29 @@ func (f *finder) followFirst() {
 	}
 }
 
-// defs returns what was found, by tier.
+// defs returns what was found, by tier, each declaration once a tier: an
+// interface called through from production and from tests, or through
+// two interfaces, is found twice.
 func (f *finder) defs() Defs {
 	var out Defs
+
+	shown := map[string]bool{}
+	once := func(tier int, d Def) bool {
+		k := fmt.Sprintf("%d %s:%d %s", tier, d.Path, d.Line, d.Name)
+		if shown[k] {
+			return false
+		}
+		shown[k] = true
+
+		return true
+	}
+
 	for _, fo := range f.first {
 		d := f.def(fo.obj)
+		if !once(fo.tier, d) {
+			continue
+		}
+
 		if fo.tier == tierTypes {
 			out.Types = append(out.Types, d)
 		} else {
@@ -271,10 +330,16 @@ func (f *finder) defs() Defs {
 		}
 	}
 
-	out.Deeper = append(out.Deeper, f.impls...)
+	for _, d := range f.impls {
+		if once(tierDeeper, d) {
+			out.Deeper = append(out.Deeper, d)
+		}
+	}
 
 	for _, fo := range f.next {
-		out.Deeper = append(out.Deeper, f.def(fo.obj))
+		if d := f.def(fo.obj); once(tierDeeper, d) {
+			out.Deeper = append(out.Deeper, d)
+		}
 	}
 
 	return out
@@ -510,37 +575,49 @@ func (c *Checker) typeOfExpr(tf *file, e ast.Expr) types.Type {
 }
 
 // implementations returns the repository's methods implementing method,
-// declared by the interface iface, a call from the file from reaches:
+// which the interface declared declares, called through the interface
+// iface (declared itself, or one embedding it), a call from the file from
+// reaches:
 // those of types that implement iface, none of test code (see
-// testSupport) for a call outside tests, and none at all past
-// MaxImplementations of them.
-func (c *Checker) implementations(iface *types.TypeName, method *types.Func, from string) []Def {
-	in := named(iface.Type())
-	if in == nil {
-		return nil
-	}
-
+// testSupport) for a call outside tests, and for a test call those of its
+// own package's test files too; none at all past MaxImplementations of
+// them.
+func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, method *types.Func, from string) []Def {
 	paths, err := c.repo.Grep(c.ctx, method.Name(), "*.go")
 	if err != nil || len(paths) > c.opts.MaxGrepFiles {
 		return nil
 	}
 
+	// A test sees test helper files (test_helpers.go), not another
+	// package's test files.
+	fromTest := testNamed(from)
+
 	dirs := map[string]bool{}
 	for _, p := range paths {
-		if !testNamed(p) {
-			dirs[path.Dir(p)] = true
+		if Ignored(p) || IsTest(p) || !fromTest && testNamed(p) {
+			continue
+		}
+		dirs[path.Dir(p)] = true
+	}
+
+	var pkgs []*types.Package
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		pkg, _ := c.ImportFrom(c.importPath(dir), "", 0)
+		if pkg != nil && !c.stubs[pkg] {
+			pkgs = append(pkgs, pkg)
 		}
 	}
 
-	fromTest := testNamed(from)
+	// The test's own package, checked with its test files.
+	if tf := c.fileOf(from); fromTest && tf != nil && tf.pkg != nil {
+		pkgs = append(pkgs, tf.pkg)
+	}
+
 	seen := map[string]bool{}
 
 	var out []Def
-	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
-		pkg, _ := c.ImportFrom(c.importPath(dir), "", 0)
-		if pkg == nil || c.stubs[pkg] {
-			continue
-		}
+	for _, pkg := range pkgs {
+		in := as(pkg, iface)
 
 		for _, name := range pkg.Scope().Names() {
 			tn, ok := pkg.Scope().Lookup(name).(*types.TypeName)
@@ -570,7 +647,7 @@ func (c *Checker) implementations(iface *types.TypeName, method *types.Func, fro
 				Name: m.Name(),
 				Label: fmt.Sprintf(
 					"%s.%s implements %s.%s",
-					tn.Name(), m.Name(), iface.Name(), method.Name(),
+					tn.Name(), m.Name(), declared.Name(), method.Name(),
 				),
 			})
 		}

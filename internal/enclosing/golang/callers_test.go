@@ -27,3 +27,99 @@ func TestChecker_Callers(t *testing.T) {
 		{Path: "tui/use.go", Line: 8, Through: "Sizer"},
 	}, got)
 }
+
+func TestChecker_CallersThroughTheSelectedInterface(t *testing.T) {
+	// A call is through the interface it's made on, not the one declaring
+	// the method: a type with Read alone isn't called through ReadCloser.
+	rw := "package rw\n\n" +
+		"type Reader interface {\n\tRead()\n}\n\n" +
+		"type ReadCloser interface {\n\tReader\n\tClose()\n}\n\n" +
+		"type file struct{}\n\nfunc (f *file) Read() {}\n"
+	use := "package rw\n\n" +
+		"func a(r Reader) {\n\tr.Read()\n}\n\n" +
+		"func b(rc ReadCloser) {\n\trc.Read()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "rw/rw.go": rw, "rw/use.go": use}
+	c := newChecker(t, repo, "rw")
+
+	l := lineOf(t, rw, "func (f *file) Read")
+	got := c.Callers("rw/rw.go", "Read", l, l, []string{"rw/use.go"})
+
+	assert.Equal(t, []CallSite{{Path: "rw/use.go", Line: 4, Through: "Reader"}}, got)
+}
+
+func TestChecker_CallersOfGeneratedFiles(t *testing.T) {
+	// A //line directive names another file's lines; the diff's are the
+	// file's own.
+	gen := "package store\n\n//line store.proto:100\nfunc Open() {}\n"
+	use := "package app\n\nimport \"example.com/m/store\"\n\nfunc Run() {\n\tstore.Open()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "store/gen.go": gen, "app/app.go": use}
+	c := newChecker(t, repo, "app", "store")
+
+	got := c.Callers("store/gen.go", "Open", 4, 4, []string{"app/app.go"})
+
+	assert.Equal(t, []CallSite{{Path: "app/app.go", Line: 6}}, got)
+}
+
+func TestChecker_CallersPastAnOutsideEmbedding(t *testing.T) {
+	// An outside type's members are unknown: embedded no deeper than the
+	// method promoted, it may hold the method Go selects instead.
+	app := "package app\n\n" +
+		"import \"github.com/x/ext\"\n\n" +
+		"type Repo struct{}\n\nfunc (Repo) Run() {}\n\n" +
+		"type Inner struct {\n\tRepo\n}\n\n" +
+		"type Outer struct {\n\tInner\n\text.Base\n}\n\n" +
+		"type Plain struct {\n\tInner\n}\n\n" +
+		"func use(o Outer, p Plain) {\n\to.Run()\n\tp.Run()\n}\n"
+	repo := memRepo{"go.mod": "module example.com/m\n", "app/app.go": app}
+	c := newChecker(t, repo, "app")
+
+	l := lineOf(t, app, "func (Repo) Run")
+	got := c.Callers("app/app.go", "Run", l, l, []string{"app/app.go"})
+
+	assert.Equal(t, []CallSite{{Path: "app/app.go", Line: lineOf(t, app, "p.Run()")}}, got)
+}
+
+func TestChecker_CallersWithTestDeclarations(t *testing.T) {
+	// A method a test file declares is in the test build only: through
+	// it a type implements an interface for tests, not for production.
+	size := "package tui\n\n" +
+		"type Sizer interface {\n\tsetSize(n int)\n\treset()\n}\n\n" +
+		"type list struct{}\n\nfunc (l *list) setSize(n int) {}\n"
+	use := "package tui\n\nfunc b(s Sizer) {\n\ts.setSize(1)\n}\n"
+	repo := memRepo{
+		"go.mod":           "module example.com/m\n",
+		"tui/size.go":      size,
+		"tui/use.go":       use,
+		"tui/list_test.go": "package tui\n\nfunc (l *list) reset() {}\n",
+		"tui/use_test.go":  "package tui\n\nfunc c(s Sizer) {\n\ts.setSize(2)\n}\n",
+	}
+	c := newCheckerWithTests(t, repo, []string{"tui"})
+
+	l := lineOf(t, size, "func (l *list) setSize")
+	got := c.Callers("tui/size.go", "setSize", l, l, []string{"tui/use.go", "tui/use_test.go"})
+
+	assert.Equal(t, []CallSite{{Path: "tui/use_test.go", Line: 4, Through: "Sizer"}}, got)
+}
+
+func TestChecker_CallersInFilesNoBuildTakes(t *testing.T) {
+	// Go never builds a file named _x.go or .x.go, nor one under testdata:
+	// a call there calls nothing. A Windows file is built, by Windows.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"store/store.go":        "package store\n\nfunc F() {}\n",
+		"store/use.go":          "package store\n\nfunc a() {\n\tF()\n}\n",
+		"store/use_windows.go":  "package store\n\nfunc b() {\n\tF()\n}\n",
+		"store/_scratch.go":     "package store\n\nfunc c() {\n\tF()\n}\n",
+		"store/.draft.go":       "package store\n\nfunc d() {\n\tF()\n}\n",
+		"store/testdata/use.go": "package testdata\n\nimport \"example.com/m/store\"\n\nfunc e() {\n\tstore.F()\n}\n",
+	}
+	c := newChecker(t, repo, "store", "store/testdata")
+
+	files := []string{"store/.draft.go", "store/_scratch.go", "store/testdata/use.go", "store/use.go", "store/use_windows.go"}
+	got := c.Callers("store/store.go", "F", 3, 3, files)
+
+	assert.Equal(t, []CallSite{
+		{Path: "store/use.go", Line: 4},
+		{Path: "store/use_windows.go", Line: 4},
+	}, got)
+}

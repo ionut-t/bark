@@ -8,8 +8,8 @@
 // module cache or network is used, and no code is built.
 //
 // Packages that hold a target line or a possible caller are checked with
-// their function bodies and test files; the others, which they import,
-// without bodies.
+// their function bodies, and their test files apart; the others, which
+// they import, without bodies.
 //
 // A Checker answers with positions (a file, a line, a name), not with
 // declarations: the caller maps them onto its own.
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -50,9 +51,9 @@ type Repo interface {
 // limits.
 type Options struct {
 	// Full are the directories whose packages are checked with bodies,
-	// and Tests those checked with their test files too: a test file's
-	// declarations may change what production code means (type int
-	// struct{}), so they're read only where a test file is targeted.
+	// and Tests those whose test files are checked too, apart from the
+	// package (see checkTests): a test file's declarations may change
+	// what code means (type int struct{}), in tests alone.
 	Full  map[string]bool
 	Tests map[string]bool
 
@@ -98,6 +99,14 @@ type Checker struct {
 
 	// specs indexes a file's type declarations by their name's offset.
 	specs map[string]map[int]*ast.TypeSpec
+
+	// taken caches whether a build of a variant takes a file (see takes).
+	taken map[buildFile]bool
+}
+
+type buildFile struct {
+	build *build.Context
+	path  string
 }
 
 type module struct {
@@ -115,6 +124,11 @@ type file struct {
 	file *ast.File
 	pkg  *types.Package
 	info *types.Info
+
+	// build is the build the file was checked for, when not the default
+	// (see variant), and unbuilt reports one no build takes.
+	build   *build.Context
+	unbuilt bool
 }
 
 // targetOS and targetArch are the build packages are checked for.
@@ -132,6 +146,54 @@ var everyBuildTargets = [][2]string{
 	{"darwin", "386"},
 	{"js", "wasm"},
 	{"plan9", "arm"},
+}
+
+// variantTargets are the builds a file the default build leaves out is
+// checked for: the first that takes it (see buildOf).
+var variantTargets = [][2]string{
+	{"linux", "amd64"},
+	{"windows", "amd64"},
+	{"darwin", "arm64"},
+	{"linux", "arm64"},
+	{"freebsd", "amd64"},
+	{"openbsd", "amd64"},
+	{"netbsd", "amd64"},
+	{"dragonfly", "amd64"},
+	{"solaris", "amd64"},
+	{"illumos", "amd64"},
+	{"aix", "ppc64"},
+	{"android", "arm64"},
+	{"ios", "arm64"},
+	{"js", "wasm"},
+	{"wasip1", "wasm"},
+	{"plan9", "amd64"},
+	{"zos", "s390x"},
+	{"linux", "386"},
+	{"linux", "arm"},
+	{"linux", "riscv64"},
+	{"linux", "ppc64le"},
+	{"linux", "s390x"},
+	{"linux", "mips64le"},
+	{"linux", "loong64"},
+	{"windows", "386"},
+	{"windows", "arm64"},
+}
+
+// archTags are the feature tags of each architecture's default level, as
+// the go command sets them: amd64.v1, arm64.v8.0.
+var archTags = map[string][]string{
+	"386":      {"386.sse2"},
+	"amd64":    {"amd64.v1"},
+	"arm":      {"arm.5", "arm.6", "arm.7"},
+	"arm64":    {"arm64.v8.0"},
+	"mips":     {"mips.hardfloat"},
+	"mipsle":   {"mipsle.hardfloat"},
+	"mips64":   {"mips64.hardfloat"},
+	"mips64le": {"mips64le.hardfloat"},
+	"ppc64":    {"ppc64.power8"},
+	"ppc64le":  {"ppc64le.power8"},
+	"riscv64":  {"riscv64.rva20u64"},
+	"wasm":     {"wasm.satconv", "wasm.signext"},
 }
 
 // New returns the Checker of repo, or an error when its files can't be
@@ -154,6 +216,7 @@ func New(ctx context.Context, repo Repo, opts Options) (*Checker, error) {
 		stubs:  map[*types.Package]bool{},
 		infos:  map[string]*file{},
 		specs:  map[string]map[int]*ast.TypeSpec{},
+		taken:  map[buildFile]bool{},
 	}
 	c.bctx = c.buildContext()
 
@@ -192,8 +255,6 @@ func New(ctx context.Context, repo Repo, opts Options) (*Checker, error) {
 // read through the repository.
 func (c *Checker) buildContext() build.Context {
 	bctx := build.Default
-	bctx.GOOS = targetOS
-	bctx.GOARCH = targetArch
 	bctx.BuildTags = nil
 	bctx.CgoEnabled = true
 	bctx.JoinPath = path.Join
@@ -207,7 +268,24 @@ func (c *Checker) buildContext() build.Context {
 		return io.NopCloser(bytes.NewReader(s.src)), nil
 	}
 
-	return bctx
+	return withTarget(bctx, targetOS, targetArch)
+}
+
+// withTarget returns b for the system goos and the architecture goarch,
+// with that architecture's feature tags: the host's describe the machine
+// Bark runs on.
+func withTarget(b build.Context, goos, goarch string) build.Context {
+	b.GOOS, b.GOARCH = goos, goarch
+
+	var tags []string
+	for _, t := range build.Default.ToolTags {
+		if strings.HasPrefix(t, "goexperiment.") {
+			tags = append(tags, t)
+		}
+	}
+	b.ToolTags = append(tags, archTags[goarch]...)
+
+	return b
 }
 
 // modulePath returns the module path a go.mod declares, or "".
@@ -337,9 +415,9 @@ func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
 
 	// One package clause wins: a directory may hold a file another build
 	// ignores (package main with //go:build ignore is left out above).
-	name := majorityPackage(srcs)
+	name := majorityPackage(names, srcs)
 
-	for _, s := range srcs {
+	for i, s := range srcs {
 		if s == nil {
 			continue
 		}
@@ -348,6 +426,7 @@ func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
 		switch {
 		case clause == name:
 			pkg = append(pkg, s.file)
+		case !IsTest(names[i]):
 		case clause == name+"_test":
 			xtest = append(xtest, s.file)
 		case name == "" && strings.HasSuffix(clause, "_test"):
@@ -380,13 +459,23 @@ func (c *Checker) matching(dir string, names []string) []*source {
 	return srcs
 }
 
-// majorityPackage returns the package clause most of srcs declare,
-// leaving out external test packages; on a tie, the first by name.
-func majorityPackage(srcs []*source) string {
+// majorityPackage returns the package clause most of srcs, the files
+// names, declare: of those not test files, any clause (fixtures.go may
+// declare package fixtures_test); with none, of the test files, leaving
+// out external test packages. On a tie, the first by name.
+func majorityPackage(names []string, srcs []*source) string {
 	count := map[string]int{}
-	for _, s := range srcs {
-		if s != nil && !strings.HasSuffix(s.file.Name.Name, "_test") {
+	for i, s := range srcs {
+		if s != nil && !IsTest(names[i]) {
 			count[s.file.Name.Name]++
+		}
+	}
+
+	if len(count) == 0 {
+		for _, s := range srcs {
+			if s != nil && !strings.HasSuffix(s.file.Name.Name, "_test") {
+				count[s.file.Name.Name]++
+			}
 		}
 	}
 
@@ -424,7 +513,7 @@ func (c *Checker) ImportFrom(ip, _ string, _ types.ImportMode) (*types.Package, 
 
 	var files []*ast.File
 	if dir != "" {
-		files, _ = c.files(dir, c.opts.Full[dir] && c.opts.Tests[dir])
+		files, _ = c.files(dir, false)
 	}
 
 	if len(files) == 0 {
@@ -452,8 +541,14 @@ func (c *Checker) stub(ip string) *types.Package {
 // config returns the type checker's configuration, checking function
 // bodies when bodies is set.
 func (c *Checker) config(bodies bool) types.Config {
+	return c.configWith(c, bodies)
+}
+
+// configWith returns the type checker's configuration, importing with
+// imp.
+func (c *Checker) configWith(imp types.ImporterFrom, bodies bool) types.Config {
 	return types.Config{
-		Importer:                 c,
+		Importer:                 imp,
 		IgnoreFuncBodies:         !bodies,
 		FakeImportC:              true,
 		DisableUnusedImportCheck: true,
@@ -494,16 +589,37 @@ func (c *Checker) check(ip, dir string, files []*ast.File) *types.Package {
 	c.keep(files, pkg, info)
 
 	if bodies && c.opts.Tests[dir] {
-		c.checkExternalTests(ip, dir)
+		c.checkTests(ip, dir, pkg)
 	}
 
 	return pkg
 }
 
-// checkExternalTests type-checks the external test package of dir, whose
-// package is ip, if it has one.
-func (c *Checker) checkExternalTests(ip, dir string) {
-	_, xtest := c.files(dir, true)
+// checkTests type-checks the test files of dir, whose package is ip,
+// checked as pkg: apart from the package, as the go tool builds tests, so
+// that a test file's declarations (a method, type int struct{}) don't
+// change what production code means. The package's own test files are
+// checked with its files, again, and the external test package imports
+// that check.
+func (c *Checker) checkTests(ip, dir string, pkg *types.Package) {
+	files, xtest := c.files(dir, true)
+
+	var tests []*ast.File
+	for _, f := range files {
+		if IsTest(c.fset.File(f.Pos()).Name()) {
+			tests = append(tests, f)
+		}
+	}
+
+	if len(tests) > 0 {
+		c.placeholders(tests)
+
+		info := fullInfo()
+		conf := c.config(true)
+		pkg, _ = conf.Check(ip, c.fset, files, info)
+		c.keep(tests, pkg, info)
+	}
+
 	if len(xtest) == 0 {
 		return
 	}
@@ -511,9 +627,29 @@ func (c *Checker) checkExternalTests(ip, dir string) {
 	c.placeholders(xtest)
 
 	info := fullInfo()
-	conf := c.config(true)
-	pkg, _ := conf.Check(ip+"_test", c.fset, xtest, info)
-	c.keep(xtest, pkg, info)
+	conf := c.configWith(withPackage{c, pkg}, true)
+	xpkg, _ := conf.Check(ip+"_test", c.fset, xtest, info)
+	c.keep(xtest, xpkg, info)
+}
+
+// withPackage imports pkg for its import path, and the rest as its
+// Checker does: an external test package imports its package with the
+// package's test files.
+type withPackage struct {
+	c   *Checker
+	pkg *types.Package
+}
+
+func (w withPackage) Import(ip string) (*types.Package, error) {
+	return w.ImportFrom(ip, "", 0)
+}
+
+func (w withPackage) ImportFrom(ip, dir string, mode types.ImportMode) (*types.Package, error) {
+	if w.pkg != nil && ip == w.pkg.Path() {
+		return w.pkg, nil
+	}
+
+	return w.c.ImportFrom(ip, dir, mode)
 }
 
 // keep records the typed syntax of files, checked as pkg.
@@ -689,10 +825,8 @@ func (c *Checker) load(dirs []string) {
 }
 
 // fileOf returns the typed syntax of the Go file p, loading its package.
-// A file the build leaves out (store_windows.go, _draft.go, one with a
-// build line) is checked with the files of its package every build takes:
-// what it uses from them is told, what it uses from its siblings of the
-// same build is unknown.
+// A file the build leaves out (store_windows.go, one with a build line,
+// _draft.go) is checked apart (see variant).
 func (c *Checker) fileOf(p string) *file {
 	if tf, ok := c.infos[p]; ok {
 		return tf
@@ -709,8 +843,11 @@ func (c *Checker) fileOf(p string) *file {
 	return tf
 }
 
-// variant checks the Go file p, which the build leaves out, with the
-// files of its package every build takes (see everyBuildTargets).
+// variant checks the Go file p, which the default build leaves out, with
+// the files of its package a build that takes it takes too (see buildOf),
+// or, when none does (_draft.go, //go:build ignore), those every build
+// takes (see everyBuildTargets): what it uses from them is told, what it
+// uses from its siblings of another build is unknown.
 func (c *Checker) variant(p string) *file {
 	s := c.source(p)
 	if s == nil {
@@ -719,6 +856,7 @@ func (c *Checker) variant(p string) *file {
 
 	dir := path.Dir(p)
 	files := []*ast.File{s.file}
+	b := c.buildOf(p)
 
 	for _, n := range c.dirs[dir] {
 		q := path.Join(dir, n)
@@ -736,7 +874,7 @@ func (c *Checker) variant(p string) *file {
 			continue
 		}
 
-		if c.everyBuild(dir, n) {
+		if b != nil && c.takes(b, q) || b == nil && c.everyBuild(dir, n) {
 			files = append(files, other.file)
 		}
 	}
@@ -747,21 +885,145 @@ func (c *Checker) variant(p string) *file {
 	conf := c.config(true)
 	pkg, _ := conf.Check(c.importPath(dir), c.fset, files, info)
 
-	return &file{file: s.file, pkg: pkg, info: info}
+	return &file{
+		file:    s.file,
+		pkg:     pkg,
+		info:    info,
+		build:   b,
+		unbuilt: b == nil,
+	}
 }
+
+// buildOf returns the first of variantTargets that takes the Go file p,
+// with cgo or without, with no tags or the tags its build line names, or
+// nil when none does.
+func (c *Checker) buildOf(p string) *build.Context {
+	if Ignored(p) {
+		return nil
+	}
+
+	tagSets := [][]string{nil}
+	if tags := c.buildTags(p); len(tags) > 0 {
+		tagSets = append(tagSets, tags)
+	}
+
+	for _, t := range variantTargets {
+		for _, cgo := range []bool{true, false} {
+			for _, tags := range tagSets {
+				b := withTarget(c.bctx, t[0], t[1])
+				b.CgoEnabled = cgo
+				b.BuildTags = tags
+
+				if ok, err := b.MatchFile(path.Dir(p), path.Base(p)); err == nil && ok {
+					return &b
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// buildTags returns the tags the build line of the Go file p names that
+// a build may be asked for: not a system, an architecture, cgo, a
+// toolchain's or ignore, which marks a file no build takes.
+func (c *Checker) buildTags(p string) []string {
+	s := c.source(p)
+	if s == nil {
+		return nil
+	}
+
+	var tags []string
+	for _, cg := range s.file.Comments {
+		if cg.Pos() > s.file.Package {
+			break
+		}
+
+		for _, cm := range cg.List {
+			if !constraint.IsGoBuild(cm.Text) {
+				continue
+			}
+
+			expr, err := constraint.Parse(cm.Text)
+			if err != nil {
+				continue
+			}
+
+			expr.Eval(func(tag string) bool {
+				if askable(tag) && !slices.Contains(tags, tag) {
+					tags = append(tags, tag)
+				}
+				return false
+			})
+		}
+	}
+
+	return tags
+}
+
+// askable reports whether a build may be asked for tag with -tags: not a
+// system, an architecture, cgo, a Go version, a feature tag (amd64.v2),
+// a toolchain's (gc, unix) or ignore.
+func askable(tag string) bool {
+	switch {
+	case knownOS[tag], knownArch[tag]:
+		return false
+	case strings.HasPrefix(tag, "go1."), strings.Contains(tag, "."):
+		return false
+	}
+
+	switch tag {
+	case "cgo", "gc", "gccgo", "unix", "ignore":
+		return false
+	}
+
+	return true
+}
+
+// knownOS and knownArch are the systems and architectures a build line
+// may name, as go/build knows them.
+var (
+	knownOS = map[string]bool{
+		"aix": true, "android": true, "darwin": true, "dragonfly": true,
+		"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+		"js": true, "linux": true, "nacl": true, "netbsd": true,
+		"openbsd": true, "plan9": true, "solaris": true, "wasip1": true,
+		"windows": true, "zos": true,
+	}
+	knownArch = map[string]bool{
+		"386": true, "amd64": true, "amd64p32": true, "arm": true,
+		"armbe": true, "arm64": true, "arm64be": true, "loong64": true,
+		"mips": true, "mipsle": true, "mips64": true, "mips64le": true,
+		"mips64p32": true, "mips64p32le": true, "ppc": true, "ppc64": true,
+		"ppc64le": true, "riscv": true, "riscv64": true, "s390": true,
+		"s390x": true, "sparc": true, "sparc64": true, "wasm": true,
+	}
+)
 
 // everyBuild reports whether every build takes the file name of dir.
 func (c *Checker) everyBuild(dir, name string) bool {
-	for _, b := range everyBuildTargets {
-		bctx := c.bctx
-		bctx.GOOS, bctx.GOARCH = b[0], b[1]
+	for _, t := range everyBuildTargets {
+		b := withTarget(c.bctx, t[0], t[1])
 
-		if ok, err := bctx.MatchFile(dir, name); err != nil || !ok {
+		if ok, err := b.MatchFile(dir, name); err != nil || !ok {
 			return false
 		}
 	}
 
 	return true
+}
+
+// Ignored reports whether the go tool ignores the Go file p wherever it
+// builds: in a directory, or named, starting with _ or ., or under a
+// testdata directory.
+func Ignored(p string) bool {
+	for el := range strings.SplitSeq(p, "/") {
+		if el == "testdata" || strings.HasPrefix(el, "_") || strings.HasPrefix(el, ".") && el != "." && el != ".." {
+			return true
+		}
+	}
+
+	return false
 }
 
 // IsTest reports whether p is a Go test file.

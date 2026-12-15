@@ -63,14 +63,27 @@ func (m memRepo) match(globs []string) []string {
 func newChecker(t *testing.T, repo memRepo, full ...string) *Checker {
 	t.Helper()
 
+	return newCheckerWithTests(t, repo, nil, full...)
+}
+
+// newCheckerWithTests returns the Checker of repo, with the packages of
+// full checked with bodies, and those of tests with their test files too.
+func newCheckerWithTests(t *testing.T, repo memRepo, tests []string, full ...string) *Checker {
+	t.Helper()
+
 	dirs := map[string]bool{}
+	withTests := map[string]bool{}
 	for _, d := range full {
 		dirs[d] = true
+	}
+	for _, d := range tests {
+		dirs[d] = true
+		withTests[d] = true
 	}
 
 	c, err := New(t.Context(), repo, Options{
 		Full:               dirs,
-		Tests:              map[string]bool{},
+		Tests:              withTests,
 		MaxGrepFiles:       100,
 		MaxImplementations: 2,
 	})
@@ -133,4 +146,47 @@ func TestChecker_BuildConstraints(t *testing.T) {
 	tf := c.fileOf("store/windows.go")
 	require.NotNil(t, tf)
 	assert.NotNil(t, tf.pkg.Scope().Lookup("Store"), "a file every build takes")
+}
+
+// lineOf returns the line of src that holds text, which must be there once.
+func lineOf(t *testing.T, src, text string) int {
+	t.Helper()
+
+	require.Equal(t, 1, strings.Count(src, text), text)
+	return strings.Count(src[:strings.Index(src, text)], "\n") + 1
+}
+
+func TestChecker_ArchitectureFeatureTags(t *testing.T) {
+	// The build is linux/amd64 wherever Bark runs: a file for amd64.v1
+	// is in it, one for another architecture's level isn't.
+	repo := memRepo{
+		"go.mod":         "module example.com/m\n",
+		"store/store.go": "package store\n",
+		"store/v1.go":    "//go:build amd64.v1\n\npackage store\n",
+		"store/arm.go":   "//go:build arm64.v8.0\n\npackage store\n",
+	}
+	c := newChecker(t, repo, "store")
+
+	pkg, _ := c.files("store", false)
+
+	var names []string
+	for _, f := range pkg {
+		names = append(names, c.fset.File(f.Pos()).Name())
+	}
+	assert.Equal(t, []string{"store/store.go", "store/v1.go"}, names)
+}
+
+func TestChecker_PackageNamedLikeATest(t *testing.T) {
+	// A package clause ending in _test in a file that isn't a test file
+	// is the package's own name.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"fixtures/fixtures.go":  "package fixtures_test\n\nfunc Load() {}\n",
+		"fixtures/x_test.go":    "package fixtures_test\n",
+		"fixtures/more_test.go": "package fixtures_test\n",
+	}
+	c := newChecker(t, repo, "fixtures")
+
+	pkg, _ := c.files("fixtures", false)
+	assert.Len(t, pkg, 1)
 }

@@ -16,7 +16,7 @@ type CallSite struct {
 // Callers returns the calls among files of the function or method name
 // declared in the file p between lines start and end: those of it, and,
 // for a method, those through an interface its type implements (see
-// implements).
+// implements). A file no build takes (see Ignored) calls nothing.
 func (c *Checker) Callers(p, name string, start, end int, files []string) []CallSite {
 	fn := c.funcAt(p, name, start, end)
 	if fn == nil {
@@ -32,8 +32,12 @@ func (c *Checker) Callers(p, name string, start, end int, files []string) []Call
 
 	var out []CallSite
 	for _, q := range files {
+		if Ignored(q) {
+			continue
+		}
+
 		tf := c.fileOf(q)
-		if tf == nil {
+		if tf == nil || tf.unbuilt {
 			continue
 		}
 
@@ -49,17 +53,22 @@ func (c *Checker) Callers(p, name string, start, end int, files []string) []Call
 			}
 
 			obj, _ := tf.info.Uses[id].(*types.Func)
-			if obj == nil || !c.visibleFrom(obj, q) {
+			if obj == nil || !c.visibleFrom(obj, tf, q) {
+				return true
+			}
+
+			s := tf.info.Selections[selector(call.Fun)]
+			if s != nil && c.shadowed(s) {
 				return true
 			}
 
 			site := CallSite{
 				Path: q,
-				Line: c.fset.Position(id.Pos()).Line,
+				Line: c.pos(id.Pos()).Line,
 			}
 
 			if c.key(obj) != want {
-				through, ok := c.callThrough(obj, recv)
+				through, ok := c.callThrough(tf, s, recv)
 				if !ok {
 					return true
 				}
@@ -89,7 +98,7 @@ func (c *Checker) funcAt(p, name string, start, end int) *types.Func {
 			continue
 		}
 
-		if l := c.fset.Position(fd.Name.Pos()).Line; start <= l && l <= end {
+		if l := c.pos(fd.Name.Pos()).Line; start <= l && l <= end {
 			fn, _ = df.info.Defs[fd.Name].(*types.Func)
 		}
 	}
@@ -97,20 +106,37 @@ func (c *Checker) funcAt(p, name string, start, end int) *types.Func {
 	return fn
 }
 
-// callThrough returns the name of the repository interface obj, a method
-// called, is declared by, when recv, the changed method's receiver type,
-// implements it.
-func (c *Checker) callThrough(obj *types.Func, recv *types.Named) (string, bool) {
-	if recv == nil {
+// callThrough returns the name of the repository interface a call in tf
+// of the method s selects goes through (see viaInterface), when recv, the
+// changed method's receiver type, implements it. It's not the interface
+// declaring the method: a call on a ReadCloser of Reader's Read reaches
+// only what implements ReadCloser.
+func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named) (string, bool) {
+	if recv == nil || s == nil {
 		return "", false
 	}
 
-	iface := interfaceOf(obj.Origin())
-	if iface == nil || !c.inRepo(iface.Obj()) || !c.implements(recv, iface) {
+	iface, _ := viaInterface(s)
+	if iface == nil || !c.inRepo(iface.Obj()) || !c.implements(as(tf.pkg, recv), iface) {
 		return "", false
 	}
 
 	return iface.Obj().Name(), true
+}
+
+// selector returns the selector a call's function is, x.F in x.F() and
+// x.F[T](), or nil.
+func selector(fun ast.Expr) *ast.SelectorExpr {
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.SelectorExpr:
+		return f
+	case *ast.IndexExpr:
+		return selector(f.X)
+	case *ast.IndexListExpr:
+		return selector(f.X)
+	}
+
+	return nil
 }
 
 // callee returns the name a call's function ends with: F in F(), x.F(),
