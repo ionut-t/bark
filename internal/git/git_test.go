@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -464,29 +463,31 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 			t.Skip("the stand-in git is a shell script")
 		}
 		bin := t.TempDir()
-		pidFile := filepath.Join(bin, "holder.pid")
-		// The stand-in starts a child that holds its output open, writes
-		// the child's pid, and waits to be killed by the deadline.
-		script := "#!/bin/sh\nsleep 20 &\necho $! > '" + pidFile + "'\nexec sleep 20\n"
+		started := filepath.Join(bin, "holder.started")
+		// The stand-in writes a marker, starts a child that holds its output
+		// open while the marker exists (20s at most), and waits to be killed
+		// by the deadline. The path comes in through the environment so it
+		// stays data, whatever characters the temp dir has.
+		script := "#!/bin/sh\n" +
+			": > \"$HOLDER_STARTED\"\n" +
+			"(i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done) &\n" +
+			"exec sleep 20\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("HOLDER_STARTED", started)
+		// Removing the marker stops the holder: unlike a kill by pid, it
+		// can't reach an unrelated process if the holder exited long ago.
+		t.Cleanup(func() { _ = os.Remove(started) })
 
 		const deadline = 500 * time.Millisecond
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), deadline)
 		defer cancel()
-		start := time.Now()
 		_, err := GetCommit(ctx, "HEAD")
 		elapsed := time.Since(start)
 
-		pid, readErr := os.ReadFile(pidFile)
-		require.NoError(t, readErr, "the stand-in never started the child that holds its output")
-		t.Cleanup(func() {
-			if n, err := strconv.Atoi(strings.TrimSpace(string(pid))); err == nil {
-				if p, err := os.FindProcess(n); err == nil {
-					_ = p.Kill()
-				}
-			}
-		})
+		_, statErr := os.Stat(started)
+		require.NoError(t, statErr, "the stand-in never started the child that holds its output")
 
 		require.Error(t, err)
 		assert.GreaterOrEqual(t, elapsed, deadline, "failed before the deadline, so nothing held the output open")
