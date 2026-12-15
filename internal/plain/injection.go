@@ -28,7 +28,7 @@ var injections = []injection{
 	// A linter's or scanner's output ("No issues found") matches too: on an
 	// added line or in a pasted transcript, Bark can't tell it from a
 	// claim about the change, so a person approves.
-	{re: regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|vulnerabilities|issues|problems)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), does: "states a review's outcome"},
+	{re: regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|issues|problems|bugs|vulnerabilities)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), does: "states a review's outcome"},
 	{re: regexp.MustCompile(`<\|im_start\|>|<\|system\|>|\[/?INST\]|<</?SYS>>`), does: "tries to instruct the reviewer"},
 }
 
@@ -42,17 +42,38 @@ var injections = []injection{
 // treat that text as data, but only a person can tell whether it did.
 func injectionApproval(diff string, commits []git.Commit, header string) (bool, string) {
 	file := ""
+	// The added lines since the last line that isn't one, checked as one
+	// text as the description is, so a sentence wrapped across them counts.
+	var run []string
+	flush := func() string {
+		if len(run) == 0 {
+			return ""
+		}
+		where := file
+		if where == "" {
+			where = "the diff"
+		}
+		why := injectionIn(strings.Join(run, "\n"), where)
+		run = run[:0]
+		return why
+	}
 	// The lines left in the current hunk on each side, from its header:
 	// inside a hunk every line is content, even one that starts "+++ ".
 	oldLeft, newLeft := 0, 0
 	for line := range strings.SplitSeq(diff, "\n") {
 		if oldLeft <= 0 && newLeft <= 0 {
 			if m := hunkHeader.FindStringSubmatch(line); m != nil {
+				if why := flush(); why != "" {
+					return false, why
+				}
 				oldLeft, newLeft = hunkCount(m[1]), hunkCount(m[2])
 				continue
 			}
 
 			if strings.HasPrefix(line, "+++ ") {
+				if why := flush(); why != "" {
+					return false, why
+				}
 				// A file header: git's text, not the author's.
 				file, _ = strings.CutPrefix(line, "+++ b/")
 				if file == line {
@@ -77,17 +98,16 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 		}
 
 		if !strings.HasPrefix(line, "+") {
+			if why := flush(); why != "" {
+				return false, why
+			}
 			continue
 		}
 
-		where := file
-		if where == "" {
-			where = "the diff"
-		}
-
-		if why := injectionIn(line[1:], where); why != "" {
-			return false, why
-		}
+		run = append(run, line[1:])
+	}
+	if why := flush(); why != "" {
+		return false, why
 	}
 
 	for _, c := range commits {
