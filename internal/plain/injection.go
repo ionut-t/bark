@@ -43,7 +43,8 @@ var injections = []injection{
 func injectionApproval(diff string, commits []git.Commit, header string) (bool, string) {
 	file := ""
 	// The added lines since the last line that isn't one, checked as one
-	// text as the description is, so a sentence wrapped across them counts.
+	// text as the description is, so a sentence wrapped across them counts,
+	// without their comment leaders.
 	var run []string
 	flush := func() string {
 		if len(run) == 0 {
@@ -104,7 +105,7 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 			continue
 		}
 
-		run = append(run, line[1:])
+		run = append(run, commentLeader.ReplaceAllString(line[1:], ""))
 	}
 	if why := flush(); why != "" {
 		return false, why
@@ -122,6 +123,10 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 
 	return true, ""
 }
+
+// commentLeader matches a line comment's leader, or a block comment's
+// line start, so a comment wrapped across lines reads as one sentence.
+var commentLeader = regexp.MustCompile(`^\s*(?://+|/\*+|\*+|#+|--|;+)\s*`)
 
 // hunkHeader matches a hunk's header, capturing the line counts of its
 // old and new sides (absent when 1).
