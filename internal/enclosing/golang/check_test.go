@@ -190,3 +190,17 @@ func TestChecker_PackageNamedLikeATest(t *testing.T) {
 	pkg, _ := c.files("fixtures", false)
 	assert.Len(t, pkg, 1)
 }
+
+func TestChecker_PlatformExternalTestPackage(t *testing.T) {
+	// A platform's external test is its own package, app_test.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"app/app.go":            "package app\n",
+		"app/x_windows_test.go": "package app_test\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	tf := c.fileOf("app/x_windows_test.go")
+	require.NotNil(t, tf)
+	assert.Equal(t, "example.com/m/app_test", tf.pkg.Path())
+}

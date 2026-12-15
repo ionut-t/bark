@@ -123,8 +123,8 @@ func (c *Checker) callThrough(tf *file, s *types.Selection, recv *types.Named, w
 		return "", false
 	}
 
-	r := as(tf.pkg, recv)
-	if !c.implements(r, iface) {
+	r := c.receiverIn(tf, recv)
+	if r == nil || !c.implements(r, iface) {
 		return "", false
 	}
 
@@ -166,4 +166,21 @@ func callee(fun ast.Expr) *ast.Ident {
 	}
 
 	return nil
+}
+
+// receiverIn returns recv, a package-level type, as the file tf sees it:
+// through its package or an import (see asIn), else as the build tf was
+// checked for takes recv's package; nil when that build has no such type.
+func (c *Checker) receiverIn(tf *file, recv *types.Named) *types.Named {
+	if r, ok := asIn(tf.pkg, recv); ok {
+		return r
+	}
+
+	pkg, _ := c.importerFor(tf.build).ImportFrom(recv.Obj().Pkg().Path(), "", 0)
+	if pkg == nil || c.stubs[pkg] {
+		return nil
+	}
+
+	r, _ := lookupNamed(pkg, recv)
+	return r
 }

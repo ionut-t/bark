@@ -372,8 +372,7 @@ func (c *Checker) takes(b *build.Context, p string) bool {
 		return ok
 	}
 
-	ok, err := b.MatchFile(path.Dir(p), path.Base(p))
-	c.taken[k] = err == nil && ok
+	c.taken[k] = c.matchFile(b, p)
 
 	return c.taken[k]
 }
@@ -462,13 +461,23 @@ func viaInterface(s *types.Selection) (iface *types.Named, ok bool) {
 // test files, for another build), and the types of one check aren't
 // identical to another's. Past what can be told, n itself.
 func as(pkg *types.Package, n *types.Named) *types.Named {
+	if m, ok := asIn(pkg, n); ok {
+		return m
+	}
+
+	return n
+}
+
+// asIn returns the named type n as the package pkg sees it (see as), and
+// whether pkg sees n's package: itself, or one it imports.
+func asIn(pkg *types.Package, n *types.Named) (*types.Named, bool) {
 	if pkg == nil || n == nil || n.Obj().Pkg() == nil {
-		return n
+		return n, false
 	}
 
 	own := n.Obj().Pkg()
 	if n.Obj().Parent() != own.Scope() || n.TypeArgs().Len() > 0 {
-		return n // a local type, or an instance
+		return n, true // a local type, or an instance
 	}
 
 	seen := pkg
@@ -482,20 +491,27 @@ func as(pkg *types.Package, n *types.Named) *types.Named {
 		}
 	}
 
-	if seen == nil || seen == own {
-		return n
+	if seen == nil {
+		return n, false
 	}
 
-	tn, ok := seen.Scope().Lookup(n.Obj().Name()).(*types.TypeName)
+	return lookupNamed(seen, n)
+}
+
+// lookupNamed returns the type of pkg named as n, a package-level type,
+// is, and whether pkg declares one.
+func lookupNamed(pkg *types.Package, n *types.Named) (*types.Named, bool) {
+	if pkg == n.Obj().Pkg() {
+		return n, true
+	}
+
+	tn, ok := pkg.Scope().Lookup(n.Obj().Name()).(*types.TypeName)
 	if !ok {
-		return n
+		return nil, false
 	}
 
-	if m := named(tn.Type()); m != nil {
-		return m
-	}
-
-	return n
+	m := named(tn.Type())
+	return m, m != nil
 }
 
 // typeSignature returns the types the declaration of tn names that a

@@ -637,15 +637,14 @@ func (c *Checker) implementations(declared *types.TypeName, iface *types.Named, 
 	}
 
 	// The test's own package, checked with its test files; from an
-	// external test, the package it tests, with its test files too.
+	// external test, the package it tests, with its test files too,
+	// whether it imports it or not: its test files may hand the test a
+	// fake.
 	if fromTest && tf != nil && tf.pkg != nil {
 		pkgs = append(pkgs, tf.pkg)
 
-		tested := c.importPath(path.Dir(from))
-		for _, p := range tf.pkg.Imports() {
-			if p.Path() == tested {
-				pkgs = append(pkgs, p)
-			}
+		if tested := c.testPkgs[c.importPath(path.Dir(from))]; tested != nil && tested != tf.pkg {
+			pkgs = append(pkgs, tested)
 		}
 	}
 

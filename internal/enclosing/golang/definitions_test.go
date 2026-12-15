@@ -380,3 +380,95 @@ func TestChecker_ImplementationsOnOneLine(t *testing.T) {
 		"flags/impl.go:7 On (B.On implements Flags.On)",
 	}, defLabels(got.Deeper))
 }
+
+func TestChecker_DefinitionsOfAPlatformFileThroughMissingPackages(t *testing.T) {
+	// A package Windows has no files of is unknown there, not Linux's;
+	// one only Windows has files of is Windows', through a package both
+	// builds take alike.
+	repo := memRepo{
+		"go.mod":                "module example.com/m\n",
+		"common/base.go":        "package common\n\ntype Base struct{}\n\nfunc (Base) Close() {}\n",
+		"lin/t_linux.go":        "package lin\n\nimport \"example.com/m/common\"\n\ntype T struct {\n\tcommon.Base\n}\n",
+		"win/handle_windows.go": "package win\n\ntype Handle struct{}\n\nfunc (Handle) Close() {}\n",
+		"bridge/bridge.go":      "package bridge\n\nimport \"example.com/m/win\"\n\ntype Handle = win.Handle\n",
+		"app/app.go":            "package app\n",
+		"app/use_windows.go": "package app\n\nimport (\n\t\"example.com/m/bridge\"\n\t\"example.com/m/lin\"\n)\n\n" +
+			"func Use(t lin.T, h bridge.Handle) {\n\tt.Close()\n\th.Close()\n}\n",
+	}
+	c := newChecker(t, repo, "app")
+
+	got := c.Definitions(map[string]map[int]bool{"app/use_windows.go": {9: true, 10: true}})
+
+	assert.Equal(t, []string{"win/handle_windows.go:5 Close"}, defLabels(got.Calls))
+}
+
+func TestChecker_DefinitionsOfANonCgoFile(t *testing.T) {
+	// A build without cgo leaves out a file that imports C.
+	repo := memRepo{
+		"go.mod":             "module example.com/m\n",
+		"store/store.go":     "package store\n",
+		"store/fast.go":      "package store\n\nimport \"C\"\n\nfunc helper() {}\n",
+		"store/slow.go":      "//go:build !cgo\n\npackage store\n\nfunc helper() {}\n",
+		"store/use_nocgo.go": "//go:build !cgo\n\npackage store\n\nfunc use() {\n\thelper()\n}\n",
+	}
+	c := newChecker(t, repo, "store")
+
+	got := c.Definitions(map[string]map[int]bool{"store/use_nocgo.go": {6: true}})
+
+	assert.Equal(t, []string{"store/slow.go:5 helper"}, defLabels(got.Calls))
+}
+
+func TestChecker_DefinitionsOfOtherTaggedFiles(t *testing.T) {
+	// A legacy // +build line, with no //go:build line, and a tag with a
+	// dot ask for a build too.
+	tests := map[string][2]string{
+		"a legacy line": {"// +build integration\n", "//go:build integration\n"},
+		"a dotted tag":  {"//go:build integration.db\n", "//go:build integration.db\n"},
+	}
+
+	for name, lines := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := memRepo{
+				"go.mod":          "module example.com/m\n",
+				"store/store.go":  "package store\n",
+				"store/use.go":    lines[0] + "\npackage store\n\nfunc use() {\n\thelper()\n}\n",
+				"store/helper.go": lines[1] + "\npackage store\n\nfunc helper() {}\n",
+			}
+			c := newChecker(t, repo, "store")
+
+			got := c.Definitions(map[string]map[int]bool{"store/use.go": {6: true}})
+
+			assert.Equal(t, []string{"store/helper.go:5 helper"}, defLabels(got.Calls))
+		})
+	}
+}
+
+func TestChecker_ImplementationsOfAThirtyTwoBitBuild(t *testing.T) {
+	// A 386 file is checked with 386's sizes: a uintptr is four bytes.
+	repo := memRepo{
+		"go.mod":        "module example.com/m\n",
+		"id/id.go":      "package id\n\ntype ID interface {\n\tBytes() [4]byte\n}\n",
+		"id/x_386.go":   "package id\n\nimport \"unsafe\"\n\ntype X struct{}\n\nfunc (X) Bytes() [unsafe.Sizeof(uintptr(0))]byte {\n\treturn [4]byte{}\n}\n",
+		"id/use_386.go": "package id\n\nfunc use(i ID) {\n\ti.Bytes()\n}\n",
+	}
+	c := newChecker(t, repo, "id")
+
+	got := c.Definitions(map[string]map[int]bool{"id/use_386.go": {4: true}})
+
+	assert.Equal(t, []string{"id/x_386.go:7 Bytes (X.Bytes implements ID.Bytes)"}, defLabels(got.Deeper))
+}
+
+func TestChecker_ExternalTestsReachFakesTheyDontImport(t *testing.T) {
+	// An external test's call may reach a fake its package's test files
+	// set up, though it doesn't import the package.
+	repo := fakeFlagsRepo("package app\n", "package app\n")
+	delete(repo, "app/fake_test.go")
+	repo["app/export_test.go"] = "package app\n\ntype Fake struct{}\n\nfunc (Fake) On() bool {\n\treturn true\n}\n"
+	repo["app/x_test.go"] = "package app_test\n\nimport \"example.com/m/flags\"\n\nfunc check(f flags.Flags) {\n\tf.On()\n}\n"
+	c := newCheckerWithTests(t, repo, []string{"app"})
+	c.opts.MaxImplementations = 3
+
+	got := c.Definitions(map[string]map[int]bool{"app/x_test.go": {6: true}})
+
+	assert.Contains(t, defLabels(got.Deeper), "app/export_test.go:5 On (Fake.On implements Flags.On)")
+}

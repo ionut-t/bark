@@ -184,3 +184,34 @@ func TestChecker_CallersPastAnOutsideEmbeddingReachedTwice(t *testing.T) {
 	l := lineOf(t, app, "func (Repo) Run")
 	assert.Empty(t, c.Callers("app/app.go", "Run", l, l, []string{"app/app.go"}))
 }
+
+func TestChecker_CallersThroughAnotherPackagesInterface(t *testing.T) {
+	// The caller sees File only through its build's disk: a Linux call
+	// through Reader reaches the Linux Read, not the Windows one.
+	file := "package disk\n\ntype File struct{}\n\nfunc (f *File) Read() {}\n"
+	repo := memRepo{
+		"go.mod":                 "module example.com/m\n",
+		"contracts/contracts.go": "package contracts\n\ntype Reader interface {\n\tRead()\n}\n",
+		"disk/file_linux.go":     file,
+		"disk/file_windows.go":   file,
+		"app/app.go":             "package app\n\nimport \"example.com/m/contracts\"\n\nfunc a(r contracts.Reader) {\n\tr.Read()\n}\n",
+	}
+	c := newChecker(t, repo, "app", "disk")
+
+	assert.Empty(t, c.Callers("disk/file_windows.go", "Read", 5, 5, []string{"app/app.go"}))
+	assert.Equal(t, []CallSite{{Path: "app/app.go", Line: 6, Through: "Reader"}},
+		c.Callers("disk/file_linux.go", "Read", 5, 5, []string{"app/app.go"}))
+}
+
+func TestChecker_CallersInLegacyIgnoredFiles(t *testing.T) {
+	// A // +build ignore line, with no //go:build line, keeps the file out
+	// of every build.
+	repo := memRepo{
+		"go.mod":         "module example.com/m\n",
+		"store/store.go": "package store\n\nfunc F() {}\n",
+		"store/gen.go":   "// +build ignore\n\npackage store\n\nfunc a() {\n\tF()\n}\n",
+	}
+	c := newChecker(t, repo, "store")
+
+	assert.Empty(t, c.Callers("store/store.go", "F", 3, 3, []string{"store/gen.go"}))
+}

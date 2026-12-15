@@ -104,6 +104,12 @@ type Checker struct {
 	// buildKey (see importerFor).
 	taken  map[buildFile]bool
 	builds map[string]*buildImporter
+
+	// prodFiles caches the files of each directory's package the default
+	// build takes, and testPkgs the packages checked with their test
+	// files (see checkTests), by import path.
+	prodFiles map[string][]*ast.File
+	testPkgs  map[string]*types.Package
 }
 
 type buildFile struct {
@@ -162,6 +168,9 @@ func New(ctx context.Context, repo Repo, opts Options) (*Checker, error) {
 		specs:  map[string]map[int]*ast.TypeSpec{},
 		taken:  map[buildFile]bool{},
 		builds: map[string]*buildImporter{},
+
+		prodFiles: map[string][]*ast.File{},
+		testPkgs:  map[string]*types.Package{},
 	}
 	c.bctx = c.buildContext()
 
@@ -331,7 +340,18 @@ func (c *Checker) dirOf(ip string) string {
 // package's, and with tests its test files and, apart, the external test
 // package's.
 func (c *Checker) files(dir string, tests bool) (pkg, xtest []*ast.File) {
-	return c.filesFor(&c.bctx, dir, tests)
+	if tests {
+		return c.filesFor(&c.bctx, dir, true)
+	}
+
+	if files, ok := c.prodFiles[dir]; ok {
+		return files, nil
+	}
+
+	pkg, _ = c.filesFor(&c.bctx, dir, false)
+	c.prodFiles[dir] = pkg
+
+	return pkg, nil
 }
 
 // filesFor returns the parsed Go files of dir the build b takes (see
@@ -383,7 +403,7 @@ func (c *Checker) matching(b *build.Context, dir string, names []string) []*sour
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			if ok, err := b.MatchFile(dir, n); err == nil && ok {
+			if c.matchFile(b, path.Join(dir, n)) {
 				srcs[i] = c.source(path.Join(dir, n))
 			}
 		})
@@ -478,6 +498,15 @@ func (c *Checker) config(bodies bool) types.Config {
 	return c.configWith(c, bodies)
 }
 
+// configFor returns the type checker's configuration for the build b,
+// importing as b takes packages (see importerFor), with b's sizes.
+func (c *Checker) configFor(b *build.Context, bodies bool) types.Config {
+	conf := c.configWith(c.importerFor(b), bodies)
+	conf.Sizes = sizesOf(b)
+
+	return conf
+}
+
 // configWith returns the type checker's configuration, importing with
 // imp.
 func (c *Checker) configWith(imp types.ImporterFrom, bodies bool) types.Config {
@@ -553,6 +582,7 @@ func (c *Checker) checkTests(ip, dir string, pkg *types.Package) {
 		pkg, _ = conf.Check(ip, c.fset, files, info)
 		c.keep(tests, pkg, info)
 	}
+	c.testPkgs[ip] = pkg
 
 	if len(xtest) == 0 {
 		return
@@ -817,9 +847,15 @@ func (c *Checker) variant(p string) *file {
 
 	c.placeholders(files)
 
+	// An external test is a package of its own (app_test).
+	ip := c.importPath(dir)
+	if own, _ := c.files(dir, false); IsTest(p) && len(own) > 0 && s.file.Name.Name == own[0].Name.Name+"_test" {
+		ip += "_test"
+	}
+
 	info := fullInfo()
-	conf := c.configWith(c.importerFor(b), true)
-	pkg, _ := conf.Check(c.importPath(dir), c.fset, files, info)
+	conf := c.configFor(b, true)
+	pkg, _ := conf.Check(ip, c.fset, files, info)
 
 	return &file{
 		file:    s.file,

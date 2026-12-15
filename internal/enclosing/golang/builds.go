@@ -16,6 +16,14 @@ import (
 // A file that build leaves out (store_windows.go, one with a build line)
 // is checked for a build that takes it (see variant), with the packages
 // it imports as that build takes them.
+//
+// The builds tried are those a file's name and build line name, and
+// variantTargets, at default feature levels or the highest, with the
+// tags its build line names. A file that needs a finer build (a system
+// from its name with an architecture from its build line, a middle
+// feature level, softfloat), or a platform's external test that needs
+// its package's test files of that platform, is checked with the files
+// every build takes: what else it uses is unknown, never another build's.
 
 // everyBuildTargets are builds that between them leave out any file
 // whose name or build line asks for a system or architecture: a file all
@@ -183,7 +191,7 @@ func (c *Checker) buildOf(p string) *build.Context {
 					b.CgoEnabled = cgo
 					b.BuildTags = tags
 
-					if ok, err := b.MatchFile(path.Dir(p), path.Base(p)); err == nil && ok {
+					if c.matchFile(&b, p) {
 						return &b
 					}
 				}
@@ -261,26 +269,93 @@ func archOf(goos string) string {
 	return "amd64"
 }
 
-// buildExpr returns the //go:build constraint of the Go source src, or
-// nil. It comes before the package clause.
+// buildExpr returns the build constraint of the Go source src, or nil,
+// read as go/build reads it: from the line comments before the package
+// clause, not in a block comment; the //go:build line, else the // +build
+// lines of a group a blank line ends, all of them.
 func buildExpr(src []byte) constraint.Expr {
+	var plus, group []constraint.Expr
+	inBlock := false
+
 	for line := range bytes.Lines(src) {
 		l := strings.TrimSpace(string(line))
-		if constraint.IsGoBuild(l) {
-			expr, err := constraint.Parse(l)
-			if err != nil {
-				return nil
-			}
 
-			return expr
+		switch {
+		case inBlock:
+			inBlock = !strings.Contains(l, "*/")
+			continue
+
+		case strings.HasPrefix(l, "/*"):
+			inBlock = !strings.Contains(l[2:], "*/")
+			continue
+
+		case l == "":
+			plus = append(plus, group...)
+			group = nil
+			continue
+
+		case !strings.HasPrefix(l, "//"):
+			// The package clause, or code: the header is over.
+			return andAll(plus)
 		}
 
-		if l == "package" || strings.HasPrefix(l, "package ") {
-			break
+		if !constraint.IsGoBuild(l) && !constraint.IsPlusBuild(l) {
+			continue
+		}
+
+		expr, err := constraint.Parse(l)
+		if err != nil {
+			continue
+		}
+
+		if constraint.IsGoBuild(l) {
+			return expr
+		}
+		group = append(group, expr)
+	}
+
+	return andAll(plus)
+}
+
+// andAll returns the conjunction of exprs, or nil.
+func andAll(exprs []constraint.Expr) constraint.Expr {
+	var out constraint.Expr
+	for _, e := range exprs {
+		if out == nil {
+			out = e
+		} else {
+			out = &constraint.AndExpr{X: out, Y: e}
 		}
 	}
 
-	return nil
+	return out
+}
+
+// matchFile reports whether the build b takes the Go file p: as go/build
+// does, leaving out a file that imports C when cgo is off, which
+// MatchFile doesn't.
+func (c *Checker) matchFile(b *build.Context, p string) bool {
+	ok, err := b.MatchFile(path.Dir(p), path.Base(p))
+	if err != nil || !ok {
+		return false
+	}
+
+	if b.CgoEnabled {
+		return true
+	}
+
+	s := c.source(p)
+	if s == nil {
+		return false
+	}
+
+	for _, is := range s.file.Imports {
+		if strings.Trim(is.Path.Value, "`\"") == "C" {
+			return false
+		}
+	}
+
+	return true
 }
 
 // exprTags returns the tags expr names, once each.
@@ -302,13 +377,17 @@ func exprTags(expr constraint.Expr) []string {
 
 // askableTags returns the tags of expr a build may be asked for with
 // -tags: not a system, an architecture, cgo, a Go version, a feature tag
-// (amd64.v2), a toolchain's (gc, unix) or ignore.
+// (amd64.v2), an experiment's, a toolchain's (gc, unix) or ignore. A
+// user's tag may hold a dot (integration.db).
 func askableTags(expr constraint.Expr) []string {
 	var out []string
 	for _, tag := range exprTags(expr) {
+		prefix, _, dotted := strings.Cut(tag, ".")
+
 		switch {
 		case knownOS[tag], knownArch[tag]:
-		case strings.HasPrefix(tag, "go1."), strings.Contains(tag, "."):
+		case dotted && (knownArch[prefix] || prefix == "goexperiment"):
+		case strings.HasPrefix(tag, "go1."):
 		case tag == "cgo", tag == "gc", tag == "gccgo", tag == "unix", tag == "ignore":
 		default:
 			out = append(out, tag)
@@ -374,8 +453,10 @@ func Ignored(p string) bool {
 }
 
 // buildImporter imports the repository's packages as a build other than
-// the default takes their files, checked without bodies: a package whose
-// files and imports are the default build's is the default's.
+// the default takes their files, checked without bodies, with the sizes
+// of its architecture: a package whose files and imports are the default
+// build's, of the default's sizes, is the default's. A package the build
+// takes no file of is a stub of its own: the default's may not be one.
 type buildImporter struct {
 	c    *Checker
 	b    *build.Context
@@ -437,18 +518,23 @@ func (bi *buildImporter) ImportFrom(ip, _ string, _ types.ImportMode) (*types.Pa
 	defer delete(bi.busy, ip)
 
 	files, _ := c.filesFor(bi.b, dir, false)
+	if len(files) == 0 {
+		p := types.NewPackage(ip, AssumedPackageName(ip))
+		p.MarkComplete()
+		c.stubs[p] = true
+
+		bi.pkgs[ip] = p
+		return p, nil
+	}
+
 	if pkg := bi.asDefault(ip, dir, files); pkg != nil {
 		bi.pkgs[ip] = pkg
 		return pkg, nil
 	}
 
-	if len(files) == 0 {
-		return c.stub(ip), nil
-	}
-
 	c.placeholders(files)
 
-	conf := c.configWith(bi, false)
+	conf := c.configFor(bi.b, false)
 	pkg, _ := conf.Check(ip, c.fset, files, nil)
 	bi.pkgs[ip] = pkg
 
@@ -456,13 +542,13 @@ func (bi *buildImporter) ImportFrom(ip, _ string, _ types.ImportMode) (*types.Pa
 }
 
 // asDefault returns the default build's package ip, of dir, when the
-// build takes the same files of it, files, and imports the default's
-// packages; else nil.
+// build takes the same files of it, files, of the same sizes, and its
+// imports are the default's packages; else nil. The file lists are
+// compared first: they are cheap, checking the default package isn't.
 func (bi *buildImporter) asDefault(ip, dir string, files []*ast.File) *types.Package {
 	c := bi.c
 
-	dflt, _ := c.ImportFrom(ip, "", 0)
-	if dflt == nil || c.stubs[dflt] {
+	if sizesOf(bi.b) != nil {
 		return nil
 	}
 
@@ -471,8 +557,15 @@ func (bi *buildImporter) asDefault(ip, dir string, files []*ast.File) *types.Pac
 		return nil
 	}
 
+	dflt, _ := c.ImportFrom(ip, "", 0)
+	if dflt == nil || c.stubs[dflt] {
+		return nil
+	}
+
 	for _, imp := range dflt.Imports() {
-		if c.stubs[imp] {
+		// An outside package is a stub in every build; a repository
+		// package the default build has no files of may have some here.
+		if c.stubs[imp] && c.dirOf(imp.Path()) == "" {
 			continue
 		}
 
@@ -482,4 +575,25 @@ func (bi *buildImporter) asDefault(ip, dir string, files []*ast.File) *types.Pac
 	}
 
 	return dflt
+}
+
+// sizesOf returns the sizes of types in the build b when not the default
+// build's, amd64's: nil for an architecture of the same.
+func sizesOf(b *build.Context) types.Sizes {
+	if b == nil {
+		return nil
+	}
+
+	sz := types.SizesFor("gc", b.GOARCH)
+	if sz == nil {
+		return nil
+	}
+
+	dflt := types.SizesFor("gc", targetArch)
+	word := types.Typ[types.Uintptr]
+	if sz.Sizeof(word) == dflt.Sizeof(word) && sz.Alignof(types.Typ[types.Int64]) == dflt.Alignof(types.Typ[types.Int64]) {
+		return nil
+	}
+
+	return sz
 }
