@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,8 +43,14 @@ const (
 	DEFAULT_MAX_DIFF_TOKENS = 0
 	DEFAULT_MAX_DIFF_LINES  = 0
 
-	defaultLLMModel = "gemini-2.5-pro"
+	// LLMModelHint says how to set a model. Bark has no default model: none
+	// works with every provider, and a pinned name goes stale as providers
+	// retire models.
+	LLMModelHint = "choose one with `bark config --model <name>`, the --model flag, or llm_model in .bark/config.toml"
 )
+
+// ErrLLMModelNotSet means no model is set at any level.
+var ErrLLMModelNotSet = errors.New("no model set")
 
 type Config interface {
 	// Path is the config file the setters write to.
@@ -141,7 +148,7 @@ type Config interface {
 type Data struct {
 	Editor        string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
 	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
-	LLMModel      string `toml:"llm_model" comment:"The LLM model is required for VertexAI/Gemini/OpenAI LLMs, e.g., gemini-2.5-pro"`
+	LLMModel      string `toml:"llm_model" comment:"The LLM model to call (required)"`
 	MaxDiffTokens uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
 	// MaxDiffLines is the deprecated max_diff_lines setting, superseded by
 	// MaxDiffTokens. omitempty keeps it out of new files.
@@ -218,7 +225,6 @@ func New(path string, data Data) Config {
 func DefaultData() Data {
 	return Data{
 		Editor:            DefaultEditor(),
-		LLMModel:          defaultLLMModel,
 		MaxDiffTokens:     DEFAULT_MAX_DIFF_TOKENS,
 		MaxDiffLines:      DEFAULT_MAX_DIFF_LINES,
 		ContextEnrichment: true,
@@ -407,7 +413,7 @@ func (c *config) GetLLMModel() (string, error) {
 	model := valueOr(c.overrides.llmModel, valueOr(c.repo.LLMModel, c.data.LLMModel))
 
 	if model == "" {
-		return "", fmt.Errorf("%s not set in config", LLMModelKey)
+		return "", fmt.Errorf("%w: %s", ErrLLMModelNotSet, LLMModelHint)
 	}
 
 	return model, nil

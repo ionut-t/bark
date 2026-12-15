@@ -1493,24 +1493,28 @@ func dryRun(out, log io.Writer, system, promptText string, cut *git.DiffCut, dro
 // nil and why there are none. It needs no credentials: a dry run makes no
 // call.
 func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string) {
-	model, err := cfg.GetLLMModel()
-	if err != nil {
-		return nil, err.Error()
-	}
 	provider, err := llm_factory.Provider(cfg)
 	if err != nil {
 		return nil, err.Error()
 	}
+
+	model, err := cfg.GetLLMModel()
+	if err != nil {
+		return nil, err.Error()
+	}
+
 	pricing, err := prices.For(cacheDir, provider, model)
 	if err != nil {
 		return nil, err.Error()
 	}
+
 	if pricing == nil {
 		if provider == "ollama" {
 			return nil, "Ollama runs locally and has no prices"
 		}
 		return nil, "no prices file; run bark prices to download one"
 	}
+
 	return pricing, ""
 }
 

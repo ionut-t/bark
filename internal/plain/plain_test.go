@@ -1423,9 +1423,10 @@ func TestDryRunPricing(t *testing.T) {
 
 	t.Run("no model", func(t *testing.T) {
 		cache := isolateProvider(t)
-		pricing, why := dryRunPricing(cfg(config.Data{}), cache)
+		pricing, why := dryRunPricing(cfg(config.Data{LLMProvider: "anthropic"}), cache)
 		assert.Nil(t, pricing)
-		assert.NotEmpty(t, why)
+		assert.Contains(t, why, "bark config --model")
+		assert.Contains(t, why, "anthropic", "names the provider that wants a model")
 	})
 }
 

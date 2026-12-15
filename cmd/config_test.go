@@ -397,15 +397,28 @@ func TestLoadConfig_CreatesMissingFileWithDefaults(t *testing.T) {
 	cfg, err := loadConfig(path)
 	require.NoError(t, err)
 
-	model, err := cfg.GetLLMModel()
-	require.NoError(t, err)
-	assert.Equal(t, "gemini-2.5-pro", model)
+	_, err = cfg.GetLLMModel()
+	require.ErrorIs(t, err, config.ErrLLMModelNotSet, "no model works for every provider")
+	assert.Contains(t, err.Error(), "bark config --model")
 	_, err = cfg.GetLLMProvider()
 	assert.Error(t, err, "provider should be unset so it is auto-detected")
 
 	saved := readSavedConfig(t, path)
-	assert.Equal(t, "gemini-2.5-pro", saved.LLMModel)
+	assert.Empty(t, saved.LLMModel)
 	assert.NotEmpty(t, saved.Editor)
+}
+
+func TestLoadConfig_FileWithoutModelHasNoModel(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("editor = 'true'\n"), 0o644))
+
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+
+	_, err = cfg.GetLLMModel()
+	assert.ErrorIs(t, err, config.ErrLLMModelNotSet)
 }
 
 func TestLoadConfig_InvalidFile(t *testing.T) {

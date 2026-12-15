@@ -162,17 +162,37 @@ func Provider(cfg config.Config) (string, error) {
 	return provider, err
 }
 
+// noModelError adds to err the configured provider, so the user knows
+// which provider's model to pick. With none configured it names none: the
+// model picks the provider, and credentials for several may be set.
+func noModelError(configured string, err error) error {
+	provider := strings.ToLower(strings.TrimSpace(configured))
+
+	if provider == "" {
+		return err
+	}
+
+	return fmt.Errorf("%w for %s: %s", config.ErrLLMModelNotSet, provider, config.LLMModelHint)
+}
+
 // modelAndProvider returns cfg's model and the provider that serves it (see
 // resolveProvider).
 func modelAndProvider(cfg config.Config, creds *providerCredentials) (model, provider string, err error) {
+	configured, pinned := cfg.LLMProviderChoice()
 	model, err = cfg.GetLLMModel()
+
+	if errors.Is(err, config.ErrLLMModelNotSet) {
+		return "", "", noModelError(configured, err)
+	}
+
 	if err != nil {
 		return "", "", err
 	}
-	configured, pinned := cfg.LLMProviderChoice()
+
 	provider, err = resolveProvider(configured, pinned, model, creds)
 	if err != nil {
 		return "", "", err
 	}
+
 	return model, provider, nil
 }

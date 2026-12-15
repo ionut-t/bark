@@ -255,7 +255,7 @@ func TestEnsureFile_CreatesDefaultsOnce(t *testing.T) {
 	assert.True(t, created)
 
 	saved := readSaved(t, path)
-	assert.Equal(t, "gemini-2.5-pro", saved.LLMModel)
+	assert.Empty(t, saved.LLMModel, "no model works for every provider")
 	assert.Empty(t, saved.LLMProvider)
 	assert.NotEmpty(t, saved.Editor)
 	assert.Equal(t, uint32(DEFAULT_MAX_DIFF_TOKENS), saved.MaxDiffTokens)

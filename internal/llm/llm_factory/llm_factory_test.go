@@ -162,3 +162,34 @@ func TestProviderNeedsNoCredentials(t *testing.T) {
 		})
 	}
 }
+
+// With no model set, the error says how to set one and names the
+// configured provider, but never a detected one: the model picks the
+// provider, and credentials for several may be set.
+func TestNoModelNamesTheProvider(t *testing.T) {
+	tests := []struct {
+		name     string
+		data     config.Data
+		creds    *providerCredentials
+		want     string
+		dontWant string
+	}{
+		{name: "not configured", creds: &providerCredentials{hasGemini: true, hasOpenAI: true}, dontWant: " for "},
+		{name: "configured", data: config.Data{LLMProvider: "anthropic"}, creds: &providerCredentials{hasOpenAI: true}, want: "anthropic", dontWant: "openai"},
+		{name: "nothing to detect", creds: &providerCredentials{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.New("", tt.data)
+
+			_, _, err := modelAndProvider(cfg, tt.creds)
+
+			require.ErrorIs(t, err, config.ErrLLMModelNotSet)
+			assert.Contains(t, err.Error(), "bark config --model")
+			assert.Contains(t, err.Error(), tt.want)
+			if tt.dontWant != "" {
+				assert.NotContains(t, err.Error(), tt.dontWant)
+			}
+		})
+	}
+}

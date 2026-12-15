@@ -25,7 +25,7 @@ go install github.com/ionut-t/bark/v2@latest
 
 Set an API key for one provider: `GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, or `VERTEXAI_PROJECT_ID` with `VERTEXAI_LOCATION` for Vertex AI. Ollama needs no key; Bark talks to `OLLAMA_HOST`, or `http://localhost:11434` if that's unset.
 
-The default model is `gemini-2.5-pro`. Not on Gemini? Pick a model, or Bark will keep asking for a Gemini key you don't have:
+Pick a model too. Bark has no default model, since none works with every provider:
 
 ```bash
 bark config --model claude-sonnet-5-5               # the provider follows from the name
@@ -449,8 +449,8 @@ Common settings:
 
 ```bash
 bark config --editor nvim
-bark config --provider gemini         # `bark config --help` lists the providers
-bark config --model gemini-2.5-pro
+bark config --provider openai         # `bark config --help` lists the providers
+bark config --model gpt-6.2-sol
 bark config --max-diff-tokens 50000
 ```
 
