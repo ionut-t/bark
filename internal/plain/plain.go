@@ -996,7 +996,7 @@ func finishReview(out io.Writer, output string, truncated, stream, structured bo
 		events, checked = checkFn(events)
 		// Before the secrets are added and before lowered findings are
 		// dropped: it reports on what the check did to what was streamed.
-		report = findings.CheckReport(events, checked)
+		report = findings.CheckReport(events, checked, minSeverity)
 		var lowered int
 		events, lowered = findings.DropBelow(events, minSeverity)
 		below += lowered
@@ -1086,57 +1086,26 @@ func checkFindings(r check.Review, events []findings.Event, minSeverity findings
 	}
 
 	// The intro and verdict were written before the check; rewrite them so
-	// they don't demand fixes for doubted findings. Leave out findings the
-	// check lowered below minSeverity so the rewrite doesn't ask to fix
-	// findings the review won't show. The rewrite is a call of its own,
-	// with a timeout of its own.
-	toRevise, _ := findings.DropBelow(res.Events, minSeverity)
-	if r.Revises(toRevise) {
+	// they don't demand fixes for findings the check doubted or lowered
+	// below minSeverity. The rewrite is a call of its own, with a timeout
+	// of its own.
+	if r.Revises(res.Events, minSeverity) {
 		fmt.Fprintln(os.Stderr, "bark: rewriting the intro and verdict to match the checked findings...")
 	}
 
 	reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
 	defer reviseCancel()
-	revised, ok, err := r.Revise(reviseCtx, toRevise)
+	rev, err := r.Revise(reviseCtx, res.Events, minSeverity)
 	meter.Mark("verdict rewrite")
 
 	switch {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "bark: %v; keeping the original\n", err)
-	case ok:
+	case rev.Revised:
 		fmt.Fprintln(os.Stderr, "bark: rewrote the intro and verdict to match the checked findings")
-		return applyRevised(res.Events, revised), res.Checked, res.Fixed
 	}
 
-	return res.Events, res.Checked, res.Fixed
-}
-
-// applyRevised copies the rewritten intro and verdict from revised onto a
-// copy of events, leaving the findings in events intact so the caller can
-// report on and filter them.
-func applyRevised(events, revised []findings.Event) []findings.Event {
-	var intro, verdict string
-	for _, e := range revised {
-		if e.Intro != "" {
-			intro = e.Intro
-		}
-
-		if e.Verdict != "" {
-			verdict = e.Verdict
-		}
-	}
-
-	out := slices.Clone(events)
-	for i, e := range out {
-		switch {
-		case e.Intro != "" && intro != "":
-			out[i].Intro = intro
-		case e.Verdict != "" && verdict != "":
-			out[i].Verdict = verdict
-		}
-	}
-
-	return out
+	return rev.Events, res.Checked, res.Fixed
 }
 
 // checkSummary is the stderr line saying what the check kept. Kept means

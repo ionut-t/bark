@@ -860,22 +860,24 @@ func TestReviewRevise(t *testing.T) {
 			Client:  fakeLLM{calls: &calls, output: `{"type":"verdict","text":"Fix the nil map."}`},
 			Persona: "You are Linus.",
 		}
-		got, revised, err := r.Revise(context.Background(), checkedReview())
+		rev, err := r.Revise(context.Background(), checkedReview(), "")
 		require.NoError(t, err)
-		assert.True(t, revised)
+		assert.True(t, rev.Revised)
 		assert.Equal(t, 1, calls)
-		assert.Equal(t, "Fix the nil map.", got[3].Verdict)
+		assert.Equal(t, "Fix the nil map.", rev.Events[3].Verdict)
+		assert.Equal(t, &llm.Usage{OutputTokens: 1}, rev.Usage, "the rewrite's usage, so its cost is counted")
 	})
 
 	t.Run("no persona makes no call", func(t *testing.T) {
 		t.Parallel()
 		calls := 0
 		r := Review{Client: fakeLLM{calls: &calls}}
-		got, revised, err := r.Revise(context.Background(), checkedReview())
+		rev, err := r.Revise(context.Background(), checkedReview(), "")
 		require.NoError(t, err)
-		assert.False(t, revised)
+		assert.False(t, rev.Revised)
 		assert.Zero(t, calls)
-		assert.Equal(t, checkedReview(), got)
+		assert.Equal(t, checkedReview(), rev.Events)
+		assert.Nil(t, rev.Usage)
 	})
 
 	t.Run("nothing doubted makes no call", func(t *testing.T) {
@@ -884,9 +886,9 @@ func TestReviewRevise(t *testing.T) {
 		events[2].Finding.Doubt = ""
 		calls := 0
 		r := Review{Client: fakeLLM{calls: &calls}, Persona: "You are Linus."}
-		_, revised, err := r.Revise(context.Background(), events)
+		rev, err := r.Revise(context.Background(), events, "")
 		require.NoError(t, err)
-		assert.False(t, revised)
+		assert.False(t, rev.Revised)
 		assert.Zero(t, calls)
 	})
 
@@ -894,10 +896,10 @@ func TestReviewRevise(t *testing.T) {
 		t.Parallel()
 		calls := 0
 		r := Review{Client: fakeLLM{calls: &calls, err: errors.New("boom")}, Persona: "You are Linus."}
-		got, revised, err := r.Revise(context.Background(), checkedReview())
+		rev, err := r.Revise(context.Background(), checkedReview(), "")
 		assert.Error(t, err)
-		assert.False(t, revised)
-		assert.Equal(t, checkedReview()[3].Verdict, got[3].Verdict)
+		assert.False(t, rev.Revised)
+		assert.Equal(t, checkedReview()[3].Verdict, rev.Events[3].Verdict)
 	})
 }
 

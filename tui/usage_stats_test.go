@@ -26,8 +26,8 @@ func TestRecordCheckUsageAddsTheCheckToTheReview(t *testing.T) {
 	assert.Nil(t, m.lastUsage.check, "a check for a restarted review is ignored")
 
 	m.recordCheckUsage(checkDoneMsg{run: 2, usage: &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500}})
-	if assert.NotNil(t, m.lastUsage.check) {
-		assert.Equal(t, int64(30_000), m.lastUsage.check.InputTokens)
+	if assert.Len(t, m.lastUsage.check, 1) {
+		assert.Equal(t, int64(30_000), m.lastUsage.check[0].InputTokens)
 	}
 	assert.Equal(t, "$0.0430: review $0.0120, check $0.0310 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
 
@@ -36,13 +36,44 @@ func TestRecordCheckUsageAddsTheCheckToTheReview(t *testing.T) {
 	assert.Equal(t, "$0.0010 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
 }
 
+// The verdict rewrite after the check counts as part of the check, each
+// call priced on its own: a long-context tier depends on one call's
+// prompt, not on the two added up.
+func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
+	t.Parallel()
+
+	tiered := &prices.Pricing{
+		Price: prices.Price{
+			Rates: prices.Rates{Input: 1, Output: 2},
+			Tiers: []prices.Tier{{Over: 30_000, Input: 10, Output: 20}},
+		},
+		Date: "2026-11-09",
+	}
+
+	m := &Model{pricing: tiered, config: config.New("", config.Data{})}
+	m.review.run, m.review.checking = 2, true
+	m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+
+	m.recordCheckUsage(checkDoneMsg{
+		run:         2,
+		usage:       &llm.Usage{InputTokens: 29_500, OutputTokens: 500, TotalTokens: 30_000},
+		reviseUsage: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+	})
+	require.Len(t, m.lastUsage.check, 2)
+	assert.Equal(t, "$0.0434: review $0.0120, check $0.0314 (prices from 2026-11-09)", costSummary(m.lastUsage, tiered),
+		"check $0.0305 plus rewrite $0.00088, neither over the 30,000-token tier")
+
+	s := styles.New(true)
+	assert.Contains(t, renderUsageStats(m.lastUsage, s), "30,300 input, 540 output tokens")
+}
+
 func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 	t.Parallel()
 
 	s := styles.New(true)
 	stats := &usageStats{
 		usage:   llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
-		check:   &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+		check:   []llm.Usage{{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500}},
 		pricing: testPricing,
 	}
 	got := renderUsageStats(stats, s)

@@ -52,5 +52,5 @@ func TestCheckReportWithDismissed(t *testing.T) {
 	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
 		"1 was dismissed on this pull request:\n\n"+
 		"- **[LOW] Again** `c.go:3`\n  Dismissed point: Earlier (`c.go:3`)\n\n",
-		CheckReport([]Event{kept, dismissed}, 2))
+		CheckReport([]Event{kept, dismissed}, 2, ""))
 }

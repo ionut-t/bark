@@ -298,9 +298,38 @@ func TestCheckReport(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, CheckReport(tt.events, tt.checked))
+			assert.Equal(t, tt.want, CheckReport(tt.events, tt.checked, ""))
 		})
 	}
+}
+
+func TestCheckReportWithLoweredBelowMinSeverity(t *testing.T) {
+	t.Parallel()
+
+	kept := Event{Finding: &Finding{File: "a.go", Line: 1, Severity: High, Title: "Kept"}}
+	lowered := Event{Finding: &Finding{File: "b.go", Line: 2, Severity: Low, Category: "bug", Title: "Nil map"}}
+	loweredMed := Event{Finding: &Finding{File: "c.go", Line: 3, Severity: Medium, Title: "Minor"}}
+	doubted := Event{Finding: &Finding{File: "d.go", Line: 4, Severity: High, Title: "Doubted", Doubt: "No."}}
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 1 finding against the code. "+
+		"1 was lowered below high severity and left out:\n\n"+
+		"- **[LOW · bug] Nil map** `b.go:2`\n\n",
+		CheckReport([]Event{lowered}, 1, High))
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
+		"2 were lowered below high severity and left out:\n\n"+
+		"- **[LOW · bug] Nil map** `b.go:2`\n"+
+		"- **[MEDIUM] Minor** `c.go:3`\n\n",
+		CheckReport([]Event{lowered, loweredMed}, 2, High))
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 3 findings against the code and doubts 1:\n\n"+
+		"- **[HIGH] Doubted** `d.go:4`\n  No.\n\n"+
+		"1 was lowered below high severity and left out:\n\n"+
+		"- **[LOW · bug] Nil map** `b.go:2`\n\n",
+		CheckReport([]Event{kept, doubted, lowered}, 3, High))
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 1 finding against the code and kept it.\n\n",
+		CheckReport([]Event{kept}, 1, High))
 }
 
 func TestMarkdownMovesRaisedBeforeFindingsBeforeVerdict(t *testing.T) {
@@ -337,13 +366,13 @@ func TestCheckReportWithRaisedBefore(t *testing.T) {
 	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
 		"1 was raised before on this pull request:\n\n"+
 		"- **[LOW] Again** `c.go:3`\n  Same point as: Earlier (`c.go:3`)\n\n",
-		CheckReport([]Event{kept, repeat}, 2))
+		CheckReport([]Event{kept, repeat}, 2, ""))
 
 	assert.Equal(t, "## Bark's check\n\nA second pass checked 3 findings against the code and doubts 1:\n\n"+
 		"- **[LOW] Doubted** `b.go:2`\n  No.\n\n"+
 		"1 was raised before on this pull request:\n\n"+
 		"- **[LOW] Again** `c.go:3`\n  Same point as: Earlier (`c.go:3`)\n\n",
-		CheckReport([]Event{kept, doubted, repeat}, 3))
+		CheckReport([]Event{kept, doubted, repeat}, 3, ""))
 }
 
 func TestFindingSetAside(t *testing.T) {

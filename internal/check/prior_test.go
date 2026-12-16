@@ -175,7 +175,8 @@ func TestNeedsRevisionWithRaisedBefore(t *testing.T) {
 
 	repeat := findings.Event{Finding: &findings.Finding{File: "b.go", Severity: findings.Low, Title: "Again", RaisedBefore: "Earlier"}}
 
-	assert.False(t, NeedsRevision([]findings.Event{repeat, {Verdict: "Fix it again."}}))
+	assert.False(t, NeedsRevision([]findings.Event{repeat, {Verdict: "Fix it again."}}, ""))
+	assert.True(t, NeedsRevision([]findings.Event{repeat, {Verdict: "Fix it again."}}, findings.High), "a repeat lowered below min_severity is hidden")
 	assert.Contains(t, RevisePrompt([]findings.Event{repeat, {Verdict: "v"}}), "## Still open from earlier reviews\n\n- Again (b.go)\n")
 }
 

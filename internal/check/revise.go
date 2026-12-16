@@ -21,16 +21,23 @@ func ReviseSystem(persona string) string {
 }
 
 // NeedsRevision reports whether events, after the check, have an intro or
-// verdict that may rest on findings the check doubted. Repeats of points
-// raised before on the pull request don't need one: they're still in the
-// code, so a verdict asking for them to be fixed still holds.
-func NeedsRevision(events []findings.Event) bool {
-	doubted, persona := false, false
+// verdict that may rest on findings the check doubted or lowered below
+// minSeverity. Repeats of points raised before on the pull request don't
+// need one unless lowered below minSeverity: otherwise they're still in
+// the code, so a verdict asking for them to be fixed still holds.
+func NeedsRevision(events []findings.Event, minSeverity findings.Severity) bool {
+	kept, lowered := findings.DropBelow(events, minSeverity)
+	return needsRevision(kept, lowered > 0)
+}
+
+func needsRevision(events []findings.Event, dropped bool) bool {
+	doubted, prose := false, false
 	for _, e := range events {
 		doubted = doubted || (e.Finding != nil && e.Finding.Doubt != "")
-		persona = persona || e.Intro != "" || e.Verdict != ""
+		prose = prose || e.Intro != "" || e.Verdict != ""
 	}
-	return doubted && persona
+
+	return prose && (doubted || dropped)
 }
 
 // RevisePrompt builds the user prompt for Revise: the review's intro and
@@ -69,8 +76,11 @@ func RevisePrompt(events []findings.Event) string {
 		b.WriteString("\n## Still open from earlier reviews\n\n")
 		b.WriteString(open.String())
 	}
-	b.WriteString("\n## Findings set aside\n\n")
-	b.WriteString(doubted.String())
+	if doubted.Len() > 0 {
+		b.WriteString("\n## Findings set aside\n\n")
+		b.WriteString(doubted.String())
+	}
+
 	return b.String()
 }
 
@@ -101,26 +111,33 @@ func oneLine(s string) string {
 }
 
 // Revise rewrites the intro and verdict in events in the persona's voice so
-// they don't rest on findings the check doubted. It makes one small call
-// (the persona, the intro and verdict, and the findings' titles; no code)
-// and only when NeedsRevision. Each of the intro and verdict is replaced
-// only if the model wrote a new one, so on any failure events are returned
-// as they were, with the error.
-func Revise(ctx context.Context, client llm.LLM, persona string, events []findings.Event, startLog func(system, prompt string) *debuglog.Log) ([]findings.Event, error) {
-	if !NeedsRevision(events) || strings.TrimSpace(persona) == "" {
-		return events, nil
+// they don't rest on findings the check doubted or lowered below
+// minSeverity. It makes one small call (the persona, the intro and verdict,
+// and the remaining findings' titles; no code) and only when NeedsRevision.
+// Findings below minSeverity are omitted from the prompt but left intact in
+// the returned events so callers can still report on and filter them. Each
+// of the intro and verdict is replaced only if the model wrote a new one,
+// so on any failure events are returned as they were, with the error. The
+// call's token usage is returned whenever it made one, failed or not, so
+// its cost can be counted; nil if it made none or the provider reported
+// none.
+func Revise(ctx context.Context, client llm.LLM, persona string, events []findings.Event, minSeverity findings.Severity, startLog func(system, prompt string) *debuglog.Log) ([]findings.Event, *llm.Usage, error) {
+	kept, lowered := findings.DropBelow(events, minSeverity)
+	if !needsRevision(kept, lowered > 0) || strings.TrimSpace(persona) == "" {
+		return events, nil, nil
 	}
 
-	system, prompt := ReviseSystem(persona), RevisePrompt(events)
+	system, prompt := ReviseSystem(persona), RevisePrompt(kept)
 	var log *debuglog.Log
 	if startLog != nil {
 		log = startLog(system, prompt)
 	}
+
 	resp, err := client.Generate(ctx, system, prompt)
 	log.Write(resp.Content, resp.Usage)
 	log.Finish(err)
 	if err != nil {
-		return events, fmt.Errorf("error revising the verdict: %w", err)
+		return events, resp.Usage, fmt.Errorf("error revising the verdict: %w", err)
 	}
 
 	var intro, verdict string
@@ -128,12 +145,14 @@ func Revise(ctx context.Context, client llm.LLM, persona string, events []findin
 		if e.Intro != "" {
 			intro = e.Intro
 		}
+
 		if e.Verdict != "" {
 			verdict = e.Verdict
 		}
 	}
+
 	if intro == "" && verdict == "" {
-		return events, fmt.Errorf("error revising the verdict: no intro or verdict in the response")
+		return events, resp.Usage, fmt.Errorf("error revising the verdict: no intro or verdict in the response")
 	}
 
 	out := make([]findings.Event, len(events))
@@ -146,5 +165,6 @@ func Revise(ctx context.Context, client llm.LLM, persona string, events []findin
 		}
 		out[i] = e
 	}
-	return out, nil
+
+	return out, resp.Usage, nil
 }

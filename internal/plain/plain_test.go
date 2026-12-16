@@ -223,12 +223,54 @@ func TestFinishReviewMinSeverityAfterCheck(t *testing.T) {
 	})
 
 	t.Run("only finding lowered below min_severity", func(t *testing.T) {
-		for _, stream := range []bool{false, true} {
+		t.Run("whole rewrites verdict", func(t *testing.T) {
+			calls := 0
+			var prompts []string
+			r := check.Review{
+				Diff: "+counts := make(map[string]int)",
+				Client: slowLLM{
+					calls:   &calls,
+					delays:  []time.Duration{0, 0},
+					prompts: &prompts,
+					outputs: []string{
+						`{"id":1,"verdict":"keep","severity":"low","evidence":"counts := make(map[string]int)"}`,
+						`{"type":"verdict","text":"Nothing high to fix."}`,
+					},
+				},
+				Persona: "You are Spock.",
+			}
+
 			var out strings.Builder
 			var events []findings.Event
 			checked := 0
 			stderr := captureStderr(t, func() {
-				events = finishReview(&out, structuredOutput, false, stream, true, findings.High, func(in []findings.Event) ([]findings.Event, int) {
+				events = finishReview(&out, structuredOutput, false, false, true, findings.High, func(in []findings.Event) ([]findings.Event, int) {
+					var res []findings.Event
+					res, checked, _ = checkFindings(r, in, findings.High, nil, time.Minute)
+					return res, checked
+				}, nil)
+			})
+
+			require.Equal(t, 2, calls, "check and verdict rewrite")
+			require.Len(t, prompts, 2)
+			assert.Contains(t, prompts[1], "## Findings that remain\n\nNone.\n")
+			assert.NotContains(t, prompts[1], "Nil map")
+			assert.Contains(t, stderr, "bark: left out 1 finding(s) below high severity (min_severity)\n")
+			require.Len(t, events, 1, "only the verdict remains")
+			assert.Equal(t, "Nothing high to fix.", events[0].Verdict)
+			assert.Equal(t, "## Verdict\n\nNothing high to fix.\n\n\n", out.String())
+
+			report := findings.NewReport(events, checked)
+			assert.Empty(t, report.Findings)
+			assert.Equal(t, 1, report.Checked)
+		})
+
+		t.Run("streamed names lowered finding in check report", func(t *testing.T) {
+			var out strings.Builder
+			var events []findings.Event
+			checked := 0
+			stderr := captureStderr(t, func() {
+				events = finishReview(&out, structuredOutput, false, true, true, findings.High, func(in []findings.Event) ([]findings.Event, int) {
 					res := make([]findings.Event, len(in))
 					for i, e := range in {
 						if e.Finding != nil {
@@ -243,17 +285,17 @@ func TestFinishReviewMinSeverityAfterCheck(t *testing.T) {
 				}, nil)
 			})
 
-			assert.Equal(t, "bark: left out 1 finding(s) below high severity (min_severity)\n", stderr, "stream %v", stream)
-			assert.Len(t, events, 1, "only the verdict remains, stream %v", stream)
-			assert.Equal(t, "Fix the map.", events[0].Verdict, "stream %v", stream)
-			if !stream {
-				assert.Equal(t, "## Verdict\n\nFix the map.\n\n\n", out.String())
-			}
+			assert.Equal(t, "bark: left out 1 finding(s) below high severity (min_severity)\n", stderr)
+			assert.Len(t, events, 1, "only the verdict remains")
+			assert.Equal(t, "Fix the map.", events[0].Verdict)
+			assert.NotContains(t, out.String(), "and kept it")
+			assert.Contains(t, out.String(), "1 was lowered below high severity and left out:")
+			assert.Contains(t, out.String(), "- **[LOW · bug] Nil map** `a.go:2`")
 
 			report := findings.NewReport(events, checked)
-			assert.Empty(t, report.Findings, "stream %v", stream)
-			assert.Equal(t, 1, report.Checked, "stream %v", stream)
-		}
+			assert.Empty(t, report.Findings)
+			assert.Equal(t, 1, report.Checked)
+		})
 	})
 }
 
@@ -1056,6 +1098,36 @@ func TestCheckFindingsReviseOmitsLoweredBelowMinSeverity(t *testing.T) {
 	require.Len(t, report.Findings, 1, "only the doubted high finding remains")
 	assert.Equal(t, "Nil map", report.Findings[0].Title)
 	assert.True(t, report.Findings[0].SetAside)
+}
+
+// When the check keeps a finding at or above min_severity (nothing doubted
+// or dropped below min_severity), no verdict rewrite call is made.
+func TestCheckFindingsNoRewriteWhenKeptAtOrAboveMinSeverity(t *testing.T) {
+	events := []findings.Event{
+		{Intro: "One bug."},
+		{Finding: &findings.Finding{File: "a.go", Line: 2, Severity: findings.Critical, Title: "Nil map", Body: "m is nil."}},
+		{Verdict: "Fix the nil map."},
+	}
+
+	calls := 0
+	r := check.Review{
+		Diff: "+counts := make(map[string]int)",
+		Client: slowLLM{
+			calls:   &calls,
+			delays:  []time.Duration{0},
+			outputs: []string{`{"id":1,"verdict":"keep","severity":"high","evidence":"counts := make(map[string]int)"}`},
+		},
+		Persona: "You are Linus.",
+	}
+
+	stderr := captureStderr(t, func() {
+		got, checked, _ := checkFindings(r, events, findings.High, nil, time.Minute)
+		assert.Equal(t, 1, checked)
+		assert.Equal(t, "Fix the nil map.", got[2].Verdict)
+	})
+
+	assert.Equal(t, 1, calls, "check only; lowering critical to high stays at min_severity high")
+	assert.NotContains(t, stderr, "rewriting")
 }
 
 func TestSkipPost(t *testing.T) {

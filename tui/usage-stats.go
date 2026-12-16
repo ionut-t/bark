@@ -17,8 +17,9 @@ type usageStats struct {
 	provider string
 	model    string
 	duration time.Duration
-	// check is the usage of the check that followed a review, or nil.
-	check *llm.Usage
+	// check is the usage of each call of the check that followed a review
+	// (the check, and the intro and verdict rewrite after it), or nil.
+	check []llm.Usage
 	// pricing, if not nil, adds the calls' cost.
 	pricing *prices.Pricing
 }
@@ -76,8 +77,14 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		row("Total:", formatTokens(stats.usage.TotalTokens)+" tokens"),
 		row("Duration:", formatDuration(d)),
 	)
-	if c := stats.check; c != nil {
-		rows = append(rows, row("Check:", formatTokens(c.InputTokens)+" input, "+formatTokens(c.OutputTokens)+" output tokens"))
+	if len(stats.check) > 0 {
+		var input, output int64
+		for _, u := range stats.check {
+			input += u.InputTokens
+			output += u.OutputTokens
+		}
+
+		rows = append(rows, row("Check:", formatTokens(input)+" input, "+formatTokens(output)+" output tokens"))
 	}
 	if p := stats.pricing; p != nil {
 		rows = append(rows, row("Cost:", costSummary(stats, p)))
@@ -97,10 +104,17 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 func costSummary(stats *usageStats, p *prices.Pricing) string {
 	from := " (prices from " + p.Date + ")"
 	review := p.Cost(stats.usage)
-	if stats.check == nil {
+	if len(stats.check) == 0 {
 		return prices.FormatUSD(review) + from
 	}
-	check := p.Cost(*stats.check)
+
+	// Each call on its own: a long-context tier depends on one call's
+	// prompt.
+	var check float64
+	for _, u := range stats.check {
+		check += p.Cost(u)
+	}
+
 	return prices.FormatUSD(review+check) + ": review " + prices.FormatUSD(review) + ", check " + prices.FormatUSD(check) + from
 }
 

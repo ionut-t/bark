@@ -1244,21 +1244,41 @@ func related(ctx context.Context, repo enclosing.Repo, diff string, fs []finding
 
 // Revises reports whether Revise would call the model for events: there's
 // a persona to write in, and an intro or verdict that may rest on a finding
-// the check doubted (NeedsRevision).
-func (r Review) Revises(events []findings.Event) bool {
-	return r.Persona != "" && NeedsRevision(events)
+// the check doubted or lowered below minSeverity (NeedsRevision).
+func (r Review) Revises(events []findings.Event, minSeverity findings.Severity) bool {
+	return strings.TrimSpace(r.Persona) != "" && NeedsRevision(events, minSeverity)
+}
+
+// Revision is what Review.Revise did to a checked review's events.
+type Revision struct {
+	// Events are the review's events, with the intro and verdict rewritten
+	// if Revised.
+	Events []findings.Event
+
+	// Revised reports whether the intro and verdict were rewritten.
+	Revised bool
+
+	// Usage is the rewrite call's token usage, or nil if it made none or
+	// the provider reported none. A failed call may still report it.
+	Usage *llm.Usage
 }
 
 // Revise rewrites the intro and verdict of a checked review in the
-// persona's voice when the check doubted findings they may rest on (see the
-// package function Revise). It reports whether it did; without a persona,
-// or with nothing doubted, it makes no call.
-func (r Review) Revise(ctx context.Context, events []findings.Event) ([]findings.Event, bool, error) {
-	if !r.Revises(events) {
-		return events, false, nil
+// persona's voice when the check doubted findings or lowered them below
+// minSeverity (see the package function Revise). Without a persona, or
+// with nothing doubted or dropped below minSeverity, it makes no call. On
+// failure the events are returned unchanged, with the error.
+func (r Review) Revise(ctx context.Context, events []findings.Event, minSeverity findings.Severity) (Revision, error) {
+	if !r.Revises(events, minSeverity) {
+		return Revision{Events: events}, nil
 	}
-	out, err := Revise(ctx, r.Client, r.Persona, events, r.startLog("verdict"))
-	return out, err == nil, err
+
+	out, usage, err := Revise(ctx, r.Client, r.Persona, events, minSeverity, r.startLog("verdict"))
+	return Revision{
+		Events:  out,
+		Revised: err == nil,
+		Usage:   usage,
+	}, err
 }
 
 func (r Review) startLog(kind string) func(system, prompt string) *debuglog.Log {

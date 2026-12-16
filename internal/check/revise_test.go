@@ -24,19 +24,26 @@ func checkedReview() []findings.Event {
 func TestNeedsRevision(t *testing.T) {
 	t.Parallel()
 
-	kept := findings.Event{Finding: &findings.Finding{Title: "k"}}
-	doubted := findings.Event{Finding: &findings.Finding{Title: "d", Doubt: "no"}}
+	kept := findings.Event{Finding: &findings.Finding{Severity: findings.High, Title: "k"}}
+	low := findings.Event{Finding: &findings.Finding{Severity: findings.Low, Title: "l"}}
+	doubted := findings.Event{Finding: &findings.Finding{Severity: findings.High, Title: "d", Doubt: "no"}}
 
-	assert.True(t, NeedsRevision(checkedReview()))
-	assert.False(t, NeedsRevision([]findings.Event{{Intro: "i"}, kept, {Verdict: "v"}}), "nothing doubted")
-	assert.False(t, NeedsRevision([]findings.Event{doubted}), "no intro or verdict to rewrite")
-	assert.True(t, NeedsRevision([]findings.Event{doubted, {Verdict: "v"}}))
+	assert.True(t, NeedsRevision(checkedReview(), ""))
+	assert.False(t, NeedsRevision([]findings.Event{{Intro: "i"}, kept, {Verdict: "v"}}, ""), "nothing doubted")
+	assert.False(t, NeedsRevision([]findings.Event{doubted}, ""), "no intro or verdict to rewrite")
+	assert.True(t, NeedsRevision([]findings.Event{doubted, {Verdict: "v"}}, ""))
 
 	// The original verdict asks for repeats to be fixed, which is still
 	// right: they're still in the code. No call needed.
-	repeat := findings.Event{Finding: &findings.Finding{Title: "r", RaisedBefore: "Nil map (`a.go:4`)"}}
-	assert.False(t, NeedsRevision([]findings.Event{{Intro: "i"}, repeat, {Verdict: "v"}}), "only repeats")
-	assert.True(t, NeedsRevision([]findings.Event{{Intro: "i"}, repeat, doubted, {Verdict: "v"}}))
+	repeat := findings.Event{Finding: &findings.Finding{Severity: findings.High, Title: "r", RaisedBefore: "Nil map (`a.go:4`)"}}
+	assert.False(t, NeedsRevision([]findings.Event{{Intro: "i"}, repeat, {Verdict: "v"}}, ""), "only repeats")
+	assert.True(t, NeedsRevision([]findings.Event{{Intro: "i"}, repeat, doubted, {Verdict: "v"}}, ""))
+
+	// A finding lowered below minSeverity triggers a rewrite when prose is
+	// present; one kept at or above minSeverity does not.
+	assert.True(t, NeedsRevision([]findings.Event{{Intro: "i"}, low, {Verdict: "v"}}, findings.High))
+	assert.False(t, NeedsRevision([]findings.Event{low}, findings.High), "no intro or verdict to rewrite")
+	assert.False(t, NeedsRevision([]findings.Event{{Intro: "i"}, kept, {Verdict: "v"}}, findings.High), "finding stays at min_severity")
 }
 
 // A finding that repeats a point raised before is still in the code, so
@@ -94,7 +101,7 @@ func TestReviseRepeatTakesNoSeverityFromThisRound(t *testing.T) {
 
 	var sent [2]string
 	rewrite := `{"type":"intro","text":"Still here."}` + "\n" + `{"type":"verdict","text":"The earlier point stands."}`
-	_, err = Revise(context.Background(), fakeLLM{output: rewrite, calls: &calls, sent: &sent}, "You are Linus.", res.Events, nil)
+	_, _, err = Revise(context.Background(), fakeLLM{output: rewrite, calls: &calls, sent: &sent}, "You are Linus.", res.Events, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, calls)
 
@@ -157,7 +164,7 @@ func TestRevise(t *testing.T) {
 	client := fakeLLM{calls: &calls, output: `{"type":"intro","text":"Mostly fine."}` + "\n" +
 		`{"type":"verdict","text":"Fix the nil map."}`}
 
-	got, err := Revise(context.Background(), client, "You are Linus.", checkedReview(), nil)
+	got, _, err := Revise(context.Background(), client, "You are Linus.", checkedReview(), "", nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, calls)
@@ -173,10 +180,38 @@ func TestRevise_OnlyWhatTheModelWrote(t *testing.T) {
 	calls := 0
 	client := fakeLLM{calls: &calls, output: "Sure!\n" + `{"type":"verdict","text":"Fix the nil map."}`}
 
-	got, err := Revise(context.Background(), client, "You are Linus.", checkedReview(), nil)
+	got, _, err := Revise(context.Background(), client, "You are Linus.", checkedReview(), "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "A crash waiting to happen.", got[0].Intro, "the intro is kept when there's no new one")
 	assert.Equal(t, "Fix the nil map.", got[3].Verdict)
+}
+
+func TestRevise_LoweredBelowMinSeverity(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{
+		{Intro: "A big bug."},
+		{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.Low, Title: "Nil map", Body: "m is nil."}},
+		{Verdict: "Fix the nil map."},
+	}
+
+	calls := 0
+	var sent [2]string
+	client := fakeLLM{
+		calls:  &calls,
+		sent:   &sent,
+		output: `{"type":"intro","text":"Clean enough."}` + "\n" + `{"type":"verdict","text":"Ship it."}`,
+	}
+
+	got, _, err := Revise(context.Background(), client, "You are Linus.", events, findings.High, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.Contains(t, sent[1], "## Findings that remain\n\nNone.\n")
+	assert.NotContains(t, sent[1], "Nil map")
+	assert.NotContains(t, sent[1], "## Findings set aside")
+	assert.Equal(t, "Clean enough.", got[0].Intro)
+	assert.Equal(t, "Ship it.", got[2].Verdict)
+	require.NotNil(t, got[1].Finding, "returned events keep the lowered finding for the caller to count and drop")
 }
 
 func TestRevise_NoCall(t *testing.T) {
@@ -198,7 +233,7 @@ func TestRevise_NoCall(t *testing.T) {
 			t.Parallel()
 
 			calls := 0
-			got, err := Revise(context.Background(), fakeLLM{calls: &calls}, tt.persona, tt.events, nil)
+			got, _, err := Revise(context.Background(), fakeLLM{calls: &calls}, tt.persona, tt.events, "", nil)
 			require.NoError(t, err)
 			assert.Equal(t, 0, calls)
 			assert.Equal(t, tt.events, got)
@@ -224,7 +259,7 @@ func TestRevise_FailureKeepsOriginal(t *testing.T) {
 
 			calls := 0
 			tt.client.calls = &calls
-			got, err := Revise(context.Background(), tt.client, "You are Linus.", checkedReview(), nil)
+			got, _, err := Revise(context.Background(), tt.client, "You are Linus.", checkedReview(), "", nil)
 			require.Error(t, err)
 			assert.Equal(t, checkedReview(), got)
 		})
