@@ -417,10 +417,12 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 		} else {
 			// Shown again from the checked events, each finding where it
 			// streamed: set-aside ones get a note under their heading, and
-			// kept ones show the check's changes to them.
+			// kept ones show the check's changes to them. Findings the check
+			// lowered below minSeverity are left out.
 			// The secrets go first again; the check had nothing to doubt in
 			// them, and checkSummary counts only the model's findings.
-			events := append(slices.Clone(m.secrets), msg.events...)
+			checked, _ := findings.DropBelow(msg.events, m.minSeverity)
+			events := append(slices.Clone(m.secrets), checked...)
 			m.response = m.withTruncatedNote(m.withDiffNote(strings.TrimRight(utils.NormaliseCodeFences(findings.MarkedMarkdown(events)), "\n") + "\n\n"))
 			m.checkSummary = checkSummary(msg.events, msg.checked, msg.unchecked)
 		}

@@ -195,6 +195,59 @@ func TestReviewStructuredCheckKeepsAll(t *testing.T) {
 	assert.Equal(t, "Bark's check kept the finding", m.checkSummary)
 }
 
+// A finding the check lowers below min_severity is left out when the
+// checked review is redrawn.
+func TestReviewStructuredCheckLowersBelowMinSeverity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one lowered, one kept", func(t *testing.T) {
+		t.Parallel()
+
+		m := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "system", "prompt", 80, 40, nil)
+		m.setStructured(true)
+		m.minSeverity = findings.High
+		_ = m.startReview(context.Background())
+		m.setCheck(time.Minute, check.Review{Diff: checkDiff, Client: checkLLM{output: `{"id":1,"verdict":"keep","severity":"low","evidence":"counts := make(map[string]int)"}` + "\n" +
+			`{"id":2,"verdict":"keep","severity":"high","evidence":"counts := make(map[string]int)"}`}})
+
+		m, _ = m.Update(streamChunkMsg{content: `{"file":"a.go","line":1,"severity":"medium","title":"Style nit","body":"nit"}` + "\n"})
+		m, _ = m.Update(streamChunkMsg{content: `{"file":"a.go","line":2,"severity":"high","title":"Nil map","body":"b"}` + "\n"})
+		m, _ = m.Update(streamChunkMsg{content: `{"file":"b.go","line":5,"severity":"high","title":"SQL injection","body":"s"}` + "\n"})
+		m, _ = m.Update(streamChunkMsg{content: `{"type":"verdict","text":"Fix them."}`})
+		m, cmd := m.Update(streamCompleteMsg{})
+		require.NotNil(t, cmd)
+
+		m, _ = m.Update(cmd())
+
+		assert.False(t, m.checking)
+		assert.Equal(t, "### [HIGH] SQL injection\n\n`b.go:5`\n\ns\n\n## Verdict\n\nFix them.\n\n", m.response)
+		assert.Equal(t, strings.TrimRight(m.response, "\n"), strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
+		assert.NotContains(t, m.response, "Nil map")
+		assert.NotContains(t, m.response, "Style nit")
+	})
+
+	t.Run("all lowered below min_severity", func(t *testing.T) {
+		t.Parallel()
+
+		m := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "system", "prompt", 80, 40, nil)
+		m.setStructured(true)
+		m.minSeverity = findings.High
+		_ = m.startReview(context.Background())
+		m.setCheck(time.Minute, check.Review{Diff: checkDiff, Client: checkLLM{output: `{"id":1,"verdict":"keep","severity":"low","evidence":"counts := make(map[string]int)"}`}})
+
+		m, _ = m.Update(streamChunkMsg{content: `{"file":"a.go","line":2,"severity":"high","title":"Nil map","body":"b"}` + "\n"})
+		m, _ = m.Update(streamChunkMsg{content: `{"type":"verdict","text":"Fix it."}`})
+		m, cmd := m.Update(streamCompleteMsg{})
+		require.NotNil(t, cmd)
+
+		m, _ = m.Update(cmd())
+
+		assert.False(t, m.checking)
+		assert.Equal(t, "## Verdict\n\nFix it.\n\n", m.response)
+		assert.Equal(t, strings.TrimRight(m.response, "\n"), strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
+	})
+}
+
 // A check that answers only some findings says how many it left unchecked.
 func TestReviewStructuredCheckAnswersSome(t *testing.T) {
 	t.Parallel()

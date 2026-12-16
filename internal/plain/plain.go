@@ -462,7 +462,7 @@ func RunReview(opts ReviewOptions) error {
 		checkReview.Threads = toCheck
 
 		checkFn = func(events []findings.Event) ([]findings.Event, int) {
-			events, checked, fixed = checkFindings(checkReview, events, meter, opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))
+			events, checked, fixed = checkFindings(checkReview, events, minSeverity, meter, opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))
 			return events, checked
 		}
 	}
@@ -970,11 +970,12 @@ func streamResponse(ctx context.Context, client llm.LLM, system, promptText stri
 // runs Bark's check on a structured review's findings: a whole review shows
 // the doubted findings in a section of their own, a streamed one gets a
 // report of them appended. Findings less severe than minSeverity are left
-// out before the check, so they cost nothing to check. secrets are the
-// findings Bark made itself for secrets the diff adds (see secretFindings):
-// they go first among a structured review's events, after the check, which
-// has nothing to doubt in them, and a streamed review has shown them before
-// the model's output already. A truncated review ends with
+// out before the check, so they cost nothing to check, and again after it
+// in case the check lowered any finding's severity below minSeverity.
+// secrets are the findings Bark made itself for secrets the diff adds (see
+// secretFindings): they go first among a structured review's events, after
+// the check, which has nothing to doubt in them, and a streamed review has
+// shown them before the model's output already. A truncated review ends with
 // findings.TruncatedNote; a structured one also gets it as its last event,
 // so a posted review says so too.
 func finishReview(out io.Writer, output string, truncated, stream, structured bool, minSeverity findings.Severity, checkFn func([]findings.Event) ([]findings.Event, int), secrets []findings.Event) []findings.Event {
@@ -989,15 +990,22 @@ func finishReview(out io.Writer, output string, truncated, stream, structured bo
 	}
 
 	events, below := findings.DropBelow(findings.Parse(output), minSeverity)
+	checked := 0
+	var report string
+	if checkFn != nil {
+		events, checked = checkFn(events)
+		// Before the secrets are added and before lowered findings are
+		// dropped: it reports on what the check did to what was streamed.
+		report = findings.CheckReport(events, checked)
+		var lowered int
+		events, lowered = findings.DropBelow(events, minSeverity)
+		below += lowered
+	}
+
 	if below > 0 {
 		fmt.Fprintf(os.Stderr, "bark: left out %d finding(s) below %s severity (min_severity)\n", below, minSeverity)
 	}
-	checked := 0
-	if checkFn != nil {
-		events, checked = checkFn(events)
-	}
-	// Before the secrets are added: it reports on what the check did.
-	report := findings.CheckReport(events, checked)
+
 	events = append(slices.Clone(secrets), events...)
 	if truncated {
 		events = append(events, findings.Event{Text: findings.TruncatedNote})
@@ -1031,7 +1039,7 @@ func fullResponse(ctx context.Context, client llm.LLM, system, promptText string
 // check.Result.Fixed). The check may take up to timeout. Progress and errors
 // go to stderr; if the check fails, events are returned with every finding
 // marked unchecked.
-func checkFindings(r check.Review, events []findings.Event, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, map[int]string) {
+func checkFindings(r check.Review, events []findings.Event, minSeverity findings.Severity, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, map[int]string) {
 	n := check.Count(events)
 	if n == 0 && !slices.ContainsFunc(r.Threads, func(t check.Thread) bool { return !t.Elsewhere }) {
 		// Threads whose code didn't change ride along with a check that
@@ -1078,22 +1086,57 @@ func checkFindings(r check.Review, events []findings.Event, meter *prices.Meter,
 	}
 
 	// The intro and verdict were written before the check; rewrite them so
-	// they don't demand fixes for doubted findings. The rewrite is a call
-	// of its own, with a timeout of its own.
-	if r.Revises(res.Events) {
+	// they don't demand fixes for doubted findings. Leave out findings the
+	// check lowered below minSeverity so the rewrite doesn't ask to fix
+	// findings the review won't show. The rewrite is a call of its own,
+	// with a timeout of its own.
+	toRevise, _ := findings.DropBelow(res.Events, minSeverity)
+	if r.Revises(toRevise) {
 		fmt.Fprintln(os.Stderr, "bark: rewriting the intro and verdict to match the checked findings...")
 	}
+
 	reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
 	defer reviseCancel()
-	revised, ok, err := r.Revise(reviseCtx, res.Events)
+	revised, ok, err := r.Revise(reviseCtx, toRevise)
 	meter.Mark("verdict rewrite")
+
 	switch {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "bark: %v; keeping the original\n", err)
 	case ok:
 		fmt.Fprintln(os.Stderr, "bark: rewrote the intro and verdict to match the checked findings")
+		return applyRevised(res.Events, revised), res.Checked, res.Fixed
 	}
-	return revised, res.Checked, res.Fixed
+
+	return res.Events, res.Checked, res.Fixed
+}
+
+// applyRevised copies the rewritten intro and verdict from revised onto a
+// copy of events, leaving the findings in events intact so the caller can
+// report on and filter them.
+func applyRevised(events, revised []findings.Event) []findings.Event {
+	var intro, verdict string
+	for _, e := range revised {
+		if e.Intro != "" {
+			intro = e.Intro
+		}
+
+		if e.Verdict != "" {
+			verdict = e.Verdict
+		}
+	}
+
+	out := slices.Clone(events)
+	for i, e := range out {
+		switch {
+		case e.Intro != "" && intro != "":
+			out[i].Intro = intro
+		case e.Verdict != "" && verdict != "":
+			out[i].Verdict = verdict
+		}
+	}
+
+	return out
 }
 
 // checkSummary is the stderr line saying what the check kept. Kept means
