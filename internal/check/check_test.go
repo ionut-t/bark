@@ -857,6 +857,14 @@ func TestSystem_WrongRecordedDataIsADefect(t *testing.T) {
 	assert.Contains(t, system, "Don't require the dashboard, query or alert that reads it to be shown")
 }
 
+// A count of attempts is right to include requests the code then rejects:
+// only data not meant to count attempts is recorded wrongly that way.
+func TestSystem_AttemptCountsArentWrongData(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, System(), "unless its name or use shows it counts attempts")
+}
+
 func TestReviewRunSendsInstructions(t *testing.T) {
 	t.Parallel()
 
