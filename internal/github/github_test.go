@@ -263,7 +263,7 @@ func TestNewRunsGHFromPath(t *testing.T) {
 	assert.Equal(t, Repo{Owner: "o", Name: "r"}, ref.Repo)
 }
 
-// The deadline holds even when gh leaves a child process holding its output open.
+// Cancellation returns promptly even when gh leaves a child process holding its output open.
 func TestRunGH_PastDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in gh is a shell script")
@@ -279,21 +279,49 @@ func TestRunGH_PastDeadline(t *testing.T) {
 
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOLDER_STARTED", started)
-	t.Cleanup(func() { _ = os.Remove(started) })
 
-	const deadline = 200 * time.Millisecond
-
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	_, err := runGH(ctx, nil, "pr", "view")
-	elapsed := time.Since(start)
+	done := make(chan struct{})
+	var callErr error
+	go func() {
+		defer close(done)
+		_, callErr = runGH(ctx, nil, "pr", "view")
+	}()
 
-	_, statErr := os.Stat(started)
-	require.NoError(t, statErr, "the stand-in never started the child that holds its output")
+	t.Cleanup(func() {
+		cancel()
+		_ = os.Remove(started)
+		<-done
+	})
 
-	require.Error(t, err)
-	assert.GreaterOrEqual(t, elapsed, deadline+execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
-	assert.Less(t, elapsed, deadline+execx.WaitDelay+4*time.Second, "waited on the child holding the output past the deadline")
+	startup := time.NewTimer(5 * time.Second)
+	defer startup.Stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		select {
+		case <-done:
+			t.Fatalf("command exited before holder started: %v", callErr)
+		case <-startup.C:
+			t.Fatal("the stand-in never started the child that holds its output")
+		case <-poll.C:
+		}
+	}
+
+	cancelledAt := time.Now()
+	cancel()
+	<-done
+	elapsed := time.Since(cancelledAt)
+
+	require.Error(t, callErr)
+	assert.GreaterOrEqual(t, elapsed, execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
+	assert.Less(t, elapsed, execx.WaitDelay+4*time.Second, "waited on the child holding the output past WaitDelay")
 }

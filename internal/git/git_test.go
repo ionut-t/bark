@@ -462,17 +462,17 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		assert.Contains(t, err.Error(), "hash mismatch "+head)
 	})
 
-	// The deadline holds even when git leaves a process behind that keeps
-	// its output open, as a lazy fetch in a partial clone can.
+	// Cancellation returns promptly even when git leaves a process behind
+	// that keeps its output open, as a lazy fetch in a partial clone can.
 	t.Run("GetCommit past its deadline", func(t *testing.T) {
-		assertDeadlineWithOutputHolder(t, 500*time.Millisecond, func(ctx context.Context) error {
+		assertCancelWithOutputHolder(t, func(ctx context.Context) error {
 			_, err := GetCommit(ctx, "HEAD")
 			return err
 		})
 	})
 
 	t.Run("GetCommits past its deadline", func(t *testing.T) {
-		assertDeadlineWithOutputHolder(t, 200*time.Millisecond, func(ctx context.Context) error {
+		assertCancelWithOutputHolder(t, func(ctx context.Context) error {
 			_, err := GetCommits(ctx, 10)
 			return err
 		})
@@ -496,10 +496,11 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	})
 }
 
-// assertDeadlineWithOutputHolder puts a stand-in git on PATH that spawns a
-// child holding stdout/stderr open and verifies call fails promptly after
-// deadline + WaitDelay instead of waiting on the child.
-func assertDeadlineWithOutputHolder(t *testing.T, deadline time.Duration, call func(context.Context) error) {
+// assertCancelWithOutputHolder puts a stand-in git on PATH that spawns a
+// child holding stdout/stderr open, waits until the holder has started,
+// cancels ctx, and verifies call fails promptly after execx.WaitDelay
+// instead of waiting on the child.
+func assertCancelWithOutputHolder(t *testing.T, call func(context.Context) error) {
 	t.Helper()
 
 	if runtime.GOOS == "windows" {
@@ -511,7 +512,7 @@ func assertDeadlineWithOutputHolder(t *testing.T, deadline time.Duration, call f
 
 	// The stand-in starts a child that, once it has inherited the output,
 	// writes a marker and holds the output open while the marker exists
-	// (20s at most), then waits to be killed by the deadline. Sleeps are
+	// (20s at most), then waits to be killed on cancellation. Sleeps are
 	// whole seconds, all POSIX sleep promises. The path comes in through
 	// the environment so it stays data, whatever characters the temp dir
 	// has.
@@ -523,27 +524,58 @@ func assertDeadlineWithOutputHolder(t *testing.T, deadline time.Duration, call f
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOLDER_STARTED", started)
 
-	// Removing the marker stops the holder: unlike a kill by pid, it
-	// can't reach an unrelated process if the holder exited long ago.
-	t.Cleanup(func() { _ = os.Remove(started) })
-
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	err := call(ctx)
-	elapsed := time.Since(start)
+	done := make(chan struct{})
+	var callErr error
+	go func() {
+		defer close(done)
+		callErr = call(ctx)
+	}()
 
-	_, statErr := os.Stat(started)
-	require.NoError(t, statErr, "the stand-in never started the child that holds its output")
+	// Removing the marker stops the holder: unlike a kill by pid, it
+	// can't reach an unrelated process if the holder exited long ago.
+	// Waiting for done ensures the goroutine finishes before t.Setenv
+	// restores PATH and t.TempDir removes bin.
+	t.Cleanup(func() {
+		cancel()
+		_ = os.Remove(started)
+		<-done
+	})
 
-	require.Error(t, err)
+	startup := time.NewTimer(5 * time.Second)
+	defer startup.Stop()
 
-	// Returning sooner than execx.WaitDelay past the deadline means nothing
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		select {
+		case <-done:
+			t.Fatalf("command exited before holder started: %v", callErr)
+		case <-startup.C:
+			t.Fatal("the stand-in never started the child that holds its output")
+		case <-poll.C:
+		}
+	}
+
+	cancelledAt := time.Now()
+	cancel()
+	<-done
+	elapsed := time.Since(cancelledAt)
+
+	require.Error(t, callErr)
+
+	// Returning sooner than execx.WaitDelay after cancellation means nothing
 	// held the output open after the kill. Taking that long is only a
 	// sign that something did: a slow runner could take it too.
-	assert.GreaterOrEqual(t, elapsed, deadline+execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
-	assert.Less(t, elapsed, deadline+execx.WaitDelay+4*time.Second, "waited on the child holding the output past the deadline")
+	assert.GreaterOrEqual(t, elapsed, execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
+	assert.Less(t, elapsed, execx.WaitDelay+4*time.Second, "waited on the child holding the output past WaitDelay")
 }
 
 // A head check cut short by a cancelled context says nothing about the

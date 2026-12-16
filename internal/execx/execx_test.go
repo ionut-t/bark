@@ -34,24 +34,51 @@ func TestCommandContext_ReturnsWhenChildHoldsOutputOpen(t *testing.T) {
 	script := "(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
 		"exec sleep 20\n"
 
-	t.Cleanup(func() { _ = os.Remove(started) })
-
-	const deadline = 200 * time.Millisecond
-
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	cmd := CommandContext(ctx, "sh", "-c", script)
-	cmd.Env = append(os.Environ(), "HOLDER_STARTED="+started)
+	done := make(chan struct{})
+	var callErr error
+	go func() {
+		defer close(done)
 
-	_, err := cmd.Output()
-	elapsed := time.Since(start)
+		cmd := CommandContext(ctx, "sh", "-c", script)
+		cmd.Env = append(os.Environ(), "HOLDER_STARTED="+started)
+		_, callErr = cmd.Output()
+	}()
 
-	_, statErr := os.Stat(started)
-	require.NoError(t, statErr, "the command never started the child that holds its output")
+	t.Cleanup(func() {
+		cancel()
+		_ = os.Remove(started)
+		<-done
+	})
 
-	require.Error(t, err)
-	assert.GreaterOrEqual(t, elapsed, deadline+WaitDelay, "returned without waiting on the output, so nothing held it open")
-	assert.Less(t, elapsed, deadline+WaitDelay+4*time.Second, "waited on the child holding the output past the deadline")
+	startup := time.NewTimer(5 * time.Second)
+	defer startup.Stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		select {
+		case <-done:
+			t.Fatalf("command exited before holder started: %v", callErr)
+		case <-startup.C:
+			t.Fatal("the command never started the child that holds its output")
+		case <-poll.C:
+		}
+	}
+
+	cancelledAt := time.Now()
+	cancel()
+	<-done
+	elapsed := time.Since(cancelledAt)
+
+	require.Error(t, callErr)
+	assert.GreaterOrEqual(t, elapsed, WaitDelay, "returned without waiting on the output, so nothing held it open")
+	assert.Less(t, elapsed, WaitDelay+4*time.Second, "waited on the child holding the output past WaitDelay")
 }

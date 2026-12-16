@@ -1,5 +1,5 @@
-// Package execx wraps os/exec so context-bound commands don't outlive their
-// deadline when a child process keeps their output pipes open.
+// Package execx wraps os/exec so descendants cannot keep exec-managed
+// output pipes open indefinitely after cancellation or command exit.
 package execx
 
 import (
@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-// WaitDelay is how long a command's output is waited for once its context
-// has killed it: a process it started, such as a lazy fetch in a partial
-// clone or a credential helper, can keep stdout or stderr open past the
-// deadline.
+// WaitDelay bounds the extra wait for exec-managed pipes after the context
+// is done or Wait observes that the command has exited, whichever comes
+// first (for example, when a lazy fetch in a partial clone or a credential
+// helper keeps stdout or stderr open).
 const WaitDelay = time.Second
 
 // CommandContext returns exec.CommandContext(ctx, name, args...) with
-// WaitDelay set so waiting on the command's I/O doesn't block past the
-// context's deadline when a descendant holds stdout or stderr open.
+// WaitDelay set so a descendant cannot keep exec-managed stdout or stderr
+// pipes open indefinitely after cancellation or command exit.
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = WaitDelay
