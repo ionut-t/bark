@@ -86,7 +86,11 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		rows = append(rows, row("Rewrite:", formatTokens(stats.rewrite.InputTokens)+" input, "+formatTokens(stats.rewrite.OutputTokens)+" output tokens"))
 	}
 	if p := stats.pricing; p != nil {
-		rows = append(rows, row("Cost:", costSummary(stats, p)))
+		total, parts := costSummary(stats, p)
+		rows = append(rows, row("Cost:", total))
+		if parts != "" {
+			rows = append(rows, row("Breakdown:", parts))
+		}
 	}
 	rows = append(rows, "", s.Subtext0.Render("esc/ctrl+t to close"))
 	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
@@ -98,33 +102,35 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		Render(content)
 }
 
-// costSummary is the cost of the call, or of a review, its check and any
-// verdict rewrite with each part.
-func costSummary(stats *usageStats, p *prices.Pricing) string {
+// costSummary is the cost of the calls, with the date of the prices, and
+// what each part cost: the review, its check and any verdict rewrite; ""
+// for a review alone. Two rows, so the panel stays narrow enough for an
+// 80-column terminal.
+func costSummary(stats *usageStats, p *prices.Pricing) (total, parts string) {
 	from := " (prices from " + p.Date + ")"
 	review := p.Cost(stats.usage)
 	if stats.check == nil && stats.rewrite == nil {
-		return prices.FormatUSD(review) + from
+		return prices.FormatUSD(review) + from, ""
 	}
 
 	// Each call on its own: a long-context tier depends on one call's
 	// prompt.
-	total := review
-	parts := []string{"review " + prices.FormatUSD(review)}
+	usd := review
+	items := []string{"review " + prices.FormatUSD(review)}
 
 	if stats.check != nil {
 		c := p.Cost(*stats.check)
-		total += c
-		parts = append(parts, "check "+prices.FormatUSD(c))
+		usd += c
+		items = append(items, "check "+prices.FormatUSD(c))
 	}
 
 	if stats.rewrite != nil {
 		r := p.Cost(*stats.rewrite)
-		total += r
-		parts = append(parts, "verdict rewrite "+prices.FormatUSD(r))
+		usd += r
+		items = append(items, "verdict rewrite "+prices.FormatUSD(r))
 	}
 
-	return prices.FormatUSD(total) + ": " + strings.Join(parts, ", ") + from
+	return prices.FormatUSD(usd) + from, strings.Join(items, ", ")
 }
 
 func formatTokens(n int64) string {

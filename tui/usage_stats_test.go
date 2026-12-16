@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/prices"
@@ -31,12 +32,12 @@ func TestRecordCheckUsageAddsTheCheckToTheReview(t *testing.T) {
 	require.NotNil(t, m.lastUsage.check)
 	assert.Equal(t, int64(30_000), m.lastUsage.check.InputTokens)
 	assert.Nil(t, m.lastUsage.rewrite)
-	assert.Equal(t, "$0.0430: review $0.0120, check $0.0310 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
+	assertCost(t, "$0.0430 (prices from 2026-11-09)", "review $0.0120, check $0.0310", m.lastUsage, testPricing)
 
 	m.recordUsage(llm.Usage{InputTokens: 1_000, TotalTokens: 1_000}, 0)
 	assert.Nil(t, m.lastUsage.check, "the next review starts without a check")
 	assert.Nil(t, m.lastUsage.rewrite, "the next review starts without a rewrite")
-	assert.Equal(t, "$0.0010 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
+	assertCost(t, "$0.0010 (prices from 2026-11-09)", "", m.lastUsage, testPricing)
 }
 
 // The verdict rewrite after the check is kept apart from the check, each
@@ -70,8 +71,9 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 		require.NotNil(t, m.lastUsage.rewrite)
 		assert.Equal(t, int64(29_500), m.lastUsage.check.InputTokens)
 		assert.Equal(t, int64(800), m.lastUsage.rewrite.InputTokens)
-		assert.Equal(t, "$0.0434: review $0.0120, check $0.0305, verdict rewrite $0.0009 (prices from 2026-11-09)", costSummary(m.lastUsage, tiered),
-			"check $0.0305 and rewrite $0.00088 priced on their own, neither over the 30,000-token tier")
+		// check $0.0305 and rewrite $0.00088 priced on their own, neither
+		// over the 30,000-token tier.
+		assertCost(t, "$0.0434 (prices from 2026-11-09)", "review $0.0120, check $0.0305, verdict rewrite $0.0009", m.lastUsage, tiered)
 
 		s := styles.New(true)
 		got := renderUsageStats(m.lastUsage, s)
@@ -99,7 +101,7 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 		})
 		require.NotNil(t, m.lastUsage.check)
 		require.NotNil(t, m.lastUsage.rewrite)
-		assert.Equal(t, "$0.0439: review $0.0120, check $0.0310, verdict rewrite $0.0009 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
+		assertCost(t, "$0.0439 (prices from 2026-11-09)", "review $0.0120, check $0.0310, verdict rewrite $0.0009", m.lastUsage, testPricing)
 
 		s := styles.New(true)
 		got := renderUsageStats(m.lastUsage, s)
@@ -124,7 +126,8 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 		got := renderUsageStats(stats, s)
 		assert.Contains(t, got, "Check:")
 		assert.Contains(t, got, "30,000 input, 500 output tokens")
-		assert.Contains(t, got, "$0.0430: review $0.0120, check $0.0310 (prices from 2026-11-09)")
+		assert.Contains(t, got, "$0.0430 (prices from 2026-11-09)")
+		assert.Contains(t, got, "review $0.0120, check $0.0310")
 		assert.NotContains(t, got, "Rewrite:")
 		assert.NotContains(t, got, "verdict rewrite")
 
@@ -148,13 +151,29 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 		require.Greater(t, rewriteIdx, checkIdx, "Rewrite row sits under Check")
 		assert.Contains(t, got, "30,000 input, 500 output tokens")
 		assert.Contains(t, got, "800 input, 40 output tokens")
-		assert.Contains(t, got, "$0.0439: review $0.0120, check $0.0310, verdict rewrite $0.0009 (prices from 2026-11-09)")
+		assert.Contains(t, got, "$0.0439 (prices from 2026-11-09)")
+		assert.Contains(t, got, "review $0.0120, check $0.0310, verdict rewrite $0.0009")
+
+		// The overlay cuts the panel to the terminal's width: with every
+		// part it still fits 80 columns.
+		for line := range strings.SplitSeq(got, "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 80, "line %q", line)
+		}
 
 		stats.pricing = nil
 		withoutPrice := renderUsageStats(stats, s)
 		assert.NotContains(t, withoutPrice, "Cost:")
 		assert.Contains(t, withoutPrice, "Rewrite:")
 	})
+}
+
+// assertCost checks the "Cost:" and "Breakdown:" rows' values for stats.
+func assertCost(t *testing.T, wantTotal, wantParts string, stats *usageStats, p *prices.Pricing) {
+	t.Helper()
+
+	total, parts := costSummary(stats, p)
+	assert.Equal(t, wantTotal, total)
+	assert.Equal(t, wantParts, parts)
 }
 
 func TestOverlayCenter(t *testing.T) {
