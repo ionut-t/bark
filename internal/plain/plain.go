@@ -460,6 +460,7 @@ func RunReview(opts ReviewOptions) error {
 		checkReview.Prior = hist.Findings
 		checkReview.SameLines = sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps))
 		checkReview.Threads = toCheck
+		checkReview.ExtraFindings = secrets
 
 		checkFn = func(events []findings.Event) ([]findings.Event, int) {
 			events, checked, fixed = checkFindings(checkReview, events, minSeverity, meter, opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))

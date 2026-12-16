@@ -115,19 +115,33 @@ func oneLine(s string) string {
 // minSeverity. It makes one small call (the persona, the intro and verdict,
 // and the remaining findings' titles; no code) and only when NeedsRevision.
 // Findings below minSeverity are omitted from the prompt but left intact in
-// the returned events so callers can still report on and filter them. Each
-// of the intro and verdict is replaced only if the model wrote a new one,
-// so on any failure events are returned as they were, with the error. The
-// call's token usage is returned whenever it made one, failed or not, so
-// its cost can be counted; nil if it made none or the provider reported
-// none.
-func Revise(ctx context.Context, client llm.LLM, persona string, events []findings.Event, minSeverity findings.Severity, startLog func(system, prompt string) *debuglog.Log) ([]findings.Event, *llm.Usage, error) {
+// the returned events so callers can still report on and filter them. extra
+// holds findings Bark produced itself (such as hard-coded secrets) that
+// aren't in events yet: they are included in the prompt so the rewritten
+// intro and verdict account for them, without triggering a rewrite on their
+// own or being duplicated in the returned events. Each of the intro and
+// verdict is replaced only if the model wrote a new one, so on any failure
+// events are returned as they were, with the error. The call's token usage
+// is returned whenever it made one, failed or not, so its cost can be
+// counted; nil if it made none or the provider reported none.
+func Revise(ctx context.Context, client llm.LLM, persona string, events, extra []findings.Event, minSeverity findings.Severity, startLog func(system, prompt string) *debuglog.Log) ([]findings.Event, *llm.Usage, error) {
 	kept, lowered := findings.DropBelow(events, minSeverity)
 	if !needsRevision(kept, lowered > 0) || strings.TrimSpace(persona) == "" {
 		return events, nil, nil
 	}
 
-	system, prompt := ReviseSystem(persona), RevisePrompt(kept)
+	promptEvents := kept
+	if len(extra) > 0 {
+		promptEvents = make([]findings.Event, 0, len(extra)+len(kept))
+		for _, e := range extra {
+			if e.Finding != nil {
+				promptEvents = append(promptEvents, e)
+			}
+		}
+		promptEvents = append(promptEvents, kept...)
+	}
+
+	system, prompt := ReviseSystem(persona), RevisePrompt(promptEvents)
 	var log *debuglog.Log
 	if startLog != nil {
 		log = startLog(system, prompt)
@@ -156,14 +170,21 @@ func Revise(ctx context.Context, client llm.LLM, persona string, events []findin
 	}
 
 	out := make([]findings.Event, len(events))
+	replaced := false
 	for i, e := range events {
 		switch {
 		case e.Intro != "" && intro != "":
 			e.Intro = intro
+			replaced = true
 		case e.Verdict != "" && verdict != "":
 			e.Verdict = verdict
+			replaced = true
 		}
 		out[i] = e
+	}
+
+	if !replaced {
+		return events, resp.Usage, fmt.Errorf("error revising the verdict: response matched no intro or verdict in the review")
 	}
 
 	return out, resp.Usage, nil

@@ -167,6 +167,10 @@ type checkDoneMsg struct {
 	checked, unchecked int
 	// err is set if the check failed; the review is then left unchecked.
 	err error
+	// reviseErr is set if the intro and verdict rewrite after the check
+	// failed; the check itself succeeded, so the findings are still redrawn
+	// and the original intro and verdict are kept.
+	reviseErr error
 	// usage is the check call's token usage, or nil.
 	usage *llm.Usage
 	// reviseUsage is the token usage of the intro and verdict rewrite
@@ -402,7 +406,11 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 				m.loader.StopMessages()
 				m.checking = true
 				m.setCheckingStatusLine()
-				return m, runCheckCmd(*m.check, m.checkTimeout, m.run, events, m.minSeverity)
+				// The rewrite counts the secrets the review shows among
+				// the findings that remain; the check never sees them.
+				r := *m.check
+				r.ExtraFindings = m.secrets
+				return m, runCheckCmd(r, m.checkTimeout, m.run, events, m.minSeverity)
 			}
 		}
 		m.loader.Stop()
@@ -428,7 +436,7 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 			checked, _ := findings.DropBelow(msg.events, m.minSeverity)
 			events := append(slices.Clone(m.secrets), checked...)
 			m.response = m.withTruncatedNote(m.withDiffNote(strings.TrimRight(utils.NormaliseCodeFences(findings.MarkedMarkdown(events)), "\n") + "\n\n"))
-			m.checkSummary = checkSummary(msg.events, msg.checked, msg.unchecked)
+			m.checkSummary = checkSummary(msg.events, msg.checked, msg.unchecked, msg.reviseErr)
 		}
 		m.setDoneStatusLine()
 		if !m.showPrompt {
@@ -715,7 +723,7 @@ func runCheckCmd(r check.Review, timeout time.Duration, run int, events []findin
 		reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
 		defer reviseCancel()
 		// A failed rewrite keeps the original intro and verdict.
-		rev, _ := r.Revise(reviseCtx, res.Events, minSeverity)
+		rev, reviseErr := r.Revise(reviseCtx, res.Events, minSeverity)
 
 		return checkDoneMsg{
 			run:         run,
@@ -724,17 +732,28 @@ func runCheckCmd(r check.Review, timeout time.Duration, run int, events []findin
 			events:      rev.Events,
 			checked:     res.Checked,
 			unchecked:   res.Unchecked,
+			reviseErr:   reviseErr,
 		}
 	}
 }
 
 // checkSummary sums up in a line how many of the checked findings Bark's
-// check kept, and how many it gave no verdict on, or "" if it checked none.
-func checkSummary(events []findings.Event, checked, unchecked int) string {
+// check kept, how many it gave no verdict on, and whether the intro and
+// verdict rewrite failed, or "" if it checked none and no rewrite failed.
+func checkSummary(events []findings.Event, checked, unchecked int, reviseErr error) string {
 	s := keptSummary(events, checked)
 	if s != "" && unchecked > 0 {
 		s += "; " + strconv.Itoa(unchecked) + " unchecked"
 	}
+
+	if reviseErr != nil {
+		const note = "rewrite failed; keeping the original intro and verdict"
+		if s == "" {
+			return note
+		}
+		s += "; " + note
+	}
+
 	return s
 }
 

@@ -1143,6 +1143,12 @@ type Review struct {
 	// intro and verdict in its voice. Leave it empty when the review's own
 	// intro and verdict have already been shown (streamed output).
 	Persona string
+	// ExtraFindings are findings Bark produced itself (such as hard-coded
+	// secrets) that aren't sent to the check but stay in the review. Revise
+	// includes them in its prompt so the rewritten intro and verdict account
+	// for them, without triggering a rewrite on their own or duplicating
+	// them in the returned events.
+	ExtraFindings []findings.Event
 	// Prior is what earlier reviews of the same pull request raised (see
 	// Input.Prior); nil outside a pull request.
 	Prior []findings.Finding
@@ -1273,7 +1279,7 @@ func (r Review) Revise(ctx context.Context, events []findings.Event, minSeverity
 		return Revision{Events: events}, nil
 	}
 
-	out, usage, err := Revise(ctx, r.Client, r.Persona, events, minSeverity, r.startLog("verdict"))
+	out, usage, err := Revise(ctx, r.Client, r.Persona, events, r.ExtraFindings, minSeverity, r.startLog("verdict"))
 	return Revision{
 		Events:  out,
 		Revised: err == nil,

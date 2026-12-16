@@ -901,6 +901,24 @@ func TestReviewRevise(t *testing.T) {
 		assert.False(t, rev.Revised)
 		assert.Equal(t, checkedReview()[3].Verdict, rev.Events[3].Verdict)
 	})
+
+	t.Run("response matching no existing prose event is reported, not revised", func(t *testing.T) {
+		t.Parallel()
+		events := []findings.Event{
+			{Finding: &findings.Finding{File: "b.go", Severity: findings.Low, Title: "Allocations", Body: "b", Doubt: "A preference."}},
+			{Verdict: "Fix the allocations."},
+		}
+		calls := 0
+		r := Review{
+			Client:  fakeLLM{calls: &calls, output: `{"type":"intro","text":"Looks fine."}`},
+			Persona: "You are Linus.",
+		}
+		rev, err := r.Revise(context.Background(), events, "")
+		require.Error(t, err)
+		assert.False(t, rev.Revised)
+		assert.Equal(t, events, rev.Events)
+		assert.Equal(t, &llm.Usage{OutputTokens: 1}, rev.Usage)
+	})
 }
 
 // The check reads the change too, so it mustn't drop a finding because the

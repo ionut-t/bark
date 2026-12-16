@@ -330,6 +330,49 @@ func TestCheckReportWithLoweredBelowMinSeverity(t *testing.T) {
 
 	assert.Equal(t, "## Bark's check\n\nA second pass checked 1 finding against the code and kept it.\n\n",
 		CheckReport([]Event{kept}, 1, High))
+
+	loweredRepeat := Event{
+		Finding: &Finding{
+			File:         "c.go",
+			Line:         3,
+			Severity:     Low,
+			Title:        "Again",
+			RaisedBefore: "Earlier (`c.go:3`)",
+		},
+	}
+	highRepeat := Event{
+		Finding: &Finding{
+			File:         "c.go",
+			Line:         5,
+			Severity:     High,
+			Title:        "Still high",
+			RaisedBefore: "Earlier high (`c.go:5`)",
+		},
+	}
+	loweredDismissed := Event{
+		Finding: &Finding{
+			File:      "d.go",
+			Line:      4,
+			Severity:  Low,
+			Title:     "Won't fix",
+			Dismissed: "Earlier (`d.go:4`)",
+		},
+	}
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
+		"1 was raised before on this pull request:\n\n"+
+		"- **[LOW] Again** `c.go:3`\n  Same point as: Earlier (`c.go:3`); also left out below high severity\n\n",
+		CheckReport([]Event{kept, loweredRepeat}, 2, High))
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
+		"1 was raised before on this pull request:\n\n"+
+		"- **[HIGH] Still high** `c.go:5`\n  Same point as: Earlier high (`c.go:5`)\n\n",
+		CheckReport([]Event{kept, highRepeat}, 2, High))
+
+	assert.Equal(t, "## Bark's check\n\nA second pass checked 2 findings against the code. "+
+		"1 was dismissed on this pull request:\n\n"+
+		"- **[LOW] Won't fix** `d.go:4`\n  Dismissed point: Earlier (`d.go:4`); also left out below high severity\n\n",
+		CheckReport([]Event{kept, loweredDismissed}, 2, High))
 }
 
 func TestMarkdownMovesRaisedBeforeFindingsBeforeVerdict(t *testing.T) {

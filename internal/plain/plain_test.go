@@ -1130,6 +1130,97 @@ func TestCheckFindingsNoRewriteWhenKeptAtOrAboveMinSeverity(t *testing.T) {
 	assert.NotContains(t, stderr, "rewriting")
 }
 
+// When Bark's own secret findings are present and the check lowers the model's
+// finding below min_severity, the rewrite prompt sees the secret as remaining
+// without sending it to the check or duplicating it in the rendered review or
+// returned events. Secrets alone do not trigger a rewrite.
+func TestCheckFindingsReviseWithSecrets(t *testing.T) {
+	secrets := secretFindings(secretDiff, nil)
+	require.Len(t, secrets, 1)
+
+	t.Run("secret counts as remaining in rewrite prompt", func(t *testing.T) {
+		raw := `{"type":"intro","text":"A big bug."}` + "\n" +
+			`{"file":"a.go","line":2,"severity":"high","category":"bug","title":"Nil map","body":"m is nil."}` + "\n" +
+			`{"type":"verdict","text":"Fix the nil map."}`
+
+		calls := 0
+		var prompts []string
+		r := check.Review{
+			Diff: "+counts := make(map[string]int)",
+			Client: slowLLM{
+				calls:   &calls,
+				delays:  []time.Duration{0, 0},
+				prompts: &prompts,
+				outputs: []string{
+					`{"id":1,"verdict":"keep","severity":"low","evidence":"counts := make(map[string]int)"}`,
+					`{"type":"intro","text":"Rotate that secret."}` + "\n" +
+						`{"type":"verdict","text":"Remove the AWS key."}`,
+				},
+			},
+			Persona:       "You are Linus.",
+			ExtraFindings: secrets,
+		}
+
+		var out strings.Builder
+		var events []findings.Event
+		stderr := captureStderr(t, func() {
+			events = finishReview(&out, raw, false, false, true, findings.High, func(in []findings.Event) ([]findings.Event, int) {
+				checkedEvents, checked, _ := checkFindings(r, in, findings.High, nil, time.Minute)
+				return checkedEvents, checked
+			}, secrets)
+		})
+
+		require.Equal(t, 2, calls, "check and verdict rewrite")
+		require.Len(t, prompts, 2)
+		assert.NotContains(t, prompts[0], secretTitle, "secrets are not sent to the check")
+		assert.Contains(t, prompts[1], "## Findings that remain\n\n- [CRITICAL] "+secretTitle+" (aws.go):")
+		assert.NotContains(t, prompts[1], "## Findings that remain\n\nNone.")
+		assert.NotContains(t, prompts[1], "Nil map")
+		assert.Contains(t, stderr, "bark: left out 1 finding(s) below high severity (min_severity)\n")
+		assert.Equal(t, 1, strings.Count(out.String(), secretTitle), "secret is not duplicated in rendered review")
+		assert.Contains(t, out.String(), "Rotate that secret.")
+		assert.Contains(t, out.String(), "## Verdict\n\nRemove the AWS key.")
+		assert.NotContains(t, out.String(), "Nil map")
+
+		secretCount := 0
+		for _, e := range events {
+			if e.Finding != nil && e.Finding.Title == secretTitle {
+				secretCount++
+			}
+		}
+		assert.Equal(t, 1, secretCount, "secret is not duplicated in returned events")
+	})
+
+	t.Run("secrets alone do not trigger a rewrite", func(t *testing.T) {
+		events := []findings.Event{
+			{Intro: "One bug."},
+			{Finding: &findings.Finding{File: "a.go", Line: 2, Severity: findings.High, Title: "Nil map", Body: "m is nil."}},
+			{Verdict: "Fix the nil map."},
+		}
+
+		calls := 0
+		r := check.Review{
+			Diff: "+counts := make(map[string]int)",
+			Client: slowLLM{
+				calls:   &calls,
+				delays:  []time.Duration{0},
+				outputs: []string{`{"id":1,"verdict":"keep","severity":"high","evidence":"counts := make(map[string]int)"}`},
+			},
+			Persona:       "You are Linus.",
+			ExtraFindings: secrets,
+		}
+
+		stderr := captureStderr(t, func() {
+			got, checked, _ := checkFindings(r, events, findings.High, nil, time.Minute)
+			assert.Equal(t, 1, checked)
+			assert.Equal(t, "Fix the nil map.", got[2].Verdict)
+		})
+
+		assert.Equal(t, 1, calls, "check only; secrets alone must not trigger a rewrite")
+		assert.NotContains(t, stderr, "rewriting")
+	})
+}
+
 func TestSkipPost(t *testing.T) {
 	t.Parallel()
 
