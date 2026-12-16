@@ -306,10 +306,14 @@ func (m *Model) recordCheckUsage(msg checkDoneMsg) {
 		return
 	}
 
-	for _, u := range []*llm.Usage{msg.usage, msg.reviseUsage} {
-		if u != nil {
-			m.lastUsage.check = append(m.lastUsage.check, *u)
-		}
+	if msg.usage != nil {
+		u := *msg.usage
+		m.lastUsage.check = &u
+	}
+
+	if msg.reviseUsage != nil {
+		u := *msg.reviseUsage
+		m.lastUsage.rewrite = &u
 	}
 }
 

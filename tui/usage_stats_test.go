@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -24,21 +25,24 @@ func TestRecordCheckUsageAddsTheCheckToTheReview(t *testing.T) {
 
 	m.recordCheckUsage(checkDoneMsg{run: 1, usage: &llm.Usage{InputTokens: 1}})
 	assert.Nil(t, m.lastUsage.check, "a check for a restarted review is ignored")
+	assert.Nil(t, m.lastUsage.rewrite)
 
 	m.recordCheckUsage(checkDoneMsg{run: 2, usage: &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500}})
-	if assert.Len(t, m.lastUsage.check, 1) {
-		assert.Equal(t, int64(30_000), m.lastUsage.check[0].InputTokens)
-	}
+	require.NotNil(t, m.lastUsage.check)
+	assert.Equal(t, int64(30_000), m.lastUsage.check.InputTokens)
+	assert.Nil(t, m.lastUsage.rewrite)
 	assert.Equal(t, "$0.0430: review $0.0120, check $0.0310 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
 
 	m.recordUsage(llm.Usage{InputTokens: 1_000, TotalTokens: 1_000}, 0)
 	assert.Nil(t, m.lastUsage.check, "the next review starts without a check")
+	assert.Nil(t, m.lastUsage.rewrite, "the next review starts without a rewrite")
 	assert.Equal(t, "$0.0010 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
 }
 
-// The verdict rewrite after the check counts as part of the check, each
+// The verdict rewrite after the check is kept apart from the check, each
 // call priced on its own: a long-context tier depends on one call's
-// prompt, not on the two added up.
+// prompt, not on the two added up. A failed rewrite that still reported
+// usage counts too.
 func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 	t.Parallel()
 
@@ -50,38 +54,107 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 		Date: "2026-11-09",
 	}
 
-	m := &Model{pricing: tiered, config: config.New("", config.Data{})}
-	m.review.run, m.review.checking = 2, true
-	m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+	t.Run("priced on its own under a long-context tier", func(t *testing.T) {
+		t.Parallel()
 
-	m.recordCheckUsage(checkDoneMsg{
-		run:         2,
-		usage:       &llm.Usage{InputTokens: 29_500, OutputTokens: 500, TotalTokens: 30_000},
-		reviseUsage: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+		m := &Model{pricing: tiered, config: config.New("", config.Data{})}
+		m.review.run, m.review.checking = 2, true
+		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+
+		m.recordCheckUsage(checkDoneMsg{
+			run:         2,
+			usage:       &llm.Usage{InputTokens: 29_500, OutputTokens: 500, TotalTokens: 30_000},
+			reviseUsage: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+		})
+		require.NotNil(t, m.lastUsage.check)
+		require.NotNil(t, m.lastUsage.rewrite)
+		assert.Equal(t, int64(29_500), m.lastUsage.check.InputTokens)
+		assert.Equal(t, int64(800), m.lastUsage.rewrite.InputTokens)
+		assert.Equal(t, "$0.0434: review $0.0120, check $0.0305, verdict rewrite $0.0009 (prices from 2026-11-09)", costSummary(m.lastUsage, tiered),
+			"check $0.0305 and rewrite $0.00088 priced on their own, neither over the 30,000-token tier")
+
+		s := styles.New(true)
+		got := renderUsageStats(m.lastUsage, s)
+		checkIdx := strings.Index(got, "Check:")
+		rewriteIdx := strings.Index(got, "Rewrite:")
+		require.Greater(t, checkIdx, -1)
+		require.Greater(t, rewriteIdx, checkIdx, "Rewrite row sits under Check")
+		assert.Contains(t, got, "29,500 input, 500 output tokens")
+		assert.Contains(t, got, "800 input, 40 output tokens")
+		assert.NotContains(t, got, "30,300 input")
 	})
-	require.Len(t, m.lastUsage.check, 2)
-	assert.Equal(t, "$0.0434: review $0.0120, check $0.0314 (prices from 2026-11-09)", costSummary(m.lastUsage, tiered),
-		"check $0.0305 plus rewrite $0.00088, neither over the 30,000-token tier")
 
-	s := styles.New(true)
-	assert.Contains(t, renderUsageStats(m.lastUsage, s), "30,300 input, 540 output tokens")
+	t.Run("failed rewrite with usage still counts", func(t *testing.T) {
+		t.Parallel()
+
+		m := &Model{pricing: testPricing, config: config.New("", config.Data{})}
+		m.review.run, m.review.checking = 2, true
+		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+
+		m.recordCheckUsage(checkDoneMsg{
+			run:         2,
+			usage:       &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			reviseUsage: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+			reviseErr:   errors.New("boom"),
+		})
+		require.NotNil(t, m.lastUsage.check)
+		require.NotNil(t, m.lastUsage.rewrite)
+		assert.Equal(t, "$0.0439: review $0.0120, check $0.0310, verdict rewrite $0.0009 (prices from 2026-11-09)", costSummary(m.lastUsage, testPricing))
+
+		s := styles.New(true)
+		got := renderUsageStats(m.lastUsage, s)
+		assert.Contains(t, got, "Rewrite:")
+		assert.Contains(t, got, "800 input, 40 output tokens")
+	})
 }
 
 func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 	t.Parallel()
 
 	s := styles.New(true)
-	stats := &usageStats{
-		usage:   llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
-		check:   []llm.Usage{{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500}},
-		pricing: testPricing,
-	}
-	got := renderUsageStats(stats, s)
-	assert.Contains(t, got, "30,000 input, 500 output tokens")
-	assert.Contains(t, got, "review $0.0120, check $0.0310")
 
-	stats.pricing = nil
-	assert.NotContains(t, renderUsageStats(stats, s), "Cost:")
+	t.Run("without rewrite", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage:   llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+			check:   &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			pricing: testPricing,
+		}
+		got := renderUsageStats(stats, s)
+		assert.Contains(t, got, "Check:")
+		assert.Contains(t, got, "30,000 input, 500 output tokens")
+		assert.Contains(t, got, "$0.0430: review $0.0120, check $0.0310 (prices from 2026-11-09)")
+		assert.NotContains(t, got, "Rewrite:")
+		assert.NotContains(t, got, "verdict rewrite")
+
+		stats.pricing = nil
+		assert.NotContains(t, renderUsageStats(stats, s), "Cost:")
+	})
+
+	t.Run("with rewrite", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage:   llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+			check:   &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			rewrite: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+			pricing: testPricing,
+		}
+		got := renderUsageStats(stats, s)
+		checkIdx := strings.Index(got, "Check:")
+		rewriteIdx := strings.Index(got, "Rewrite:")
+		require.Greater(t, checkIdx, -1)
+		require.Greater(t, rewriteIdx, checkIdx, "Rewrite row sits under Check")
+		assert.Contains(t, got, "30,000 input, 500 output tokens")
+		assert.Contains(t, got, "800 input, 40 output tokens")
+		assert.Contains(t, got, "$0.0439: review $0.0120, check $0.0310, verdict rewrite $0.0009 (prices from 2026-11-09)")
+
+		stats.pricing = nil
+		withoutPrice := renderUsageStats(stats, s)
+		assert.NotContains(t, withoutPrice, "Cost:")
+		assert.Contains(t, withoutPrice, "Rewrite:")
+	})
 }
 
 func TestOverlayCenter(t *testing.T) {

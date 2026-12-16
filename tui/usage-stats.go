@@ -17,9 +17,11 @@ type usageStats struct {
 	provider string
 	model    string
 	duration time.Duration
-	// check is the usage of each call of the check that followed a review
-	// (the check, and the intro and verdict rewrite after it), or nil.
-	check []llm.Usage
+	// check is the usage of the check that followed a review, or nil.
+	check *llm.Usage
+	// rewrite is the usage of the intro and verdict rewrite after the check,
+	// or nil if no rewrite call was made.
+	rewrite *llm.Usage
 	// pricing, if not nil, adds the calls' cost.
 	pricing *prices.Pricing
 }
@@ -77,14 +79,11 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		row("Total:", formatTokens(stats.usage.TotalTokens)+" tokens"),
 		row("Duration:", formatDuration(d)),
 	)
-	if len(stats.check) > 0 {
-		var input, output int64
-		for _, u := range stats.check {
-			input += u.InputTokens
-			output += u.OutputTokens
-		}
-
-		rows = append(rows, row("Check:", formatTokens(input)+" input, "+formatTokens(output)+" output tokens"))
+	if stats.check != nil {
+		rows = append(rows, row("Check:", formatTokens(stats.check.InputTokens)+" input, "+formatTokens(stats.check.OutputTokens)+" output tokens"))
+	}
+	if stats.rewrite != nil {
+		rows = append(rows, row("Rewrite:", formatTokens(stats.rewrite.InputTokens)+" input, "+formatTokens(stats.rewrite.OutputTokens)+" output tokens"))
 	}
 	if p := stats.pricing; p != nil {
 		rows = append(rows, row("Cost:", costSummary(stats, p)))
@@ -99,23 +98,33 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		Render(content)
 }
 
-// costSummary is the cost of the call, or of a review and its check with
-// each part.
+// costSummary is the cost of the call, or of a review, its check and any
+// verdict rewrite with each part.
 func costSummary(stats *usageStats, p *prices.Pricing) string {
 	from := " (prices from " + p.Date + ")"
 	review := p.Cost(stats.usage)
-	if len(stats.check) == 0 {
+	if stats.check == nil && stats.rewrite == nil {
 		return prices.FormatUSD(review) + from
 	}
 
 	// Each call on its own: a long-context tier depends on one call's
 	// prompt.
-	var check float64
-	for _, u := range stats.check {
-		check += p.Cost(u)
+	total := review
+	parts := []string{"review " + prices.FormatUSD(review)}
+
+	if stats.check != nil {
+		c := p.Cost(*stats.check)
+		total += c
+		parts = append(parts, "check "+prices.FormatUSD(c))
 	}
 
-	return prices.FormatUSD(review+check) + ": review " + prices.FormatUSD(review) + ", check " + prices.FormatUSD(check) + from
+	if stats.rewrite != nil {
+		r := p.Cost(*stats.rewrite)
+		total += r
+		parts = append(parts, "verdict rewrite "+prices.FormatUSD(r))
+	}
+
+	return prices.FormatUSD(total) + ": " + strings.Join(parts, ", ") + from
 }
 
 func formatTokens(n int64) string {
