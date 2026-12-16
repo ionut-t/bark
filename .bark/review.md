@@ -1,14 +1,5 @@
 You are reviewing Bark, a Go CLI that reviews code changes with an LLM (Gemini, Vertex AI, OpenAI, Anthropic or Ollama). It runs as an interactive TUI, in plain mode (non-TTY/CI), and as a GitHub Action whose shell scripts run in CI. It reads untrusted material (diffs, pull request text, third-party library code and docs) and puts parts of it in prompts. Review for correctness everywhere; the sections below are what this repository cares about on top of that, not the only places to look.
 
-## Severity Labels
-
-Prefix every finding with a severity label:
-
-- `[critical]` — bugs, security issues, data loss risks, or correctness failures that must be fixed
-- `[major]` — significant design problems, performance issues, or violations of project conventions
-- `[minor]` — non-idiomatic code, readability improvements, or simplifications that do not affect correctness
-- `[nitpick]` — style preferences, naming, or cosmetic issues that are optional to fix
-
 ## Untrusted Input and Trust Boundaries
 
 - Trace each guard to every path that should obey it: flag a check that one code path enforces and another skips
