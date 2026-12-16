@@ -383,7 +383,9 @@ func priorPoints(prior []findings.Finding) []findings.Finding {
 			dismissed[key(p)] = p.Dismissed
 		}
 
-		if e := p.Escalates; e != nil {
+		// An escalation recorded with an off-scale severity is ignored, so the
+		// point keeps a severity later repeats can be compared against.
+		if e := p.Escalates; e != nil && isScale(p.Severity) {
 			k := key(findings.Finding{File: p.File, Title: e.Title})
 			if raised[k] == "" || p.Severity.Raises(raised[k]) {
 				raised[k] = p.Severity
@@ -468,7 +470,7 @@ const (
 	// wholeFileLines is the longest file sent whole.
 	wholeFileLines = 1500
 	// windowLines is how many lines before and after a finding are sent
-	// from a longer file.
+	// from a file that isn't sent whole.
 	windowLines = 150
 	// maxSentLines caps the lines sent from all files together. Files that
 	// don't fit are left out and their findings are checked against the
@@ -511,10 +513,10 @@ func (in Input) excerpts(fs []findings.Finding) []excerpt {
 }
 
 // excerpts picks what to show of each file the findings point to, other
-// than those in skip: the whole file up to wholeFileLines, otherwise
-// windowLines around each finding, all within maxSentLines. Files are taken
-// in path order; one that doesn't fit in what's left of the budget is left
-// out.
+// than those in skip: the whole file up to wholeFileLines when it fits in
+// what's left of maxSentLines, otherwise windowLines around each finding.
+// Files are taken in path order; one whose windows don't fit in what's
+// left of the budget either is left out.
 func excerpts(files map[string]string, fs []findings.Finding, skip map[string]bool) []excerpt {
 	var out []excerpt
 	budget := maxSentLines
@@ -525,7 +527,7 @@ func excerpts(files map[string]string, fs []findings.Finding, skip map[string]bo
 		}
 		lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 		ranges := [][2]int{{1, len(lines)}}
-		if len(lines) > wholeFileLines {
+		if len(lines) > wholeFileLines || len(lines) > budget {
 			ranges = windows(fs, path, len(lines))
 		}
 		size := 0
@@ -625,6 +627,11 @@ func windows(fs []findings.Finding, path string, n int) [][2]int {
 // findingJSON shows the model the neutral fields only; the persona's remark
 // adds tone, not substance.
 func findingJSON(f findings.Finding) string {
+	original := ""
+	if f.Suggestion != "" {
+		original = f.Original
+	}
+
 	v := struct {
 		File       string `json:"file"`
 		Line       int    `json:"line,omitempty"`
@@ -633,8 +640,20 @@ func findingJSON(f findings.Finding) string {
 		Category   string `json:"category,omitempty"`
 		Title      string `json:"title"`
 		Body       string `json:"body"`
+		Original   string `json:"original,omitempty"`
 		Suggestion string `json:"suggestion,omitempty"`
-	}{f.File, f.Line, f.EndLine, string(f.Severity), f.Category, f.Title, f.Body, f.Suggestion}
+	}{
+		File:       f.File,
+		Line:       f.Line,
+		EndLine:    f.EndLine,
+		Severity:   string(f.Severity),
+		Category:   f.Category,
+		Title:      f.Title,
+		Body:       f.Body,
+		Original:   original,
+		Suggestion: f.Suggestion,
+	}
+
 	out, _ := json.Marshal(v)
 	return string(out)
 }
@@ -647,7 +666,7 @@ type Verdict struct {
 	Thread   int    `json:"thread"`
 	Verdict  string `json:"verdict"`
 	Severity string `json:"severity"`
-	// Suggestion is "ok" or "broken" for a kept finding with a suggestion.
+	// Suggestion is "ok" or "broken" for a kept finding (or a "Raised before" drop) with a suggestion.
 	Suggestion string `json:"suggestion"`
 	Evidence   string `json:"evidence"`
 	Reason     string `json:"reason"`
@@ -854,12 +873,14 @@ type Outcome struct {
 // dropped. A kept finding takes the check's severity, and loses its
 // suggestion if the check found it broken.
 //
-// A finding dropped as a repeat of a point raised before at a lower
-// severity is kept instead, with Escalates set: what was posted understates
-// it, and fail_on and the approval count it at its own severity. The check
-// asks question 6 only of a finding that passes the others, so it was
-// judged sound. A repeat of a dismissed point stays dismissed, whatever
-// its severity: someone decided not to fix it.
+// A finding dropped as a repeat of a point raised before is escalated (kept
+// with Escalates set) only when the check itself gives a severity above the
+// earlier point's and backs it with evidence from the code: what was posted
+// understates it, and fail_on and the approval count it at the check's
+// severity, with any broken suggestion stripped. Otherwise it stays a
+// repeat, with its severity lowered to the check's or capped at the earlier
+// point's. A repeat of a dismissed point stays dismissed, whatever its
+// severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
 	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
 	if len(in.ReviewCode) > 0 {
@@ -878,16 +899,42 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 			out[i] = Outcome{Finding: f, Reason: v.Reason}
 			if p, ok := raisedBefore(v.Reason, f, points); ok {
 				point := fmt.Sprintf("%s (`%s`)", oneLine(p.Title), location(p))
+				s := findings.Severity(v.Severity)
 				switch {
 				case p.Dismissed != "":
 					out[i].Dismissed = point
-				case f.Severity.Raises(p.Severity):
+				case isScale(s) && s.Raises(p.Severity) && code.contains(v.Evidence):
+					f.Severity = s
+					if v.Suggestion == "broken" {
+						f.Suggestion, f.Original = "", ""
+					}
 					p.Escalates = nil
 					f.Escalates = &p
-					out[i] = Outcome{Finding: f, Kept: true, Reason: v.Reason}
+					out[i] = Outcome{
+						Finding: f,
+						Kept:    true,
+						Reason:  v.Reason,
+					}
 				default:
-					out[i].RaisedBefore = point
-					out[i].RaisedAt = p.Severity
+					// A repeat takes the check's severity if it's no higher
+					// than the earlier point's (raising the review's
+					// severity needs evidence); otherwise it's capped at
+					// the earlier point's.
+					withinEarlier := isScale(s) && !s.Raises(p.Severity)
+					needsEvidence := s.Raises(f.Severity)
+
+					if withinEarlier && (!needsEvidence || code.contains(v.Evidence)) {
+						f.Severity = s
+					} else if isScale(p.Severity) && f.Severity.Raises(p.Severity) {
+						f.Severity = p.Severity
+					}
+
+					out[i] = Outcome{
+						Finding:      f,
+						Reason:       v.Reason,
+						RaisedBefore: point,
+						RaisedAt:     p.Severity,
+					}
 				}
 			}
 		case !code.contains(v.Evidence):

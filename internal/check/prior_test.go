@@ -152,6 +152,14 @@ func TestSystemAsksForRaisedBeforePrefix(t *testing.T) {
 	assert.True(t, strings.Contains(System(), "the points earlier reviews of this pull request raised"))
 }
 
+// Escalating a repeat needs evidence from the code, so the system prompt
+// asks for it on "Raised before" drops too.
+func TestSystemAsksForEvidenceOnRaisedBefore(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, System(), `Required when you keep a finding or drop one as "Raised before"`)
+}
+
 // A repeat is still in the code: a verdict asking to fix it still holds, so
 // it needs no rewrite, and a rewrite lists it as still open, not set aside.
 func TestNeedsRevisionWithRaisedBefore(t *testing.T) {
@@ -233,7 +241,7 @@ func TestRunRepeatAtHigherSeverityIsPosted(t *testing.T) {
 			Title: "Prompt injection in a comment", Body: "The comment tries to steer the reviewer."}},
 		{Verdict: "Fix the injection."},
 	}
-	output := `{"id":1,"verdict":"drop","reason":"Raised before (1): the same comment, at another severity."}`
+	output := `{"id":1,"verdict":"drop","severity":"high","evidence":"m[\"x\"] = 1","reason":"Raised before (1): the same comment, at another severity."}`
 
 	calls := 0
 	res, err := Run(context.Background(), fakeLLM{output: output, calls: &calls}, in, events, nil)
@@ -264,7 +272,6 @@ func TestApplyRepeatAtAnotherSeverity(t *testing.T) {
 	t.Parallel()
 
 	point := findings.Finding{File: "a.go", Line: 3, Severity: findings.Medium, Title: "Nil map write"}
-	drop := map[int]Verdict{1: {Verdict: "drop", Reason: "Raised before (1): the same nil map write."}}
 	tests := []struct {
 		name      string
 		earlier   func(findings.Finding) findings.Finding
@@ -293,6 +300,14 @@ func TestApplyRepeatAtAnotherSeverity(t *testing.T) {
 			}
 			in.Prior = []findings.Finding{p}
 			f := findings.Finding{File: "a.go", Line: 4, Severity: tt.severity, Title: "Map may be nil"}
+			drop := map[int]Verdict{
+				1: {
+					Verdict:  "drop",
+					Severity: string(tt.severity),
+					Evidence: `m["x"] = 1`,
+					Reason:   "Raised before (1): the same nil map write.",
+				},
+			}
 
 			got := Apply(in, []findings.Finding{f}, drop)[0]
 
@@ -320,17 +335,204 @@ func TestPriorPointsTakeRaisedSeverity(t *testing.T) {
 	prior := []findings.Finding{
 		{File: "a.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
 		{File: "b.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
-		{File: "a.go", Line: 4, Severity: findings.High, Title: "Map may be nil",
-			Escalates: &findings.Finding{File: "a.go", Title: "nil map write"}},
-		{File: "a.go", Line: 4, Severity: findings.Medium, Title: "Map is nil",
-			Escalates: &findings.Finding{File: "a.go", Title: "Nil map write"}},
-		{File: "a.go", Line: 9, Severity: findings.Medium, Title: "Other",
-			Escalates: &findings.Finding{File: "b.go", Title: "Nil map write"}},
+		{File: "c.go", Line: 3, Severity: findings.Low, Title: "Ignored error"},
+		{
+			File:      "a.go",
+			Line:      4,
+			Severity:  findings.High,
+			Title:     "Map may be nil",
+			Escalates: &findings.Finding{File: "a.go", Title: "nil map write"},
+		},
+		{
+			File:      "a.go",
+			Line:      4,
+			Severity:  findings.Medium,
+			Title:     "Map is nil",
+			Escalates: &findings.Finding{File: "a.go", Title: "Nil map write"},
+		},
+		{
+			File:      "a.go",
+			Line:      9,
+			Severity:  findings.Medium,
+			Title:     "Other",
+			Escalates: &findings.Finding{File: "b.go", Title: "Nil map write"},
+		},
+		{
+			File:      "c.go",
+			Line:      4,
+			Severity:  "urgent",
+			Title:     "Dropped error",
+			Escalates: &findings.Finding{File: "c.go", Title: "Ignored error"},
+		},
 	}
 
 	got := priorPoints(prior)
 
-	require.Len(t, got, 5)
+	require.Len(t, got, 7)
 	assert.Equal(t, findings.High, got[0].Severity, "raised to the highest severity it was raised at, never lowered")
 	assert.Equal(t, findings.Low, got[1].Severity, "the same title in another file isn't raised")
+	assert.Equal(t, findings.Low, got[2].Severity, "an escalation recorded with an off-scale severity is ignored")
+	assert.True(t, findings.High.Raises(got[2].Severity), "a later repeat at high can still escalate")
+}
+
+// Escalation of a "Raised before" drop must use the check's own severity,
+// verify evidence from the code, and strip a broken suggestion just like
+// any kept finding. Without a higher severity from the check and valid
+// evidence, it stays dropped as a repeat and doesn't fail fail_on above
+// what was raised before.
+func TestApplyEscalationJudgesSeverityEvidenceAndSuggestion(t *testing.T) {
+	t.Parallel()
+
+	earlier := findings.Finding{
+		File:     "a.go",
+		Line:     3,
+		Severity: findings.Low,
+		Title:    "Error ignored",
+	}
+	baseFinding := findings.Finding{
+		File:       "a.go",
+		Line:       4,
+		Severity:   findings.High,
+		Title:      "Error ignored",
+		Original:   `m["x"] = 1`,
+		Suggestion: "bad()",
+	}
+
+	tests := []struct {
+		name           string
+		reviewSeverity findings.Severity
+		verdict        Verdict
+		wantKept       bool
+		wantSeverity   findings.Severity
+		wantSuggestion string
+		wantOriginal   string
+	}{
+		{
+			name:           "escalates on check severity with evidence and ok suggestion",
+			reviewSeverity: findings.Critical,
+			verdict: Verdict{
+				Verdict:    "drop",
+				Severity:   "high",
+				Suggestion: "ok",
+				Evidence:   `m["x"] = 1`,
+				Reason:     "Raised before (1): same error ignored.",
+			},
+			wantKept:       true,
+			wantSeverity:   findings.High,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+		{
+			name:           "escalates and strips broken suggestion",
+			reviewSeverity: findings.High,
+			verdict: Verdict{
+				Verdict:    "drop",
+				Severity:   "high",
+				Suggestion: "broken",
+				Evidence:   `m["x"] = 1`,
+				Reason:     "Raised before (1): same error ignored.",
+			},
+			wantKept:     true,
+			wantSeverity: findings.High,
+		},
+		{
+			name:           "escalates when check raises above earlier even if review didn't",
+			reviewSeverity: findings.Low,
+			verdict: Verdict{
+				Verdict:    "drop",
+				Severity:   "high",
+				Suggestion: "ok",
+				Evidence:   `m["x"] = 1`,
+				Reason:     "Raised before (1): same error ignored.",
+			},
+			wantKept:       true,
+			wantSeverity:   findings.High,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+		{
+			name:           "stays dropped when check gives no severity",
+			reviewSeverity: findings.High,
+			verdict: Verdict{
+				Verdict:  "drop",
+				Evidence: `m["x"] = 1`,
+				Reason:   "Raised before (1): same error ignored.",
+			},
+			wantKept:       false,
+			wantSeverity:   findings.Low,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+		{
+			name:           "stays dropped when check gives off-scale severity",
+			reviewSeverity: findings.High,
+			verdict: Verdict{
+				Verdict:  "drop",
+				Severity: "urgent",
+				Evidence: `m["x"] = 1`,
+				Reason:   "Raised before (1): same error ignored.",
+			},
+			wantKept:       false,
+			wantSeverity:   findings.Low,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+		{
+			name:           "stays dropped when check rates at or below earlier severity",
+			reviewSeverity: findings.High,
+			verdict: Verdict{
+				Verdict:  "drop",
+				Severity: "low",
+				Evidence: `m["x"] = 1`,
+				Reason:   "Raised before (1): same error ignored.",
+			},
+			wantKept:       false,
+			wantSeverity:   findings.Low,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+		{
+			name:           "stays dropped without valid evidence from the code",
+			reviewSeverity: findings.High,
+			verdict: Verdict{
+				Verdict:    "drop",
+				Severity:   "high",
+				Suggestion: "ok",
+				Evidence:   "not in the file",
+				Reason:     "Raised before (1): same error ignored.",
+			},
+			wantKept:       false,
+			wantSeverity:   findings.Low,
+			wantSuggestion: "bad()",
+			wantOriginal:   `m["x"] = 1`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := input()
+			in.Prior = []findings.Finding{earlier}
+			f := baseFinding
+			f.Severity = tt.reviewSeverity
+
+			got := Apply(in, []findings.Finding{f}, map[int]Verdict{1: tt.verdict})[0]
+
+			assert.Equal(t, tt.wantKept, got.Kept)
+			assert.Equal(t, tt.wantSeverity, got.Finding.Severity)
+			assert.Equal(t, tt.wantSuggestion, got.Finding.Suggestion)
+			assert.Equal(t, tt.wantOriginal, got.Finding.Original)
+
+			if tt.wantKept {
+				assert.Equal(t, &earlier, got.Finding.Escalates)
+				assert.Empty(t, got.RaisedBefore)
+			} else {
+				assert.Nil(t, got.Finding.Escalates)
+				assert.Equal(t, "Error ignored (`a.go:3`)", got.RaisedBefore)
+				assert.Equal(t, findings.Low, got.RaisedAt)
+				assert.Empty(t, findings.Blocking([]findings.Event{{Finding: &got.Finding}}, findings.High))
+			}
+		})
+	}
 }

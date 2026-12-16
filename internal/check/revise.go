@@ -39,10 +39,10 @@ func NeedsRevision(events []findings.Event) bool {
 // doubted by the check, or dismissed on the pull request.
 //
 // Repeats are listed at the severity the earlier review raised them at, or
-// without one if it recorded none: not at this round's, which the check
-// didn't judge and no review may have raised the point at. Given that one,
-// the rewrite blamed the author for "high-priority problems" raised before
-// when the earlier review called the point minor.
+// without one if it recorded none: not at this round's, which no earlier
+// review may have raised the point at. Given that one, the rewrite blamed
+// the author for "high-priority problems" raised before when the earlier
+// review called the point minor.
 func RevisePrompt(events []findings.Event) string {
 	var b strings.Builder
 	var kept, open, doubted strings.Builder

@@ -170,6 +170,48 @@ func TestPrompt(t *testing.T) {
 	assert.NotContains(t, got, "Disgraceful", "the persona's remark isn't checked")
 }
 
+// A suggestion replaces the lines matching original (prreview.locate),
+// which may differ from line..end_line. The check must see original when
+// the finding has a suggestion, and not when it doesn't.
+func TestPromptSendsOriginalWithSuggestion(t *testing.T) {
+	t.Parallel()
+
+	fs := []findings.Finding{
+		{
+			File:       "a.go",
+			Line:       3,
+			EndLine:    4,
+			Severity:   findings.High,
+			Title:      "Nil map",
+			Body:       "m may be nil.",
+			Original:   "\tm[\"x\"] = 1",
+			Suggestion: "\tif m != nil {\n\t\tm[\"x\"] = 1\n\t}",
+		},
+		{
+			File:     "a.go",
+			Line:     4,
+			Severity: findings.Low,
+			Title:    "No suggestion",
+			Body:     "b",
+			Original: "\tm[\"x\"] = 1",
+		},
+		{
+			File:       "a.go",
+			Line:       4,
+			Severity:   findings.Low,
+			Title:      "No original",
+			Body:       "b",
+			Suggestion: "\treturn",
+		},
+	}
+
+	got := Prompt(input(), fs)
+
+	assert.Contains(t, got, `1. {"file":"a.go","line":3,"end_line":4,"severity":"high","title":"Nil map","body":"m may be nil.","original":"\tm[\"x\"] = 1","suggestion":"\tif m != nil {\n\t\tm[\"x\"] = 1\n\t}"}`+"\n")
+	assert.Contains(t, got, `2. {"file":"a.go","line":4,"severity":"low","title":"No suggestion","body":"b"}`+"\n")
+	assert.Contains(t, got, `3. {"file":"a.go","line":4,"severity":"low","title":"No original","body":"b","suggestion":"\treturn"}`+"\n")
+}
+
 func TestLoadFiles(t *testing.T) {
 	t.Parallel()
 
@@ -402,13 +444,56 @@ func TestExcerpts(t *testing.T) {
 			files: map[string]string{
 				"a.go": longFile(wholeFileLines),
 				"b.go": longFile(wholeFileLines),
-				"c.go": longFile(wholeFileLines),
-				"d.go": longFile(10),
+				"c.go": longFile(maxSentLines - 2*wholeFileLines - windowLines),
+				"d.go": longFile(wholeFileLines),
+				"e.go": longFile(10),
 			},
-			fs: []findings.Finding{{File: "a.go"}, {File: "b.go"}, {File: "c.go"}, {File: "d.go"}},
+			fs: []findings.Finding{{File: "a.go"}, {File: "b.go"}, {File: "c.go"}, {File: "d.go"}, {File: "e.go"}},
 			want: map[string][][2]int{
 				"a.go": {{1, wholeFileLines}},
 				"b.go": {{1, wholeFileLines}},
+				"c.go": {{1, maxSentLines - 2*wholeFileLines - windowLines}},
+				"e.go": {{1, 10}},
+			},
+		},
+		{
+			name: "short file falls back to windows when whole exceeds remaining budget",
+			files: map[string]string{
+				"a.go": longFile(1400),
+				"b.go": longFile(1400),
+				"c.go": longFile(1400),
+			},
+			fs: []findings.Finding{
+				{File: "a.go", Line: 10},
+				{File: "b.go", Line: 10},
+				{File: "c.go", Line: 700},
+			},
+			want: map[string][][2]int{
+				"a.go": {{1, 1400}},
+				"b.go": {{1, 1400}},
+				"c.go": {{700 - windowLines, 700 + windowLines}},
+			},
+		},
+		{
+			name: "left out when windows also exceed remaining budget",
+			files: map[string]string{
+				"a.go": longFile(1400),
+				"b.go": longFile(1400),
+				"c.go": longFile(1400),
+				"d.go": longFile(10),
+			},
+			fs: []findings.Finding{
+				{File: "a.go", Line: 10},
+				{File: "b.go", Line: 10},
+				{File: "c.go", Line: 200},
+				{File: "c.go", Line: 550},
+				{File: "c.go", Line: 900},
+				{File: "c.go", Line: 1250},
+				{File: "d.go", Line: 1},
+			},
+			want: map[string][][2]int{
+				"a.go": {{1, 1400}},
+				"b.go": {{1, 1400}},
 				"d.go": {{1, 10}},
 			},
 		},
