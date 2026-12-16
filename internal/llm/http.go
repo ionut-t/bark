@@ -13,7 +13,7 @@ const KeepAlivePing = 20 * time.Second
 // HTTPClient returns an HTTP client whose transport is a copy of
 // http.DefaultTransport that sends HTTP/2 pings when a connection is quiet.
 // If http.DefaultTransport was replaced by a wrapper, such as a tracing
-// transport, the client keeps the wrapper as it is and sends no pings.
+// transport, the client keeps the wrapper without changing its ping settings.
 func HTTPClient() *http.Client {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
