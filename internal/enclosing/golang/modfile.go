@@ -5,10 +5,15 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
+
+// goVersionRe matches a Go language version as accepted by a go.mod go
+// directive: 1.N, 1.N.P, or a pre-release (1.NalphaK, 1.NbetaK, 1.NrcK).
+var goVersionRe = regexp.MustCompile(`^1\.[0-9]+(?:\.[0-9]+|(?:alpha|beta|rc)[0-9]+)?$`)
 
 // GoMod is the parsed content of one go.mod file.
 type GoMod struct {
@@ -72,7 +77,9 @@ func ParseGoMod(src []byte) GoMod {
 		case kind == "module" && len(f) == 1 && m.Path == "":
 			m.Path = f[0]
 		case kind == "go" && len(f) == 1 && m.GoVersion == "":
-			m.GoVersion = f[0]
+			if goVersionRe.MatchString(f[0]) {
+				m.GoVersion = f[0]
+			}
 		case kind == "require" && len(f) >= 2:
 			if m.Requires == nil {
 				m.Requires = map[string]string{}
@@ -112,30 +119,34 @@ func NearestModules(
 	}
 	reads := 0
 
-	var resolve func(dir string) GoMod
-	resolve = func(dir string) GoMod {
+	var resolve func(dir string) (GoMod, bool)
+	resolve = func(dir string) (GoMod, bool) {
 		if m, ok := cache[dir]; ok {
-			return m
+			return m, false
 		}
 
 		if maxReads > 0 && reads >= maxReads {
-			return GoMod{}
+			return GoMod{}, true
 		}
 
 		reads++
 		src, err := read(ctx, path.Join(dir, "go.mod"))
 
 		var m GoMod
+		var capped bool
 		switch {
 		case err == nil:
 			m = ParseGoMod(src)
 			m.Dir = dir
 		case errors.Is(err, fs.ErrNotExist) && dir != "." && dir != "/":
-			m = resolve(path.Dir(dir))
+			m, capped = resolve(path.Dir(dir))
 		}
 
-		cache[dir] = m
-		return m
+		if !capped {
+			cache[dir] = m
+		}
+
+		return m, capped
 	}
 
 	out := make(map[string]GoMod, len(dirs))
@@ -145,7 +156,7 @@ func NearestModules(
 			continue
 		}
 
-		if m := resolve(dir); m.Dir != "" {
+		if m, _ := resolve(dir); m.Dir != "" {
 			out[dir] = m
 		}
 	}

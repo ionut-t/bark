@@ -1252,6 +1252,13 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 	return nil, errors.New("no source for the new side of the diff")
 }
 
+// NewSideIsRemote reports whether NewSideFile reads from GitHub rather than
+// the local repository: a pull request in another repository, or one whose
+// head commit isn't local.
+func (r ReviewDiff) NewSideIsRemote(ctx context.Context) bool {
+	return r.elsewhere || (r.prHead != "" && !r.headIsLocal(ctx))
+}
+
 // InstallRoot returns the working tree's directory, where the
 // repository's packages are installed (node_modules, a .venv), for
 // library code: "" for a diff without a source, a pull request of another

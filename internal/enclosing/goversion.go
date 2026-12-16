@@ -19,8 +19,9 @@ const maxGoModReads = 32
 
 const goVersionGuidance = "language features and standard library APIs, and those of earlier versions, exist: " +
 	"don't report one as missing or nonexistent because you don't know it. " +
-	"Rules from earlier Go versions may also have been relaxed: " +
-	"don't report code as failing to compile or as invalid because of a rule from an earlier version. " +
+	"The go.mod version is the default; a file's //go:build go1.N line sets it for that file. " +
+	"Rules from earlier Go versions may have been relaxed in the version a file targets: " +
+	"don't report code as failing to compile or as invalid because of a rule remembered from an earlier version, unless it still holds in that version. " +
 	"Don't comment on the Go version itself.\n\n"
 
 // AddGoVersionNote appends the Go version note for r.Diff to r.Notes.
@@ -29,13 +30,19 @@ func AddGoVersionNote(ctx context.Context, r *git.ReviewDiff) {
 		return
 	}
 
-	r.Notes += GoVersionNote(ctx, *r, r.Diff)
+	maxReads := 0
+	if r.NewSideIsRemote(ctx) {
+		maxReads = maxGoModReads
+	}
+
+	r.Notes += GoVersionNote(ctx, *r, r.Diff, maxReads)
 }
 
 // GoVersionNote returns a "## Go version" markdown note naming the Go version
 // of the go.mod nearest above each Go file changed by diff, or "" when no Go
-// files changed or no go.mod with a go directive can be read.
-func GoVersionNote(ctx context.Context, repo Repo, diff string) string {
+// files changed or no go.mod with a go directive can be read. When maxReads is
+// greater than 0, at most that many distinct directories are probed.
+func GoVersionNote(ctx context.Context, repo Repo, diff string, maxReads int) string {
 	if repo == nil {
 		return ""
 	}
@@ -45,7 +52,7 @@ func GoVersionNote(ctx context.Context, repo Repo, diff string) string {
 		return ""
 	}
 
-	found := golang.NearestModules(ctx, dirs, repo.NewSideFile, maxGoModReads, nil)
+	found := golang.NearestModules(ctx, dirs, repo.NewSideFile, maxReads, nil)
 	seen := map[string]bool{}
 	var mods []golang.GoMod
 	for _, m := range found {
@@ -69,7 +76,7 @@ func GoVersionNote(ctx context.Context, repo Repo, diff string) string {
 func changedGoDirs(diff string) []string {
 	seen := map[string]bool{}
 	add := func(p string) {
-		if !strings.HasSuffix(p, ".go") {
+		if hasControlChar(p) || !strings.HasSuffix(p, ".go") {
 			return
 		}
 
@@ -95,6 +102,16 @@ func changedGoDirs(diff string) []string {
 	dirs := slices.Collect(maps.Keys(seen))
 	slices.Sort(dirs)
 	return dirs
+}
+
+func hasControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+
+	return false
 }
 
 func formatGoVersionNote(mods []golang.GoMod) string {

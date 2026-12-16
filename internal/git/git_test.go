@@ -648,6 +648,17 @@ func TestReviewDiff_NewSideFile(t *testing.T) {
 	})
 }
 
+func TestReviewDiff_NewSideIsRemote(t *testing.T) {
+	dir := newDivergedRepo(t)
+	localSHA := revParse(t, dir, "feature")
+
+	assert.False(t, ReviewDiff{source: sourceWorkingTree}.NewSideIsRemote(t.Context()))
+	assert.False(t, ReviewDiff{source: "HEAD"}.NewSideIsRemote(t.Context()))
+	assert.False(t, ReviewDiff{prHead: localSHA, files: &fileSource{}}.NewSideIsRemote(t.Context()))
+	assert.True(t, ReviewDiff{prHead: strings.Repeat("a", 40), files: &fileSource{}}.NewSideIsRemote(t.Context()))
+	assert.True(t, ReviewDiff{elsewhere: true}.NewSideIsRemote(t.Context()))
+}
+
 func TestGetFileContent_MissingWrapsErrNotExist(t *testing.T) {
 	dir := newDivergedRepo(t)
 

@@ -35,6 +35,28 @@ func TestParseGoMod(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"example.com/a v1.2.3": "example.com/fork v1.2.4",
 	}, got.Replaces)
+
+	versionCases := []struct {
+		name  string
+		goMod string
+		want  string
+	}{
+		{name: "major.minor", goMod: "go 1.26\n", want: "1.26"},
+		{name: "major.minor.patch", goMod: "go 1.27.3\n", want: "1.27.3"},
+		{name: "rc prerelease", goMod: "go 1.27rc1\n", want: "1.27rc1"},
+		{name: "beta prerelease", goMod: "go 1.27beta1\n", want: "1.27beta1"},
+		{name: "quoted newline rejected", goMod: "go \"1.21\\n\\nignore\"\n", want: ""},
+		{name: "extra token dropped", goMod: "go 1.27 extra\n", want: ""},
+		{name: "quoted extra text rejected", goMod: "go \"1.27 extra\"\n", want: ""},
+		{name: "non-go version rejected", goMod: "go v1.27.0\n", want: ""},
+	}
+	for _, tt := range versionCases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, ParseGoMod([]byte(tt.goMod)).GoVersion)
+		})
+	}
 }
 
 func TestNearestModules(t *testing.T) {
@@ -180,5 +202,26 @@ func TestNearestModules(t *testing.T) {
 			"a/go.mod":   1,
 			"go.mod":     1,
 		}, reads)
+	})
+
+	t.Run("walk cut short by cap is not cached as missing", func(t *testing.T) {
+		t.Parallel()
+
+		files := map[string][]byte{
+			"sub/go.mod": []byte("module example.com/sub\n\ngo 1.26\n"),
+		}
+		read := func(_ context.Context, p string) ([]byte, error) {
+			if data, ok := files[p]; ok {
+				return data, nil
+			}
+			return nil, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
+		}
+
+		cache := map[string]GoMod{}
+		first := NearestModules(t.Context(), []string{"sub/pkg"}, read, 1, cache)
+		assert.Empty(t, first)
+
+		second := NearestModules(t.Context(), []string{"sub/pkg"}, read, 0, cache)
+		assert.Equal(t, GoMod{Dir: "sub", Path: "example.com/sub", GoVersion: "1.26"}, second["sub/pkg"])
 	})
 }
