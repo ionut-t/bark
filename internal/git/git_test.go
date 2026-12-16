@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +31,10 @@ func runGit(t *testing.T, dir string, args ...string) {
 // commitFile writes content to name in dir and commits it.
 func commitFile(t *testing.T, dir, name, content string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
+
+	full := filepath.Join(dir, filepath.FromSlash(name))
+	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+	require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
 	runGit(t, dir, "add", name)
 	runGit(t, dir, "commit", "-m", "add "+name)
 }
@@ -516,41 +521,6 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	})
 }
 
-func TestFormatGoVersionHeader(t *testing.T) {
-	t.Parallel()
-
-	goMod := []byte("module example.com/m\n\ngo 1.27.3 // pinned\n\ntoolchain go1.28.0\n")
-	goDiff := "diff --git a/cmd/main.go b/cmd/main.go\n--- a/cmd/main.go\n+++ b/cmd/main.go\n"
-	mdDiff := "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n"
-
-	tests := []struct {
-		name  string
-		goMod []byte
-		diff  string
-		want  string
-	}{
-		{"go diff", goMod, goDiff, "go.mod targets Go 1.27.3, a released version that may be newer than your training data."},
-		{"tells the model not to question the version", goMod, goDiff, "Don't comment on the Go version itself."},
-		{"no go files in diff", goMod, mdDiff, ""},
-		{"no go directive", []byte("module example.com/m\n"), goDiff, ""},
-		{"no go.mod", nil, goDiff, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := FormatGoVersionHeader(tt.goMod, tt.diff)
-			if tt.want == "" {
-				assert.Empty(t, got)
-				return
-			}
-			assert.True(t, strings.HasPrefix(got, "## Go version\n\n"), got)
-			assert.Contains(t, got, tt.want)
-		})
-	}
-}
-
 // A head check cut short by a cancelled context says nothing about the
 // commit, so it isn't kept: a later read with a live context asks again.
 func TestReviewDiff_HeadIsLocalNotCachedWhenCancelled(t *testing.T) {
@@ -625,11 +595,77 @@ func TestReviewDiff_NewSideFile(t *testing.T) {
 		assert.Equal(t, "feature\n", string(content))
 	})
 
+	t.Run("pull request head in the local repository skips GitHub when file is missing", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		runGit(t, dir, "checkout", "main")
+		sha := revParse(t, dir, "feature")
+
+		log := fakeGHAPI(t, nil, "", nil)
+		r := ReviewDiff{
+			prHead: sha,
+			prRepo: github.Repo{Owner: "other", Name: "repo"},
+			files:  &fileSource{},
+		}
+
+		_, err := r.NewSideFile(t.Context(), "missing.go")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.NoFileExists(t, log, "missing file on local head must not call GitHub")
+	})
+
+	t.Run("pull request head in the local repository falls back to GitHub on non-missing local error", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		runGit(t, dir, "checkout", "main")
+		sha := revParse(t, dir, "feature")
+		blobOID := revParse(t, dir, "feature:feature.txt")
+
+		// Corrupt the loose blob object so the commit is still local while
+		// reading the blob fails with a non-missing git error.
+		objPath := filepath.Join(dir, ".git", "objects", blobOID[:2], blobOID[2:])
+		require.NoError(t, os.Chmod(objPath, 0o644))
+		require.NoError(t, os.WriteFile(objPath, []byte("corrupt"), 0o644))
+
+		endpoint := "repos/other/repo/contents/feature.txt?ref=" + sha
+		log := fakeGHAPI(t, nil, "", map[string]string{endpoint: "from github\n"})
+		r := ReviewDiff{
+			prHead: sha,
+			prRepo: github.Repo{Owner: "other", Name: "repo"},
+		}
+
+		content, err := r.NewSideFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "from github\n", string(content))
+
+		calls, err := os.ReadFile(log)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(calls), endpoint))
+	})
+
 	t.Run("no source", func(t *testing.T) {
 		newDivergedRepo(t)
 
 		_, err := ReviewDiff{Diff: "x"}.NewSideFile(t.Context(), "feature.txt")
 		require.Error(t, err)
+	})
+}
+
+func TestGetFileContent_MissingWrapsErrNotExist(t *testing.T) {
+	dir := newDivergedRepo(t)
+
+	t.Run("missing at commit", func(t *testing.T) {
+		_, err := GetFileContent(t.Context(), "HEAD", "no/such/file.go")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("exists on disk but not in index", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "untracked.go"), []byte("package m\n"), 0o644))
+
+		_, err := GetFileContent(t.Context(), ":", "untracked.go")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("missing in working tree", func(t *testing.T) {
+		_, err := GetFileContent(t.Context(), "", "no/such/file.go")
+		require.ErrorIs(t, err, fs.ErrNotExist)
 	})
 }
 
@@ -1119,7 +1155,6 @@ func TestGetReviewDiff_UnbornHead(t *testing.T) {
 		assert.Contains(t, r.Diff, "+func helper() {}")
 		assert.Contains(t, r.Diff, "diff --git a/staged.go b/staged.go")
 		assert.Contains(t, r.Stat, "3 files changed")
-		assert.Contains(t, r.Notes, "1.26")
 
 		files, err := r.Grep(t.Context(), "helper", "*.go")
 		require.NoError(t, err)

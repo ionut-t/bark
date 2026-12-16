@@ -223,6 +223,7 @@ func RunReview(opts ReviewOptions) error {
 		if err != nil {
 			return err
 		}
+		enclosing.AddGoVersionNote(gitCtx, &reviewDiff)
 		warnReviewDiff(os.Stderr, reviewDiff)
 		if opts.Comment && (histOK || opts.Full) {
 			noteReviewScope(os.Stderr, opts.Full, hist.Head, reviewDiff)

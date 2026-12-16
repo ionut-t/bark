@@ -1,6 +1,8 @@
 package enclosing
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -994,6 +996,44 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 
 		assert.Empty(t, got)
 	})
+}
+
+func TestLibraryPieces_UnreadableGoModDoesNotFallThroughToRoot(t *testing.T) {
+	libCache(t)
+
+	base := fakeRepo{
+		"go.mod":     libGoMod,
+		"app/app.go": libApp("\"context\"\n\n\t\"k8s.io/klog/v2\"", "_ = klog.NewContext(ctx, s.Log)"),
+	}
+	repo := errOnPathRepo{
+		fakeRepo: base,
+		failPath: "app/go.mod",
+		failErr:  errors.New("permission denied"),
+	}
+	n := lineOf(t, base["app/app.go"], "func (s *Server) Run") + 1
+
+	got := LibraryPieces(t.Context(), addDiff(base, "app/app.go", n, n), repo)
+	assert.Empty(t, got, "a non-missing read error on app/go.mod must not fall through to root go.mod")
+}
+
+type errOnPathRepo struct {
+	fakeRepo
+	failPath string
+	failErr  error
+}
+
+func (r errOnPathRepo) NewSideFile(ctx context.Context, p string) ([]byte, error) {
+	if p == r.failPath {
+		return nil, r.failErr
+	}
+	return r.fakeRepo.NewSideFile(ctx, p)
+}
+
+func (r errOnPathRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
+	if p == r.failPath {
+		return nil, r.failErr
+	}
+	return r.fakeRepo.RepoFile(ctx, p)
 }
 
 func TestTouchesInstalled(t *testing.T) {

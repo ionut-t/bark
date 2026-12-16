@@ -773,6 +773,8 @@ type related struct {
 	imported    map[string][]decl
 	modulePaths map[string]string
 	tsconfigs   map[string]tsPaths
+	// goMods caches the nearest parsed go.mod by directory (zero GoMod: none).
+	goMods map[string]golang.GoMod
 	// packageJSONs caches package.json files by directory (nil: none);
 	// workspace maps the repository's package names to their directories
 	// (see workspacePackages); registryDeps its dependencies by whether
@@ -1814,8 +1816,15 @@ func isTestFile(p string) bool {
 // changedFiles returns the new-side paths the diff touches.
 func changedFiles(diff string) map[string]bool {
 	out := map[string]bool{}
+	inHeader := true
 	for l := range strings.SplitSeq(diff, "\n") {
-		if strings.HasPrefix(l, "+++ ") {
+		l = strings.TrimSuffix(l, "\r")
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			inHeader = true
+		case strings.HasPrefix(l, "@@"):
+			inHeader = false
+		case inHeader && strings.HasPrefix(l, "+++ "):
 			if p := NewFilePath(l); p != "" {
 				out[p] = true
 			}

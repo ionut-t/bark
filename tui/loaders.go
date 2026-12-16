@@ -144,6 +144,10 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 			return reviewDiffLoadedMsg{instruction: params.instruction, branchErr: branchErr}
 		}
 
+		if err == nil {
+			enclosing.AddGoVersionNote(ctx, &result)
+		}
+
 		var rules houserules.Rules
 		if params.houseRules && err == nil {
 			rules = houserules.ForReview(ctx, result.RepoFile, result.Diff, params.houseRulesFiles)

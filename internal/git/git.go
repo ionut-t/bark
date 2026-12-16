@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -1236,8 +1237,11 @@ const sourceWorkingTree = "worktree"
 func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error) {
 	switch {
 	case r.prHead != "":
-		if out, err := r.readFile(ctx, r.prHead, path); err == nil {
-			return out, nil
+		if r.headIsLocal(ctx) {
+			out, err := r.readFile(ctx, r.prHead, path)
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				return out, err
+			}
 		}
 		return ghFileContent(ctx, r.prRepo, r.prHead, path)
 	case r.source == sourceWorkingTree:
@@ -1621,6 +1625,9 @@ func (r ReviewDiff) RepoFile(ctx context.Context, path string) ([]byte, error) {
 func ghFileContent(ctx context.Context, repo github.Repo, sha, path string) ([]byte, error) {
 	out, err := github.New().FileContent(ctx, repo, sha, path)
 	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return nil, fmt.Errorf("failed to read %s at %s from GitHub: %w: %w", path, sha, fs.ErrNotExist, err)
+		}
 		return nil, fmt.Errorf("failed to read %s at %s from GitHub: %w", path, sha, err)
 	}
 	return out, nil
@@ -1686,8 +1693,6 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		branch, _ := GetCurrentBranch(ctx)
 		r.ContextHeader = FormatBranchHeader(branch)
 	}
-
-	r.Notes += r.goVersionHeader(ctx)
 
 	return r, nil
 }
@@ -1863,34 +1868,6 @@ func oneLine(err error) string {
 	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
-// goVersionHeader reads go.mod as it is on the new side of the diff for a
-// pull request, and otherwise, or if that fails, at the repository root.
-func (r ReviewDiff) goVersionHeader(ctx context.Context) string {
-	// Skip reading go.mod (maybe from GitHub) for a diff with no Go files.
-	if !goFileInDiff.MatchString(r.Diff) {
-		return ""
-	}
-	var goMod []byte
-	if r.prHead != "" {
-		if out, err := r.NewSideFile(ctx, "go.mod"); err == nil {
-			goMod = out
-		}
-	}
-	if goMod == nil {
-		if r.elsewhere {
-			return ""
-		}
-		root, err := RepoRoot(ctx)
-		if err != nil {
-			return ""
-		}
-		if goMod, err = os.ReadFile(filepath.Join(root, "go.mod")); err != nil {
-			return ""
-		}
-	}
-	return FormatGoVersionHeader(goMod, r.Diff)
-}
-
 // GetPRInfo returns a formatted string with commit messages and diff for a GitHub PR.
 func GetPRInfo(ctx context.Context, prNumber string) (string, error) {
 	meta, err := GetPRMeta(ctx, prNumber)
@@ -1971,5 +1948,16 @@ func GetFileContent(ctx context.Context, ref string, filePath string) ([]byte, e
 		arg = fmt.Sprintf("%s:%s", ref, filePath)
 	}
 	cmd := exec.CommandContext(ctx, "git", "show", arg)
-	return cmd.Output()
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			msg := string(exitErr.Stderr)
+			if strings.Contains(msg, "does not exist") || strings.Contains(msg, "exists on disk, but not in") {
+				return nil, fmt.Errorf("%s: %w: %w", arg, fs.ErrNotExist, err)
+			}
+		}
+		return nil, err
+	}
+	return out, nil
 }

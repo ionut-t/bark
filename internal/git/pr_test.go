@@ -3,6 +3,7 @@ package git
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -289,40 +290,6 @@ func TestGetReviewDiff_PRSincePathsDiffUnknownWithoutBase(t *testing.T) {
 	got, ok := r.PathsDiff(t.Context(), nil, func(string) bool { return true })
 	assert.False(t, ok)
 	assert.Empty(t, got)
-}
-
-// The Go version comes from the pull request's go.mod, not the checked-out
-// one.
-func TestGetReviewDiff_PRGoVersion(t *testing.T) {
-	dir := newDivergedRepo(t)
-	runGit(t, dir, "checkout", "main")
-	commitFile(t, dir, "go.mod", "module m\n\ngo 1.22\n")
-	runGit(t, dir, "checkout", "feature")
-	runGit(t, dir, "merge", "-q", "main")
-	commitFile(t, dir, "go.mod", "module m\n\ngo 1.26\n")
-	commitFile(t, dir, "a.go", "package m\n")
-	runGit(t, dir, "checkout", "main")
-
-	view := &prView{Number: 7, HeadRefOid: revParse(t, dir, "feature"), BaseRefOid: revParse(t, dir, "main"), Commits: []any{}}
-	cmd := exec.Command("git", "diff", "main...feature")
-	cmd.Dir = dir
-	diff, err := cmd.Output()
-	require.NoError(t, err)
-
-	t.Run("at the pull request's head", func(t *testing.T) {
-		fakeGH(t, view, string(diff))
-		r, err := GetReviewDiff(t.Context(), PRDiff("7"))
-		require.NoError(t, err)
-		assert.Contains(t, r.Notes, "go.mod targets Go 1.26")
-		assert.NotContains(t, r.ContextHeader, "Go version", "Bark's notes stay apart from the pull request's text")
-	})
-
-	t.Run("checked out when the head can't be read", func(t *testing.T) {
-		fakeGH(t, &prView{Number: 7, HeadRefOid: strings.Repeat("a", 40), Commits: []any{}}, string(diff))
-		r, err := GetReviewDiff(t.Context(), PRDiff("7"))
-		require.NoError(t, err)
-		assert.Contains(t, r.Notes, "go.mod targets Go 1.22")
-	})
 }
 
 // The stat made from GitHub's file list draws the same bars as git diff
@@ -701,9 +668,12 @@ func TestGetReviewDiff_PRFromAnotherRepository(t *testing.T) {
 
 		assert.NotContains(t, r.Diff, "x.snap", "the pull request's repository's .barkignore applies")
 		assert.Contains(t, r.Diff, "local.gen", "the local .barkignore doesn't")
-		assert.Contains(t, r.Notes, "go.mod targets Go 1.26", "go.mod comes from the pull request")
 
-		content, err := r.NewSideFile(t.Context(), "a.go")
+		content, err := r.NewSideFile(t.Context(), "go.mod")
+		require.NoError(t, err)
+		assert.Equal(t, "module other\n\ngo 1.26\n", string(content), "go.mod comes from the pull request")
+
+		content, err = r.NewSideFile(t.Context(), "a.go")
 		require.NoError(t, err)
 		assert.Equal(t, "package a\nvar x = 1\n", string(content))
 
@@ -812,5 +782,27 @@ func TestPRElsewhere(t *testing.T) {
 		fakeGHAPI(t, &prView{URL: url, HeadRefOid: revParse(t, dir, "feature")}, "", nil)
 		_, ok := PRElsewhere(t.Context(), url)
 		assert.False(t, ok)
+	})
+}
+
+func TestGHFileContent_MissingWrapsErrNotExist(t *testing.T) {
+	t.Run("HTTP 404 wraps fs.ErrNotExist", func(t *testing.T) {
+		newDivergedRepo(t)
+		fakeGHAPI(t, nil, "", nil)
+
+		_, err := ghFileContent(t.Context(), github.Repo{Owner: "other", Name: "repo"}, strings.Repeat("1", 40), "sub/go.mod")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("non-404 error does not wrap fs.ErrNotExist", func(t *testing.T) {
+		newDivergedRepo(t)
+		bin := t.TempDir()
+		script := "#!/bin/sh\necho \"HTTP 500: Internal Server Error\" >&2\nexit 1\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err := ghFileContent(t.Context(), github.Repo{Owner: "other", Name: "repo"}, strings.Repeat("1", 40), "sub/go.mod")
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, fs.ErrNotExist)
 	})
 }

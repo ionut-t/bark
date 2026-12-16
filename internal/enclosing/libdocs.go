@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -1055,23 +1054,10 @@ func goModChangedPaths(diff string) map[string]bool {
 func addModulePaths(out map[string]bool, line string) {
 	line, _, _ = strings.Cut(line, "//")
 	for f := range strings.FieldsSeq(line) {
-		if f = goModToken(f); validModulePath(f) {
+		if f = golang.GoModToken(f); validModulePath(f) {
 			out[f] = true
 		}
 	}
-}
-
-// goModToken returns a go.mod token as Go reads it: a quoted one ("…" or
-// `…`) unquoted, escapes decoded, or "" when it doesn't decode.
-func goModToken(f string) string {
-	if !strings.HasPrefix(f, `"`) && !strings.HasPrefix(f, "`") {
-		return f
-	}
-	u, err := strconv.Unquote(f)
-	if err != nil {
-		return ""
-	}
-	return u
 }
 
 // markMovedGoMods adds to l.changed every module path of each go.mod the
@@ -1121,56 +1107,33 @@ func (l *libraryLookup) markMovedGoMods(diff string) bool {
 // with the module and version that run, after a replace directive. A
 // replace by a local directory, or a module not required, reports false.
 func (r *related) goRequirement(dir, imp string) (goRequire, bool) {
-	for d := dir; ; d = path.Dir(d) {
-		if src, err := r.read(path.Join(d, "go.mod")); err == nil {
-			return goModRequirement(src, imp)
-		}
-		if d == "." || d == "/" {
-			return goRequire{}, false
-		}
+	if r.goMods == nil {
+		r.goMods = map[string]golang.GoMod{}
 	}
+
+	m, ok := r.goMods[dir]
+	if !ok {
+		found := golang.NearestModules(r.ctx, []string{dir}, func(_ context.Context, p string) ([]byte, error) {
+			return r.read(p)
+		}, 0, r.goMods)
+		m = found[dir]
+	}
+
+	if m.Dir == "" {
+		return goRequire{}, false
+	}
+
+	return goModRequirementFrom(m, imp)
 }
 
 // goModRequirement is goRequirement for the go.mod src.
 func goModRequirement(src []byte, imp string) (goRequire, bool) {
-	requires := map[string]string{}
-	replaces := map[string]string{} // "path" or "path version" -> target
-	block := ""
-	for line := range strings.SplitSeq(string(src), "\n") {
-		line, _, _ = strings.Cut(line, "//")
-		f := strings.Fields(line)
-		switch {
-		case len(f) == 0:
-			continue
-		case block != "" && f[0] == ")":
-			block = ""
-			continue
-		case block == "" && len(f) == 2 && f[1] == "(":
-			block = f[0]
-			continue
-		}
+	return goModRequirementFrom(golang.ParseGoMod(src), imp)
+}
 
-		kind := block
-		if kind == "" {
-			kind, f = f[0], f[1:]
-		}
-		// Paths may be quoted.
-		for i := range f {
-			f[i] = goModToken(f[i])
-		}
-
-		switch {
-		case kind == "require" && len(f) >= 2:
-			requires[f[0]] = f[1]
-		case kind == "replace":
-			if i := slices.Index(f, "=>"); i == 1 || i == 2 {
-				replaces[strings.Join(f[:i], " ")] = strings.Join(f[i+1:], " ")
-			}
-		}
-	}
-
+func goModRequirementFrom(m golang.GoMod, imp string) (goRequire, bool) {
 	mod := ""
-	for p := range requires {
+	for p := range m.Requires {
 		if (imp == p || strings.HasPrefix(imp, p+"/")) && len(p) > len(mod) {
 			mod = p
 		}
@@ -1180,10 +1143,10 @@ func goModRequirement(src []byte, imp string) (goRequire, bool) {
 		return goRequire{}, false
 	}
 
-	version := requires[mod]
-	target, ok := replaces[mod+" "+version]
+	version := m.Requires[mod]
+	target, ok := m.Replaces[mod+" "+version]
 	if !ok {
-		target, ok = replaces[mod]
+		target, ok = m.Replaces[mod]
 	}
 
 	if !ok {

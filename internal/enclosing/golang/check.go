@@ -16,7 +16,6 @@
 package golang
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -192,7 +191,7 @@ func New(ctx context.Context, repo Repo, opts Options) (*Checker, error) {
 			continue
 		}
 
-		if mp := modulePath(src); mp != "" {
+		if mp := ParseGoMod(src).Path; mp != "" {
 			c.mods = append(c.mods, module{path: mp, dir: dir})
 		}
 	}
@@ -223,27 +222,6 @@ func (c *Checker) buildContext() build.Context {
 	}
 
 	return withTarget(bctx, targetOS, targetArch)
-}
-
-// modulePath returns the module path a go.mod declares, or "".
-func modulePath(src []byte) string {
-	s := bufio.NewScanner(bytes.NewReader(src))
-	for s.Scan() {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(s.Text()), "module")
-		if !ok {
-			continue
-		}
-
-		// "module" alone, or followed by a space: not "modules".
-		if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
-			continue
-		}
-
-		rest, _, _ = strings.Cut(rest, "//")
-		return strings.Trim(strings.TrimSpace(rest), "\"`")
-	}
-
-	return ""
 }
 
 // source reads and parses the Go file p once.

@@ -102,7 +102,7 @@ func TestModulePath(t *testing.T) {
 	}
 
 	for src, want := range tests {
-		assert.Equal(t, want, modulePath([]byte(src)), src)
+		assert.Equal(t, want, ParseGoMod([]byte(src)).Path, src)
 	}
 }
 
