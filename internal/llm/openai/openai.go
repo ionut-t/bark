@@ -33,30 +33,37 @@ func applySystem(params *responses.ResponseNewParams, system string) {
 //
 // The prompt goes as one user message, built as sharedParams builds its
 // first, so a later call that shares it sends the same input up to there.
-func (o *OpenAI) params(system, prompt string) responses.ResponseNewParams {
+// On GPT-5.6 and later, explicit cache mode is on with no breakpoint unless
+// the model shares prompts and ctx is marked with llm.WithWillShare, so
+// one-shot calls don't pay to write their prompt to the cache.
+func (o *OpenAI) params(ctx context.Context, system, prompt string) responses.ResponseNewParams {
+	cache := supportsExplicitCache(o.model) && o.SharesPrompts() && llm.WillShare(ctx)
 	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
-		userMessage(prompt),
+		userMessage(prompt, cache),
 	}})
 }
 
 // sharedParams builds a request whose input is shared, then prompt, each a
-// user message. OpenAI looks for cached prefixes at the ends of messages,
-// so a call whose whole prompt was shared wrote an entry that ends where
-// the first message does. GPT-6.2 and later put the instructions after the
-// input, so the calls' different system prompts don't break the match.
-// Without cache options, the request writes the whole input too (the
-// implicit breakpoint); explicit breakpoints would avoid that, but only
-// GPT-5.6 and later take them.
+// user message. GPT-6.2 and later put the instructions after the input, so
+// the calls' different system prompts don't break the match. On GPT-5.6 and
+// later, explicit cache mode puts a breakpoint on shared only, so OpenAI
+// reads the earlier call's cache entry there and doesn't pay to write
+// prompt to the cache.
 func (o *OpenAI) sharedParams(system, shared, prompt string) responses.ResponseNewParams {
 	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
-		userMessage(shared),
-		userMessage(prompt),
+		userMessage(shared, supportsExplicitCache(o.model)),
+		userMessage(prompt, false),
 	}})
 }
 
-func userMessage(text string) responses.ResponseInputItemUnionParam {
+func userMessage(text string, cacheBreakpoint bool) responses.ResponseInputItemUnionParam {
+	part := &responses.ResponseInputTextParam{Text: text}
+	if cacheBreakpoint {
+		part.PromptCacheBreakpoint = responses.NewResponseInputTextPromptCacheBreakpointParam()
+	}
+
 	return responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
-		{OfInputText: &responses.ResponseInputTextParam{Text: text}},
+		{OfInputText: part},
 	}, responses.EasyInputMessageRoleUser)
 }
 
@@ -66,9 +73,15 @@ func (o *OpenAI) paramsFor(system string, input responses.ResponseNewParamsInput
 		Model: openai.ChatModel(o.model),
 	}
 	applySystem(&params, system)
+
 	if o.effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(o.effort)}
 	}
+
+	if supportsExplicitCache(o.model) {
+		params.PromptCacheOptions = responses.ResponseNewParamsPromptCacheOptions{Mode: "explicit"}
+	}
+
 	return params
 }
 
@@ -94,7 +107,7 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			return
 		}
 
-		params := o.params(system, prompt)
+		params := o.params(ctx, system, prompt)
 
 		stream := o.client.Responses.NewStreaming(ctx, params)
 		// Runs before close(errChan). The send must not block: errChan may
@@ -166,7 +179,7 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 }
 
 func (o *OpenAI) Generate(ctx context.Context, system, prompt string) (llm.Response, error) {
-	return o.generate(ctx, o.params(system, prompt))
+	return o.generate(ctx, o.params(ctx, system, prompt))
 }
 
 // SharesPrompts reports whether the model can read a shared prompt from
@@ -182,7 +195,14 @@ var gptVersion = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-|$)`)
 
 // instructionsAfterInput reports whether model is known to be GPT-6.2 or
 // later.
-func instructionsAfterInput(model string) bool {
+func instructionsAfterInput(model string) bool { return gptAtLeast(model, 6, 2) }
+
+// supportsExplicitCache reports whether model is known to be GPT-5.6 or
+// later, the earliest models that accept prompt_cache_options and
+// prompt_cache_breakpoint.
+func supportsExplicitCache(model string) bool { return gptAtLeast(model, 5, 6) }
+
+func gptAtLeast(model string, minMajor, minMinor int) bool {
 	m := gptVersion.FindStringSubmatch(model)
 	if m == nil {
 		return false
@@ -197,7 +217,7 @@ func instructionsAfterInput(model string) bool {
 			return false
 		}
 	}
-	return major > 6 || major == 6 && minor >= 2
+	return major > minMajor || major == minMajor && minor >= minMinor
 }
 
 // GenerateShared sends shared and prompt as two messages (see sharedParams).

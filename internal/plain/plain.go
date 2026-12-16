@@ -362,6 +362,10 @@ func RunReview(opts ReviewOptions) error {
 	llmCtx, llmCancel := context.WithTimeout(context.Background(), opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))
 	defer llmCancel()
 
+	if checking {
+		llmCtx = llm.WithWillShare(llmCtx)
+	}
+
 	model, _ := opts.Config.GetLLMModel()
 	client, meter := meterCalls(client, opts.Paths.Cache, provider, model)
 	defer printCost(meter)

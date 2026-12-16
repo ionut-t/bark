@@ -430,3 +430,48 @@ func TestReviewStructuredReportsAddedSecrets(t *testing.T) {
 	assert.Contains(t, m.response, "### [HIGH] Nil map")
 	assert.Equal(t, "Bark's check kept the finding", m.checkSummary, "the check only counts the model's findings")
 }
+
+// streamCtxLLM records the context passed to Stream.
+type streamCtxLLM struct {
+	gotCtx context.Context
+}
+
+func (s *streamCtxLLM) Stream(ctx context.Context, _, _ string) (<-chan llm.Response, <-chan error) {
+	s.gotCtx = ctx
+	out := make(chan llm.Response)
+	errc := make(chan error)
+	close(out)
+	close(errc)
+	return out, errc
+}
+
+func (*streamCtxLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	panic("not called")
+}
+
+// A TUI review marks its context with llm.WithWillShare only when a check
+// is configured to run after it.
+func TestReviewStartMarksWillShareOnlyWhenChecking(t *testing.T) {
+	t.Parallel()
+
+	run := func(withCheck bool) bool {
+		client := &streamCtxLLM{}
+		m := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "system", "prompt", 80, 40, client)
+		if withCheck {
+			m.setCheck(time.Minute, check.Review{Client: checkLLM{}})
+		}
+		batch := m.startReview(context.Background())()
+		msgs, ok := batch.(tea.BatchMsg)
+		require.True(t, ok)
+		for _, cmd := range msgs {
+			if cmd != nil {
+				cmd()
+			}
+		}
+		require.NotNil(t, client.gotCtx)
+		return llm.WillShare(client.gotCtx)
+	}
+
+	assert.True(t, run(true))
+	assert.False(t, run(false))
+}

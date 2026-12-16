@@ -614,9 +614,14 @@ func (m *reviewModel) startReview(ctx context.Context) tea.Cmd {
 	m.editor.SetExtraHighlightedContextLines(streamingHighlightContextLines)
 	m.editor.SetContent("")
 
+	streamCtx := ctx
+	if m.check != nil {
+		streamCtx = llm.WithWillShare(streamCtx)
+	}
+
 	return tea.Batch(
 		m.loader.Continue(loadingMessages[:]),
-		startStreamCmd(m.llm, ctx, m.system, m.prompt),
+		startStreamCmd(m.llm, streamCtx, m.system, m.prompt),
 	)
 }
 

@@ -77,3 +77,21 @@ func GenerateShared(ctx context.Context, client LLM, system, shared, prompt stri
 	}
 	return s.GenerateShared(ctx, system, shared, prompt)
 }
+
+type willShareKey struct{}
+
+// WithWillShare marks ctx for a call whose prompt a later GenerateShared
+// call may read from the provider's prompt cache.
+func WithWillShare(ctx context.Context) context.Context {
+	return context.WithValue(ctx, willShareKey{}, true)
+}
+
+// WillShare reports whether ctx was marked with WithWillShare.
+func WillShare(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+
+	v, _ := ctx.Value(willShareKey{}).(bool)
+	return v
+}

@@ -18,7 +18,7 @@ func TestParamsEffort(t *testing.T) {
 			t.Parallel()
 
 			o := &OpenAI{model: "gpt-test", effort: effort}
-			body, err := json.Marshal(o.params("system", "prompt"))
+			body, err := json.Marshal(o.params(t.Context(), "system", "prompt"))
 			require.NoError(t, err)
 			if want == "" {
 				assert.NotContains(t, string(body), `"reasoning"`)
