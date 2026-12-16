@@ -76,7 +76,7 @@ func GoVersionNote(ctx context.Context, repo Repo, diff string, maxReads int) st
 func changedGoDirs(diff string) []string {
 	seen := map[string]bool{}
 	add := func(p string) {
-		if hasControlChar(p) || strings.ContainsRune(p, '`') || !strings.HasSuffix(p, ".go") {
+		if hasControlChar(p) || !strings.HasSuffix(p, ".go") {
 			return
 		}
 
@@ -85,7 +85,12 @@ func changedGoDirs(diff string) []string {
 			return
 		}
 
-		seen[path.Dir(p)] = true
+		dir := path.Dir(p)
+		if strings.ContainsRune(dir, '`') {
+			return
+		}
+
+		seen[dir] = true
 	}
 
 	for p := range changedFiles(diff) {

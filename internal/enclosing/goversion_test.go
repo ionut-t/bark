@@ -260,6 +260,7 @@ func TestGoVersionNote(t *testing.T) {
 			"go.mod":         "module example.com/root\n\ngo 1.26\n",
 			"bad\ndir/go.mod": "module example.com/bad\n\ngo 1.26\n",
 			"bad`dir/go.mod": "module example.com/backtick\n\ngo 1.26\n",
+			"sub/go.mod":     "module example.com/sub\n\ngo 1.27\n",
 		}}
 		diff := "diff --git a/../escape.go b/../escape.go\n--- a/../escape.go\n+++ b/../escape.go\n@@ -0,0 +1 @@\n+package p\n" +
 			"diff --git a//etc/a.go b//etc/a.go\n--- a//etc/a.go\n+++ b//etc/a.go\n@@ -0,0 +1 @@\n+package p\n" +
@@ -268,6 +269,10 @@ func TestGoVersionNote(t *testing.T) {
 
 		assert.Empty(t, GoVersionNote(t.Context(), repo, diff, 0))
 		assert.Zero(t, repo.totalReads())
+
+		// A backtick in the filename (not the directory) still resolves its module.
+		got := GoVersionNote(t.Context(), repo, fileDiff("sub/a`b.go"), 0)
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.27")
 	})
 
 	t.Run("read cap bounds lookups and keeps modules found", func(t *testing.T) {
