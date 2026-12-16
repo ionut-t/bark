@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/execx"
 )
 
 // ErrNotInstalled is returned when the gh CLI isn't on PATH.
@@ -36,7 +38,7 @@ func New() *Client {
 }
 
 func runGH(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd := execx.CommandContext(ctx, "gh", args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
+	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -258,4 +261,39 @@ func TestNewRunsGHFromPath(t *testing.T) {
 	assert.Equal(t, "abc", ref.HeadSHA)
 	assert.Equal(t, 7, ref.Number)
 	assert.Equal(t, Repo{Owner: "o", Name: "r"}, ref.Repo)
+}
+
+// The deadline holds even when gh leaves a child process holding its output open.
+func TestRunGH_PastDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in gh is a shell script")
+	}
+
+	bin := t.TempDir()
+	started := filepath.Join(bin, "holder.started")
+
+	script := "#!/bin/sh\n" +
+		"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
+		"exec sleep 20\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOLDER_STARTED", started)
+	t.Cleanup(func() { _ = os.Remove(started) })
+
+	const deadline = 200 * time.Millisecond
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+
+	_, err := runGH(ctx, nil, "pr", "view")
+	elapsed := time.Since(start)
+
+	_, statErr := os.Stat(started)
+	require.NoError(t, statErr, "the stand-in never started the child that holds its output")
+
+	require.Error(t, err)
+	assert.GreaterOrEqual(t, elapsed, deadline+execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
+	assert.Less(t, elapsed, deadline+execx.WaitDelay+4*time.Second, "waited on the child holding the output past the deadline")
 }

@@ -18,15 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/ionut-t/bark/v2/internal/github"
 )
-
-// gitWaitDelay is how long a git command's output is waited for once ctx
-// has killed it: a process git started, such as a lazy fetch in a partial
-// clone, can keep it open past the deadline.
-const gitWaitDelay = time.Second
 
 var (
 	ErrNotAGitRepository     = errors.New("not a git repository")
@@ -97,7 +92,7 @@ func parseCommits(output []byte) []Commit {
 
 // GetCommits returns a list of the most recent commits.
 func GetCommits(ctx context.Context, limit int) ([]Commit, error) {
-	cmd := exec.CommandContext(ctx, "git", "log", "-z", commitFormat, "-n", strconv.Itoa(limit))
+	cmd := execx.CommandContext(ctx, "git", "log", "-z", commitFormat, "-n", strconv.Itoa(limit))
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -141,8 +136,7 @@ func GetCommit(ctx context.Context, rev string) (*Commit, error) {
 		return nil, fmt.Errorf("failed to get commit %s: %w", rev, err)
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "show", "-s", "-z", commitFormat, object)
-	cmd.WaitDelay = gitWaitDelay
+	cmd := execx.CommandContext(ctx, "git", "show", "-s", "-z", commitFormat, object)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get commit %s: %w", rev, gitError(err))
@@ -163,8 +157,7 @@ var errNoSuchRev = errors.New("no such revision")
 // git rev-parse --verify, which takes no ranges.
 func verifyRev(ctx context.Context, args ...string) (string, error) {
 	args = append([]string{"rev-parse", "--verify", "--quiet"}, args...)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.WaitDelay = gitWaitDelay
+	cmd := execx.CommandContext(ctx, "git", args...)
 	output, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && ctx.Err() == nil &&
 		len(bytes.TrimSpace(exitErr.Stderr)) == 0 {
@@ -197,7 +190,7 @@ func GetDiff(ctx context.Context, hash string) (string, error) {
 	}
 
 	args := append([]string{"show", hash, "--"}, excludes(ctx)...)
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := execx.CommandContext(ctx, "git", args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get diff for commit %s: %w", hash, err)
@@ -218,7 +211,7 @@ func GetWorkingTreeDiff(ctx context.Context, all bool) (string, error) {
 	} else {
 		baseArgs = []string{"diff", "--staged", "--"}
 	}
-	cmd := exec.CommandContext(ctx, "git", append(baseArgs, excludes(ctx)...)...)
+	cmd := execx.CommandContext(ctx, "git", append(baseArgs, excludes(ctx)...)...)
 
 	if all {
 		cleanup, err := withUntrackedIndex(ctx, cmd)
@@ -240,12 +233,12 @@ func GetWorkingTreeDiff(ctx context.Context, all bool) (string, error) {
 // or the empty tree in a repository with no commits yet, so every file there
 // is new.
 func workingTreeBase(ctx context.Context) string {
-	if exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}").Run() == nil {
+	if execx.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}").Run() == nil {
 		return "HEAD"
 	}
 	// Hashing an empty tree gives its ID in the repository's object format
 	// (SHA-1 or SHA-256); the object needn't exist for git diff.
-	out, err := exec.CommandContext(ctx, "git", "hash-object", "-t", "tree", "--stdin").Output()
+	out, err := execx.CommandContext(ctx, "git", "hash-object", "-t", "tree", "--stdin").Output()
 	if err != nil {
 		// Let git diff report the problem.
 		return "HEAD"
@@ -259,9 +252,9 @@ func workingTreeBase(ctx context.Context) string {
 // files .barkignore (or the defaults) left out of it.
 func WorkingTreePaths(ctx context.Context, all bool) []string {
 	if !all {
-		return changedPaths(exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--staged"))
+		return changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--staged"))
 	}
-	cmd := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", workingTreeBase(ctx))
+	cmd := execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", workingTreeBase(ctx))
 	cleanup, err := withUntrackedIndex(ctx, cmd)
 	if err != nil {
 		return nil
@@ -279,7 +272,7 @@ func GetWorkingTreeStat(ctx context.Context, all bool) string {
 	} else {
 		args = append([]string{"diff", "--stat", "--staged", "--"}, excludes(ctx)...)
 	}
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := execx.CommandContext(ctx, "git", args...)
 	if all {
 		cleanup, err := withUntrackedIndex(ctx, cmd)
 		if err != nil {
@@ -299,7 +292,7 @@ func GetWorkingTreeStat(ctx context.Context, all bool) string {
 // additions. The user's real index is never modified. The returned cleanup removes the
 // temporary index and must be called after cmd has run.
 func withUntrackedIndex(ctx context.Context, cmd *exec.Cmd) (cleanup func(), err error) {
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--git-path", "index").Output()
+	out, err := execx.CommandContext(ctx, "git", "rev-parse", "--git-path", "index").Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not locate git index: %w", err)
 	}
@@ -322,7 +315,7 @@ func withUntrackedIndex(ctx context.Context, cmd *exec.Cmd) (cleanup func(), err
 	// Build on cmd's own environment so anything the caller set on it is kept.
 	env := append(cmd.Environ(), "GIT_INDEX_FILE="+tmpIndex)
 	// ":/" is the repository root, so new files outside the current directory are included.
-	add := exec.CommandContext(ctx, "git", "add", "--intent-to-add", "--", ":/")
+	add := execx.CommandContext(ctx, "git", "add", "--intent-to-add", "--", ":/")
 	add.Env = env
 	if out, err := add.CombinedOutput(); err != nil {
 		cleanup()
@@ -377,7 +370,7 @@ func GetBranchDiffStat(ctx context.Context, branch string) string {
 // as "<base>...<head>", or "" if git can't make it.
 func rangeStat(ctx context.Context, rng string) string {
 	args := append([]string{"diff", "--stat", rng, "--"}, excludes(ctx)...)
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := execx.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
 		return ""
 	}
@@ -387,7 +380,7 @@ func rangeStat(ctx context.Context, rng string) string {
 // GetCommitStat returns the --stat summary for a single commit.
 func GetCommitStat(ctx context.Context, hash string) string {
 	args := append([]string{"show", "--stat", hash, "--"}, excludes(ctx)...)
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := execx.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
 		return ""
 	}
@@ -395,7 +388,7 @@ func GetCommitStat(ctx context.Context, hash string) string {
 }
 
 func GetCurrentBranch(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	cmd := execx.CommandContext(ctx, "git", "rev-parse", "--abbrev-ref", "HEAD")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get current branch: %w", err)
@@ -421,7 +414,7 @@ func branchDiff(ctx context.Context, branch string, limit DiffLimit) (string, *D
 // whole diff is read before it is cut, so its files can be ranked.
 func rangeDiff(ctx context.Context, rng string, limit DiffLimit) (string, *DiffCut, error) {
 	args := append([]string{"diff", rng, "--"}, excludes(ctx)...)
-	output, err := exec.CommandContext(ctx, "git", args...).Output()
+	output, err := execx.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get branch diff: %w", err)
 	}
@@ -438,7 +431,7 @@ func CommitChanges(ctx context.Context, message string, all bool) (<-chan string
 		defer close(errChan)
 
 		if all {
-			cmd := exec.CommandContext(ctx, "git", "add", "-A")
+			cmd := execx.CommandContext(ctx, "git", "add", "-A")
 
 			if out, err := cmd.CombinedOutput(); err != nil {
 				errChan <- fmt.Errorf("failed to stage changes: %w\n\n %s", err, string(out))
@@ -452,7 +445,7 @@ func CommitChanges(ctx context.Context, message string, all bool) (<-chan string
 			return
 		}
 
-		cmd := exec.CommandContext(ctx, "git", "commit", "-m", message)
+		cmd := execx.CommandContext(ctx, "git", "commit", "-m", message)
 		cmd.Stdout = writer
 		cmd.Stderr = writer
 
@@ -502,7 +495,7 @@ func GetBaseBranch(ctx context.Context) (string, error) {
 	// Trim the full "refs/remotes/origin/" prefix so a default branch with a
 	// slash (e.g. release/2.x) keeps its full name. --short isn't used: it
 	// prints "remotes/origin/..." when a local branch shadows the short name.
-	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "refs/remotes/origin/HEAD")
+	cmd := execx.CommandContext(ctx, "git", "symbolic-ref", "refs/remotes/origin/HEAD")
 	output, err := cmd.Output()
 	if err == nil {
 		if branch, ok := strings.CutPrefix(strings.TrimSpace(string(output)), "refs/remotes/origin/"); ok && branch != "" {
@@ -519,7 +512,7 @@ func GetBaseBranch(ctx context.Context) (string, error) {
 			{"refs/heads/" + name, name},
 			{"refs/remotes/origin/" + name, "origin/" + name},
 		} {
-			if exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate.ref).Run() == nil {
+			if execx.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate.ref).Run() == nil {
 				return candidate.base, nil
 			}
 		}
@@ -536,7 +529,7 @@ func GetBranchCommits(ctx context.Context, baseBranch string) ([]Commit, error) 
 	}
 
 	// Get commits that are in current branch but not in base
-	cmd := exec.CommandContext(ctx, "git", "log", "-z", commitFormat,
+	cmd := execx.CommandContext(ctx, "git", "log", "-z", commitFormat,
 		fmt.Sprintf("%s..%s", baseBranch, currentBranch))
 
 	output, err := cmd.Output()
@@ -563,7 +556,7 @@ func GetBranchStats(ctx context.Context, baseBranch string) (filesChanged, addit
 	// The same files as GetBranchDiff, so the totals describe what the
 	// model sees.
 	args := append([]string{"diff", "--shortstat", fmt.Sprintf("%s...%s", baseBranch, currentBranch), "--"}, excludes(ctx)...)
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := execx.CommandContext(ctx, "git", args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("failed to get branch stats: %w", err)
@@ -844,7 +837,7 @@ func plural(n int, one, many string) string {
 
 // hasCommit reports whether the local repository has the commit sha.
 func hasCommit(ctx context.Context, sha string) bool {
-	return sha != "" && exec.CommandContext(ctx, "git", "cat-file", "-e", sha+"^{commit}").Run() == nil
+	return sha != "" && execx.CommandContext(ctx, "git", "cat-file", "-e", sha+"^{commit}").Run() == nil
 }
 
 // PRElsewhere reports whether pull request pr, named as gh takes it, is in
@@ -873,7 +866,7 @@ func isElsewhere(ctx context.Context, repo github.Repo, head string) bool {
 // hasRemote reports whether a remote of the local repository is repo on
 // GitHub, matched by owner and name.
 func hasRemote(ctx context.Context, repo github.Repo) bool {
-	out, err := exec.CommandContext(ctx, "git", "remote", "-v").Output()
+	out, err := execx.CommandContext(ctx, "git", "remote", "-v").Output()
 	if err != nil {
 		return false
 	}
@@ -1161,7 +1154,7 @@ func (r ReviewDiff) PRChangedPaths(ctx context.Context) ([]string, error) {
 	if r.prHead == "" || r.prMergeBase == "" {
 		return nil, ErrPRCommitsMissing
 	}
-	out, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+	out, err := execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
 		r.prMergeBase, r.prHead, "--").Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not list the pull request's files: %w", err)
@@ -1204,14 +1197,14 @@ func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte
 	}
 	// ls-tree first, so a missing file isn't taken for one git couldn't
 	// read. --full-tree: path is from the top level, wherever Bark runs.
-	out, err := exec.CommandContext(ctx, "git", "ls-tree", "--full-tree", "--name-only", "-z", r.prBase, "--", path).Output()
+	out, err := execx.CommandContext(ctx, "git", "ls-tree", "--full-tree", "--name-only", "-z", r.prBase, "--", path).Output()
 	if err != nil {
 		return nil, false, fmt.Errorf("could not look for %s at the pull request's base: %w", path, err)
 	}
 	if len(out) == 0 {
 		return nil, false, nil
 	}
-	content, err = exec.CommandContext(ctx, "git", "show", r.prBase+":"+path).Output()
+	content, err = execx.CommandContext(ctx, "git", "show", r.prBase+":"+path).Output()
 	if err != nil {
 		return nil, false, fmt.Errorf("could not read %s at the pull request's base: %w", path, err)
 	}
@@ -1298,7 +1291,7 @@ func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append(append(slices.Clone(r.pathsArgs), "--"), pathspecs...)...)
+	cmd := execx.CommandContext(ctx, "git", append(append(slices.Clone(r.pathsArgs), "--"), pathspecs...)...)
 	cmd.Dir = root
 	if r.pathsUntracked {
 		cleanup, err := withUntrackedIndex(ctx, cmd)
@@ -1553,7 +1546,7 @@ func (r ReviewDiff) grepCmd(ctx context.Context, flags, globs, env []string, std
 	args = append(args, "--")
 	args = append(args, globs...)
 
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := execx.CommandContext(ctx, "git", args...)
 	cmd.Dir = root
 	cmd.Stdin = stdin
 	if env != nil {
@@ -1662,7 +1655,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.pathsArgs = []string{"diff", "--no-ext-diff", branchRange(params.branch)}
 		r.Commits, _ = GetBranchCommits(ctx, params.branch)
 		if r.Diff == "" {
-			r.Ignored = changedPaths(exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", branchRange(params.branch)))
+			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", branchRange(params.branch)))
 		}
 
 	case params.commitHash != "":
@@ -1676,7 +1669,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
 		r.Stat = GetCommitStat(ctx, params.commitHash)
 		if r.Diff == "" {
-			r.Ignored = changedPaths(exec.CommandContext(ctx, "git", "show", "--name-only", "-z", "--format=", params.commitHash))
+			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "-z", "--format=", params.commitHash))
 		}
 
 	default:
@@ -1774,7 +1767,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 			return fmt.Errorf("%w (the local diff of its commits failed too: %v)", err, localErr)
 		}
 		if r.Diff == "" {
-			r.Ignored = changedPaths(exec.CommandContext(ctx, "git", "diff", "--name-only", "-z", local))
+			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", local))
 		}
 		r.Warnings = append(r.Warnings, fmt.Sprintf(
 			"GitHub didn't give pull request #%s's diff (%s), so Bark reviews the local diff of its commits instead",
@@ -1824,14 +1817,14 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	rng := since + ".." + head
 	// A merge brings in the changes of another branch, usually the base,
 	// which aren't the pull request's.
-	merges, err := exec.CommandContext(ctx, "git", "rev-list", "--merges", "-n", "1", rng).Output()
+	merges, err := execx.CommandContext(ctx, "git", "rev-list", "--merges", "-n", "1", rng).Output()
 	if err != nil {
 		return fmt.Sprintf("could not list the commits since %s: %s", short, oneLine(err))
 	}
 	if strings.TrimSpace(string(merges)) != "" {
 		return fmt.Sprintf("the branch merged other commits since %s", short)
 	}
-	out, err := exec.CommandContext(ctx, "git", "log", "--reverse", "-z", commitFormat, rng).Output()
+	out, err := execx.CommandContext(ctx, "git", "log", "--reverse", "-z", commitFormat, rng).Output()
 	if err != nil {
 		return fmt.Sprintf("could not list the commits since %s: %s", short, oneLine(err))
 	}
@@ -1857,7 +1850,7 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 // mergeBase returns the best common ancestor of commits a and b, or "" if
 // git can't find one.
 func mergeBase(ctx context.Context, a, b string) string {
-	out, err := exec.CommandContext(ctx, "git", "merge-base", a, b).Output()
+	out, err := execx.CommandContext(ctx, "git", "merge-base", a, b).Output()
 	if err != nil {
 		return ""
 	}
@@ -1867,7 +1860,7 @@ func mergeBase(ctx context.Context, a, b string) string {
 // IsAncestor reports whether commit a is an ancestor of commit b, or b
 // itself.
 func IsAncestor(ctx context.Context, a, b string) bool {
-	return exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", a, b).Run() == nil
+	return execx.CommandContext(ctx, "git", "merge-base", "--is-ancestor", a, b).Run() == nil
 }
 
 // oneLine is err's message on one line.
@@ -1920,7 +1913,7 @@ func RepoRoot(ctx context.Context) (string, error) {
 	if root, ok := repoRoots[cwd]; ok && cwd != "" {
 		return root, nil
 	}
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	cmd := execx.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("could not resolve repository root: %w", err)
@@ -1954,7 +1947,7 @@ func GetFileContent(ctx context.Context, ref string, filePath string) ([]byte, e
 	} else {
 		arg = fmt.Sprintf("%s:%s", ref, filePath)
 	}
-	cmd := exec.CommandContext(ctx, "git", "show", arg)
+	cmd := execx.CommandContext(ctx, "git", "show", arg)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {

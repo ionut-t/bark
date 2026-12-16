@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/execx"
 )
 
 // ErrCommitMissing is returned when a commit isn't in the local repository
@@ -37,7 +38,7 @@ func GetLineMap(ctx context.Context, from, to, path string) (LineMap, error) {
 	}
 	// path is the repository's, not the working directory's, and a name,
 	// not a pattern.
-	out, err := exec.CommandContext(ctx, "git", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+	out, err := execx.CommandContext(ctx, "git", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
 		from, to, "--", ":(top,literal)"+path).Output()
 	if err != nil {
 		return LineMap{}, fmt.Errorf("failed to diff %s: %w", path, err)

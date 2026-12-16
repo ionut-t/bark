@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -464,43 +465,17 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 	// The deadline holds even when git leaves a process behind that keeps
 	// its output open, as a lazy fetch in a partial clone can.
 	t.Run("GetCommit past its deadline", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("the stand-in git is a shell script")
-		}
-		bin := t.TempDir()
-		started := filepath.Join(bin, "holder.started")
-		// The stand-in starts a child that, once it has inherited the output,
-		// writes a marker and holds the output open while the marker exists
-		// (20s at most), then waits to be killed by the deadline. Sleeps are
-		// whole seconds, all POSIX sleep promises. The path comes in through
-		// the environment so it stays data, whatever characters the temp dir
-		// has.
-		script := "#!/bin/sh\n" +
-			"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
-			"exec sleep 20\n"
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
-		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		t.Setenv("HOLDER_STARTED", started)
-		// Removing the marker stops the holder: unlike a kill by pid, it
-		// can't reach an unrelated process if the holder exited long ago.
-		t.Cleanup(func() { _ = os.Remove(started) })
+		assertDeadlineWithOutputHolder(t, 500*time.Millisecond, func(ctx context.Context) error {
+			_, err := GetCommit(ctx, "HEAD")
+			return err
+		})
+	})
 
-		const deadline = 500 * time.Millisecond
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(t.Context(), deadline)
-		defer cancel()
-		_, err := GetCommit(ctx, "HEAD")
-		elapsed := time.Since(start)
-
-		_, statErr := os.Stat(started)
-		require.NoError(t, statErr, "the stand-in never started the child that holds its output")
-
-		require.Error(t, err)
-		// Returning sooner than gitWaitDelay past the deadline means nothing
-		// held the output open after the kill. Taking that long is only a
-		// sign that something did: a slow runner could take it too.
-		assert.GreaterOrEqual(t, elapsed, deadline+gitWaitDelay, "returned without waiting on the output, so nothing held it open")
-		assert.Less(t, elapsed, deadline+5*time.Second, "waited on the child holding the output past the deadline")
+	t.Run("GetCommits past its deadline", func(t *testing.T) {
+		assertDeadlineWithOutputHolder(t, 200*time.Millisecond, func(ctx context.Context) error {
+			_, err := GetCommits(ctx, 10)
+			return err
+		})
 	})
 
 	t.Run("GetBranchCommits", func(t *testing.T) {
@@ -519,6 +494,56 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		assert.Equal(t, "add feature.txt", commits[1].Message)
 		assert.Empty(t, commits[1].Body)
 	})
+}
+
+// assertDeadlineWithOutputHolder puts a stand-in git on PATH that spawns a
+// child holding stdout/stderr open and verifies call fails promptly after
+// deadline + WaitDelay instead of waiting on the child.
+func assertDeadlineWithOutputHolder(t *testing.T, deadline time.Duration, call func(context.Context) error) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in git is a shell script")
+	}
+
+	bin := t.TempDir()
+	started := filepath.Join(bin, "holder.started")
+
+	// The stand-in starts a child that, once it has inherited the output,
+	// writes a marker and holds the output open while the marker exists
+	// (20s at most), then waits to be killed by the deadline. Sleeps are
+	// whole seconds, all POSIX sleep promises. The path comes in through
+	// the environment so it stays data, whatever characters the temp dir
+	// has.
+	script := "#!/bin/sh\n" +
+		"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
+		"exec sleep 20\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOLDER_STARTED", started)
+
+	// Removing the marker stops the holder: unlike a kill by pid, it
+	// can't reach an unrelated process if the holder exited long ago.
+	t.Cleanup(func() { _ = os.Remove(started) })
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+
+	err := call(ctx)
+	elapsed := time.Since(start)
+
+	_, statErr := os.Stat(started)
+	require.NoError(t, statErr, "the stand-in never started the child that holds its output")
+
+	require.Error(t, err)
+
+	// Returning sooner than execx.WaitDelay past the deadline means nothing
+	// held the output open after the kill. Taking that long is only a
+	// sign that something did: a slow runner could take it too.
+	assert.GreaterOrEqual(t, elapsed, deadline+execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
+	assert.Less(t, elapsed, deadline+execx.WaitDelay+4*time.Second, "waited on the child holding the output past the deadline")
 }
 
 // A head check cut short by a cancelled context says nothing about the
