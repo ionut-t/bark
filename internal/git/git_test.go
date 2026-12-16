@@ -1368,6 +1368,16 @@ func TestFetchCommit(t *testing.T) {
 				want: `fatal: unable to access "https://[REDACTED]@github.com/org/repo.git/": 403`,
 			},
 			{
+				name: "socks5 proxy credentials",
+				in:   "fatal: unable to access via socks5://user:pass@proxy.internal:1080/foo",
+				want: "fatal: unable to access via socks5://[REDACTED]@proxy.internal:1080/foo",
+			},
+			{
+				name: "ssh URL credentials",
+				in:   "fatal: unable to access 'ssh://user:pass@git.example.com/org/repo.git'",
+				want: "fatal: unable to access 'ssh://[REDACTED]@git.example.com/org/repo.git'",
+			},
+			{
 				name: "no credentials leaves email later on line intact",
 				in:   "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
 				want: "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",

@@ -844,9 +844,9 @@ func HasCommit(ctx context.Context, sha string) bool {
 // configured in the local repository.
 var ErrNoOrigin = errors.New("remote origin is not configured")
 
-// urlCredentialsRe matches userinfo in an HTTP(S) URL so credentials embedded
-// in a remote URL are never echoed in error messages.
-var urlCredentialsRe = regexp.MustCompile(`(?i)(https?://)[^/\s]+@`)
+// urlCredentialsRe matches userinfo in a URL so credentials embedded in a
+// remote or proxy URL are never echoed in error messages.
+var urlCredentialsRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@`)
 
 // FetchCommit fetches sha from origin into the local repository without tags
 // or updating FETCH_HEAD, so commits no branch points to anymore (for example,
@@ -896,7 +896,7 @@ func FetchCommit(ctx context.Context, sha string) error {
 	return nil
 }
 
-// sanitizedGitError is gitError with any credentials in HTTP(S) URLs masked.
+// sanitizedGitError is gitError with any credentials in URLs masked.
 func sanitizedGitError(err error) error {
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		if msg := strings.TrimSpace(string(exitErr.Stderr)); msg != "" {

@@ -350,20 +350,25 @@ func (l *lineMaps) fetchMissing(w io.Writer, commits []string) {
 
 	fetchedAny := false
 	for _, c := range missing {
+		if err := totalCtx.Err(); err != nil {
+			l.stopErr = err
+			break
+		}
+
 		// Fetching a newer commit may have brought this commit in as an ancestor.
 		if fetchedAny {
-			checkCtx, checkCancel := context.WithTimeout(context.Background(), gitTimeout)
+			checkCtx, checkCancel := context.WithTimeout(totalCtx, gitTimeout)
 			local := git.HasCommit(checkCtx, c)
 			checkCancel()
 			if local {
 				l.fetched[c] = nil
 				continue
 			}
-		}
 
-		if err := totalCtx.Err(); err != nil {
-			l.stopErr = err
-			break
+			if err := totalCtx.Err(); err != nil {
+				l.stopErr = err
+				break
+			}
 		}
 
 		fetchCtx, fetchCancel := context.WithTimeout(totalCtx, l.fetchTimeout)
