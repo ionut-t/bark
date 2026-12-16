@@ -831,7 +831,7 @@ func TestRunReadsJSONArray(t *testing.T) {
 func TestSystem_RaisedBeforeOnlyForRealDefects(t *testing.T) {
 	t.Parallel()
 
-	assert.Contains(t, System(), "Ask this only of a finding that passes questions 1 to 5")
+	assert.Contains(t, System(), "Ask this only of a finding that passes questions 1 to 4")
 }
 
 func TestCount(t *testing.T) {

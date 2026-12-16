@@ -160,6 +160,14 @@ func TestSystemAsksForEvidenceOnRaisedBefore(t *testing.T) {
 	assert.Contains(t, System(), `Required when you keep a finding or drop one as "Raised before"`)
 }
 
+// Question 5 checks the suggestion (which never drops a finding), so
+// "Raised before" applies to any finding that passes questions 1 to 4.
+func TestSystemRaisedBeforeAfterQuestions1To4(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, System(), "passes questions 1 to 4")
+}
+
 // A repeat is still in the code: a verdict asking to fix it still holds, so
 // it needs no rewrite, and a rewrite lists it as still open, not set aside.
 func TestNeedsRevisionWithRaisedBefore(t *testing.T) {
@@ -336,6 +344,7 @@ func TestPriorPointsTakeRaisedSeverity(t *testing.T) {
 		{File: "a.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
 		{File: "b.go", Line: 3, Severity: findings.Low, Title: "Nil map write"},
 		{File: "c.go", Line: 3, Severity: findings.Low, Title: "Ignored error"},
+		{File: "d.go", Line: 3, Severity: findings.Low, Title: "Leaky handle"},
 		{
 			File:      "a.go",
 			Line:      4,
@@ -364,6 +373,13 @@ func TestPriorPointsTakeRaisedSeverity(t *testing.T) {
 			Title:     "Dropped error",
 			Escalates: &findings.Finding{File: "c.go", Title: "Ignored error"},
 		},
+		{
+			File:      "d.go",
+			Line:      4,
+			Severity:  "urgent",
+			Title:     "Leaky handle",
+			Escalates: &findings.Finding{File: "d.go", Title: "Leaky handle"},
+		},
 	}
 
 	got := priorPoints(prior)
@@ -373,6 +389,9 @@ func TestPriorPointsTakeRaisedSeverity(t *testing.T) {
 	assert.Equal(t, findings.Low, got[1].Severity, "the same title in another file isn't raised")
 	assert.Equal(t, findings.Low, got[2].Severity, "an escalation recorded with an off-scale severity is ignored")
 	assert.True(t, findings.High.Raises(got[2].Severity), "a later repeat at high can still escalate")
+	assert.Equal(t, "d.go", got[3].File)
+	assert.Equal(t, findings.Low, got[3].Severity, "a same-title off-scale escalation doesn't shadow the earlier point")
+	assert.True(t, findings.High.Raises(got[3].Severity), "a later repeat at high can still escalate")
 }
 
 // Escalation of a "Raised before" drop must use the check's own severity,
@@ -533,6 +552,79 @@ func TestApplyEscalationJudgesSeverityEvidenceAndSuggestion(t *testing.T) {
 				assert.Equal(t, findings.Low, got.RaisedAt)
 				assert.Empty(t, findings.Blocking([]findings.Event{{Finding: &got.Finding}}, findings.High))
 			}
+		})
+	}
+}
+
+// When the earlier point has no known severity, escalation is refused so
+// nothing new is posted; the check's severity may only lower the finding's,
+// never raise it into blocking fail_on.
+func TestApplyRepeatWithUnknownEarlierSeverity(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		earlierSeverity findings.Severity
+		reviewSeverity  findings.Severity
+		checkSeverity   string
+		wantSeverity    findings.Severity
+	}{
+		{
+			name:            "check high with evidence on low finding stays low",
+			earlierSeverity: "",
+			reviewSeverity:  findings.Low,
+			checkSeverity:   "high",
+			wantSeverity:    findings.Low,
+		},
+		{
+			name:            "check low on high finding lowers it to low",
+			earlierSeverity: "",
+			reviewSeverity:  findings.High,
+			checkSeverity:   "low",
+			wantSeverity:    findings.Low,
+		},
+		{
+			name:            "off-scale earlier severity is also not raised by check",
+			earlierSeverity: "urgent",
+			reviewSeverity:  findings.Low,
+			checkSeverity:   "high",
+			wantSeverity:    findings.Low,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := input()
+			in.Prior = []findings.Finding{
+				{
+					File:     "a.go",
+					Line:     3,
+					Severity: tt.earlierSeverity,
+					Title:    "Error ignored",
+				},
+			}
+			f := findings.Finding{
+				File:     "a.go",
+				Line:     4,
+				Severity: tt.reviewSeverity,
+				Title:    "Error ignored",
+			}
+			verdict := Verdict{
+				Verdict:  "drop",
+				Severity: tt.checkSeverity,
+				Evidence: `m["x"] = 1`,
+				Reason:   "Raised before (1): same error ignored.",
+			}
+
+			got := Apply(in, []findings.Finding{f}, map[int]Verdict{1: verdict})[0]
+
+			assert.False(t, got.Kept)
+			assert.Nil(t, got.Finding.Escalates)
+			assert.Equal(t, "Error ignored (`a.go:3`)", got.RaisedBefore)
+			assert.Equal(t, tt.wantSeverity, got.Finding.Severity)
+			assert.Empty(t, findings.Blocking([]findings.Event{{Finding: &got.Finding}}, findings.High))
 		})
 	}
 }

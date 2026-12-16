@@ -383,8 +383,9 @@ func priorPoints(prior []findings.Finding) []findings.Finding {
 			dismissed[key(p)] = p.Dismissed
 		}
 
-		// An escalation recorded with an off-scale severity is ignored, so the
-		// point keeps a severity later repeats can be compared against.
+		// An escalation recorded with an off-scale severity is ignored here
+		// and skipped in the dedup pass below, so it neither replaces the
+		// earlier point's severity nor shadows the earlier point itself.
 		if e := p.Escalates; e != nil && isScale(p.Severity) {
 			k := key(findings.Finding{File: p.File, Title: e.Title})
 			if raised[k] == "" || p.Severity.Raises(raised[k]) {
@@ -396,7 +397,7 @@ func priorPoints(prior []findings.Finding) []findings.Finding {
 	var out []findings.Finding
 	for _, p := range slices.Backward(prior) {
 		k := key(p)
-		if p.File == "" || p.Fixed || p.Doubt != "" || seen[k] {
+		if p.File == "" || p.Fixed || p.Doubt != "" || (p.Escalates != nil && !isScale(p.Severity)) || seen[k] {
 			continue
 		}
 		seen[k] = true
@@ -918,15 +919,21 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 				default:
 					// A repeat takes the check's severity if it's no higher
 					// than the earlier point's (raising the review's
-					// severity needs evidence); otherwise it's capped at
-					// the earlier point's.
-					withinEarlier := isScale(s) && !s.Raises(p.Severity)
-					needsEvidence := s.Raises(f.Severity)
+					// severity needs evidence), or only lowers the
+					// finding's when the earlier point has no known
+					// severity; otherwise it's capped at the earlier
+					// point's.
+					if isScale(p.Severity) {
+						withinEarlier := isScale(s) && !s.Raises(p.Severity)
+						needsEvidence := s.Raises(f.Severity)
 
-					if withinEarlier && (!needsEvidence || code.contains(v.Evidence)) {
+						if withinEarlier && (!needsEvidence || code.contains(v.Evidence)) {
+							f.Severity = s
+						} else if f.Severity.Raises(p.Severity) {
+							f.Severity = p.Severity
+						}
+					} else if isScale(s) && f.Severity.Raises(s) {
 						f.Severity = s
-					} else if isScale(p.Severity) && f.Severity.Raises(p.Severity) {
-						f.Severity = p.Severity
 					}
 
 					out[i] = Outcome{
