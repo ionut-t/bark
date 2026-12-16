@@ -52,7 +52,7 @@ func TestGoVersionNote_Wording(t *testing.T) {
 			name: "go diff",
 			repo: fakeRepo{"go.mod": goMod},
 			diff: goDiff,
-			want: "go.mod targets Go 1.27.3, a released version that may be newer than your training data.",
+			want: "`go.mod` targets Go 1.27.3, a released version that may be newer than your training data.",
 		},
 		{
 			name: "covers missing features and APIs",
@@ -61,10 +61,10 @@ func TestGoVersionNote_Wording(t *testing.T) {
 			want: "Its language features and standard library APIs, and those of earlier versions, exist: don't report one as missing or nonexistent because you don't know it.",
 		},
 		{
-			name: "notes go.mod is the default and //go:build go1.N sets a file's version",
+			name: "notes go.mod is the default and //go:build go1.N can change it for that file",
 			repo: fakeRepo{"go.mod": goMod},
 			diff: goDiff,
-			want: "The go.mod version is the default; a file's //go:build go1.N line sets it for that file.",
+			want: "The go.mod version is the default; a file's //go:build go1.N line can change it for that file.",
 		},
 		{
 			name: "covers relaxed rules scoped to the file's targeted version",
@@ -82,7 +82,7 @@ func TestGoVersionNote_Wording(t *testing.T) {
 			name: "prerelease version is kept",
 			repo: fakeRepo{"go.mod": "module example.com/m\n\ngo 1.27rc1\n"},
 			diff: goDiff,
-			want: "go.mod targets Go 1.27rc1, a released version that may be newer than your training data.",
+			want: "`go.mod` targets Go 1.27rc1, a released version that may be newer than your training data.",
 		},
 		{
 			name: "extra token on go directive is dropped",
@@ -148,7 +148,7 @@ func TestGoVersionNote(t *testing.T) {
 		}
 		got := GoVersionNote(t.Context(), repo, fileDiff("sub/pkg/a.go"), 0)
 
-		assert.Contains(t, got, "sub/go.mod targets Go 1.26, a released version that may be newer than your training data.")
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.26, a released version that may be newer than your training data.")
 		assert.NotContains(t, got, "1.21")
 	})
 
@@ -162,7 +162,7 @@ func TestGoVersionNote(t *testing.T) {
 		diff := fileDiff("main.go") + fileDiff("sub/pkg/a.go") + fileDiff("sub/pkg/b.go")
 		got := GoVersionNote(t.Context(), repo, diff, 0)
 
-		assert.Contains(t, got, "- go.mod targets Go 1.21\n- sub/go.mod targets Go 1.26\n")
+		assert.Contains(t, got, "- `go.mod` targets Go 1.21\n- `sub/go.mod` targets Go 1.26\n")
 		assert.Equal(t, 1, strings.Count(got, "sub/go.mod"))
 		assert.Contains(t, got, "\nEach Go file follows the nearest go.mod above it. Their ")
 		assert.Contains(t, got, "Rules from earlier Go versions may have been relaxed in the version a file targets:")
@@ -174,7 +174,7 @@ func TestGoVersionNote(t *testing.T) {
 		repo := fakeRepo{"go.mod": "module example.com/root\n\ngo 1.25\n"}
 		got := GoVersionNote(t.Context(), repo, fileDiff("main.go")+fileDiff("pkg/a.go"), 0)
 
-		assert.Contains(t, got, "## Go version\n\ngo.mod targets Go 1.25, a released version that may be newer than your training data.")
+		assert.Contains(t, got, "## Go version\n\n`go.mod` targets Go 1.25, a released version that may be newer than your training data.")
 		assert.NotContains(t, got, "\n- ")
 	})
 
@@ -188,7 +188,7 @@ func TestGoVersionNote(t *testing.T) {
 		}
 		got := GoVersionNote(t.Context(), repo, fileDiff("sub/inner/pkg/a.go"), 0)
 
-		assert.Contains(t, got, "sub/inner/go.mod targets Go 1.27")
+		assert.Contains(t, got, "`sub/inner/go.mod` targets Go 1.27")
 		assert.NotContains(t, got, "1.26")
 		assert.NotContains(t, got, "1.21")
 	})
@@ -209,7 +209,7 @@ func TestGoVersionNote(t *testing.T) {
 		repo := fakeRepo{"sub/go.mod": "module example.com/sub\n\ngo 1.26\n"}
 
 		got := GoVersionNote(t.Context(), repo, fileDiff("sub/a.go")+fileDiff("other/b.go"), 0)
-		assert.Contains(t, got, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, got, "other")
 
 		assert.Empty(t, GoVersionNote(t.Context(), repo, fileDiff("other/b.go"), 0))
@@ -227,7 +227,7 @@ func TestGoVersionNote(t *testing.T) {
 		assert.Empty(t, GoVersionNote(t.Context(), repo, delDiff, 0))
 
 		got := GoVersionNote(t.Context(), repo, delDiff+fileDiff("sub/a.go"), 0)
-		assert.Contains(t, got, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, got, "1.21")
 	})
 
@@ -241,7 +241,7 @@ func TestGoVersionNote(t *testing.T) {
 
 		pureRename := "diff --git a/old/a.go b/sub/a.go\nsimilarity index 100%\nrename from old/a.go\nrename to sub/a.go\n"
 		got := GoVersionNote(t.Context(), repo, pureRename, 0)
-		assert.Contains(t, got, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, got, "1.21")
 
 		toTxt := "diff --git a/sub/a.go b/sub/a.txt\nsimilarity index 100%\nrename from sub/a.go\nrename to sub/a.txt\n"
@@ -249,20 +249,22 @@ func TestGoVersionNote(t *testing.T) {
 
 		fromTxt := "diff --git a/old/a.txt b/sub/a.go\nsimilarity index 100%\nrename from old/a.txt\nrename to sub/a.go\n"
 		got = GoVersionNote(t.Context(), repo, fromTxt, 0)
-		assert.Contains(t, got, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, got, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, got, "1.21")
 	})
 
-	t.Run("rejects traversal, absolute paths, and control characters", func(t *testing.T) {
+	t.Run("rejects traversal, absolute paths, control characters, and backticks", func(t *testing.T) {
 		t.Parallel()
 
 		repo := &countingRepo{fakeRepo: fakeRepo{
 			"go.mod":         "module example.com/root\n\ngo 1.26\n",
 			"bad\ndir/go.mod": "module example.com/bad\n\ngo 1.26\n",
+			"bad`dir/go.mod": "module example.com/backtick\n\ngo 1.26\n",
 		}}
 		diff := "diff --git a/../escape.go b/../escape.go\n--- a/../escape.go\n+++ b/../escape.go\n@@ -0,0 +1 @@\n+package p\n" +
 			"diff --git a//etc/a.go b//etc/a.go\n--- a//etc/a.go\n+++ b//etc/a.go\n@@ -0,0 +1 @@\n+package p\n" +
-			"diff --git \"a/bad\\ndir/a.go\" \"b/bad\\ndir/a.go\"\n--- \"a/bad\\ndir/a.go\"\n+++ \"b/bad\\ndir/a.go\"\n@@ -0,0 +1 @@\n+package p\n"
+			"diff --git \"a/bad\\ndir/a.go\" \"b/bad\\ndir/a.go\"\n--- \"a/bad\\ndir/a.go\"\n+++ \"b/bad\\ndir/a.go\"\n@@ -0,0 +1 @@\n+package p\n" +
+			fileDiff("bad`dir/a.go")
 
 		assert.Empty(t, GoVersionNote(t.Context(), repo, diff, 0))
 		assert.Zero(t, repo.totalReads())
@@ -284,8 +286,8 @@ func TestGoVersionNote(t *testing.T) {
 		got := GoVersionNote(t.Context(), repo, diff.String(), maxGoModReads)
 
 		assert.LessOrEqual(t, repo.totalReads(), maxGoModReads)
-		assert.Contains(t, got, "- d00/go.mod targets Go 1.25\n")
-		assert.Contains(t, got, "- d01/go.mod targets Go 1.26\n")
+		assert.Contains(t, got, "- `d00/go.mod` targets Go 1.25\n")
+		assert.Contains(t, got, "- `d01/go.mod` targets Go 1.26\n")
 	})
 }
 
@@ -353,7 +355,7 @@ func TestAddGoVersionNote(t *testing.T) {
 		require.NoError(t, err)
 		AddGoVersionNote(t.Context(), &r)
 
-		assert.Contains(t, r.Notes, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, r.Notes, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, r.Notes, "1.22")
 	})
 
@@ -373,7 +375,7 @@ func TestAddGoVersionNote(t *testing.T) {
 		require.NoError(t, err)
 		AddGoVersionNote(t.Context(), &r)
 
-		assert.Contains(t, r.Notes, "sub/go.mod targets Go 1.25")
+		assert.Contains(t, r.Notes, "`sub/go.mod` targets Go 1.25")
 		assert.NotContains(t, r.Notes, "1.27")
 	})
 
@@ -409,7 +411,7 @@ func TestAddGoVersionNote(t *testing.T) {
 		require.NotEqual(t, -1, scopeAt)
 		require.NotEqual(t, -1, goVerAt)
 		assert.Less(t, scopeAt, goVerAt, "Scope note stays before Go version note")
-		assert.Contains(t, r.Notes, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, r.Notes, "`sub/go.mod` targets Go 1.26")
 		assert.NotContains(t, r.Notes, "1.21")
 		assert.NotContains(t, r.Notes, "1.22")
 
@@ -445,7 +447,7 @@ func TestAddGoVersionNote(t *testing.T) {
 		require.NoError(t, err)
 		AddGoVersionNote(t.Context(), &r)
 
-		assert.Contains(t, r.Notes, "sub/go.mod targets Go 1.26")
+		assert.Contains(t, r.Notes, "`sub/go.mod` targets Go 1.26")
 
 		rawCalls, err := os.ReadFile(logPath)
 		require.NoError(t, err)
@@ -526,7 +528,7 @@ func TestAddGoVersionNote(t *testing.T) {
 		AddGoVersionNote(t.Context(), &r)
 
 		for i := range count {
-			assert.Contains(t, r.Notes, fmt.Sprintf("- d%02d/go.mod targets Go 1.26\n", i))
+			assert.Contains(t, r.Notes, fmt.Sprintf("- `d%02d/go.mod` targets Go 1.26\n", i))
 		}
 	})
 
@@ -558,8 +560,8 @@ func TestAddGoVersionNote(t *testing.T) {
 		require.NoError(t, err)
 		AddGoVersionNote(t.Context(), &r)
 
-		assert.Contains(t, r.Notes, "- d00/go.mod targets Go 1.25\n")
-		assert.Contains(t, r.Notes, "- d01/go.mod targets Go 1.26\n")
+		assert.Contains(t, r.Notes, "- `d00/go.mod` targets Go 1.25\n")
+		assert.Contains(t, r.Notes, "- `d01/go.mod` targets Go 1.26\n")
 
 		rawCalls, err := os.ReadFile(logPath)
 		require.NoError(t, err)

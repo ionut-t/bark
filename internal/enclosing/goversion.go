@@ -19,7 +19,7 @@ const maxGoModReads = 32
 
 const goVersionGuidance = "language features and standard library APIs, and those of earlier versions, exist: " +
 	"don't report one as missing or nonexistent because you don't know it. " +
-	"The go.mod version is the default; a file's //go:build go1.N line sets it for that file. " +
+	"The go.mod version is the default; a file's //go:build go1.N line can change it for that file. " +
 	"Rules from earlier Go versions may have been relaxed in the version a file targets: " +
 	"don't report code as failing to compile or as invalid because of a rule remembered from an earlier version, unless it still holds in that version. " +
 	"Don't comment on the Go version itself.\n\n"
@@ -76,7 +76,7 @@ func GoVersionNote(ctx context.Context, repo Repo, diff string, maxReads int) st
 func changedGoDirs(diff string) []string {
 	seen := map[string]bool{}
 	add := func(p string) {
-		if hasControlChar(p) || !strings.HasSuffix(p, ".go") {
+		if hasControlChar(p) || strings.ContainsRune(p, '`') || !strings.HasSuffix(p, ".go") {
 			return
 		}
 
@@ -121,7 +121,7 @@ func formatGoVersionNote(mods []golang.GoMod) string {
 	case 1:
 		m := mods[0]
 		return fmt.Sprintf("## Go version\n\n"+
-			"%s targets Go %s, a released version that may be newer than your training data. "+
+			"`%s` targets Go %s, a released version that may be newer than your training data. "+
 			"Its "+goVersionGuidance, path.Join(m.Dir, "go.mod"), m.GoVersion)
 	}
 
@@ -129,7 +129,7 @@ func formatGoVersionNote(mods []golang.GoMod) string {
 	sb.WriteString("## Go version\n\n")
 	sb.WriteString("These go.mod files target released Go versions that may be newer than your training data:\n\n")
 	for _, m := range mods {
-		fmt.Fprintf(&sb, "- %s targets Go %s\n", path.Join(m.Dir, "go.mod"), m.GoVersion)
+		fmt.Fprintf(&sb, "- `%s` targets Go %s\n", path.Join(m.Dir, "go.mod"), m.GoVersion)
 	}
 	sb.WriteString("\nEach Go file follows the nearest go.mod above it. Their ")
 	sb.WriteString(goVersionGuidance)

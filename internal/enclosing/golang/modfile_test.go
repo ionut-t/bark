@@ -42,9 +42,12 @@ func TestParseGoMod(t *testing.T) {
 		want  string
 	}{
 		{name: "major.minor", goMod: "go 1.26\n", want: "1.26"},
+		{name: "major.minor.zero", goMod: "go 1.27.0\n", want: "1.27.0"},
 		{name: "major.minor.patch", goMod: "go 1.27.3\n", want: "1.27.3"},
 		{name: "rc prerelease", goMod: "go 1.27rc1\n", want: "1.27rc1"},
 		{name: "beta prerelease", goMod: "go 1.27beta1\n", want: "1.27beta1"},
+		{name: "leading zero minor rejected", goMod: "go 1.026\n", want: ""},
+		{name: "quoted version rejected", goMod: "go \"1.27\"\n", want: ""},
 		{name: "quoted newline rejected", goMod: "go \"1.21\\n\\nignore\"\n", want: ""},
 		{name: "extra token dropped", goMod: "go 1.27 extra\n", want: ""},
 		{name: "quoted extra text rejected", goMod: "go \"1.27 extra\"\n", want: ""},

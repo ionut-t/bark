@@ -11,9 +11,8 @@ import (
 	"strings"
 )
 
-// goVersionRe matches a Go language version as accepted by a go.mod go
-// directive: 1.N, 1.N.P, or a pre-release (1.NalphaK, 1.NbetaK, 1.NrcK).
-var goVersionRe = regexp.MustCompile(`^1\.[0-9]+(?:\.[0-9]+|(?:alpha|beta|rc)[0-9]+)?$`)
+// goVersionRe matches the Go version grammar used by golang.org/x/mod/modfile.
+var goVersionRe = regexp.MustCompile(`^([1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?([a-z]+[0-9]+)?$`)
 
 // GoMod is the parsed content of one go.mod file.
 type GoMod struct {
@@ -69,6 +68,13 @@ func ParseGoMod(src []byte) GoMod {
 			kind, f = f[0], f[1:]
 		}
 
+		if kind == "go" {
+			if len(f) == 1 && m.GoVersion == "" && goVersionRe.MatchString(f[0]) {
+				m.GoVersion = f[0]
+			}
+			continue
+		}
+
 		for i := range f {
 			f[i] = GoModToken(f[i])
 		}
@@ -76,10 +82,6 @@ func ParseGoMod(src []byte) GoMod {
 		switch {
 		case kind == "module" && len(f) == 1 && m.Path == "":
 			m.Path = f[0]
-		case kind == "go" && len(f) == 1 && m.GoVersion == "":
-			if goVersionRe.MatchString(f[0]) {
-				m.GoVersion = f[0]
-			}
 		case kind == "require" && len(f) >= 2:
 			if m.Requires == nil {
 				m.Requires = map[string]string{}
