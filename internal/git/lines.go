@@ -32,7 +32,7 @@ type LineMap struct {
 // to. Both must be in the local repository.
 func GetLineMap(ctx context.Context, from, to, path string) (LineMap, error) {
 	for _, c := range []string{from, to} {
-		if !hasCommit(ctx, c) {
+		if !HasCommit(ctx, c) {
 			return LineMap{}, fmt.Errorf("%w: %s", ErrCommitMissing, c[:min(7, len(c))])
 		}
 	}

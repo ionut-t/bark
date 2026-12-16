@@ -236,10 +236,12 @@ func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head, sin
 }
 
 // lineMaps maps lines from the commits of earlier reviews to head with
-// git, reading each file's changes once.
+// git, reading each file's changes once. Missing commits (for example,
+// after a rebase or force-push) are fetched from origin at most once.
 type lineMaps struct {
 	head    string
 	lookups map[string]lineLookup
+	fetched map[string]error
 }
 
 type lineLookup struct {
@@ -248,21 +250,81 @@ type lineLookup struct {
 }
 
 func newLineMaps(head string) *lineMaps {
-	return &lineMaps{head: head, lookups: map[string]lineLookup{}}
+	return &lineMaps{
+		head:    head,
+		lookups: map[string]lineLookup{},
+		fetched: map[string]error{},
+	}
 }
 
-// get returns the line map of path from commit to head. Failures are kept
-// too, so a missing commit is looked up once.
+// get returns the line map of path from commit to head. When commit isn't
+// in the local repository (for example, after a rebase or force-push), it
+// tries to fetch it once from origin before giving up. Failures are kept
+// too, so a missing commit is looked up once per path until a later fetch
+// brings new objects into the repository.
 func (l *lineMaps) get(commit, path string) (git.LineMap, error) {
 	key := commit + "\x00" + path
 	if lk, done := l.lookups[key]; done {
 		return lk.m, lk.err
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
+
 	m, err := git.GetLineMap(ctx, commit, l.head, path)
+	if errors.Is(err, git.ErrCommitMissing) {
+		fetched, fetchErr := l.ensureCommit(commit)
+		if fetched {
+			retryCtx, retryCancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer retryCancel()
+
+			m, err = git.GetLineMap(retryCtx, commit, l.head, path)
+		} else if fetchErr != nil {
+			reason := strings.Join(strings.Fields(fetchErr.Error()), " ")
+			err = fmt.Errorf("%w (%s)", err, reason)
+		}
+	}
+
 	l.lookups[key] = lineLookup{m, err}
 	return m, err
+}
+
+// ensureCommit fetches commit from origin at most once when it is missing
+// locally and head is local. It returns whether a new fetch succeeded, and
+// any fetch failure recorded for commit.
+func (l *lineMaps) ensureCommit(commit string) (bool, error) {
+	if commit == "" {
+		return false, nil
+	}
+
+	if prevErr, tried := l.fetched[commit]; tried {
+		return false, prevErr
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+
+	// Only fetch commits that are actually missing, and only when head is
+	// local (without head, GetLineMap would still fail).
+	if git.HasCommit(ctx, commit) || !git.HasCommit(ctx, l.head) {
+		return false, nil
+	}
+
+	fetchErr := git.FetchCommit(ctx, commit)
+	l.fetched[commit] = fetchErr
+	if fetchErr != nil {
+		return false, fetchErr
+	}
+
+	// Fetching commit may also have brought in missing ancestors whose earlier
+	// lookups failed; clear cached ErrCommitMissing results so they recheck git.
+	for k, lk := range l.lookups {
+		if errors.Is(lk.err, git.ErrCommitMissing) {
+			delete(l.lookups, k)
+		}
+	}
+
+	return true, nil
 }
 
 // maxOpenReason caps the reason printed for a thread left open.

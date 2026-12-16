@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/check"
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/prreview"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -259,4 +264,302 @@ func TestUnreadableSummary(t *testing.T) {
 		`bark: the check's answer had a line Bark couldn't read as JSON: `+long[:maxUnreadableLine]+"…\n"+
 		"bark: the check's answer had a line Bark couldn't read as JSON: {a}\n"+
 		"bark: and 1 more line it couldn't read\n", b.String())
+}
+
+// runGitCmd runs git in dir and fails the test on error.
+func runGitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+
+	return strings.TrimSpace(string(out))
+}
+
+func fileRemoteURL(dir string) string {
+	p := filepath.ToSlash(dir)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+// newRebasedRepo sets up a bare "remote" with a commit no branch points to
+// (simulating a force-push after a rebase) and a fresh clone checked out at the
+// rebased head. It chdirs into the clone and returns the orphaned commit SHA,
+// the new head SHA, and the remote URL.
+func newRebasedRepo(t *testing.T) (orphaned, head, remoteURL string) {
+	t.Helper()
+
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	work := filepath.Join(root, "work")
+	clone := filepath.Join(root, "clone")
+
+	runGitCmd(t, root, "init", "--bare", "-b", "main", remote)
+	runGitCmd(t, remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	remoteURL = fileRemoteURL(remote)
+	runGitCmd(t, root, "clone", remoteURL, work)
+
+	writeCommit := func(files map[string]string, msg string) string {
+		for name, content := range files {
+			full := filepath.Join(work, filepath.FromSlash(name))
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+			require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+			runGitCmd(t, work, "add", name)
+		}
+		runGitCmd(t, work, "commit", "-m", msg)
+		return runGitCmd(t, work, "rev-parse", "HEAD")
+	}
+
+	writeCommit(map[string]string{
+		"a.go": "package p\n\nfunc a() int { return 0 }\n",
+		"b.go": "package p\n\nfunc b() int { return 0 }\n",
+	}, "init")
+	runGitCmd(t, work, "push", "-u", "origin", "main")
+
+	// Push a PR commit that Bark reviews.
+	runGitCmd(t, work, "checkout", "-b", "pr")
+	orphaned = writeCommit(map[string]string{
+		"a.go": "package p\n\nfunc a() int { return 1 }\n",
+		"b.go": "package p\n\nfunc b() int { return 2 }\n",
+	}, "before rebase")
+	runGitCmd(t, work, "push", "-u", "origin", "pr")
+
+	// Rebase / rewrite the branch and force-push: a.go is fixed, b.go only shifts down by one line.
+	runGitCmd(t, work, "reset", "--hard", "main")
+	head = writeCommit(map[string]string{
+		"a.go": "package p\n\nfunc a() int { return 42 }\n",
+		"b.go": "// shifted\npackage p\n\nfunc b() int { return 2 }\n",
+	}, "after rebase")
+	runGitCmd(t, work, "push", "--force", "origin", "pr")
+
+	// Fresh full clone (like CI with fetch-depth: 0) does not have orphaned.
+	runGitCmd(t, root, "clone", "-b", "pr", remoteURL, clone)
+	t.Chdir(clone)
+
+	return orphaned, head, remoteURL
+}
+
+func TestLineMapsFetchesMissingCommit(t *testing.T) {
+	t.Run("fetches orphaned commit for threads and dismissed points", func(t *testing.T) {
+		orphaned, head, _ := newRebasedRepo(t)
+
+		// Confirm the commit is genuinely missing before lineMaps runs.
+		_, err := git.GetLineMap(t.Context(), orphaned, head, "a.go")
+		require.ErrorIs(t, err, git.ErrCommitMissing)
+
+		maps := newLineMaps(head)
+
+		threads := []prreview.Thread{
+			{
+				ID: "t-changed",
+				Point: findings.Finding{
+					File:    "a.go",
+					Line:    3,
+					EndLine: 3,
+					Title:   "wrong return",
+					Commit:  orphaned,
+				},
+			},
+			{
+				ID: "t-unchanged",
+				Point: findings.Finding{
+					File:    "b.go",
+					Line:    3,
+					EndLine: 3,
+					Title:   "still there",
+					Commit:  orphaned,
+				},
+			},
+		}
+
+		var w strings.Builder
+		kept, toCheck := changedThreads(&w, threads, threadCodeAt(maps, ""))
+
+		require.Len(t, kept, 1)
+		assert.Equal(t, "t-changed", kept[0].ID)
+		require.Len(t, toCheck, 1)
+		assert.Equal(t, "package p\n\nfunc a() int { return 1 }\n", toCheck[0].Before)
+		assert.NotContains(t, w.String(), "warning:")
+
+		// Dismissed-point matching uses the same lineMaps and maps the shifted line in b.go.
+		mapper := lineMapper(maps)
+		start, end, ok, err := mapper(orphaned, "b.go", 3, 3)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, [2]int{4, 4}, [2]int{start, end})
+	})
+
+	t.Run("fetches each missing commit at most once", func(t *testing.T) {
+		orphaned, head, remoteURL := newRebasedRepo(t)
+
+		// Break origin so the first fetch fails.
+		runGitCmd(t, ".", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
+
+		maps := newLineMaps(head)
+		_, err1 := maps.get(orphaned, "a.go")
+		require.ErrorIs(t, err1, git.ErrCommitMissing)
+		assert.ErrorContains(t, err1, "failed to fetch commit")
+
+		// Restore origin; a second file on the same commit must not trigger another fetch,
+		// and still preserves the recorded fetch failure reason.
+		runGitCmd(t, ".", "remote", "set-url", "origin", remoteURL)
+
+		_, err2 := maps.get(orphaned, "b.go")
+		require.ErrorIs(t, err2, git.ErrCommitMissing)
+		assert.ErrorContains(t, err2, "failed to fetch commit")
+
+		// And repeating the same (commit, path) returns the cached error.
+		_, err3 := maps.get(orphaned, "a.go")
+		assert.Same(t, err1, err3)
+		assert.False(t, git.HasCommit(t.Context(), orphaned))
+	})
+
+	t.Run("rechecks cached missing-commit error after a later fetch brings it in", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_AUTHOR_NAME", "Test")
+		t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+		t.Setenv("GIT_COMMITTER_NAME", "Test")
+		t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+		root := t.TempDir()
+		remote := filepath.Join(root, "remote.git")
+		work := filepath.Join(root, "work")
+		clone := filepath.Join(root, "clone")
+
+		runGitCmd(t, root, "init", "--bare", "-b", "main", remote)
+		runGitCmd(t, remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+		remoteURL := fileRemoteURL(remote)
+		runGitCmd(t, root, "clone", remoteURL, work)
+
+		writeCommit := func(name, content, msg string) string {
+			full := filepath.Join(work, filepath.FromSlash(name))
+			require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+			runGitCmd(t, work, "add", name)
+			runGitCmd(t, work, "commit", "-m", msg)
+			return runGitCmd(t, work, "rev-parse", "HEAD")
+		}
+
+		writeCommit("a.go", "package p\n\nfunc a() int { return 0 }\n", "init")
+		runGitCmd(t, work, "push", "-u", "origin", "main")
+
+		// Two pre-rebase commits: parentA -> childB, both orphaned after force-push.
+		runGitCmd(t, work, "checkout", "-b", "pr")
+		parentA := writeCommit("a.go", "package p\n\nfunc a() int { return 1 }\n", "first review")
+		childB := writeCommit("b.go", "package p\n\nfunc b() int { return 1 }\n", "second review")
+		runGitCmd(t, work, "push", "-u", "origin", "pr")
+
+		runGitCmd(t, work, "reset", "--hard", "main")
+		writeCommit("a.go", "package p\n\nfunc a() int { return 42 }\n", "rebased a")
+		head := writeCommit("b.go", "package p\n\nfunc b() int { return 2 }\n", "rebased b")
+		runGitCmd(t, work, "push", "--force", "origin", "pr")
+
+		runGitCmd(t, root, "clone", "-b", "pr", remoteURL, clone)
+		t.Chdir(clone)
+
+		// Break origin so fetching parentA fails and caches ErrCommitMissing.
+		runGitCmd(t, ".", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
+		maps := newLineMaps(head)
+
+		_, err := maps.get(parentA, "a.go")
+		require.ErrorIs(t, err, git.ErrCommitMissing)
+
+		// Restore origin; fetching descendant childB also downloads ancestor parentA.
+		runGitCmd(t, ".", "remote", "set-url", "origin", remoteURL)
+
+		_, err = maps.get(childB, "b.go")
+		require.NoError(t, err)
+		assert.True(t, git.HasCommit(t.Context(), parentA))
+
+		// The previously cached ErrCommitMissing for (parentA, a.go) must now succeed.
+		m, err := maps.get(parentA, "a.go")
+		require.NoError(t, err)
+		_, _, ok := m.Map(3, 3)
+		assert.False(t, ok)
+	})
+
+	t.Run("does not fetch when commit is already local", func(t *testing.T) {
+		_, head, _ := newRebasedRepo(t)
+		runGitCmd(t, ".", "remote", "remove", "origin")
+
+		maps := newLineMaps(head)
+		_, err := maps.get(head, "a.go")
+		require.NoError(t, err)
+		assert.Empty(t, maps.fetched)
+
+		// When commit is local and head is missing, commit must not be fetched.
+		missingHead := newLineMaps(strings.Repeat("c", 40))
+		_, err = missingHead.get(head, "a.go")
+		require.ErrorIs(t, err, git.ErrCommitMissing)
+		assert.Empty(t, missingHead.fetched)
+	})
+
+	t.Run("leaves threads open with warning when fetch fails", func(t *testing.T) {
+		orphaned, head, _ := newRebasedRepo(t)
+
+		t.Run("commit missing on remote", func(t *testing.T) {
+			gcSHA := strings.Repeat("a", 40)
+			threads := []prreview.Thread{
+				{
+					ID: "t-gc",
+					Point: findings.Finding{
+						File:    "a.go",
+						Line:    3,
+						EndLine: 3,
+						Title:   "gc commit",
+						Commit:  gcSHA,
+					},
+				},
+			}
+
+			var w strings.Builder
+			kept, toCheck := changedThreads(&w, threads, threadCodeAt(newLineMaps(head), ""))
+
+			assert.Empty(t, kept)
+			assert.Empty(t, toCheck)
+			assert.Contains(t, w.String(), "bark: warning: couldn't compare 1 open thread(s) with the code now, so they're left open:")
+			assert.Contains(t, w.String(), git.ErrCommitMissing.Error())
+			assert.Contains(t, w.String(), "failed to fetch commit")
+		})
+
+		t.Run("no remote", func(t *testing.T) {
+			runGitCmd(t, ".", "remote", "remove", "origin")
+
+			threads := []prreview.Thread{
+				{
+					ID: "t-noremote",
+					Point: findings.Finding{
+						File:    "a.go",
+						Line:    3,
+						EndLine: 3,
+						Title:   "no remote",
+						Commit:  orphaned,
+					},
+				},
+			}
+
+			var w strings.Builder
+			kept, toCheck := changedThreads(&w, threads, threadCodeAt(newLineMaps(head), ""))
+
+			assert.Empty(t, kept)
+			assert.Empty(t, toCheck)
+			assert.Contains(t, w.String(), "bark: warning: couldn't compare 1 open thread(s) with the code now, so they're left open:")
+			assert.Contains(t, w.String(), git.ErrCommitMissing.Error())
+			assert.Contains(t, w.String(), "failed to fetch commit")
+		})
+	})
 }

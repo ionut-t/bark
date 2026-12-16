@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1200,4 +1201,127 @@ func TestInstallRoot(t *testing.T) {
 	assert.Equal(t, root, got(ReviewDiff{prHead: strings.Repeat("0", 40)}))
 	assert.Empty(t, ReviewDiff{prHead: strings.Repeat("0", 40), elsewhere: true}.InstallRoot(t.Context()))
 	assert.Empty(t, ReviewDiff{Diff: "x"}.InstallRoot(t.Context()))
+}
+
+func TestFetchCommit(t *testing.T) {
+	newBareClone := func(t *testing.T) (orphaned, head string) {
+		t.Helper()
+
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_AUTHOR_NAME", "Test")
+		t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+		t.Setenv("GIT_COMMITTER_NAME", "Test")
+		t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+		root := t.TempDir()
+		remote := filepath.Join(root, "remote.git")
+		work := filepath.Join(root, "work")
+		clone := filepath.Join(root, "clone")
+
+		runGit(t, root, "init", "--bare", "-b", "main", remote)
+		runGit(t, remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+		p := filepath.ToSlash(remote)
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		remoteURL := (&url.URL{Scheme: "file", Path: p}).String()
+
+		runGit(t, root, "clone", remoteURL, work)
+		commitFile(t, work, "a.txt", "base\n")
+		runGit(t, work, "push", "-u", "origin", "main")
+
+		runGit(t, work, "checkout", "-b", "pr")
+		commitFile(t, work, "a.txt", "before rebase\n")
+		orphaned = revParse(t, work, "HEAD")
+		runGit(t, work, "push", "-u", "origin", "pr")
+
+		runGit(t, work, "reset", "--hard", "main")
+		commitFile(t, work, "a.txt", "after rebase\n")
+		head = revParse(t, work, "HEAD")
+		runGit(t, work, "push", "--force", "origin", "pr")
+
+		runGit(t, root, "clone", "-b", "pr", remoteURL, clone)
+
+		// Add a tag on origin after cloning so clone does not have it yet.
+		runGit(t, work, "tag", "remote-tag", "main")
+		runGit(t, work, "push", "origin", "remote-tag")
+
+		t.Chdir(clone)
+
+		return orphaned, head
+	}
+
+	t.Run("fetches orphaned commit from origin", func(t *testing.T) {
+		orphaned, head := newBareClone(t)
+
+		assert.False(t, HasCommit(t.Context(), orphaned))
+		assert.True(t, HasCommit(t.Context(), head))
+
+		// Seed FETCH_HEAD, a local-only tag, and aggressive fetch config to ensure
+		// FetchCommit does not overwrite FETCH_HEAD or fetch/prune tags.
+		fetchHeadPath := filepath.Join(".git", "FETCH_HEAD")
+		const wantFetchHead = "sentinel-fetch-head\n"
+		require.NoError(t, os.WriteFile(fetchHeadPath, []byte(wantFetchHead), 0o644))
+
+		runGit(t, ".", "tag", "local-only-tag", "HEAD")
+		runGit(t, ".", "config", "fetch.prune", "true")
+		runGit(t, ".", "config", "fetch.pruneTags", "true")
+		runGit(t, ".", "config", "fetch.recurseSubmodules", "true")
+
+		require.NoError(t, FetchCommit(t.Context(), orphaned))
+		assert.True(t, HasCommit(t.Context(), orphaned))
+		assert.Equal(t, "false", revParse(t, ".", "--is-shallow-repository"), "fetching into a full clone must not make the repo shallow")
+
+		gotFetchHead, err := os.ReadFile(fetchHeadPath)
+		require.NoError(t, err)
+		assert.Equal(t, wantFetchHead, string(gotFetchHead), "FetchCommit must not overwrite FETCH_HEAD")
+
+		assert.NoError(t, exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/tags/local-only-tag").Run(), "FetchCommit must not prune local tags")
+		assert.Error(t, exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/tags/remote-tag").Run(), "FetchCommit must not fetch remote tags")
+
+		content, err := GetFileContent(t.Context(), orphaned, "a.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "before rebase\n", string(content))
+
+		m, err := GetLineMap(t.Context(), orphaned, head, "a.txt")
+		require.NoError(t, err)
+		_, _, ok := m.Map(1, 1)
+		assert.False(t, ok)
+	})
+
+	t.Run("fails when commit is missing on remote", func(t *testing.T) {
+		newBareClone(t)
+		missing := strings.Repeat("b", 40)
+
+		err := FetchCommit(t.Context(), missing)
+		require.Error(t, err)
+		assert.False(t, HasCommit(t.Context(), missing))
+	})
+
+	t.Run("fails when origin remote is absent", func(t *testing.T) {
+		orphaned, _ := newBareClone(t)
+		runGit(t, ".", "remote", "remove", "origin")
+
+		err := FetchCommit(t.Context(), orphaned)
+		require.Error(t, err)
+		assert.False(t, HasCommit(t.Context(), orphaned))
+	})
+
+	t.Run("rejects invalid commit SHAs without running git", func(t *testing.T) {
+		newBareClone(t)
+		t.Setenv("PATH", t.TempDir())
+
+		for _, bad := range []string{"", "abc1234", "--upload-pack=evil", "HEAD:main", strings.Repeat("z", 40)} {
+			err := FetchCommit(t.Context(), bad)
+			require.Error(t, err, "expected error for %q", bad)
+			assert.ErrorContains(t, err, "invalid commit SHA", "expected validation error for %q", bad)
+		}
+	})
+
+	t.Run("redacts credentials in HTTP URLs on error", func(t *testing.T) {
+		got := urlCredentialsRe.ReplaceAllString("fatal: unable to access 'https://user:s3cr3t@github.com/org/repo.git/': 403", "${1}[REDACTED]@")
+		assert.Equal(t, "fatal: unable to access 'https://[REDACTED]@github.com/org/repo.git/': 403", got)
+	})
 }

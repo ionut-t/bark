@@ -290,7 +290,7 @@ Disagree with the robot? React 👎 to its inline comment or reply "won't fix". 
 With `--comment`, Bark resolves the threads of its own inline comments once the code fixes them, and replies with the reason ("Fixed in `abc1234`: …"). It only looks at a thread when:
 
 - nobody replied to it or [dismissed](#dismissing-a-finding) it;
-- the lines it was posted on have changed since (`fetch-depth: 0`, you know the drill).
+- the lines it was posted on have changed since (`fetch-depth: 0`, you know the drill; when the PR head is local, Bark tries to fetch commits a rebase or force-push removed from `origin` by SHA).
 
 The check decides, so resolving is off when the check is (`--check=false`). It has to quote the new code that fixes the point. If it isn't sure, the thread stays open and the run's log says why. A thread is never resolved just because a later review didn't mention it again. When the review has findings, this rides along in the check's call for free. When it has none, the check still runs once for the threads, with the diff and the code as input.
 
