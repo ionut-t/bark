@@ -3,6 +3,7 @@ package genai
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -63,6 +64,15 @@ func New(ctx context.Context, model, effort string, config genai.ClientConfig) (
 		model:  model,
 		effort: effort,
 	}, nil
+}
+
+// HTTPClient returns the underlying HTTP client configured on the GenAI client.
+func (g *GenAI) HTTPClient() *http.Client {
+	if g.client == nil {
+		return nil
+	}
+
+	return g.client.ClientConfig().HTTPClient
 }
 
 func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.Response, <-chan error) {

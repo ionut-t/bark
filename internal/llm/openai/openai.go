@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"time"
@@ -18,8 +19,9 @@ import (
 type OpenAI struct {
 	model string
 	// effort is low, medium or high; "" leaves reasoning to the model.
-	effort string
-	client openai.Client
+	effort     string
+	client     openai.Client
+	httpClient *http.Client
 }
 
 func applySystem(params *responses.ResponseNewParams, system string) {
@@ -86,11 +88,13 @@ func (o *OpenAI) paramsFor(system string, input responses.ResponseNewParamsInput
 }
 
 func New(model, apiKey, effort string) *OpenAI {
-	client := openai.NewClient(option.WithAPIKey(apiKey))
+	httpClient := llm.HTTPClient()
+	client := openai.NewClient(option.WithAPIKey(apiKey), option.WithHTTPClient(httpClient))
 	return &OpenAI{
-		model:  model,
-		effort: effort,
-		client: client,
+		model:      model,
+		effort:     effort,
+		client:     client,
+		httpClient: httpClient,
 	}
 }
 

@@ -3,7 +3,9 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -35,6 +37,37 @@ func TestNew(t *testing.T) {
 	assert.Equal(t, "some-model", c.model)
 	assert.Equal(t, "high", c.effort)
 }
+
+func TestNewUsesKeepAliveTransport(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
+
+	o := New("gpt-test", "fake-key", "")
+	require.NotNil(t, o.httpClient)
+
+	tr, ok := o.httpClient.Transport.(*http.Transport)
+	require.True(t, ok, "expected *http.Transport, got %T", o.httpClient.Transport)
+	require.NotNil(t, tr.HTTP2)
+	assert.Equal(t, llm.KeepAlivePing, tr.HTTP2.SendPingTimeout)
+
+	// Prove the SDK client actually sends requests through o.httpClient.
+	var used bool
+	o.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		used = true
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"stop","type":"invalid_request_error"}}`)),
+			Request:    r,
+		}, nil
+	})
+	_, err := o.Generate(t.Context(), "", "prompt")
+	require.Error(t, err)
+	assert.True(t, used)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The check sends the review's prompt as a message of its own, ending where
 // the review's prompt ended, so OpenAI finds the review's cache entry

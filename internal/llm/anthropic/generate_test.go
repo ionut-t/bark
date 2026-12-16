@@ -3,6 +3,7 @@ package anthropic
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -103,9 +104,7 @@ func messageClient(t *testing.T, message string) *http.Client {
 	require.NoError(t, json.Unmarshal(m["usage"], &usage))
 
 	start := map[string]json.RawMessage{}
-	for k, v := range m {
-		start[k] = v
-	}
+	maps.Copy(start, m)
 	start["content"] = json.RawMessage(`[]`)
 	start["stop_reason"] = json.RawMessage(`null`)
 	event := func(name string, data any) string {

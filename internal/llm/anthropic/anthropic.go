@@ -42,8 +42,9 @@ var errDisconnected = errors.New("the connection broke before the answer ended")
 type Anthropic struct {
 	model string
 	// effort is low, medium or high; "" leaves thinking to the model.
-	effort string
-	client anthropic.Client
+	effort     string
+	client     anthropic.Client
+	httpClient *http.Client
 
 	// retryWait is the wait before Generate's first retry; 0 is
 	// defaultRetryWait.
@@ -158,11 +159,13 @@ func (a *Anthropic) params(system, prompt string) anthropic.MessageNewParams {
 }
 
 func New(model, apiKey, effort string) *Anthropic {
-	client := anthropic.NewClient(option.WithAPIKey(apiKey))
+	httpClient := llm.HTTPClient()
+	client := anthropic.NewClient(option.WithAPIKey(apiKey), option.WithHTTPClient(httpClient))
 	return &Anthropic{
-		model:  model,
-		effort: effort,
-		client: client,
+		model:      model,
+		effort:     effort,
+		client:     client,
+		httpClient: httpClient,
 	}
 }
 
