@@ -26,3 +26,25 @@ func TestHTTPClient(t *testing.T) {
 		assert.Zero(t, dt.HTTP2.SendPingTimeout)
 	}
 }
+
+// A replaced http.DefaultTransport is kept as it is, without pings, rather
+// than making provider construction panic.
+func TestHTTPClientKeepsWrappedDefaultTransport(t *testing.T) {
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+
+	wrapper := &wrappedTransport{base: orig}
+	http.DefaultTransport = wrapper
+
+	var c *http.Client
+	require.NotPanics(t, func() { c = HTTPClient() })
+	assert.Same(t, wrapper, c.Transport)
+}
+
+type wrappedTransport struct {
+	base http.RoundTripper
+}
+
+func (w *wrappedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return w.base.RoundTrip(r)
+}

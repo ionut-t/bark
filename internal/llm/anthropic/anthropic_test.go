@@ -60,10 +60,12 @@ func TestNewUsesKeepAliveTransport(t *testing.T) {
 	require.NotNil(t, tr.HTTP2)
 	assert.Equal(t, llm.KeepAlivePing, tr.HTTP2.SendPingTimeout)
 
-	// Prove the SDK client actually sends requests through a.httpClient.
-	var used bool
+	// Prove the SDK client sends the message request itself through
+	// a.httpClient, not only the model lookup Generate makes first.
+	var requests []string
 	a.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		used = true
+		requests = append(requests, r.Method+" "+r.URL.Path)
+
 		return &http.Response{
 			StatusCode: http.StatusBadRequest,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -71,9 +73,10 @@ func TestNewUsesKeepAliveTransport(t *testing.T) {
 			Request:    r,
 		}, nil
 	})
+
 	_, err := a.Generate(t.Context(), "", "prompt")
 	require.Error(t, err)
-	assert.True(t, used)
+	assert.Contains(t, requests, "POST /v1/messages")
 }
 
 // Every call has room for the thinking a long review takes: at 16,000

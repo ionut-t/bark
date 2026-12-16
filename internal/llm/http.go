@@ -10,20 +10,21 @@ import (
 // dropping it while waiting on a long model call.
 const KeepAlivePing = 20 * time.Second
 
-// HTTPTransport returns a copy of http.DefaultTransport configured to send
-// HTTP/2 pings when a connection is quiet.
-func HTTPTransport() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
+// HTTPClient returns an HTTP client whose transport is a copy of
+// http.DefaultTransport that sends HTTP/2 pings when a connection is quiet.
+// If http.DefaultTransport was replaced by a wrapper, such as a tracing
+// transport, the client keeps the wrapper as it is and sends no pings.
+func HTTPClient() *http.Client {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{Transport: http.DefaultTransport}
+	}
+
+	t = t.Clone()
 	if t.HTTP2 == nil {
 		t.HTTP2 = &http.HTTP2Config{}
 	}
 	t.HTTP2.SendPingTimeout = KeepAlivePing
 
-	return t
-}
-
-// HTTPClient returns an HTTP client whose transport sends HTTP/2 pings when
-// a connection is quiet (see HTTPTransport).
-func HTTPClient() *http.Client {
-	return &http.Client{Transport: HTTPTransport()}
+	return &http.Client{Transport: t}
 }
