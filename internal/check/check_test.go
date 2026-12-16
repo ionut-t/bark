@@ -212,6 +212,14 @@ func TestPromptSendsOriginalWithSuggestion(t *testing.T) {
 	assert.Contains(t, got, `3. {"file":"a.go","line":4,"severity":"low","title":"No original","body":"b","suggestion":"\treturn"}`+"\n")
 }
 
+// Posting locates a suggestion by matching original in the diff nearest line
+// (prreview.locate), so the check must judge it against that occurrence.
+func TestSystemSuggestionReplacesNearestOriginal(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, System(), "replaces the occurrence of those lines in the diff nearest `line`")
+}
+
 func TestLoadFiles(t *testing.T) {
 	t.Parallel()
 
