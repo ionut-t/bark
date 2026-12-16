@@ -187,6 +187,24 @@ func TestRevise_OnlyWhatTheModelWrote(t *testing.T) {
 	assert.Equal(t, "Fix the nil map.", got[3].Verdict)
 }
 
+func TestRevise_EchoedIntroWithChangedVerdict(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	client := fakeLLM{
+		calls: &calls,
+		output: `{"type":"intro","text":"A crash waiting to happen."}` + "\n" +
+			`{"type":"verdict","text":"Fix the nil map."}`,
+	}
+
+	got, usage, err := Revise(context.Background(), client, "You are Linus.", checkedReview(), nil, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, &llm.Usage{OutputTokens: 1}, usage)
+	assert.Equal(t, "A crash waiting to happen.", got[0].Intro)
+	assert.Equal(t, "Fix the nil map.", got[3].Verdict)
+}
+
 func TestRevise_LoweredBelowMinSeverity(t *testing.T) {
 	t.Parallel()
 
@@ -302,8 +320,9 @@ func TestRevise_NoCall(t *testing.T) {
 	}
 }
 
-// On a failed call, an answer without an intro or verdict, or an answer whose
-// intro or verdict matches no event in the review, the review keeps its own.
+// On a failed call, an answer without an intro or verdict, an answer whose
+// intro or verdict matches no event in the review, or an answer that changes
+// nothing, the review keeps its own.
 func TestRevise_FailureKeepsOriginal(t *testing.T) {
 	t.Parallel()
 
@@ -315,34 +334,61 @@ func TestRevise_FailureKeepsOriginal(t *testing.T) {
 		{Intro: "A crash waiting to happen."},
 		{Finding: &findings.Finding{File: "b.go", Severity: findings.Low, Title: "Allocations", Body: "b", Doubt: "A preference."}},
 	}
+	paddedReview := []findings.Event{
+		{Intro: "  A crash waiting to happen.\n"},
+		{Finding: &findings.Finding{File: "b.go", Severity: findings.Low, Title: "Allocations", Body: "b", Doubt: "A preference."}},
+		{Verdict: "\tFix the allocations.  "},
+	}
 
 	tests := []struct {
 		name      string
 		events    []findings.Event
 		client    fakeLLM
+		wantErr   string
 		wantUsage *llm.Usage
 	}{
 		{
-			name:   "call fails",
-			events: checkedReview(),
-			client: fakeLLM{err: errors.New("boom")},
+			name:    "call fails",
+			events:  checkedReview(),
+			client:  fakeLLM{err: errors.New("boom")},
+			wantErr: "boom",
 		},
 		{
 			name:      "no intro or verdict",
 			events:    checkedReview(),
 			client:    fakeLLM{output: "I can't do that."},
+			wantErr:   "no intro or verdict in the response",
 			wantUsage: &llm.Usage{OutputTokens: 1},
 		},
 		{
 			name:      "intro only for verdict-only review",
 			events:    verdictOnly,
 			client:    fakeLLM{output: `{"type":"intro","text":"Looks fine."}`},
+			wantErr:   "response matched no intro or verdict in the review",
 			wantUsage: &llm.Usage{OutputTokens: 1},
 		},
 		{
 			name:      "verdict only for intro-only review",
 			events:    introOnly,
 			client:    fakeLLM{output: `{"type":"verdict","text":"Ship it."}`},
+			wantErr:   "response matched no intro or verdict in the review",
+			wantUsage: &llm.Usage{OutputTokens: 1},
+		},
+		{
+			name:      "echoed verdict",
+			events:    checkedReview(),
+			client:    fakeLLM{output: `{"type":"verdict","text":"Fix the nil map and the allocations."}`},
+			wantErr:   "the rewrite changed nothing",
+			wantUsage: &llm.Usage{OutputTokens: 1},
+		},
+		{
+			name:   "whitespace-only differences",
+			events: paddedReview,
+			client: fakeLLM{
+				output: `{"type":"intro","text":"  A crash waiting to happen.  "}` + "\n" +
+					`{"type":"verdict","text":"  Fix the allocations.\n"}`,
+			},
+			wantErr:   "the rewrite changed nothing",
 			wantUsage: &llm.Usage{OutputTokens: 1},
 		},
 	}
@@ -353,7 +399,7 @@ func TestRevise_FailureKeepsOriginal(t *testing.T) {
 			calls := 0
 			tt.client.calls = &calls
 			got, usage, err := Revise(context.Background(), tt.client, "You are Linus.", tt.events, nil, "", nil)
-			require.Error(t, err)
+			require.ErrorContains(t, err, tt.wantErr)
 			assert.Equal(t, tt.events, got)
 			assert.Equal(t, tt.wantUsage, usage)
 		})

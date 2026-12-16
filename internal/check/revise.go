@@ -170,21 +170,31 @@ func Revise(ctx context.Context, client llm.LLM, persona string, events, extra [
 	}
 
 	out := make([]findings.Event, len(events))
-	replaced := false
+	matched, replaced := false, false
 	for i, e := range events {
 		switch {
 		case e.Intro != "" && intro != "":
-			e.Intro = intro
-			replaced = true
+			matched = true
+			if strings.TrimSpace(e.Intro) != strings.TrimSpace(intro) {
+				e.Intro = intro
+				replaced = true
+			}
 		case e.Verdict != "" && verdict != "":
-			e.Verdict = verdict
-			replaced = true
+			matched = true
+			if strings.TrimSpace(e.Verdict) != strings.TrimSpace(verdict) {
+				e.Verdict = verdict
+				replaced = true
+			}
 		}
 		out[i] = e
 	}
 
-	if !replaced {
+	if !matched {
 		return events, resp.Usage, fmt.Errorf("error revising the verdict: response matched no intro or verdict in the review")
+	}
+
+	if !replaced {
+		return events, resp.Usage, fmt.Errorf("error revising the verdict: the rewrite changed nothing")
 	}
 
 	return out, resp.Usage, nil

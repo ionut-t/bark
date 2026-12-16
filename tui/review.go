@@ -433,10 +433,10 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 			// lowered below minSeverity are left out.
 			// The secrets go first again; the check had nothing to doubt in
 			// them, and checkSummary counts only the model's findings.
-			checked, _ := findings.DropBelow(msg.events, m.minSeverity)
+			checked, lowered := findings.DropBelow(msg.events, m.minSeverity)
 			events := append(slices.Clone(m.secrets), checked...)
 			m.response = m.withTruncatedNote(m.withDiffNote(strings.TrimRight(utils.NormaliseCodeFences(findings.MarkedMarkdown(events)), "\n") + "\n\n"))
-			m.checkSummary = checkSummary(msg.events, msg.checked, msg.unchecked, msg.reviseErr)
+			m.checkSummary = checkSummary(msg.events, msg.checked, msg.unchecked, lowered, m.minSeverity, msg.reviseErr)
 		}
 		m.setDoneStatusLine()
 		if !m.showPrompt {
@@ -738,12 +738,22 @@ func runCheckCmd(r check.Review, timeout time.Duration, run int, events []findin
 }
 
 // checkSummary sums up in a line how many of the checked findings Bark's
-// check kept, how many it gave no verdict on, and whether the intro and
-// verdict rewrite failed, or "" if it checked none and no rewrite failed.
-func checkSummary(events []findings.Event, checked, unchecked int, reviseErr error) string {
+// check kept, how many it gave no verdict on, how many were left out below
+// minSeverity, and whether the intro and verdict rewrite failed, or "" if
+// nothing applies.
+func checkSummary(events []findings.Event, checked, unchecked, lowered int, minSeverity findings.Severity, reviseErr error) string {
 	s := keptSummary(events, checked)
 	if s != "" && unchecked > 0 {
 		s += "; " + strconv.Itoa(unchecked) + " unchecked"
+	}
+
+	if lowered > 0 {
+		note := strconv.Itoa(lowered) + " left out below " + string(minSeverity) + " severity"
+		if s == "" {
+			s = note
+		} else {
+			s += "; " + note
+		}
 	}
 
 	if reviseErr != nil {

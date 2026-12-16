@@ -305,6 +305,7 @@ func TestReviewStructuredCheckLowersBelowMinSeverity(t *testing.T) {
 		assert.Equal(t, strings.TrimRight(m.response, "\n"), strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
 		assert.NotContains(t, m.response, "Nil map")
 		assert.NotContains(t, m.response, "Style nit")
+		assert.Equal(t, "Bark's check kept all 2 findings; 1 left out below high severity", m.checkSummary)
 	})
 
 	t.Run("all lowered below min_severity rewrites verdict", func(t *testing.T) {
@@ -345,6 +346,7 @@ func TestReviewStructuredCheckLowersBelowMinSeverity(t *testing.T) {
 		assert.NotContains(t, prompts[1], "Nil map")
 		assert.Equal(t, "Logical enough.\n\n## Verdict\n\nNothing severe remains.\n\n", m.response)
 		assert.Equal(t, strings.TrimRight(m.response, "\n"), strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
+		assert.Equal(t, "Bark's check kept the finding; 1 left out below high severity", m.checkSummary)
 	})
 }
 
@@ -465,7 +467,7 @@ func TestReviewStructuredCheckRevisesVerdict(t *testing.T) {
 		assert.Contains(t, m.response, "A grave flaw.\n\n")
 		assert.Contains(t, m.response, "## Verdict\n\nFix the map.\n\n")
 		assert.NotContains(t, m.response, "The check failed")
-		assert.Equal(t, "Bark's check kept the finding; rewrite failed; keeping the original intro and verdict", m.checkSummary)
+		assert.Equal(t, "Bark's check kept the finding; 1 left out below high severity; rewrite failed; keeping the original intro and verdict", m.checkSummary)
 	})
 
 	t.Run("no rewrite when finding stays at or above min_severity", func(t *testing.T) {
