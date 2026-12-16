@@ -6,11 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
-	"time"
 
-	"github.com/ionut-t/bark/v2/internal/execx"
+	"github.com/ionut-t/bark/v2/internal/execx/execxtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -263,65 +261,11 @@ func TestNewRunsGHFromPath(t *testing.T) {
 	assert.Equal(t, Repo{Owner: "o", Name: "r"}, ref.Repo)
 }
 
-// Cancellation returns promptly even when gh leaves a child process holding its output open.
-func TestRunGH_PastDeadline(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in gh is a shell script")
-	}
-
-	bin := t.TempDir()
-	started := filepath.Join(bin, "holder.started")
-
-	script := "#!/bin/sh\n" +
-		"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
-		"exec sleep 20\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
-
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("HOLDER_STARTED", started)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	done := make(chan struct{})
-	var callErr error
-	go func() {
-		defer close(done)
-		_, callErr = runGH(ctx, nil, "pr", "view")
-	}()
-
-	t.Cleanup(func() {
-		cancel()
-		_ = os.Remove(started)
-		<-done
+// Cancellation returns promptly even when gh leaves a process behind that
+// keeps its output open.
+func TestRunGH_ReturnsSoonAfterCancel(t *testing.T) {
+	execxtest.AssertReturnsSoonAfterCancel(t, "gh", func(ctx context.Context) error {
+		_, err := runGH(ctx, nil, "pr", "view")
+		return err
 	})
-
-	startup := time.NewTimer(5 * time.Second)
-	defer startup.Stop()
-
-	poll := time.NewTicker(10 * time.Millisecond)
-	defer poll.Stop()
-
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-
-		select {
-		case <-done:
-			t.Fatalf("command exited before holder started: %v", callErr)
-		case <-startup.C:
-			t.Fatal("the stand-in never started the child that holds its output")
-		case <-poll.C:
-		}
-	}
-
-	cancelledAt := time.Now()
-	cancel()
-	<-done
-	elapsed := time.Since(cancelledAt)
-
-	require.Error(t, callErr)
-	assert.GreaterOrEqual(t, elapsed, execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
-	assert.Less(t, elapsed, execx.WaitDelay+4*time.Second, "waited on the child holding the output past WaitDelay")
 }

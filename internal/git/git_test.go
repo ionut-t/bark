@@ -9,12 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/ionut-t/bark/v2/internal/execx"
+	"github.com/ionut-t/bark/v2/internal/execx/execxtest"
 	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -464,15 +462,15 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 
 	// Cancellation returns promptly even when git leaves a process behind
 	// that keeps its output open, as a lazy fetch in a partial clone can.
-	t.Run("GetCommit past its deadline", func(t *testing.T) {
-		assertCancelWithOutputHolder(t, func(ctx context.Context) error {
+	t.Run("GetCommit returns soon after cancel", func(t *testing.T) {
+		execxtest.AssertReturnsSoonAfterCancel(t, "git", func(ctx context.Context) error {
 			_, err := GetCommit(ctx, "HEAD")
 			return err
 		})
 	})
 
-	t.Run("GetCommits past its deadline", func(t *testing.T) {
-		assertCancelWithOutputHolder(t, func(ctx context.Context) error {
+	t.Run("GetCommits returns soon after cancel", func(t *testing.T) {
+		execxtest.AssertReturnsSoonAfterCancel(t, "git", func(ctx context.Context) error {
 			_, err := GetCommits(ctx, 10)
 			return err
 		})
@@ -494,88 +492,6 @@ func TestCommitParsing_PipeInFields(t *testing.T) {
 		assert.Equal(t, "add feature.txt", commits[1].Message)
 		assert.Empty(t, commits[1].Body)
 	})
-}
-
-// assertCancelWithOutputHolder puts a stand-in git on PATH that spawns a
-// child holding stdout/stderr open, waits until the holder has started,
-// cancels ctx, and verifies call fails promptly after execx.WaitDelay
-// instead of waiting on the child.
-func assertCancelWithOutputHolder(t *testing.T, call func(context.Context) error) {
-	t.Helper()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in git is a shell script")
-	}
-
-	bin := t.TempDir()
-	started := filepath.Join(bin, "holder.started")
-
-	// The stand-in starts a child that, once it has inherited the output,
-	// writes a marker and holds the output open while the marker exists
-	// (20s at most), then waits to be killed on cancellation. Sleeps are
-	// whole seconds, all POSIX sleep promises. The path comes in through
-	// the environment so it stays data, whatever characters the temp dir
-	// has.
-	script := "#!/bin/sh\n" +
-		"(: > \"$HOLDER_STARTED\" || exit 1; i=0; while [ -e \"$HOLDER_STARTED\" ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done) &\n" +
-		"exec sleep 20\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
-
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("HOLDER_STARTED", started)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	done := make(chan struct{})
-	var callErr error
-	go func() {
-		defer close(done)
-		callErr = call(ctx)
-	}()
-
-	// Removing the marker stops the holder: unlike a kill by pid, it
-	// can't reach an unrelated process if the holder exited long ago.
-	// Waiting for done ensures the goroutine finishes before t.Setenv
-	// restores PATH and t.TempDir removes bin.
-	t.Cleanup(func() {
-		cancel()
-		_ = os.Remove(started)
-		<-done
-	})
-
-	startup := time.NewTimer(5 * time.Second)
-	defer startup.Stop()
-
-	poll := time.NewTicker(10 * time.Millisecond)
-	defer poll.Stop()
-
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-
-		select {
-		case <-done:
-			t.Fatalf("command exited before holder started: %v", callErr)
-		case <-startup.C:
-			t.Fatal("the stand-in never started the child that holds its output")
-		case <-poll.C:
-		}
-	}
-
-	cancelledAt := time.Now()
-	cancel()
-	<-done
-	elapsed := time.Since(cancelledAt)
-
-	require.Error(t, callErr)
-
-	// Returning sooner than execx.WaitDelay after cancellation means nothing
-	// held the output open after the kill. Taking that long is only a
-	// sign that something did: a slow runner could take it too.
-	assert.GreaterOrEqual(t, elapsed, execx.WaitDelay, "returned without waiting on the output, so nothing held it open")
-	assert.Less(t, elapsed, execx.WaitDelay+4*time.Second, "waited on the child holding the output past WaitDelay")
 }
 
 // A head check cut short by a cancelled context says nothing about the
