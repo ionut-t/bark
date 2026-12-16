@@ -2,6 +2,7 @@ package plain
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/check"
 	"github.com/ionut-t/bark/v2/internal/findings"
@@ -352,6 +354,58 @@ func newRebasedRepo(t *testing.T) (orphaned, head, remoteURL string) {
 	return orphaned, head, remoteURL
 }
 
+// newTwoCommitRebasedRepo sets up a bare remote with two pre-rebase commits
+// (older -> newer) orphaned by a force-push and chdirs into a fresh clone at
+// the rebased head.
+func newTwoCommitRebasedRepo(t *testing.T) (older, newer, head string) {
+	t.Helper()
+
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	work := filepath.Join(root, "work")
+	clone := filepath.Join(root, "clone")
+
+	runGitCmd(t, root, "init", "--bare", "-b", "main", remote)
+	runGitCmd(t, remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	remoteURL := fileRemoteURL(remote)
+	runGitCmd(t, root, "clone", remoteURL, work)
+
+	writeCommit := func(name, content, msg string) string {
+		full := filepath.Join(work, filepath.FromSlash(name))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+		runGitCmd(t, work, "add", name)
+		runGitCmd(t, work, "commit", "-m", msg)
+		return runGitCmd(t, work, "rev-parse", "HEAD")
+	}
+
+	writeCommit("a.go", "package p\n\nfunc a() int { return 0 }\n", "init")
+	runGitCmd(t, work, "push", "-u", "origin", "main")
+
+	// Two pre-rebase commits: older -> newer, both orphaned after force-push.
+	runGitCmd(t, work, "checkout", "-b", "pr")
+	older = writeCommit("a.go", "package p\n\nfunc a() int { return 1 }\n", "first review")
+	newer = writeCommit("b.go", "package p\n\nfunc b() int { return 1 }\n", "second review")
+	runGitCmd(t, work, "push", "-u", "origin", "pr")
+
+	runGitCmd(t, work, "reset", "--hard", "main")
+	writeCommit("a.go", "package p\n\nfunc a() int { return 42 }\n", "rebased a")
+	head = writeCommit("b.go", "package p\n\nfunc b() int { return 2 }\n", "rebased b")
+	runGitCmd(t, work, "push", "--force", "origin", "pr")
+
+	runGitCmd(t, root, "clone", "-b", "pr", remoteURL, clone)
+	t.Chdir(clone)
+
+	return older, newer, head
+}
+
 func TestLineMapsFetchesMissingCommit(t *testing.T) {
 	t.Run("fetches orphaned commit for threads and dismissed points", func(t *testing.T) {
 		orphaned, head, _ := newRebasedRepo(t)
@@ -361,10 +415,10 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		require.ErrorIs(t, err, git.ErrCommitMissing)
 
 		maps := newLineMaps(head)
-
 		threads := []prreview.Thread{
 			{
-				ID: "t-changed",
+				ID:      "t-changed",
+				Comment: 10,
 				Point: findings.Finding{
 					File:    "a.go",
 					Line:    3,
@@ -374,7 +428,8 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 				},
 			},
 			{
-				ID: "t-unchanged",
+				ID:      "t-unchanged",
+				Comment: 11,
 				Point: findings.Finding{
 					File:    "b.go",
 					Line:    3,
@@ -386,20 +441,85 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		}
 
 		var w strings.Builder
-		kept, toCheck := changedThreads(&w, threads, threadCodeAt(maps, ""))
+		kept, toCheck := threadsToCheck(&w, prreview.History{Threads: threads}, true, head, "", maps)
 
 		require.Len(t, kept, 1)
 		assert.Equal(t, "t-changed", kept[0].ID)
 		require.Len(t, toCheck, 1)
 		assert.Equal(t, "package p\n\nfunc a() int { return 1 }\n", toCheck[0].Before)
+		assert.Contains(t, w.String(), "bark: fetching 1 missing commit(s) from origin\n")
 		assert.NotContains(t, w.String(), "warning:")
 
-		// Dismissed-point matching uses the same lineMaps and maps the shifted line in b.go.
+		// Dismissed-point matching uses the same lineMaps and maps the shifted line in b.go
+		// without printing a second fetch progress message.
+		prior := []findings.Finding{
+			{
+				File:      "b.go",
+				Line:      3,
+				EndLine:   3,
+				Title:     "still there",
+				Commit:    orphaned,
+				Dismissed: "👎 from o",
+			},
+		}
+		fs := []findings.Finding{
+			{
+				File: "b.go",
+				Line: 4,
+			},
+		}
+
+		var dismissW strings.Builder
+		maps.fetchMissing(&dismissW, prreview.DismissedCommits(fs, prior))
+		assert.Empty(t, dismissW.String())
+
 		mapper := lineMapper(maps)
 		start, end, ok, err := mapper(orphaned, "b.go", 3, 3)
 		require.NoError(t, err)
 		assert.True(t, ok)
 		assert.Equal(t, [2]int{4, 4}, [2]int{start, end})
+	})
+
+	t.Run("fetches orphaned commit for dismissed points only for files in fs", func(t *testing.T) {
+		orphaned, head, _ := newRebasedRepo(t)
+		unrelatedSHA := strings.Repeat("d", 40)
+
+		prior := []findings.Finding{
+			{
+				File:      "b.go",
+				Line:      3,
+				EndLine:   3,
+				Title:     "still there",
+				Commit:    orphaned,
+				Dismissed: "👎 from o",
+			},
+			{
+				File:      "untouched.go",
+				Line:      1,
+				EndLine:   1,
+				Title:     "other file",
+				Commit:    unrelatedSHA,
+				Dismissed: "👎 from o",
+			},
+		}
+		fs := []findings.Finding{
+			{
+				File:     "b.go",
+				Line:     4,
+				EndLine:  4,
+				Severity: findings.Medium,
+				Title:    "rephrased",
+			},
+		}
+
+		var w strings.Builder
+		maps := newLineMaps(head)
+		maps.fetchMissing(&w, prreview.DismissedCommits(fs, prior))
+		got := sameLinesHint(&w, prior, lineMapper(maps))(fs)
+
+		assert.Equal(t, map[int]findings.Finding{0: prior[0]}, got)
+		assert.Equal(t, "bark: fetching 1 missing commit(s) from origin\n", w.String())
+		assert.NotContains(t, maps.fetched, unrelatedSHA, "dismissed findings on unrelated files must not be fetched")
 	})
 
 	t.Run("fetches each missing commit at most once", func(t *testing.T) {
@@ -408,14 +528,21 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		// Break origin so the first fetch fails.
 		runGitCmd(t, ".", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
 
+		var w strings.Builder
 		maps := newLineMaps(head)
+		maps.fetchMissing(&w, []string{orphaned})
+		assert.Equal(t, "bark: fetching 1 missing commit(s) from origin\n", w.String())
+
 		_, err1 := maps.get(orphaned, "a.go")
 		require.ErrorIs(t, err1, git.ErrCommitMissing)
 		assert.ErrorContains(t, err1, "failed to fetch commit")
 
-		// Restore origin; a second file on the same commit must not trigger another fetch,
-		// and still preserves the recorded fetch failure reason.
+		// Restore origin; calling fetchMissing again for the same commit must neither
+		// print progress nor retry the fetch, while still reporting the recorded reason.
 		runGitCmd(t, ".", "remote", "set-url", "origin", remoteURL)
+		w.Reset()
+		maps.fetchMissing(&w, []string{orphaned})
+		assert.Empty(t, w.String())
 
 		_, err2 := maps.get(orphaned, "b.go")
 		require.ErrorIs(t, err2, git.ErrCommitMissing)
@@ -427,85 +554,83 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		assert.False(t, git.HasCommit(t.Context(), orphaned))
 	})
 
-	t.Run("rechecks cached missing-commit error after a later fetch brings it in", func(t *testing.T) {
-		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-		t.Setenv("GIT_AUTHOR_NAME", "Test")
-		t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
-		t.Setenv("GIT_COMMITTER_NAME", "Test")
-		t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+	t.Run("fetches newest commit first so its ancestor is available for earlier threads", func(t *testing.T) {
+		older, newer, head := newTwoCommitRebasedRepo(t)
 
-		root := t.TempDir()
-		remote := filepath.Join(root, "remote.git")
-		work := filepath.Join(root, "work")
-		clone := filepath.Join(root, "clone")
+		// Fetching older directly fails, while fetching newer succeeds and brings older in.
+		var fetchedOrder []string
+		maps := newLineMaps(head)
+		maps.fetch = func(ctx context.Context, sha string) error {
+			fetchedOrder = append(fetchedOrder, sha)
+			if sha == older {
+				return errors.New("older commit unavailable directly")
+			}
 
-		runGitCmd(t, root, "init", "--bare", "-b", "main", remote)
-		runGitCmd(t, remote, "config", "uploadpack.allowAnySHA1InWant", "true")
-
-		remoteURL := fileRemoteURL(remote)
-		runGitCmd(t, root, "clone", remoteURL, work)
-
-		writeCommit := func(name, content, msg string) string {
-			full := filepath.Join(work, filepath.FromSlash(name))
-			require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
-			runGitCmd(t, work, "add", name)
-			runGitCmd(t, work, "commit", "-m", msg)
-			return runGitCmd(t, work, "rev-parse", "HEAD")
+			return git.FetchCommit(ctx, sha)
 		}
 
-		writeCommit("a.go", "package p\n\nfunc a() int { return 0 }\n", "init")
-		runGitCmd(t, work, "push", "-u", "origin", "main")
+		threads := []prreview.Thread{
+			{
+				ID:      "t-older",
+				Comment: 10,
+				Point: findings.Finding{
+					File:    "a.go",
+					Line:    3,
+					EndLine: 3,
+					Title:   "older point",
+					Commit:  older,
+				},
+			},
+			{
+				ID:      "t-newer",
+				Comment: 20,
+				Point: findings.Finding{
+					File:    "b.go",
+					Line:    3,
+					EndLine: 3,
+					Title:   "newer point",
+					Commit:  newer,
+				},
+			},
+		}
 
-		// Two pre-rebase commits: parentA -> childB, both orphaned after force-push.
-		runGitCmd(t, work, "checkout", "-b", "pr")
-		parentA := writeCommit("a.go", "package p\n\nfunc a() int { return 1 }\n", "first review")
-		childB := writeCommit("b.go", "package p\n\nfunc b() int { return 1 }\n", "second review")
-		runGitCmd(t, work, "push", "-u", "origin", "pr")
+		var w strings.Builder
+		kept, toCheck := threadsToCheck(&w, prreview.History{Threads: threads}, true, head, "", maps)
 
-		runGitCmd(t, work, "reset", "--hard", "main")
-		writeCommit("a.go", "package p\n\nfunc a() int { return 42 }\n", "rebased a")
-		head := writeCommit("b.go", "package p\n\nfunc b() int { return 2 }\n", "rebased b")
-		runGitCmd(t, work, "push", "--force", "origin", "pr")
+		require.Len(t, kept, 2)
+		require.Len(t, toCheck, 2)
+		assert.Equal(t, "t-older", kept[0].ID)
+		assert.Equal(t, "t-newer", kept[1].ID)
+		assert.Equal(t, []string{newer}, fetchedOrder, "fetching newer first brings older in without fetching older")
+		assert.Equal(t, "bark: fetching 2 missing commit(s) from origin\n", w.String())
 
-		runGitCmd(t, root, "clone", "-b", "pr", remoteURL, clone)
-		t.Chdir(clone)
-
-		// Break origin so fetching parentA fails and caches ErrCommitMissing.
-		runGitCmd(t, ".", "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
-		maps := newLineMaps(head)
-
-		_, err := maps.get(parentA, "a.go")
-		require.ErrorIs(t, err, git.ErrCommitMissing)
-
-		// Restore origin; fetching descendant childB also downloads ancestor parentA.
-		runGitCmd(t, ".", "remote", "set-url", "origin", remoteURL)
-
-		_, err = maps.get(childB, "b.go")
-		require.NoError(t, err)
-		assert.True(t, git.HasCommit(t.Context(), parentA))
-
-		// The previously cached ErrCommitMissing for (parentA, a.go) must now succeed.
-		m, err := maps.get(parentA, "a.go")
-		require.NoError(t, err)
-		_, _, ok := m.Map(3, 3)
-		assert.False(t, ok)
+		// Ancestor brought in by newer is recorded as fetched so later phases skip it.
+		err, recorded := maps.fetched[older]
+		assert.True(t, recorded)
+		assert.NoError(t, err)
 	})
 
 	t.Run("does not fetch when commit is already local", func(t *testing.T) {
 		_, head, _ := newRebasedRepo(t)
 		runGitCmd(t, ".", "remote", "remove", "origin")
 
+		var w strings.Builder
 		maps := newLineMaps(head)
+		maps.fetchMissing(&w, []string{head})
+		assert.Empty(t, w.String())
+		assert.Empty(t, maps.fetched)
+
 		_, err := maps.get(head, "a.go")
 		require.NoError(t, err)
-		assert.Empty(t, maps.fetched)
 
 		// When commit is local and head is missing, commit must not be fetched.
 		missingHead := newLineMaps(strings.Repeat("c", 40))
+		missingHead.fetchMissing(&w, []string{head})
+		assert.Empty(t, w.String())
+		assert.Empty(t, missingHead.fetched)
+
 		_, err = missingHead.get(head, "a.go")
 		require.ErrorIs(t, err, git.ErrCommitMissing)
-		assert.Empty(t, missingHead.fetched)
 	})
 
 	t.Run("leaves threads open with warning when fetch fails", func(t *testing.T) {
@@ -527,10 +652,11 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			}
 
 			var w strings.Builder
-			kept, toCheck := changedThreads(&w, threads, threadCodeAt(newLineMaps(head), ""))
+			kept, toCheck := threadsToCheck(&w, prreview.History{Threads: threads}, true, head, "", newLineMaps(head))
 
 			assert.Empty(t, kept)
 			assert.Empty(t, toCheck)
+			assert.Contains(t, w.String(), "bark: fetching 1 missing commit(s) from origin\n")
 			assert.Contains(t, w.String(), "bark: warning: couldn't compare 1 open thread(s) with the code now, so they're left open:")
 			assert.Contains(t, w.String(), git.ErrCommitMissing.Error())
 			assert.Contains(t, w.String(), "failed to fetch commit")
@@ -553,13 +679,157 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			}
 
 			var w strings.Builder
-			kept, toCheck := changedThreads(&w, threads, threadCodeAt(newLineMaps(head), ""))
+			kept, toCheck := threadsToCheck(&w, prreview.History{Threads: threads}, true, head, "", newLineMaps(head))
 
 			assert.Empty(t, kept)
 			assert.Empty(t, toCheck)
+			assert.Contains(t, w.String(), "bark: fetching 1 missing commit(s) from origin\n")
 			assert.Contains(t, w.String(), "bark: warning: couldn't compare 1 open thread(s) with the code now, so they're left open:")
 			assert.Contains(t, w.String(), git.ErrCommitMissing.Error())
-			assert.Contains(t, w.String(), "failed to fetch commit")
+			assert.Contains(t, w.String(), "remote origin is not configured")
 		})
+	})
+
+	t.Run("clears stale ErrCommitMissing cache when a later phase fetches an ancestor", func(t *testing.T) {
+		older, newer, head := newTwoCommitRebasedRepo(t)
+
+		// Phase 1: fetching older fails and maps.get caches ErrCommitMissing.
+		maps := newLineMaps(head)
+		maps.fetch = func(ctx context.Context, sha string) error {
+			if sha == older {
+				return errors.New("older commit unavailable directly")
+			}
+
+			return git.FetchCommit(ctx, sha)
+		}
+
+		maps.fetchMissing(nil, []string{older})
+		_, err := maps.get(older, "a.go")
+		require.ErrorIs(t, err, git.ErrCommitMissing)
+
+		// Phase 2 (e.g. dismissed points): fetching newer brings older in as an ancestor
+		// and clears the stale ErrCommitMissing entry from l.lookups.
+		maps.fetchMissing(nil, []string{newer})
+
+		m, err := maps.get(older, "a.go")
+		require.NoError(t, err)
+		_, _, ok := m.Map(3, 3)
+		assert.False(t, ok)
+	})
+
+	t.Run("stops fetching remaining commits and later phases on ErrNoOrigin or timeout", func(t *testing.T) {
+		_, head, _ := newRebasedRepo(t)
+		c1 := strings.Repeat("1", 40)
+		c2 := strings.Repeat("2", 40)
+		c3 := strings.Repeat("3", 40)
+
+		t.Run("ErrNoOrigin", func(t *testing.T) {
+			calls := 0
+			maps := newLineMaps(head)
+			maps.fetch = func(_ context.Context, _ string) error {
+				calls++
+				return fmt.Errorf("failed to fetch commit: %w", git.ErrNoOrigin)
+			}
+
+			var w strings.Builder
+			maps.fetchMissing(&w, []string{c1, c2})
+			assert.Equal(t, 1, calls, "must stop after first ErrNoOrigin")
+
+			// A later phase with a brand-new commit must not fetch again or print progress.
+			w.Reset()
+			maps.fetchMissing(&w, []string{c3})
+			assert.Equal(t, 1, calls, "subsequent phase must not retry after ErrNoOrigin")
+			assert.Empty(t, w.String())
+
+			_, err2 := maps.get(c2, "a.go")
+			require.ErrorIs(t, err2, git.ErrCommitMissing)
+			assert.ErrorContains(t, err2, git.ErrNoOrigin.Error())
+
+			_, err3 := maps.get(c3, "a.go")
+			require.ErrorIs(t, err3, git.ErrCommitMissing)
+			assert.ErrorContains(t, err3, git.ErrNoOrigin.Error())
+		})
+
+		t.Run("timeout", func(t *testing.T) {
+			calls := 0
+			maps := newLineMaps(head)
+			maps.fetch = func(_ context.Context, _ string) error {
+				calls++
+				return fmt.Errorf("failed to fetch commit: %w", context.DeadlineExceeded)
+			}
+
+			var w strings.Builder
+			maps.fetchMissing(&w, []string{c1, c2})
+			assert.Equal(t, 1, calls, "must stop after first timeout")
+
+			// A later phase with a brand-new commit must not fetch again or print progress.
+			w.Reset()
+			maps.fetchMissing(&w, []string{c3})
+			assert.Equal(t, 1, calls, "subsequent phase must not retry after timeout")
+			assert.Empty(t, w.String())
+
+			_, err2 := maps.get(c2, "a.go")
+			require.ErrorIs(t, err2, git.ErrCommitMissing)
+			assert.ErrorContains(t, err2, context.DeadlineExceeded.Error())
+
+			_, err3 := maps.get(c3, "a.go")
+			require.ErrorIs(t, err3, git.ErrCommitMissing)
+			assert.ErrorContains(t, err3, context.DeadlineExceeded.Error())
+		})
+
+		t.Run("per-fetch context deadline expires", func(t *testing.T) {
+			calls := 0
+			maps := newLineMaps(head)
+			maps.fetchTimeout = 10 * time.Millisecond
+			maps.totalTimeout = time.Second
+			maps.fetch = func(ctx context.Context, _ string) error {
+				calls++
+				<-ctx.Done()
+				// Return a non-DeadlineExceeded error to verify ctxErr != nil is what stops the loop.
+				return errors.New("killed by deadline")
+			}
+
+			var w strings.Builder
+			maps.fetchMissing(&w, []string{c1, c2})
+			assert.Equal(t, 1, calls, "must stop once fetchCtx expires")
+
+			_, err2 := maps.get(c2, "a.go")
+			require.ErrorIs(t, err2, git.ErrCommitMissing)
+			assert.ErrorContains(t, err2, context.DeadlineExceeded.Error())
+		})
+
+		t.Run("total fetch budget expires before next commit", func(t *testing.T) {
+			calls := 0
+			maps := newLineMaps(head)
+			maps.fetchTimeout = time.Second
+			maps.totalTimeout = 15 * time.Millisecond
+			maps.fetch = func(ctx context.Context, _ string) error {
+				calls++
+				<-ctx.Done()
+				return nil
+			}
+
+			var w strings.Builder
+			maps.fetchMissing(&w, []string{c1, c2})
+			assert.Equal(t, 1, calls, "must stop when totalCtx expires between commits")
+
+			_, err2 := maps.get(c2, "a.go")
+			require.ErrorIs(t, err2, git.ErrCommitMissing)
+			assert.ErrorContains(t, err2, context.DeadlineExceeded.Error())
+		})
+	})
+
+	t.Run("fetchMissing skips invalid SHAs and accepts nil writer", func(t *testing.T) {
+		orphaned, head, _ := newRebasedRepo(t)
+
+		var w strings.Builder
+		maps := newLineMaps(head)
+		maps.fetchMissing(&w, []string{"", "abc1234", "HEAD:main"})
+		assert.Empty(t, w.String())
+		assert.Empty(t, maps.fetched)
+
+		// Actually exercises w == nil when fetching a missing commit.
+		maps.fetchMissing(nil, []string{orphaned})
+		assert.True(t, git.HasCommit(t.Context(), orphaned))
 	})
 }

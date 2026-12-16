@@ -1204,7 +1204,7 @@ func TestInstallRoot(t *testing.T) {
 }
 
 func TestFetchCommit(t *testing.T) {
-	newBareClone := func(t *testing.T) (orphaned, head string) {
+	newBareClone := func(t *testing.T) (orphaned, head, remote string) {
 		t.Helper()
 
 		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -1215,7 +1215,7 @@ func TestFetchCommit(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 
 		root := t.TempDir()
-		remote := filepath.Join(root, "remote.git")
+		remote = filepath.Join(root, "remote.git")
 		work := filepath.Join(root, "work")
 		clone := filepath.Join(root, "clone")
 
@@ -1250,11 +1250,11 @@ func TestFetchCommit(t *testing.T) {
 
 		t.Chdir(clone)
 
-		return orphaned, head
+		return orphaned, head, remote
 	}
 
 	t.Run("fetches orphaned commit from origin", func(t *testing.T) {
-		orphaned, head := newBareClone(t)
+		orphaned, head, _ := newBareClone(t)
 
 		assert.False(t, HasCommit(t.Context(), orphaned))
 		assert.True(t, HasCommit(t.Context(), head))
@@ -1301,12 +1301,33 @@ func TestFetchCommit(t *testing.T) {
 	})
 
 	t.Run("fails when origin remote is absent", func(t *testing.T) {
-		orphaned, _ := newBareClone(t)
+		orphaned, _, remote := newBareClone(t)
+
+		// Put a real git repo holding orphaned at ./origin so git fetch would
+		// succeed if it fell back to treating "origin" as a local path.
+		runGit(t, ".", "clone", "--bare", remote, "origin")
+		runGit(t, "origin", "config", "uploadpack.allowAnySHA1InWant", "true")
+		runGit(t, "origin", "cat-file", "-e", orphaned+"^{commit}")
 		runGit(t, ".", "remote", "remove", "origin")
 
 		err := FetchCommit(t.Context(), orphaned)
 		require.Error(t, err)
+		require.ErrorIs(t, err, ErrNoOrigin)
 		assert.False(t, HasCommit(t.Context(), orphaned))
+	})
+
+	t.Run("preserves non-missing-remote git errors", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+		t.Setenv("LC_ALL", "C")
+		t.Chdir(dir)
+
+		err := FetchCommit(t.Context(), strings.Repeat("a", 40))
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrNoOrigin)
+		assert.ErrorContains(t, err, "not a git repository")
 	})
 
 	t.Run("rejects invalid commit SHAs without running git", func(t *testing.T) {
@@ -1321,7 +1342,43 @@ func TestFetchCommit(t *testing.T) {
 	})
 
 	t.Run("redacts credentials in HTTP URLs on error", func(t *testing.T) {
-		got := urlCredentialsRe.ReplaceAllString("fatal: unable to access 'https://user:s3cr3t@github.com/org/repo.git/': 403", "${1}[REDACTED]@")
-		assert.Equal(t, "fatal: unable to access 'https://[REDACTED]@github.com/org/repo.git/': 403", got)
+		cases := []struct {
+			name string
+			in   string
+			want string
+		}{
+			{
+				name: "basic user and password",
+				in:   "fatal: unable to access 'https://user:s3cr3t@github.com/org/repo.git/': 403",
+				want: "fatal: unable to access 'https://[REDACTED]@github.com/org/repo.git/': 403",
+			},
+			{
+				name: "uppercase scheme",
+				in:   "fatal: unable to access 'HTTPS://user:token@github.com/org/repo.git/': 403",
+				want: "fatal: unable to access 'HTTPS://[REDACTED]@github.com/org/repo.git/': 403",
+			},
+			{
+				name: "apostrophe in userinfo",
+				in:   "fatal: unable to access 'https://user:p'ass@github.com/org/repo.git/': 403",
+				want: "fatal: unable to access 'https://[REDACTED]@github.com/org/repo.git/': 403",
+			},
+			{
+				name: "double quote in userinfo",
+				in:   `fatal: unable to access "https://user:p"ass@github.com/org/repo.git/": 403`,
+				want: `fatal: unable to access "https://[REDACTED]@github.com/org/repo.git/": 403`,
+			},
+			{
+				name: "no credentials leaves email later on line intact",
+				in:   "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
+				want: "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := urlCredentialsRe.ReplaceAllString(tc.in, "${1}[REDACTED]@")
+				assert.Equal(t, tc.want, got)
+			})
+		}
 	})
 }

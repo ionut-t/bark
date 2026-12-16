@@ -840,16 +840,35 @@ func HasCommit(ctx context.Context, sha string) bool {
 	return sha != "" && execx.CommandContext(ctx, "git", "cat-file", "-e", sha+"^{commit}").Run() == nil
 }
 
+// ErrNoOrigin is returned by FetchCommit when no remote named origin is
+// configured in the local repository.
+var ErrNoOrigin = errors.New("remote origin is not configured")
+
 // urlCredentialsRe matches userinfo in an HTTP(S) URL so credentials embedded
 // in a remote URL are never echoed in error messages.
-var urlCredentialsRe = regexp.MustCompile(`(https?://)[^/@\s'"]+@`)
+var urlCredentialsRe = regexp.MustCompile(`(?i)(https?://)[^/\s]+@`)
 
 // FetchCommit fetches sha from origin into the local repository without tags
 // or updating FETCH_HEAD, so commits no branch points to anymore (for example,
 // after a rebase or force-push) can still be diffed and read locally.
 func FetchCommit(ctx context.Context, sha string) error {
-	if !isCommitSHA(sha) {
+	if !IsCommitSHA(sha) {
 		return fmt.Errorf("invalid commit SHA %q", sha)
+	}
+
+	short := sha[:min(7, len(sha))]
+
+	if _, err := execx.CommandContext(ctx, "git", "remote", "get-url", "origin").Output(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("failed to fetch commit %s: %w", short, ctx.Err())
+		}
+
+		// Exit code 2 is git remote get-url's "no such remote" status.
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 2 {
+			return fmt.Errorf("failed to fetch commit %s: %w", short, ErrNoOrigin)
+		}
+
+		return fmt.Errorf("failed to fetch commit %s: %w", short, sanitizedGitError(err))
 	}
 
 	cmd := execx.CommandContext(
@@ -867,7 +886,11 @@ func FetchCommit(ctx context.Context, sha string) error {
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 
 	if _, err := cmd.Output(); err != nil {
-		return fmt.Errorf("failed to fetch commit %s: %w", sha[:min(7, len(sha))], sanitizedGitError(err))
+		if ctx.Err() != nil {
+			return fmt.Errorf("failed to fetch commit %s: %w", short, ctx.Err())
+		}
+
+		return fmt.Errorf("failed to fetch commit %s: %w", short, sanitizedGitError(err))
 	}
 
 	return nil
@@ -885,8 +908,8 @@ func sanitizedGitError(err error) error {
 	return err
 }
 
-// isCommitSHA reports whether s is a full hex object ID (SHA-1 or SHA-256).
-func isCommitSHA(s string) bool {
+// IsCommitSHA reports whether s is a full hex object ID (SHA-1 or SHA-256).
+func IsCommitSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}

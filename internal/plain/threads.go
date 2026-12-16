@@ -232,16 +232,48 @@ func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head, sin
 	if head == "" {
 		return nil, nil
 	}
+
+	maps.fetchMissing(w, threadCommits(hist.Threads))
+
 	return changedThreads(w, hist.Threads, threadCodeAt(maps, since))
+}
+
+// threadCommits returns the commits threads were posted on, newest first
+// (higher comment ID first, breaking ties by reverse slice order).
+func threadCommits(threads []prreview.Thread) []string {
+	order := make([]int, len(threads))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortFunc(order, func(a, b int) int {
+		if c := cmp.Compare(threads[b].Comment, threads[a].Comment); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(b, a)
+	})
+
+	commits := make([]string, len(order))
+	for i, idx := range order {
+		commits[i] = threads[idx].Point.Commit
+	}
+
+	return commits
 }
 
 // lineMaps maps lines from the commits of earlier reviews to head with
 // git, reading each file's changes once. Missing commits (for example,
-// after a rebase or force-push) are fetched from origin at most once.
+// after a rebase or force-push) are fetched from origin up front, at most
+// once per commit.
 type lineMaps struct {
-	head    string
-	lookups map[string]lineLookup
-	fetched map[string]error
+	head         string
+	lookups      map[string]lineLookup
+	fetched      map[string]error
+	stopErr      error
+	fetch        func(context.Context, string) error
+	fetchTimeout time.Duration
+	totalTimeout time.Duration
 }
 
 type lineLookup struct {
@@ -251,17 +283,128 @@ type lineLookup struct {
 
 func newLineMaps(head string) *lineMaps {
 	return &lineMaps{
-		head:    head,
-		lookups: map[string]lineLookup{},
-		fetched: map[string]error{},
+		head:         head,
+		lookups:      map[string]lineLookup{},
+		fetched:      map[string]error{},
+		fetch:        git.FetchCommit,
+		fetchTimeout: gitTimeout,
+		totalTimeout: 2 * gitTimeout,
 	}
 }
 
-// get returns the line map of path from commit to head. When commit isn't
-// in the local repository (for example, after a rebase or force-push), it
-// tries to fetch it once from origin before giving up. Failures are kept
-// too, so a missing commit is looked up once per path until a later fetch
-// brings new objects into the repository.
+// fetchMissing fetches each commit in commits that isn't local from origin,
+// newest first, at most once per commit in this run. It does nothing when
+// head isn't local, no valid commit is missing, or an earlier fetch already
+// hit an unrecoverable remote failure (such as ErrNoOrigin or a timeout).
+// w receives a progress line before fetching begins.
+func (l *lineMaps) fetchMissing(w io.Writer, commits []string) {
+	if l.head == "" || len(commits) == 0 || l.stopErr != nil {
+		return
+	}
+
+	var candidates []string
+	seen := map[string]bool{}
+	for _, c := range commits {
+		if c == l.head || !git.IsCommitSHA(c) || seen[c] {
+			continue
+		}
+		seen[c] = true
+		if _, tried := l.fetched[c]; tried {
+			continue
+		}
+		candidates = append(candidates, c)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+
+	// Only fetch when head is local (without head, GetLineMap would still fail).
+	if !git.HasCommit(ctx, l.head) {
+		return
+	}
+
+	var missing []string
+	for _, c := range candidates {
+		if !git.HasCommit(ctx, c) {
+			if ctx.Err() != nil {
+				l.stopErr = ctx.Err()
+				return
+			}
+
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+
+	if w != nil {
+		_, _ = fmt.Fprintf(w, "bark: fetching %d missing commit(s) from origin\n", len(missing))
+	}
+
+	totalCtx, totalCancel := context.WithTimeout(context.Background(), l.totalTimeout)
+	defer totalCancel()
+
+	fetchedAny := false
+	for _, c := range missing {
+		// Fetching a newer commit may have brought this commit in as an ancestor.
+		if fetchedAny {
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), gitTimeout)
+			local := git.HasCommit(checkCtx, c)
+			checkCancel()
+			if local {
+				l.fetched[c] = nil
+				continue
+			}
+		}
+
+		if err := totalCtx.Err(); err != nil {
+			l.stopErr = err
+			break
+		}
+
+		fetchCtx, fetchCancel := context.WithTimeout(totalCtx, l.fetchTimeout)
+		err := l.fetch(fetchCtx, c)
+		ctxErr := fetchCtx.Err()
+		fetchCancel()
+
+		l.fetched[c] = err
+		if err == nil {
+			fetchedAny = true
+			continue
+		}
+
+		switch {
+		case errors.Is(err, git.ErrNoOrigin):
+			l.stopErr = git.ErrNoOrigin
+		case ctxErr != nil:
+			l.stopErr = ctxErr
+		case errors.Is(err, context.DeadlineExceeded):
+			l.stopErr = context.DeadlineExceeded
+		}
+		if l.stopErr != nil {
+			break
+		}
+	}
+
+	if fetchedAny {
+		// A later fetch (for example, from dismissed findings) may have brought
+		// in missing ancestors whose earlier lookups failed.
+		for k, lk := range l.lookups {
+			if errors.Is(lk.err, git.ErrCommitMissing) {
+				delete(l.lookups, k)
+			}
+		}
+	}
+}
+
+// get returns the line map of path from commit to head. Failures are kept
+// too, so each (commit, path) is looked up once. If fetchMissing failed for
+// commit (or stopped early on a remote error), its error is included alongside
+// ErrCommitMissing.
 func (l *lineMaps) get(commit, path string) (git.LineMap, error) {
 	key := commit + "\x00" + path
 	if lk, done := l.lookups[key]; done {
@@ -273,13 +416,11 @@ func (l *lineMaps) get(commit, path string) (git.LineMap, error) {
 
 	m, err := git.GetLineMap(ctx, commit, l.head, path)
 	if errors.Is(err, git.ErrCommitMissing) {
-		fetched, fetchErr := l.ensureCommit(commit)
-		if fetched {
-			retryCtx, retryCancel := context.WithTimeout(context.Background(), gitTimeout)
-			defer retryCancel()
-
-			m, err = git.GetLineMap(retryCtx, commit, l.head, path)
-		} else if fetchErr != nil {
+		fetchErr, tried := l.fetched[commit]
+		if !tried && git.IsCommitSHA(commit) {
+			fetchErr = l.stopErr
+		}
+		if fetchErr != nil {
 			reason := strings.Join(strings.Fields(fetchErr.Error()), " ")
 			err = fmt.Errorf("%w (%s)", err, reason)
 		}
@@ -287,44 +428,6 @@ func (l *lineMaps) get(commit, path string) (git.LineMap, error) {
 
 	l.lookups[key] = lineLookup{m, err}
 	return m, err
-}
-
-// ensureCommit fetches commit from origin at most once when it is missing
-// locally and head is local. It returns whether a new fetch succeeded, and
-// any fetch failure recorded for commit.
-func (l *lineMaps) ensureCommit(commit string) (bool, error) {
-	if commit == "" {
-		return false, nil
-	}
-
-	if prevErr, tried := l.fetched[commit]; tried {
-		return false, prevErr
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-	defer cancel()
-
-	// Only fetch commits that are actually missing, and only when head is
-	// local (without head, GetLineMap would still fail).
-	if git.HasCommit(ctx, commit) || !git.HasCommit(ctx, l.head) {
-		return false, nil
-	}
-
-	fetchErr := git.FetchCommit(ctx, commit)
-	l.fetched[commit] = fetchErr
-	if fetchErr != nil {
-		return false, fetchErr
-	}
-
-	// Fetching commit may also have brought in missing ancestors whose earlier
-	// lookups failed; clear cached ErrCommitMissing results so they recheck git.
-	for k, lk := range l.lookups {
-		if errors.Is(lk.err, git.ErrCommitMissing) {
-			delete(l.lookups, k)
-		}
-	}
-
-	return true, nil
 }
 
 // maxOpenReason caps the reason printed for a thread left open.

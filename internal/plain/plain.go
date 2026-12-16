@@ -459,7 +459,12 @@ func RunReview(opts ReviewOptions) error {
 		}
 
 		checkReview.Prior = hist.Findings
-		checkReview.SameLines = sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps))
+		if hint := sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps)); hint != nil {
+			checkReview.SameLines = func(fs []findings.Finding) map[int]findings.Finding {
+				maps.fetchMissing(os.Stderr, prreview.DismissedCommits(fs, hist.Findings))
+				return hint(fs)
+			}
+		}
 		checkReview.Threads = toCheck
 		checkReview.ExtraFindings = secrets
 
@@ -1155,8 +1160,10 @@ func lineMapper(maps *lineMaps) prreview.MapLines {
 	if maps.head == "" {
 		return nil
 	}
+
 	// The lookups whose failure was reported.
 	reported := map[string]bool{}
+
 	return func(commit, path string, start, end int) (int, int, bool, error) {
 		m, err := maps.get(commit, path)
 		if err != nil {
@@ -1166,6 +1173,7 @@ func lineMapper(maps *lineMaps) prreview.MapLines {
 			}
 			return 0, 0, false, nil
 		}
+
 		s, e, ok := m.Map(start, end)
 		return s, e, ok, nil
 	}

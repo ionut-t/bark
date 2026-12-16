@@ -111,3 +111,47 @@ func TestHistoryRecordsCommitOfUnrecordedDismissal(t *testing.T) {
 	assert.Equal(t, []findings.Finding{{File: "a.go", Line: 7, Title: "Not recorded", Body: "b.",
 		Dismissed: `"won't fix" from o`, Commit: "abc1234"}}, got.Findings)
 }
+
+func TestDismissedCommits(t *testing.T) {
+	t.Parallel()
+
+	prior := []findings.Finding{
+		{
+			File:      "a.go",
+			Line:      2,
+			Title:     "Nil map",
+			Commit:    "c1",
+			Dismissed: "👎 from o",
+		},
+		{
+			File:   "a.go",
+			Line:   12,
+			Title:  "nil map",
+			Commit: "c2",
+		},
+		{
+			File:      "other.go",
+			Line:      5,
+			Title:     "Unused",
+			Commit:    "c3",
+			Dismissed: "👎 from o",
+		},
+		{
+			File:   "a.go",
+			Line:   20,
+			Title:  "Not dismissed",
+			Commit: "c4",
+		},
+	}
+
+	fs := []findings.Finding{
+		{
+			File: "a.go",
+			Line: 14,
+		},
+	}
+
+	assert.Equal(t, []string{"c2", "c1"}, DismissedCommits(fs, prior))
+	assert.Nil(t, DismissedCommits(nil, prior))
+	assert.Nil(t, DismissedCommits([]findings.Finding{{File: "a.go"}}, prior), "findings without a line need no mapping")
+}
