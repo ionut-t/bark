@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -112,14 +113,19 @@ func Declarations(filePath string, source []byte, modifiedLines []int, added map
 }
 
 // block is one enclosing declaration: its trimmed source, byte range in
-// the file, its name (see declName) and how many of the diff's modified
+// the file, its name (see declName) and the sorted distinct 1-based modified
 // lines it holds.
 type block struct {
-	text    string
-	name    string
-	start   uint32
-	end     uint32
-	changed int
+	text         string
+	name         string
+	start        uint32
+	end          uint32
+	changedLines []int
+}
+
+// changed returns the number of distinct modified lines inside b.
+func (b block) changed() int {
+	return len(b.changedLines)
 }
 
 // lines is the number of lines the block takes in the prompt.
@@ -166,6 +172,10 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 
 	type span struct{ start, end uint32 }
 
+	uniqueMod := slices.Clone(modifiedLines)
+	slices.Sort(uniqueMod)
+	uniqueMod = slices.Compact(uniqueMod)
+
 	var blocks []block
 	seen := make(map[span]bool)
 
@@ -203,11 +213,11 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 				snippet := strings.TrimSpace(string(source[start:end]))
 				if snippet != "" {
 					blocks = append(blocks, block{
-						text:    snippet,
-						name:    declName(structuralNode, lang, source),
-						start:   start,
-						end:     end,
-						changed: countWithin(structuralNode, modifiedLines),
+						text:         snippet,
+						name:         declName(structuralNode, lang, source),
+						start:        start,
+						end:          end,
+						changedLines: modifiedWithin(structuralNode, uniqueMod),
 					})
 				}
 			}
@@ -217,44 +227,79 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 	return blocks, nil
 }
 
+// sortedBlockIndices returns block indices sorted by start byte ascending,
+// end byte descending, and original index ascending.
+func sortedBlockIndices(blocks []block) []int {
+	idx := make([]int, len(blocks))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int {
+		if c := cmp.Compare(blocks[a].start, blocks[b].start); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(blocks[b].end, blocks[a].end); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	return idx
+}
+
 // dropContained removes any block whose byte range lies inside another block
 // of the same file (for example, a method already shown inside its enclosing
-// class) and deduplicates any remaining blocks with identical text.
+// class).
 func dropContained(blocks []block) []block {
 	if len(blocks) <= 1 {
 		return blocks
 	}
 
-	out := make([]block, 0, len(blocks))
-	seen := make(map[string]bool, len(blocks))
+	idx := sortedBlockIndices(blocks)
 
-	for i, b := range blocks {
-		nested := false
-		for j, other := range blocks {
-			if i != j && other.contains(b) && (other.start < b.start || b.end < other.end || j < i) {
-				nested = true
-				break
-			}
-		}
-		if nested || seen[b.text] {
+	nested := make([]bool, len(blocks))
+	var maxEnd uint32
+	for pos, i := range idx {
+		if pos > 0 && blocks[i].end <= maxEnd {
+			nested[i] = true
 			continue
 		}
+		maxEnd = blocks[i].end
+	}
 
-		seen[b.text] = true
+	out := make([]block, 0, len(blocks))
+	for i, b := range blocks {
+		if nested[i] {
+			continue
+		}
 		out = append(out, b)
 	}
 
 	return out
 }
 
-// coveredByKept reports whether b is already emitted inside any kept block of the same file.
-func coveredByKept(blocks []block, kept []bool, b block) bool {
-	for k, ok := range kept {
-		if ok && (blocks[k].contains(b) || blocks[k].text == b.text) {
-			return true
-		}
+// activeCover returns the index in blocks of the block in active (disjoint
+// kept indices sorted by start byte) that encloses b, if any.
+func activeCover(blocks []block, active []int, b block) (int, bool) {
+	pos := sort.Search(len(active), func(i int) bool {
+		return blocks[active[i]].start > b.start
+	})
+	if pos > 0 && blocks[active[pos-1]].contains(b) {
+		return active[pos-1], true
 	}
-	return false
+	return -1, false
+}
+
+// containedRange returns the [lo, hi) slice of active (disjoint kept indices
+// sorted by start byte) whose byte ranges lie inside b.
+func containedRange(blocks []block, active []int, b block) (lo, hi int) {
+	lo = sort.Search(len(active), func(i int) bool {
+		return blocks[active[i]].start >= b.start
+	})
+	hi = lo
+	for hi < len(active) && b.contains(blocks[active[hi]]) {
+		hi++
+	}
+	return lo, hi
 }
 
 // maxNameLen caps a declaration name taken from its first line.
@@ -293,16 +338,16 @@ func truncateName(s string) string {
 	return s
 }
 
-// countWithin counts the distinct 1-based lines that fall within n.
-func countWithin(n *gotreesitter.Node, lines []int) int {
+// modifiedWithin returns the slice of sortedLines (sorted ascending, unique)
+// that fall within n.
+func modifiedWithin(n *gotreesitter.Node, sortedLines []int) []int {
 	first, last := int(n.StartPoint().Row)+1, int(n.EndPoint().Row)+1
-	within := make(map[int]bool)
-	for _, l := range lines {
-		if l >= first && l <= last {
-			within[l] = true
-		}
+	lo := sort.SearchInts(sortedLines, first)
+	hi := sort.SearchInts(sortedLines, last+1)
+	if lo >= hi {
+		return nil
 	}
-	return len(within)
+	return sortedLines[lo:hi]
 }
 
 // allAdded reports whether every line of n is an added line.
@@ -550,7 +595,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 		}
 		perFile[i], _ = declarations(file, content, modifiedMap[file], added[file], above[file])
 	}
-	kept := keepDensest(files, perFile, maxEnclosingLines)
+	active := keepDensest(files, perFile, maxEnclosingLines)
 
 	var sb strings.Builder
 	var dropped []Dropped
@@ -558,11 +603,11 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 	for i, file := range files {
 		var snippets []string
 		for j, b := range perFile[i] {
-			if kept[i][j] {
+			if k, ok := activeCover(perFile[i], active[i], b); !ok {
+				dropped = append(dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed()})
+			} else if k == j {
 				snippets = append(snippets, b.text)
 				code = append(code, strings.Split(b.text, "\n")...)
-			} else if !coveredByKept(perFile[i], kept[i], b) {
-				dropped = append(dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed})
 			}
 		}
 		if len(snippets) == 0 {
@@ -590,77 +635,196 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 	return Context{Text: sb.String(), Code: code, Dropped: dropped}, nil
 }
 
-// keepDensest reports which of perFile's blocks fit in budget lines. Blocks
-// in production files go ahead of test files; within each group, blocks with
-// the most changed lines per line go first (ties: the smaller block, then diff
-// order), so a large declaration with one changed line can't crowd out small
-// ones that are mostly changed. Measured on Bark's four diffs over the cap
-// (C4): 82% of changed lines kept, against 51% in path order, for the same
-// lines.
-func keepDensest(files []string, perFile [][]block, budget int) [][]bool {
-	type ref struct {
-		file    int
-		i       int
-		lines   int
-		changed int
-		test    bool
+type budgetRef struct {
+	file           int
+	i              int
+	order          int
+	lines          int
+	addLines       int
+	addChanged     int
+	pendingReclaim int
+	pendingDec     int
+	heapIdx        int
+	test           bool
+}
+
+type budgetHeap []*budgetRef
+
+func (h budgetHeap) Len() int { return len(h) }
+
+func (h budgetHeap) Less(i, j int) bool {
+	a, b := h[i], h[j]
+	if a.test != b.test {
+		return !a.test
+	}
+	if (a.addLines <= 0) != (b.addLines <= 0) {
+		return a.addLines <= 0
+	}
+	if a.addLines <= 0 {
+		if a.addChanged != b.addChanged {
+			return a.addChanged > b.addChanged
+		}
+	} else if lhs, rhs := int64(a.addChanged)*int64(b.addLines), int64(b.addChanged)*int64(a.addLines); lhs != rhs {
+		// a.addChanged/a.addLines vs b.addChanged/b.addLines, without division.
+		return lhs > rhs
+	}
+	if a.addLines != b.addLines {
+		return a.addLines < b.addLines
+	}
+	if a.lines != b.lines {
+		return a.lines < b.lines
+	}
+	return a.order < b.order
+}
+
+func (h budgetHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIdx = i
+	h[j].heapIdx = j
+}
+
+func (h *budgetHeap) Push(x any) {
+	r := x.(*budgetRef)
+	r.heapIdx = len(*h)
+	*h = append(*h, r)
+}
+
+func (h *budgetHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.heapIdx = -1
+	*h = old[:n-1]
+	return item
+}
+
+// parentIndices returns, for each block, the index of its tightest enclosing
+// block (or -1 if none). Ties on identical byte ranges break to the earlier index.
+func parentIndices(blocks []block) []int {
+	parent := make([]int, len(blocks))
+	for i := range parent {
+		parent[i] = -1
+	}
+	if len(blocks) <= 1 {
+		return parent
 	}
 
-	var refs []ref
-	kept := make([][]bool, len(perFile))
+	idx := sortedBlockIndices(blocks)
+	var stack []int
+	for _, i := range idx {
+		for len(stack) > 0 && !blocks[stack[len(stack)-1]].contains(blocks[i]) {
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) > 0 {
+			parent[i] = stack[len(stack)-1]
+		}
+		stack = append(stack, i)
+	}
+	return parent
+}
+
+// keepDensest returns, for each file, the disjoint indices of its kept blocks
+// sorted by start byte within budget lines. Blocks in production files go ahead
+// of test files; within each group, blocks with the most newly covered changed
+// lines per additional line go first (ties: fewer additional lines, smaller
+// block, then diff order), so a large declaration with one changed line can't
+// crowd out small ones that are mostly changed. Measured on Bark's four diffs
+// over the cap (C4): 82% of changed lines kept, against 51% in path order, for
+// the same lines.
+func keepDensest(files []string, perFile [][]block, budget int) [][]int {
+	var h budgetHeap
+	active := make([][]int, len(perFile))
+	parents := make([][]int, len(perFile))
+	refs := make([][]budgetRef, len(perFile))
+	holders := make([]map[int][]int, len(perFile))
+	order := 0
+
 	for f, blocks := range perFile {
-		kept[f] = make([]bool, len(blocks))
+		if len(blocks) == 0 {
+			continue
+		}
+		parents[f] = parentIndices(blocks)
+		refs[f] = make([]budgetRef, len(blocks))
+		holders[f] = make(map[int][]int)
 		test := isTestFile(files[f])
+
 		for i, b := range blocks {
-			refs = append(refs, ref{
-				file:    f,
-				i:       i,
-				lines:   b.lines(),
-				changed: b.changed,
-				test:    test,
-			})
+			lines := b.lines()
+			refs[f][i] = budgetRef{
+				file:       f,
+				i:          i,
+				order:      order,
+				lines:      lines,
+				addLines:   lines,
+				addChanged: b.changed(),
+				heapIdx:    len(h),
+				test:       test,
+			}
+			h = append(h, &refs[f][i])
+			for _, l := range b.changedLines {
+				holders[f][l] = append(holders[f][l], i)
+			}
+			order++
 		}
 	}
+	heap.Init(&h)
 
-	slices.SortStableFunc(refs, func(a, b ref) int {
-		if a.test != b.test {
-			if !a.test {
-				return -1
-			}
-			return 1
-		}
-		// a.changed/a.lines vs b.changed/b.lines, without division.
-		if c := cmp.Compare(b.changed*a.lines, a.changed*b.lines); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.lines, b.lines)
-	})
-
-	for _, r := range refs {
+	var dirty []*budgetRef
+	for h.Len() > 0 {
+		r := heap.Pop(&h).(*budgetRef)
 		blocks := perFile[r.file]
-		fileKept := kept[r.file]
 		b := blocks[r.i]
-		if coveredByKept(blocks, fileKept, b) {
+		if _, ok := activeCover(blocks, active[r.file], b); ok {
+			continue
+		}
+		if r.addLines > budget {
 			continue
 		}
 
-		reclaim := 0
-		for k, ok := range fileKept {
-			if ok && b.contains(blocks[k]) {
-				reclaim += blocks[k].lines()
+		lo, hi := containedRange(blocks, active[r.file], b)
+		deltaLines := r.addLines
+		active[r.file] = slices.Replace(active[r.file], lo, hi, r.i)
+		budget -= deltaLines
+
+		dirty = dirty[:0]
+		if deltaLines != 0 {
+			for p := parents[r.file][r.i]; p >= 0; p = parents[r.file][p] {
+				pr := &refs[r.file][p]
+				if pr.heapIdx < 0 {
+					continue
+				}
+				if pr.pendingReclaim == 0 && pr.pendingDec == 0 {
+					dirty = append(dirty, pr)
+				}
+				pr.pendingReclaim += deltaLines
 			}
 		}
-
-		if r.lines-reclaim <= budget {
-			for k, ok := range fileKept {
-				if ok && b.contains(blocks[k]) {
-					fileKept[k] = false
-					budget += blocks[k].lines()
-				}
+		for _, l := range b.changedLines {
+			qs, ok := holders[r.file][l]
+			if !ok {
+				continue
 			}
-			fileKept[r.i] = true
-			budget -= r.lines
+			delete(holders[r.file], l)
+			for _, q := range qs {
+				qr := &refs[r.file][q]
+				if qr.heapIdx < 0 {
+					continue
+				}
+				if qr.pendingReclaim == 0 && qr.pendingDec == 0 {
+					dirty = append(dirty, qr)
+				}
+				qr.pendingDec++
+			}
+		}
+		for _, qr := range dirty {
+			qr.addLines -= qr.pendingReclaim
+			qr.addChanged -= qr.pendingDec
+			qr.pendingReclaim = 0
+			qr.pendingDec = 0
+			heap.Fix(&h, qr.heapIdx)
 		}
 	}
-	return kept
+
+	return active
 }

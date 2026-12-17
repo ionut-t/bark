@@ -1806,11 +1806,23 @@ func (r *related) dynamicImports(f *parsedFile, imp tsImport, d decl) bool {
 }
 
 func isTestFile(p string) bool {
+	p = strings.ToLower(p)
 	base := path.Base(p)
-	return strings.HasSuffix(base, "_test.go") || strings.HasPrefix(base, "test_") ||
+	if strings.HasPrefix(base, "test_") ||
 		strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "_test") ||
-		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") ||
-		strings.Contains("/"+p, "/__tests__/")
+		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return true
+	}
+
+	if dir := path.Dir(p); dir != "." {
+		for seg := range strings.SplitSeq(dir, "/") {
+			if seg == "test" || seg == "tests" || seg == "__tests__" {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // changedFiles returns the new-side paths the diff touches.

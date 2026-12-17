@@ -698,32 +698,50 @@ func TestDeclarationsForDiff_PrefersProductionOverTestFiles(t *testing.T) {
 		assert.Equal(t, []Dropped{{File: "a_test.go", Name: "testTwo", Lines: 300, Changed: 250}}, got.Dropped)
 	})
 
-	t.Run("ts __tests__ vs production", func(t *testing.T) {
-		tsFuncs := func(path string, funcs ...fn) (string, string) {
-			var s, d strings.Builder
-			fmt.Fprintf(&d, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n", path, path, path, path)
-			line := 1
-			for _, f := range funcs {
-				fmt.Fprintf(&s, "function %s() {\n", f.name)
-				line++
-				fmt.Fprintf(&d, "@@ -%d,0 +%d,%d @@\n", line-1, line, f.changed)
-				for i := range f.lines - 2 {
-					s.WriteString("  return 0;\n")
-					if i < f.changed {
-						d.WriteString("+  return 0;\n")
-					}
-					line++
+	jsFuncs := func(path string, funcs ...fn) (string, string) {
+		var s, d strings.Builder
+		fmt.Fprintf(&d, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n", path, path, path, path)
+		line := 1
+		for _, f := range funcs {
+			fmt.Fprintf(&s, "function %s() {\n", f.name)
+			line++
+			fmt.Fprintf(&d, "@@ -%d,0 +%d,%d @@\n", line-1, line, f.changed)
+			for i := range f.lines - 2 {
+				s.WriteString("  return 0;\n")
+				if i < f.changed {
+					d.WriteString("+  return 0;\n")
 				}
-				s.WriteString("}\n\n")
-				line += 2
+				line++
 			}
-			return s.String(), d.String()
+			s.WriteString("}\n\n")
+			line += 2
 		}
+		return s.String(), d.String()
+	}
 
+	t.Run("ts __tests__ vs production", func(t *testing.T) {
 		testPath := "src/__tests__/service.integration-test.ts"
 		prodPath := "src/service.ts"
-		testSrc, testDiff := tsFuncs(testPath, fn{"testOne", 300, 250}, fn{"testTwo", 300, 250})
-		prodSrc, prodDiff := tsFuncs(prodPath, fn{"prodOne", 250, 50}, fn{"prodTwo", 250, 50})
+		testSrc, testDiff := jsFuncs(testPath, fn{"testOne", 300, 250}, fn{"testTwo", 300, 250})
+		prodSrc, prodDiff := jsFuncs(prodPath, fn{"prodOne", 250, 50}, fn{"prodTwo", 250, 50})
+		files := map[string]string{testPath: testSrc, prodPath: prodSrc}
+		read := func(_ context.Context, path string) ([]byte, error) { return []byte(files[path]), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), testDiff+prodDiff, read)
+		require.NoError(t, err)
+
+		assert.Contains(t, got.Text, "function prodOne() {")
+		assert.Contains(t, got.Text, "function prodTwo() {")
+		assert.Contains(t, got.Text, "function testOne() {")
+		assert.NotContains(t, got.Text, "function testTwo() {")
+		assert.Equal(t, []Dropped{{File: testPath, Name: "testTwo", Lines: 300, Changed: 250}}, got.Dropped)
+	})
+
+	t.Run("conventional test directory vs production", func(t *testing.T) {
+		testPath := "test/service.js"
+		prodPath := "src/service.js"
+		testSrc, testDiff := jsFuncs(testPath, fn{"testOne", 300, 250}, fn{"testTwo", 300, 250})
+		prodSrc, prodDiff := jsFuncs(prodPath, fn{"prodOne", 250, 50}, fn{"prodTwo", 250, 50})
 		files := map[string]string{testPath: testSrc, prodPath: prodSrc}
 		read := func(_ context.Context, path string) ([]byte, error) { return []byte(files[path]), nil }
 
@@ -812,4 +830,302 @@ func TestDeclarationsForDiff_NestedBlocksUnderBudget(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(got.Text, "compute(v: number)"))
 		assert.Empty(t, got.Dropped)
 	})
+}
+
+func makeLines(from, count int) []int {
+	lines := make([]int, count)
+	for i := range count {
+		lines[i] = from + i
+	}
+	return lines
+}
+
+func makeTestBlock(name string, lines int, changedLines []int, start, end uint32) block {
+	text := name
+	if lines > 1 {
+		text += strings.Repeat("\n_", lines-1)
+	}
+	return block{
+		text:         text,
+		name:         name,
+		start:        start,
+		end:          end,
+		changedLines: changedLines,
+	}
+}
+
+func TestKeepDensest_RanksParentUpgradeByMarginalDensity(t *testing.T) {
+	t.Run("low marginal parent does not crowd out unrelated block", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("method", 400, makeLines(1, 380), 10, 410),
+				makeTestBlock("class", 750, makeLines(1, 381), 0, 750),
+			},
+			{
+				makeTestBlock("unrelated", 400, makeLines(1, 180), 0, 400),
+			},
+		}
+
+		active := keepDensest(files, perFile, 800)
+
+		assert.Equal(t, [][]int{{0}, {0}}, active, "dense method and unrelated block should fit alongside each other")
+	})
+
+	t.Run("high marginal parent upgrade wins over less dense unrelated block", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("method", 400, makeLines(1, 380), 10, 410),
+				makeTestBlock("class", 500, makeLines(1, 470), 0, 500),
+			},
+			{
+				makeTestBlock("unrelated", 400, makeLines(1, 180), 0, 400),
+			},
+		}
+
+		active := keepDensest(files, perFile, 800)
+
+		assert.Equal(t, [][]int{{1}, nil}, active, "parent adding 90 changed lines in 100 lines should replace method and win")
+	})
+
+	t.Run("tie-break priority increase favors enclosing class", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("method", 100, makeLines(1, 50), 10, 110),
+				makeTestBlock("class", 200, makeLines(1, 100), 0, 200),
+			},
+			{
+				makeTestBlock("unrelated", 150, makeLines(1, 75), 0, 150),
+			},
+		}
+
+		active := keepDensest(files, perFile, 250)
+
+		assert.Equal(t, [][]int{{1}, nil}, active, "class with marginal 100 lines beats 150-line unrelated block on density tie")
+	})
+
+	t.Run("zero-cost parent upgrade still runs at zero remaining budget", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("a", 1, []int{1}, 1, 2),
+				makeTestBlock("b", 1, []int{1}, 3, 4),
+				makeTestBlock("parent", 2, []int{1}, 0, 5),
+			},
+			{
+				makeTestBlock("unrelated", 1, nil, 0, 5),
+			},
+		}
+
+		active := keepDensest(files, perFile, 2)
+
+		assert.Equal(t, [][]int{{2}, nil}, active, "parent with addLines == 0 should replace children even when budget is 0")
+	})
+
+	t.Run("shared modified boundary line not double-counted", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("a", 10, []int{1, 2, 3}, 10, 50),
+				makeTestBlock("b", 10, []int{3, 4, 5}, 50, 90),
+				makeTestBlock("parent", 30, []int{1, 2, 3, 4, 5, 6, 7}, 0, 150),
+			},
+			{
+				makeTestBlock("other", 10, []int{1}, 0, 50),
+			},
+		}
+
+		active := keepDensest(files, perFile, 30)
+
+		assert.Equal(t, [][]int{{2}, nil}, active, "parent has 2 uncovered changed lines so 2/10 beats other's 1/10")
+	})
+
+	t.Run("multi-level ancestor demotion preserves heap order", func(t *testing.T) {
+		files := []string{"a.go", "b.go"}
+		perFile := [][]block{
+			{
+				makeTestBlock("parent", 20, makeLines(1, 12), 5, 25),
+				makeTestBlock("grandparent", 25, makeLines(1, 12), 0, 30),
+				makeTestBlock("child", 10, makeLines(1, 10), 10, 20),
+			},
+			{
+				makeTestBlock("low", 10, makeLines(1, 3), 0, 10),
+				makeTestBlock("high", 10, makeLines(1, 4), 10, 20),
+				makeTestBlock("low2", 10, makeLines(1, 3), 20, 30),
+			},
+		}
+
+		active := keepDensest(files, perFile, 20)
+
+		assert.Equal(t, [][]int{{2}, {1}}, active, "0.40 block must remain ahead of 0.30 blocks after ancestor updates")
+	})
+}
+
+func TestKeepDensest_ReclaimsChildLinesToFitParent(t *testing.T) {
+	files := []string{"service.ts"}
+	perFile := [][]block{
+		{
+			makeTestBlock("compute", 6, makeLines(1, 3), 20, 100),
+			makeTestBlock("SmallService", 14, makeLines(1, 4), 0, 200),
+		},
+	}
+
+	// Budget equals SmallService's exact line count: after keeping compute (6 lines),
+	// only 8 lines remain, so SmallService only fits by reclaiming compute's 6 lines.
+	active := keepDensest(files, perFile, 14)
+
+	assert.Equal(t, [][]int{{1}}, active, "parent should replace child after reclaiming child's lines")
+}
+
+func TestBudgetHeap_Less(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a, b budgetRef
+		want bool
+	}{
+		{
+			name: "production beats test even when test has non-positive addLines",
+			a:    budgetRef{test: false, addLines: 100, addChanged: 1, lines: 100, order: 2},
+			b:    budgetRef{test: true, addLines: -2, addChanged: 50, lines: 10, order: 1},
+			want: true,
+		},
+		{
+			name: "non-positive addLines beats positive addLines",
+			a:    budgetRef{addLines: 0, addChanged: 0, lines: 100, order: 2},
+			b:    budgetRef{addLines: 1, addChanged: 10, lines: 1, order: 1},
+			want: true,
+		},
+		{
+			name: "non-positive addLines prefers higher addChanged",
+			a:    budgetRef{addLines: 0, addChanged: 3, lines: 50, order: 2},
+			b:    budgetRef{addLines: -5, addChanged: 1, lines: 10, order: 1},
+			want: true,
+		},
+		{
+			name: "non-positive addLines ties on addChanged break to smaller addLines",
+			a:    budgetRef{addLines: -2, addChanged: 1, lines: 50, order: 2},
+			b:    budgetRef{addLines: 0, addChanged: 1, lines: 5, order: 1},
+			want: true,
+		},
+		{
+			name: "non-positive addLines ties on addChanged and addLines break to smaller lines",
+			a:    budgetRef{addLines: -1, addChanged: 2, lines: 5, order: 2},
+			b:    budgetRef{addLines: -1, addChanged: 2, lines: 10, order: 1},
+			want: true,
+		},
+		{
+			name: "non-positive addLines ties on addChanged, addLines, and lines break to earlier order",
+			a:    budgetRef{addLines: 0, addChanged: 2, lines: 5, order: 1},
+			b:    budgetRef{addLines: 0, addChanged: 2, lines: 5, order: 2},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := budgetHeap{&tt.a, &tt.b}
+			assert.Equal(t, tt.want, h.Less(0, 1))
+			assert.Equal(t, !tt.want, h.Less(1, 0))
+		})
+	}
+}
+
+func TestDeclarationsForDiff_SameTextInDistinctClassesNotDropped(t *testing.T) {
+	src := `class First {
+  private n = 0;
+
+  reset() {
+    this.n = 1;
+  }
+}
+
+class Second {
+  reset() {
+    this.n = 1;
+  }
+}
+`
+	diff := "diff --git a/pair.ts b/pair.ts\n" +
+		"--- a/pair.ts\n" +
+		"+++ b/pair.ts\n" +
+		"@@ -2,5 +2,5 @@\n" +
+		"-  private n = 1;\n" +
+		"+  private n = 0;\n" +
+		" \n" +
+		"   reset() {\n" +
+		"-    this.n = 0;\n" +
+		"+    this.n = 1;\n" +
+		"@@ -10,2 +10,2 @@\n" +
+		"   reset() {\n" +
+		"-    this.n = 0;\n" +
+		"+    this.n = 1;\n"
+	read := func(context.Context, string) ([]byte, error) { return []byte(src), nil }
+
+	got, err := DeclarationsForDiff(t.Context(), diff, read)
+	require.NoError(t, err)
+
+	assert.Contains(t, got.Text, "class First {")
+	assert.Equal(t, 2, strings.Count(got.Text, "reset()"))
+	assert.Empty(t, got.Dropped)
+
+	// Unbudgeted Declarations must also keep distinct declarations with identical text.
+	snippets, err := Declarations("pair.ts", []byte(src), []int{5, 11}, nil)
+	require.NoError(t, err)
+	assert.Len(t, snippets, 2)
+}
+
+func TestIsTestFile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{"a_test.go", true},
+		{"pkg/test_helper.py", true},
+		{"src/app.test.ts", true},
+		{"src/app.spec.tsx", true},
+		{"src/__tests__/a.ts", true},
+		{"test/service.js", true},
+		{"tests/integration.rs", true},
+		{"pkg/tests/helper.py", true},
+		{"src/tests.ts", false},
+		{"src/attest/main.go", false},
+		{"src/service.go", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, isTestFile(tt.path))
+		})
+	}
+}
+
+func TestDropContained_EdgeCases(t *testing.T) {
+	t.Parallel()
+
+	blocks := []block{
+		{text: "innerSameStart", start: 10, end: 30},
+		{text: "outerSameStart", start: 10, end: 50},
+		{text: "equalFirst", start: 50, end: 80},
+		{text: "equalSecond", start: 50, end: 80},
+		{text: "outerLater", start: 100, end: 200},
+		{text: "innerLater", start: 120, end: 150},
+		{text: "dupText", start: 210, end: 230},
+		{text: "dupText", start: 240, end: 260},
+	}
+
+	got := dropContained(blocks)
+	var texts []string
+	for _, b := range got {
+		texts = append(texts, b.text)
+	}
+
+	assert.Equal(t, []string{"outerSameStart", "equalFirst", "outerLater", "dupText", "dupText"}, texts)
 }
