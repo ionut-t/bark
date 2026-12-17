@@ -20,6 +20,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/prices"
@@ -1366,8 +1367,7 @@ func TestResolveReviewer(t *testing.T) {
 	// Run from a subdirectory, the repository's reviewer is still found
 	// at its root.
 	t.Run("repo reviewer file from a subdirectory", func(t *testing.T) {
-		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		gittest.IsolateConfig(t)
 
 		root := t.TempDir()
 		t.Chdir(root)
@@ -1769,8 +1769,8 @@ func TestRunReviewIgnoredOnlyChange(t *testing.T) {
 		out, err := exec.Command("git", args...).CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
+
 	gitRun("init", "-b", "main")
 	gitRun("config", "user.name", "Test")
 	gitRun("config", "user.email", "test@example.com")
@@ -1824,8 +1824,8 @@ func TestRunCommitIgnoredOnlyChange(t *testing.T) {
 		out, err := exec.Command("git", args...).CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
+
 	gitRun("init", "-b", "main")
 	gitRun("config", "user.name", "Test")
 	gitRun("config", "user.email", "test@example.com")

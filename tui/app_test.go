@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/instructions"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/coffee/styles"
@@ -119,8 +120,7 @@ func TestCommitIgnoredOnlyChanges(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			gittest.IsolateConfig(t)
 
 			dir := t.TempDir()
 			t.Chdir(dir)
@@ -206,8 +206,7 @@ func TestReviewOptionSetsStagedOnly(t *testing.T) {
 // list, and going back from the reviewers shows the list, loaded already,
 // to pick another.
 func TestReviewHash(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 
 	dir := t.TempDir()
 	t.Chdir(dir)

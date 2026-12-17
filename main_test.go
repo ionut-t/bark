@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,13 +67,11 @@ func runBarkIn(t *testing.T, home string, in *os.File, args ...string) barkResul
 		cmd.Stdin = in
 	}
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + home,
 		"PATH=" + os.Getenv("PATH"),
 		"TERM=dumb",
-		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_CONFIG_NOSYSTEM=1",
-	}
+	}, gittest.IsolatedEnv()...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -253,8 +252,7 @@ func TestSourceFlag_DoesNotWaitOnOpenStdin(t *testing.T) {
 // picked from it is only looked up among the reviewers: a path there must
 // not read a local file into the prompt.
 func TestPreferredReviewers_PathNotRead(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 
 	secret := filepath.Join(t.TempDir(), "private.md")
 	require.NoError(t, os.WriteFile(secret, []byte("PRIVATE-NOTES-CONTENT"), 0o644))

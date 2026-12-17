@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/config"
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/plain"
 	"github.com/ionut-t/bark/v2/tui"
 	"github.com/stretchr/testify/assert"
@@ -67,8 +68,7 @@ func TestReviewActionReadsPickedReviewer(t *testing.T) {
 // The repository's reviewer, which beats the preferred reviewers, is found
 // at the repository's root from a subdirectory too.
 func TestRepoReviewerExists(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 
 	root := t.TempDir()
 	t.Chdir(root)
@@ -161,8 +161,7 @@ func TestTUIReviewOption(t *testing.T) {
 // commit fails the command, which the TUI's exit status can't do, and the
 // review reads the commit it names, not a range.
 func TestHashCommit(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{

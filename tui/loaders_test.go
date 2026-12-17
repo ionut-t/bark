@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/instructions"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/stretchr/testify/assert"
@@ -40,8 +41,7 @@ func TestLoaders(t *testing.T) {
 	// From a subdirectory of a repository, the reviewer file at its root
 	// is found.
 	t.Run("reviewer file from a subdirectory", func(t *testing.T) {
-		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		gittest.IsolateConfig(t)
 
 		root := t.TempDir()
 		t.Chdir(root)

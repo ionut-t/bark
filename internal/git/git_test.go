@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/execx/execxtest"
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,8 +45,7 @@ func commitFile(t *testing.T, dir, name, content string) {
 func newDivergedRepo(t *testing.T) string {
 	t.Helper()
 
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 	t.Setenv("GIT_AUTHOR_NAME", "Test")
 	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
 	t.Setenv("GIT_COMMITTER_NAME", "Test")
@@ -1114,8 +1114,7 @@ func TestGetReviewDiffListsIgnoredFiles(t *testing.T) {
 func newUnbornRepo(t *testing.T) string {
 	t.Helper()
 
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.IsolateConfig(t)
 
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-b", "main")
@@ -1207,8 +1206,7 @@ func TestFetchCommit(t *testing.T) {
 	newBareClone := func(t *testing.T) (orphaned, head, remote string) {
 		t.Helper()
 
-		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		gittest.IsolateConfig(t)
 		t.Setenv("GIT_AUTHOR_NAME", "Test")
 		t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
 		t.Setenv("GIT_COMMITTER_NAME", "Test")
@@ -1318,8 +1316,7 @@ func TestFetchCommit(t *testing.T) {
 
 	t.Run("preserves non-missing-remote git errors", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		gittest.IsolateConfig(t)
 		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 		t.Setenv("LC_ALL", "C")
 		t.Chdir(dir)
