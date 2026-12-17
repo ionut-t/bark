@@ -28,9 +28,9 @@ Set an API key for one provider: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_
 Pick a model too. Bark has no default model, since none works with every provider:
 
 ```bash
-bark config --model claude-sonnet-5-5                       # the provider follows from the name
-bark config --provider openrouter --model qwen/qwen3-coder # OpenRouter needs the provider spelled out
-bark config --provider ollama --model qwen3-coder          # Ollama needs the provider spelled out
+bark config --model claude-sonnet-5-5              # the provider follows from the name
+bark config --model qwen/qwen3-coder               # vendor/model infers OpenRouter
+bark config --provider ollama --model qwen3-coder  # Ollama needs the provider spelled out
 ```
 
 Then:
@@ -468,7 +468,8 @@ You usually don't need to set a provider; Bark guesses it from the model name:
 - `claude-*` → Anthropic
 - `gpt-*` (except `gpt-oss`, which usually runs locally), `o3`-style names, `chatgpt-*`, `codex-*`, `ft:` fine-tunes → OpenAI
 - `gemini-*` → Gemini or Vertex AI (whichever you configured, otherwise whichever has credentials, Gemini first)
-- anything else, including OpenRouter's `vendor/model` names and any name with a `:` tag like `qwen3:8b` → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `OPENROUTER_API_KEY`. OpenRouter models need `--provider openrouter` or `llm_provider = "openrouter"` unless `OPENROUTER_API_KEY` is the only provider configured.
+- `vendor/model` (e.g. `qwen/qwen3-coder`) → OpenRouter or Ollama (whichever you configured, otherwise whichever has credentials, OpenRouter first); `openrouter/*` and names with an OpenRouter suffix (`:free`, `:floor`, `:nitro`, …) → OpenRouter
+- anything else, including multi-slash registry paths (`hf.co/org/model`) and names with Ollama `:` tags (`qwen3:8b`, `user/llama3:8b`) → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `OPENROUTER_API_KEY`
 
 A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
 

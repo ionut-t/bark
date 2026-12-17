@@ -4,24 +4,60 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // oSeries matches OpenAI's reasoning models: o1, o3-mini, o4-mini, ...
 var oSeries = regexp.MustCompile(`^o\d`)
 
+// openRouterSuffixes are the routing and modifier tags OpenRouter accepts
+// after ':'. Other ':' tags (such as Ollama's :8b or :latest) are left
+// uninferred so local models are not routed to OpenRouter.
+var openRouterSuffixes = map[string]bool{
+	"free":     true,
+	"nitro":    true,
+	"floor":    true,
+	"online":   true,
+	"exacto":   true,
+	"thinking": true,
+	"extended": true,
+	"beta":     true,
+}
+
 // providersForModel returns the providers that serve model, in the order
 // Bark prefers them, or nil when the name doesn't say. It only claims
-// families whose names are unambiguous: Ollama can serve almost any name,
-// so it is never inferred, and a name with an Ollama tag (gpt-oss:20b) is
-// left alone.
+// names whose shape is unambiguous:
+//   - Anthropic (claude-*), Gemini / Vertex AI (gemini-*, models/gemini-*),
+//     and OpenAI (gpt-*, chatgpt-*, codex-*, o1/o3-*, ft:*), excluding gpt-oss
+//   - OpenRouter / Ollama: bare single-slash vendor/model slugs (with
+//     lowercase ASCII alphanumeric/hyphen/underscore vendor) return
+//     ["openrouter", "ollama"] so configured Ollama or OLLAMA_HOST without
+//     OPENROUTER_API_KEY stays on Ollama, while OpenRouter is preferred
+//     otherwise. openrouter/* and slugs with known OpenRouter suffixes
+//     (:free, :nitro, :floor, :online, :exacto, :thinking, :extended, :beta)
+//     return ["openrouter"] only. Multi-slash registry paths (hf.co/org/model),
+//     dotted hostnames, models/* names other than Gemini, and unknown ':' tags
+//     (qwen3:8b, user/llama3:8b) are left uninferred.
 func providersForModel(model string) []string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	m = strings.TrimPrefix(m, "models/")
 
-	switch {
-	case strings.HasPrefix(m, "ft:"):
+	if rest, ok := strings.CutPrefix(m, "models/"); ok {
+		if strings.HasPrefix(rest, "gemini-") && !strings.ContainsAny(rest, ":/") && strings.IndexFunc(rest, unicode.IsSpace) < 0 {
+			return []string{"gemini", "vertexai"}
+		}
+		return nil
+	}
+
+	if strings.HasPrefix(m, "ft:") {
 		// OpenAI fine-tunes: ft:gpt-4o-mini:org::id
 		return []string{"openai"}
+	}
+
+	if providers := openRouterProviders(m); providers != nil {
+		return providers
+	}
+
+	switch {
 	case strings.Contains(m, ":"):
 		return nil
 	case strings.HasPrefix(m, "claude-"):
@@ -39,6 +75,50 @@ func providersForModel(model string) []string {
 	}
 
 	return nil
+}
+
+func openRouterProviders(m string) []string {
+	if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
+		return nil
+	}
+
+	vendor, rest, ok := strings.Cut(m, "/")
+	if !ok || !isOpenRouterVendor(vendor) || rest == "" || strings.Contains(rest, "/") {
+		return nil
+	}
+
+	parts := strings.Split(rest, ":")
+	base := parts[0]
+	if base == "" || base == "." || base == ".." {
+		return nil
+	}
+
+	for _, suffix := range parts[1:] {
+		if !openRouterSuffixes[suffix] {
+			return nil
+		}
+	}
+
+	if vendor == "openrouter" || len(parts) > 1 {
+		return []string{"openrouter"}
+	}
+
+	return []string{"openrouter", "ollama"}
+}
+
+func isOpenRouterVendor(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // resolveProvider picks the provider for model. A pinned provider (see

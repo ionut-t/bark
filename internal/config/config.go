@@ -147,7 +147,7 @@ type Config interface {
 // when saving and when loading.
 type Data struct {
 	Editor        string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
-	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
+	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
 	LLMModel      string `toml:"llm_model" comment:"The LLM model to call (required)"`
 	MaxDiffTokens uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
 	// MaxDiffLines is the deprecated max_diff_lines setting, superseded by

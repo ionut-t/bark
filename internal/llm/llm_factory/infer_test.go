@@ -1,0 +1,95 @@
+package llm_factory
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestProvidersForModel(t *testing.T) {
+	tests := []struct {
+		name  string
+		model string
+		want  []string
+	}{
+		// Bare vendor/model slugs infer OpenRouter first, Ollama second.
+		{name: "qwen slug", model: "qwen/qwen3-coder", want: []string{"openrouter", "ollama"}},
+		{name: "deepseek slug", model: "deepseek/deepseek-v4.1-flash", want: []string{"openrouter", "ollama"}},
+		{name: "z-ai slug", model: "z-ai/glm-5.3-flash", want: []string{"openrouter", "ollama"}},
+		{name: "numeric vendor slug", model: "01-ai/yi-large", want: []string{"openrouter", "ollama"}},
+		{name: "meta-llama slug", model: "meta-llama/llama-3.3-70b-instruct", want: []string{"openrouter", "ollama"}},
+
+		// Provider-prefixed bare slugs also allow Ollama when configured or OLLAMA_HOST is set alone.
+		{name: "openai on openrouter", model: "openai/gpt-6.2-sol", want: []string{"openrouter", "ollama"}},
+		{name: "anthropic on openrouter", model: "anthropic/claude-sonnet-4.5", want: []string{"openrouter", "ollama"}},
+		{name: "google on openrouter", model: "google/gemini-2.5-pro", want: []string{"openrouter", "ollama"}},
+
+		// openrouter/* and known OpenRouter suffixes stay OpenRouter-only.
+		{name: "openrouter auto", model: "openrouter/auto", want: []string{"openrouter"}},
+		{name: "suffix free", model: "qwen/qwen3-coder:free", want: []string{"openrouter"}},
+		{name: "suffix floor", model: "openai/gpt-6.2-sol:floor", want: []string{"openrouter"}},
+		{name: "suffix nitro", model: "deepseek/deepseek-v4.1-flash:nitro", want: []string{"openrouter"}},
+		{name: "suffix thinking", model: "qwen/qwen3-235b-a22b:thinking", want: []string{"openrouter"}},
+		{name: "suffix online", model: "openai/gpt-5:online", want: []string{"openrouter"}},
+		{name: "suffix exacto", model: "qwen/qwen3-coder:exacto", want: []string{"openrouter"}},
+		{name: "suffix extended", model: "anthropic/claude-sonnet-4.5:extended", want: []string{"openrouter"}},
+		{name: "suffix beta", model: "openai/gpt-5:beta", want: []string{"openrouter"}},
+		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter"}},
+		{name: "case-insensitive and trimmed", model: "  Qwen/Qwen3-Coder:FREE  ", want: []string{"openrouter"}},
+
+		// Existing providers preserved.
+		{name: "models/gemini", model: "models/gemini-3-pro", want: []string{"gemini", "vertexai"}},
+		{name: "fine-tune", model: "ft:gpt-4o-mini:org::abc", want: []string{"openai"}},
+		{name: "claude", model: "claude-sonnet-5-5", want: []string{"anthropic"}},
+		{name: "gemini", model: "gemini-3-pro", want: []string{"gemini", "vertexai"}},
+		{name: "gpt", model: "gpt-5", want: []string{"openai"}},
+		{name: "o-series", model: "o3-mini", want: []string{"openai"}},
+		{name: "chatgpt", model: "chatgpt-4o-latest", want: []string{"openai"}},
+		{name: "codex", model: "codex-mini-latest", want: []string{"openai"}},
+
+		// Intentionally uninferred: Ollama / unknown tags.
+		{name: "ollama user/model:8b", model: "user/llama3:8b", want: nil},
+		{name: "ollama user/model:latest", model: "user/llama3:latest", want: nil},
+		{name: "ollama user/model:q4_k_m", model: "user/llama3:q4_k_m", want: nil},
+		{name: "gpt-oss:20b", model: "gpt-oss:20b", want: nil},
+		{name: "qwen3:8b", model: "qwen3:8b", want: nil},
+
+		// Intentionally uninferred: multi-slash registry paths.
+		{name: "hf.co multi-slash", model: "hf.co/org/model", want: nil},
+		{name: "hf.co multi-slash with tag", model: "hf.co/org/model:q4_k_m", want: nil},
+		{name: "ollama registry path", model: "registry.ollama.ai/library/llama3:8b", want: nil},
+
+		// Intentionally uninferred: dots/hostnames/paths in vendor.
+		{name: "dotted vendor", model: "hf.co/model", want: nil},
+		{name: "relative dot slash", model: "./local-model", want: nil},
+		{name: "relative dotdot slash", model: "../local-model", want: nil},
+		{name: "host port vendor", model: "localhost:5000/model", want: nil},
+
+		// Intentionally uninferred: models/ non-Gemini or extra segments.
+		{name: "models/foo", model: "models/foo", want: nil},
+		{name: "models/a/b", model: "models/a/b", want: nil},
+		{name: "models/gemini with colon", model: "models/gemini-3-pro:foo", want: nil},
+		{name: "models/gemini with slash", model: "models/gemini-3-pro/bar", want: nil},
+		{name: "bare models/", model: "models/", want: nil},
+
+		// Intentionally uninferred: malformed forms.
+		{name: "leading slash", model: "/foo", want: nil},
+		{name: "trailing slash", model: "foo/", want: nil},
+		{name: "trailing colon", model: "qwen/qwen3-coder:", want: nil},
+		{name: "empty colon segment", model: "qwen/qwen3-coder::free", want: nil},
+		{name: "empty base model before suffix", model: "qwen/:free", want: nil},
+		{name: "dot base model", model: "qwen/.", want: nil},
+		{name: "dotdot base model", model: "qwen/..", want: nil},
+		{name: "internal whitespace", model: "qwen/qwen3 coder", want: nil},
+
+		// Plain unknown names.
+		{name: "llama3", model: "llama3", want: nil},
+		{name: "empty", model: "", want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, providersForModel(tt.model))
+		})
+	}
+}
