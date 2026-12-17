@@ -594,7 +594,7 @@ With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, 
 bark: cost $0.0234: review $0.0123, check $0.0101, verdict rewrite $0.0010 (prices from 2026-11-09)
 ```
 
-In the TUI, `ctrl+t` shows the last task's cost (for a review, the review and the check; the TUI doesn't rewrite verdicts). `BARK_DEBUG=1` logs show each call's cost.
+In the TUI, `ctrl+t` shows the last task's cost and prompt-cache reads and writes (for a review, the review, the check and any verdict rewrite). When a provider reports prompt-cache usage, plain mode also prints a `bark: cache:` line on stderr (even without a prices file). `BARK_DEBUG=1` logs show each call's cost.
 
 - Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
 - Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.

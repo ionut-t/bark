@@ -786,7 +786,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) View() tea.View {
 	content := m.createView()
 	if m.showStats {
-		content = overlayCenter(content, renderUsageStats(m.lastUsage, m.styles), m.width, m.height)
+		content = overlayCenter(content, renderUsageStats(m.lastUsage, m.styles, m.width), m.width, m.height)
 	}
 
 	view := tea.NewView(content)

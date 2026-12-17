@@ -1452,26 +1452,30 @@ func TestMeterCalls(t *testing.T) {
 	cache := t.TempDir()
 	client := nopLLM{}
 
-	got, meter := meterCalls(client, cache, "gemini", "gemini-3.6-flash")
-	assert.Equal(t, client, got, "no prices file: the client is unwrapped")
-	assert.Nil(t, meter)
+	meter := meterCalls(client, cache, "gemini", "gemini-3.6-flash")
+	require.NotNil(t, meter, "unpriced runs still meter calls for cache stats")
+	assert.Equal(t, client, meter.LLM)
+	assert.Nil(t, meter.Pricing())
+	assert.Nil(t, meter.Cost())
+	assert.Empty(t, meter.Summary())
 
-	got, meter = meterCalls(client, cache, "no-such-provider", "x")
-	assert.Equal(t, client, got)
-	assert.Nil(t, meter)
+	meter = meterCalls(client, cache, "no-such-provider", "x")
+	require.NotNil(t, meter)
+	assert.Nil(t, meter.Pricing())
 
 	require.NoError(t, prices.Save(filepath.Join(cache, prices.FileName), prices.File{
 		Date:      "2026-11-01",
 		Providers: map[string]map[string]prices.Price{"google": {"gemini-3.6-flash": {Input: 1, Output: 2}}},
 	}))
 
-	got, meter = meterCalls(client, cache, "gemini", "gemini-3.6-flash")
+	meter = meterCalls(client, cache, "gemini", "gemini-3.6-flash")
 	require.NotNil(t, meter)
-	assert.Equal(t, meter, got, "a priced model's calls go through the meter")
+	assert.Equal(t, client, meter.LLM, "a priced model's calls go through the meter")
+	assert.NotNil(t, meter.Pricing())
 
-	got, meter = meterCalls(client, cache, "gemini", "unlisted-model")
-	assert.Equal(t, client, got, "an unlisted model is a warning, not an error")
-	assert.Nil(t, meter)
+	meter = meterCalls(client, cache, "gemini", "unlisted-model")
+	require.NotNil(t, meter, "an unlisted model is a warning, not an error, and still meters cache")
+	assert.Nil(t, meter.Pricing())
 }
 
 func TestLineMapperWithoutHead(t *testing.T) {
@@ -1544,17 +1548,61 @@ func TestWarnTruncated(t *testing.T) {
 	assert.Equal(t, "bark: warning: the model reached its output limit, so the review was cut off; it may be missing findings\n", got)
 }
 
-func TestPrintCost(t *testing.T) {
-	assert.Empty(t, captureStderr(t, func() { printCost(nil) }), "no meter, no cost")
+type cacheUsageLLM struct {
+	usages []*llm.Usage
+	i      int
+}
 
-	meter := prices.NewMeter(usageLLM{}, &prices.Pricing{Price: prices.Price{Input: 1, Output: 2}, Date: "2026-11-01"})
-	assert.Empty(t, captureStderr(t, func() { printCost(meter) }), "no calls, no cost")
+func (c *cacheUsageLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	u := c.usages[c.i]
+	c.i++
+	return llm.Response{Usage: u}, nil
+}
+
+func (c *cacheUsageLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+	return nil, nil
+}
+
+func TestPrintUsage(t *testing.T) {
+	assert.Empty(t, captureStderr(t, func() { printUsage(nil) }), "no meter, no output")
+
+	pricing := &prices.Pricing{Price: prices.Price{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 1.25}, Date: "2026-11-01"}
+	meter := prices.NewMeter(usageLLM{}, pricing)
+	assert.Empty(t, captureStderr(t, func() { printUsage(meter) }), "no calls, no output")
 
 	_, err := meter.Generate(context.Background(), "s", "p")
 	require.NoError(t, err)
-	got := captureStderr(t, func() { printCost(meter) })
-	assert.Contains(t, got, "bark: ")
-	assert.Contains(t, got, "$3.00")
+	got := captureStderr(t, func() { printUsage(meter) })
+	assert.Contains(t, got, "bark: cost $3.00 (prices from 2026-11-01)\n")
+	assert.NotContains(t, got, "bark: cache:")
+
+	cached := prices.NewMeter(&cacheUsageLLM{usages: []*llm.Usage{
+		{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+		{InputTokens: 14_000, CachedInputTokens: 12_000, OutputTokens: 200},
+	}}, pricing)
+	_, _ = cached.Generate(context.Background(), "s", "p")
+	cached.Mark("review")
+	_, _ = cached.Generate(context.Background(), "s", "p")
+	cached.Mark("check")
+
+	both := captureStderr(t, func() { printUsage(cached) })
+	lines := strings.Split(strings.TrimSuffix(both, "\n"), "\n")
+	require.Len(t, lines, 2)
+	assert.True(t, strings.HasPrefix(lines[0], "bark: cost "), "cost line comes first: %q", lines[0])
+	assert.Equal(t, "bark: cache: review wrote 12,000; check read 12,000 of 14,000 input tokens", lines[1])
+
+	unpricedCached := prices.NewMeter(&cacheUsageLLM{usages: []*llm.Usage{
+		{InputTokens: 14_000, CachedInputTokens: 12_000},
+	}}, nil)
+	_, _ = unpricedCached.Generate(context.Background(), "s", "p")
+	unpricedCached.Mark("commit")
+	assert.Equal(t, "bark: cache: read 12,000 of 14,000 input tokens\n", captureStderr(t, func() { printUsage(unpricedCached) }))
+
+	unpricedNoCache := prices.NewMeter(&cacheUsageLLM{usages: []*llm.Usage{
+		{InputTokens: 10_000, OutputTokens: 200},
+	}}, nil)
+	_, _ = unpricedNoCache.Generate(context.Background(), "s", "p")
+	assert.Empty(t, captureStderr(t, func() { printUsage(unpricedNoCache) }))
 }
 
 // isolateProvider clears every provider's credentials and points Bark's
@@ -1580,17 +1628,17 @@ func TestNewMeteredClient(t *testing.T) {
 
 	t.Run("no credentials", func(t *testing.T) {
 		isolateProvider(t)
-		_, _, err := newMeteredClient(cfg())
+		_, err := newMeteredClient(cfg())
 		assert.ErrorContains(t, err, "error creating LLM client")
 	})
 
-	t.Run("unpriced model has no meter", func(t *testing.T) {
+	t.Run("unpriced model is metered without pricing", func(t *testing.T) {
 		isolateProvider(t)
 		t.Setenv("GEMINI_API_KEY", "fake")
-		client, meter, err := newMeteredClient(cfg())
+		meter, err := newMeteredClient(cfg())
 		require.NoError(t, err)
-		assert.NotNil(t, client)
-		assert.Nil(t, meter)
+		require.NotNil(t, meter)
+		assert.Nil(t, meter.Pricing())
 	})
 
 	t.Run("priced model is metered", func(t *testing.T) {
@@ -1601,10 +1649,10 @@ func TestNewMeteredClient(t *testing.T) {
 			Providers: map[string]map[string]prices.Price{"google": {"gemini-3.6-flash": {Input: 1, Output: 2}}},
 		}))
 
-		client, meter, err := newMeteredClient(cfg())
+		meter, err := newMeteredClient(cfg())
 		require.NoError(t, err)
 		require.NotNil(t, meter)
-		assert.Equal(t, meter, client, "calls go through the meter")
+		assert.NotNil(t, meter.Pricing())
 	})
 }
 

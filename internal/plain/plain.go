@@ -368,8 +368,9 @@ func RunReview(opts ReviewOptions) error {
 	}
 
 	model, _ := opts.Config.GetLLMModel()
-	client, meter := meterCalls(client, opts.Paths.Cache, provider, model)
-	defer printCost(meter)
+	meter := meterCalls(client, opts.Paths.Cache, provider, model)
+	client = meter
+	defer printUsage(meter)
 
 	logFields := []debuglog.Field{
 		{Key: "provider", Value: provider},
@@ -859,11 +860,11 @@ func RunCommit(opts CommitOptions) error {
 	}
 	commitSystem := prompt.FormatCommitSystem(commitInstructions, opts.Hint)
 
-	client, meter, err := newMeteredClient(opts.Config)
+	client, err := newMeteredClient(opts.Config)
 	if err != nil {
 		return err
 	}
-	defer printCost(meter)
+	defer printUsage(client)
 
 	llmCtx, llmCancel := context.WithTimeout(context.Background(), opts.Config.GetLLMTimeout(config.DefaultTextTimeout))
 	defer llmCancel()
@@ -915,11 +916,11 @@ func RunPR(opts PROptions) error {
 
 	prSystem := prompt.FormatPRSystem(prInstructions)
 
-	client, meter, err := newMeteredClient(opts.Config)
+	client, err := newMeteredClient(opts.Config)
 	if err != nil {
 		return err
 	}
-	defer printCost(meter)
+	defer printUsage(client)
 
 	llmCtx, llmCancel := context.WithTimeout(context.Background(), opts.Config.GetLLMTimeout(config.DefaultTextTimeout))
 	defer llmCancel()
@@ -1455,20 +1456,20 @@ func resolvePRInstructions(values []string, cfg config.Config) (string, error) {
 }
 
 // newMeteredClient creates the configured model's client, counting what its
-// calls cost when there are prices for the model (see meterCalls).
-func newMeteredClient(cfg config.Config) (llm.LLM, *prices.Meter, error) {
+// calls cost when there are prices for the model and their prompt-cache
+// usage (see meterCalls).
+func newMeteredClient(cfg config.Config) (*prices.Meter, error) {
 	client, provider, err := llm_factory.New(context.Background(), cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error creating LLM client: %w", err)
+		return nil, fmt.Errorf("error creating LLM client: %w", err)
 	}
 	client = redact.Wrap(client, os.Stderr)
 	p, err := config.Paths()
 	if err != nil {
-		return client, nil, nil
+		return prices.NewMeter(client, nil), nil
 	}
 	model, _ := cfg.GetLLMModel()
-	client, meter := meterCalls(client, p.Cache, provider, model)
-	return client, meter, nil
+	return meterCalls(client, p.Cache, provider, model), nil
 }
 
 // Headings that set the dry run's prompts apart, unlike any line of the
@@ -1544,26 +1545,27 @@ func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string)
 	return pricing, ""
 }
 
-// meterCalls wraps client to count what its calls cost, if the repo's or
-// cacheDir's prices file lists the model. Otherwise it returns client and a
-// nil Meter (which does nothing). A prices file that can't be read, or
-// doesn't list the model, is a warning: the command goes on without costs.
-func meterCalls(client llm.LLM, cacheDir, provider, model string) (llm.LLM, *prices.Meter) {
+// meterCalls wraps client to count its token and prompt-cache usage, and
+// what its calls cost when the repo's or cacheDir's prices file lists the
+// model. A prices file that can't be read, or doesn't list the model, is a
+// warning: the command goes on without costs.
+func meterCalls(client llm.LLM, cacheDir, provider, model string) *prices.Meter {
 	pricing, err := prices.For(cacheDir, provider, model)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bark: %v; costs won't be shown\n", err)
-		return client, nil
+		pricing = nil
 	}
-	if pricing == nil {
-		return client, nil
-	}
-	meter := prices.NewMeter(client, pricing)
-	return meter, meter
+	return prices.NewMeter(client, pricing)
 }
 
-// printCost writes what the calls cost to stderr, if they were priced.
-func printCost(meter *prices.Meter) {
+// printUsage writes what the calls cost and their prompt-cache usage to
+// stderr, each only when there is something to report.
+func printUsage(meter *prices.Meter) {
 	if s := meter.Summary(); s != "" {
+		fmt.Fprintf(os.Stderr, "bark: %s\n", s)
+	}
+
+	if s := meter.CacheSummary(); s != "" {
 		fmt.Fprintf(os.Stderr, "bark: %s\n", s)
 	}
 }

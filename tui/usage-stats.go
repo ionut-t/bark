@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,7 +39,7 @@ func overlayCenter(base, modal string, width, height int) string {
 	return c.Render()
 }
 
-func renderUsageStats(stats *usageStats, s styles.Styles) string {
+func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 	if stats == nil {
 		content := s.Text.Render("No LLM usage recorded yet.")
 		content += "\n\n" + s.Subtext0.Render("esc/ctrl+t to close")
@@ -51,6 +50,11 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 			BorderForeground(s.Primary.GetForeground()).
 			Render(content)
 	}
+
+	if width <= 0 {
+		width = defaultStatsWidth
+	}
+	valueWidth := width - modalChromeWidth
 
 	title := s.Primary.Bold(true).Render("LLM Usage")
 
@@ -69,21 +73,21 @@ func renderUsageStats(stats *usageStats, s styles.Styles) string {
 		"",
 		row("Provider:", stats.provider),
 		row("Model:", stats.model),
-		row("Input:", formatTokens(stats.usage.InputTokens)+" tokens"),
+		row("Input:", prices.FormatTokens(stats.usage.InputTokens)+" tokens"),
 	}
-	if cached := stats.usage.CachedInputTokens; cached > 0 {
-		rows = append(rows, row("Cached:", formatTokens(cached)+" tokens"))
+	if cache := formatCacheCounts(stats.usage, "read", "written", valueWidth); cache != "" {
+		rows = append(rows, row("Cache:", cache))
 	}
 	rows = append(rows,
-		row("Output:", formatTokens(stats.usage.OutputTokens)+" tokens"),
-		row("Total:", formatTokens(stats.usage.TotalTokens)+" tokens"),
+		row("Output:", prices.FormatTokens(stats.usage.OutputTokens)+" tokens"),
+		row("Total:", prices.FormatTokens(stats.usage.TotalTokens)+" tokens"),
 		row("Duration:", formatDuration(d)),
 	)
 	if stats.check != nil {
-		rows = append(rows, row("Check:", formatTokens(stats.check.InputTokens)+" input, "+formatTokens(stats.check.OutputTokens)+" output tokens"))
+		rows = append(rows, row("Check:", formatCallUsage(*stats.check, valueWidth)))
 	}
 	if stats.rewrite != nil {
-		rows = append(rows, row("Rewrite:", formatTokens(stats.rewrite.InputTokens)+" input, "+formatTokens(stats.rewrite.OutputTokens)+" output tokens"))
+		rows = append(rows, row("Rewrite:", formatCallUsage(*stats.rewrite, valueWidth)))
 	}
 	if p := stats.pricing; p != nil {
 		total, parts := costSummary(stats, p)
@@ -133,23 +137,57 @@ func costSummary(stats *usageStats, p *prices.Pricing) (total, parts string) {
 	return prices.FormatUSD(usd) + from, strings.Join(items, ", ")
 }
 
-func formatTokens(n int64) string {
-	s := strconv.FormatInt(n, 10)
-	if len(s) <= 3 {
-		return s
+const (
+	defaultStatsWidth = 80
+	// modalChromeWidth is the border (2), horizontal padding (4), and
+	// 15-column label that sit alongside each row value.
+	modalChromeWidth = 21
+)
+
+func formatCacheCounts(u llm.Usage, readLabel, writeLabel string, maxWidth int) string {
+	var parts []string
+	if u.CachedInputTokens > 0 {
+		parts = append(parts, prices.FormatTokens(u.CachedInputTokens)+" "+readLabel)
 	}
-	var b strings.Builder
-	lead := len(s) % 3
-	if lead > 0 {
-		b.WriteString(s[:lead])
+	if u.CacheWriteTokens > 0 {
+		parts = append(parts, prices.FormatTokens(u.CacheWriteTokens)+" "+writeLabel)
 	}
-	for i := lead; i < len(s); i += 3 {
-		if b.Len() > 0 {
-			b.WriteByte(',')
+
+	joined := strings.Join(parts, ", ")
+	if len(parts) > 1 && len(joined) > maxWidth {
+		return strings.Join(parts, "\n")
+	}
+	return joined
+}
+
+func formatCallUsage(u llm.Usage, maxWidth int) string {
+	baseIn := prices.FormatTokens(u.InputTokens) + " input"
+	out := prices.FormatTokens(u.OutputTokens) + " output tokens"
+	io := baseIn + ", " + out
+	if len(io) > maxWidth {
+		io = baseIn + "\n" + out
+	}
+
+	cache := formatCacheCounts(u, "cached", "cache write", maxWidth)
+	if cache == "" {
+		return io
+	}
+
+	if !strings.Contains(cache, "\n") {
+		in := baseIn + " (" + cache + ")"
+		single := in + ", " + out
+		if len(single) <= maxWidth {
+			return single
 		}
-		b.WriteString(s[i : i+3])
+		if len(in) <= maxWidth {
+			return in + "\n" + out
+		}
+		if len(cache)+2 <= maxWidth {
+			return io + "\n(" + cache + ")"
+		}
 	}
-	return b.String()
+
+	return io + "\n" + cache
 }
 
 func formatDuration(d time.Duration) string {

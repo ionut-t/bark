@@ -106,6 +106,7 @@ func TestNilMeter(t *testing.T) {
 	var m *Meter
 	m.Mark("review")
 	assert.Empty(t, m.Summary())
+	assert.Empty(t, m.CacheSummary())
 	assert.Nil(t, m.Pricing())
 	assert.Nil(t, m.Cost())
 	usd, calls := m.Total()
@@ -165,4 +166,156 @@ func TestMeterCountsGenerateShared(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 2.0, m.total, 1e-9)
 	assert.False(t, llm.SharesPrompts(NewMeter(fakeLLM{}, testPricing)))
+}
+
+type seqLLM struct {
+	usages []*llm.Usage
+	i      int
+}
+
+func (s *seqLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	u := s.usages[s.i]
+	s.i++
+	return llm.Response{Content: "ok", Usage: u}, nil
+}
+
+func (s *seqLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+	u := s.usages[s.i]
+	s.i++
+	out := make(chan llm.Response, 2)
+	errc := make(chan error, 1)
+	out <- llm.Response{Content: "o"}
+	out <- llm.Response{Content: "k", Usage: u}
+	close(out)
+	close(errc)
+	return out, errc
+}
+
+type seqSharingLLM struct{ *seqLLM }
+
+func (seqSharingLLM) SharesPrompts() bool { return true }
+
+func (s seqSharingLLM) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	return s.Generate(ctx, system, prompt)
+}
+
+func TestMeterCacheSummary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no calls or no cache usage", func(t *testing.T) {
+		t.Parallel()
+
+		m := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 10_000, OutputTokens: 500}}, testPricing)
+		assert.Empty(t, m.CacheSummary())
+
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+		assert.Empty(t, m.CacheSummary())
+	})
+
+	t.Run("single step read, write, and both", func(t *testing.T) {
+		t.Parallel()
+
+		mRead := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 12_000, CachedInputTokens: 10_000}}, testPricing)
+		_, _ = mRead.Generate(context.Background(), "s", "p")
+		mRead.Mark("commit")
+		assert.Equal(t, "cache: read 10,000 of 12,000 input tokens", mRead.CacheSummary())
+
+		mWrite := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 12_000, CacheWriteTokens: 12_000}}, testPricing)
+		_, _ = mWrite.Generate(context.Background(), "s", "p")
+		mWrite.Mark("review")
+		assert.Equal(t, "cache: wrote 12,000 input tokens", mWrite.CacheSummary())
+
+		mBoth := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 12_500, CachedInputTokens: 2_000, CacheWriteTokens: 10_000}}, testPricing)
+		_, _ = mBoth.Generate(context.Background(), "s", "p")
+		mBoth.Mark("review")
+		assert.Equal(t, "cache: read 2,000 of 12,500, wrote 10,000 input tokens", mBoth.CacheSummary())
+	})
+
+	t.Run("multi-step write then read", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+			{InputTokens: 14_000, CachedInputTokens: 12_000, OutputTokens: 200},
+		}}
+		m := NewMeter(client, testPricing)
+
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("review")
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("check")
+
+		assert.Equal(t, "cache: review wrote 12,000; check read 12,000 of 14,000 input tokens", m.CacheSummary())
+	})
+
+	t.Run("multi-step with miss keeps active step name and omits zero-cache steps", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 12_000, CacheWriteTokens: 12_000},
+			{InputTokens: 14_000},
+			{InputTokens: 800},
+		}}
+		m := NewMeter(client, testPricing)
+
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("review")
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("check")
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("verdict rewrite")
+
+		assert.Equal(t, "cache: review wrote 12,000 input tokens", m.CacheSummary())
+	})
+
+	t.Run("trailing unmarked other step, stream, and GenerateShared", func(t *testing.T) {
+		t.Parallel()
+
+		client := seqSharingLLM{&seqLLM{usages: []*llm.Usage{
+			{InputTokens: 12_500, CachedInputTokens: 2_000, CacheWriteTokens: 10_000},
+			{InputTokens: 14_000, CachedInputTokens: 12_000},
+			{InputTokens: 2_000, CachedInputTokens: 1_500},
+		}}}
+		m := NewMeter(client, testPricing)
+
+		out, errc := m.Stream(context.Background(), "s", "p")
+		for range out {
+		}
+		require.NoError(t, <-errc)
+		m.Mark("review")
+
+		_, err := llm.GenerateShared(context.Background(), m, "s", "shared", "p")
+		require.NoError(t, err)
+		m.Mark("check")
+
+		_, err = m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+
+		assert.Equal(t, "cache: review read 2,000 of 12,500, wrote 10,000; check read 12,000 of 14,000; other read 1,500 of 2,000 input tokens", m.CacheSummary())
+	})
+
+	t.Run("unpriced meter tracks cache without cost", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+			{InputTokens: 14_000, CachedInputTokens: 12_000, OutputTokens: 200},
+		}}
+		m := NewMeter(client, nil)
+
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("review")
+		_, _ = m.Generate(context.Background(), "s", "p")
+		m.Mark("check")
+
+		assert.Nil(t, m.Pricing())
+		assert.Nil(t, m.Cost())
+		assert.Empty(t, m.Summary())
+		usd, calls := m.Total()
+		assert.Zero(t, usd)
+		assert.Zero(t, calls)
+		assert.Equal(t, "cache: review wrote 12,000; check read 12,000 of 14,000 input tokens", m.CacheSummary())
+	})
 }

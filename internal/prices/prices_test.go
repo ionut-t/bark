@@ -343,3 +343,24 @@ func TestParseLeavesOutModelsThatDontWriteText(t *testing.T) {
 	assert.Contains(t, f.Providers["google"], "gemini-3.1-pro-preview", "a model without modalities is kept")
 	assert.Equal(t, 7, f.Models())
 }
+
+func TestFormatTokens(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		n    int64
+		want string
+	}{
+		{n: 0, want: "0"},
+		{n: 500, want: "500"},
+		{n: 1_000, want: "1,000"},
+		{n: 12_345, want: "12,345"},
+		{n: 1_234_567, want: "1,234,567"},
+		{n: -100, want: "-100"},
+		{n: -1_000, want: "-1,000"},
+	}
+
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, FormatTokens(tc.n))
+	}
+}

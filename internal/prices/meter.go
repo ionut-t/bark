@@ -9,7 +9,8 @@ import (
 	"github.com/ionut-t/bark/v2/internal/llm"
 )
 
-// Meter is an llm.LLM that adds up what the calls made through it cost.
+// Meter is an llm.LLM that adds up what the calls made through it cost
+// (when pricing is non-nil) and their token and prompt-cache usage.
 type Meter struct {
 	llm.LLM
 	pricing *Pricing
@@ -17,10 +18,30 @@ type Meter struct {
 	mu               sync.Mutex
 	calls, marked    int
 	total, markedUSD float64
+	tokens, markedT  counts
 	parts            []part
 }
 
-// NewMeter wraps client so the cost of its calls is counted at pricing.
+type counts struct {
+	input      int64
+	cacheRead  int64
+	cacheWrite int64
+}
+
+func (c counts) sub(other counts) counts {
+	return counts{
+		input:      c.input - other.input,
+		cacheRead:  c.cacheRead - other.cacheRead,
+		cacheWrite: c.cacheWrite - other.cacheWrite,
+	}
+}
+
+func (c counts) hasCache() bool {
+	return c.cacheRead > 0 || c.cacheWrite > 0
+}
+
+// NewMeter wraps client to count its token and prompt-cache usage, and
+// what its calls cost at pricing when pricing is non-nil.
 func NewMeter(client llm.LLM, pricing *Pricing) *Meter {
 	return &Meter{LLM: client, pricing: pricing}
 }
@@ -78,22 +99,31 @@ func (m *Meter) add(u *llm.Usage) {
 	if u == nil {
 		return
 	}
-	cost := m.pricing.Cost(*u)
+
+	var cost float64
+	if m.pricing != nil {
+		cost = m.pricing.Cost(*u)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls++
 	m.total += cost
+	m.tokens.input += u.InputTokens
+	m.tokens.cacheRead += u.CachedInputTokens
+	m.tokens.cacheWrite += u.CacheWriteTokens
 }
 
-// part is the cost of the calls one step of a command made.
+// part is the cost and token counts of the calls one step of a command made.
 type part struct {
-	label string
-	usd   float64
+	label  string
+	usd    float64
+	tokens counts
 }
 
 // Mark names the calls made since the last Mark (e.g. "review", "check")
-// for Summary. Without calls since, it does nothing. A nil Meter does
-// nothing.
+// for Summary and CacheSummary. Without calls since, it does nothing. A nil
+// Meter does nothing.
 func (m *Meter) Mark(label string) {
 	if m == nil {
 		return
@@ -103,14 +133,18 @@ func (m *Meter) Mark(label string) {
 	if m.calls == m.marked {
 		return
 	}
-	m.parts = append(m.parts, part{label: label, usd: m.total - m.markedUSD})
-	m.marked, m.markedUSD = m.calls, m.total
+	m.parts = append(m.parts, part{
+		label:  label,
+		usd:    m.total - m.markedUSD,
+		tokens: m.tokens.sub(m.markedT),
+	})
+	m.marked, m.markedUSD, m.markedT = m.calls, m.total, m.tokens
 }
 
 // Total returns the cost of every call so far, and how many there were. A
-// nil Meter has none.
+// nil Meter or one without pricing has none.
 func (m *Meter) Total() (usd float64, calls int) {
-	if m == nil {
+	if m == nil || m.pricing == nil {
 		return 0, 0
 	}
 	m.mu.Lock()
@@ -140,6 +174,69 @@ func (m *Meter) Summary() string {
 	return s + " (prices from " + c.PricesDate + ")"
 }
 
+// CacheSummary describes how many input tokens each marked step read from
+// or wrote to the provider's prompt cache, omitting steps with no cache
+// activity:
+//
+//	cache: review wrote 12,000; check read 12,000 of 14,000 input tokens
+//
+// It is empty when no call used the cache, or for a nil Meter.
+func (m *Meter) CacheSummary() string {
+	if m == nil {
+		return ""
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.calls == 0 || !m.tokens.hasCache() {
+		return ""
+	}
+
+	hasOther := m.calls > m.marked
+	stepCount := len(m.parts)
+	if hasOther {
+		stepCount++
+	}
+	named := stepCount > 1
+
+	var items []string
+	add := func(p part) {
+		if !p.tokens.hasCache() {
+			return
+		}
+		item := formatStepCache(p.tokens)
+		if named {
+			item = p.label + " " + item
+		}
+		items = append(items, item)
+	}
+	for _, p := range m.parts {
+		add(p)
+	}
+	if hasOther {
+		add(part{label: "other", tokens: m.tokens.sub(m.markedT)})
+	}
+
+	return "cache: " + strings.Join(items, "; ") + " input tokens"
+}
+
+func formatStepCache(c counts) string {
+	var parts []string
+	if c.cacheRead > 0 {
+		r := "read " + FormatTokens(c.cacheRead)
+		if c.input > 0 {
+			r += " of " + FormatTokens(c.input)
+		}
+		parts = append(parts, r)
+	}
+	if c.cacheWrite > 0 {
+		parts = append(parts, "wrote "+FormatTokens(c.cacheWrite))
+	}
+
+	return strings.Join(parts, ", ")
+}
+
 // Cost is what a command's model calls cost, as `bark review --format json`
 // reports it.
 type Cost struct {
@@ -162,9 +259,9 @@ type Step struct {
 
 // Cost returns what the calls cost so far, with each marked step's part
 // (see Mark), rounded to a millionth of a dollar. It is nil without calls,
-// or for a nil Meter.
+// without pricing, or for a nil Meter.
 func (m *Meter) Cost() *Cost {
-	if m == nil {
+	if m == nil || m.pricing == nil {
 		return nil
 	}
 	m.mu.Lock()

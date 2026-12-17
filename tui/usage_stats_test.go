@@ -76,7 +76,7 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 		assertCost(t, "$0.0434 (prices from 2026-11-09)", "review $0.0120, check $0.0305, verdict rewrite $0.0009", m.lastUsage, tiered)
 
 		s := styles.New(true)
-		got := renderUsageStats(m.lastUsage, s)
+		got := renderUsageStats(m.lastUsage, s, 80)
 		checkIdx := strings.Index(got, "Check:")
 		rewriteIdx := strings.Index(got, "Rewrite:")
 		require.Greater(t, checkIdx, -1)
@@ -104,7 +104,7 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 		assertCost(t, "$0.0439 (prices from 2026-11-09)", "review $0.0120, check $0.0310, verdict rewrite $0.0009", m.lastUsage, testPricing)
 
 		s := styles.New(true)
-		got := renderUsageStats(m.lastUsage, s)
+		got := renderUsageStats(m.lastUsage, s, 80)
 		assert.Contains(t, got, "Rewrite:")
 		assert.Contains(t, got, "800 input, 40 output tokens")
 	})
@@ -123,7 +123,7 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 			check:   &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
 			pricing: testPricing,
 		}
-		got := renderUsageStats(stats, s)
+		got := renderUsageStats(stats, s, 80)
 		assert.Contains(t, got, "Check:")
 		assert.Contains(t, got, "30,000 input, 500 output tokens")
 		assert.Contains(t, got, "$0.0430 (prices from 2026-11-09)")
@@ -132,7 +132,7 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 		assert.NotContains(t, got, "verdict rewrite")
 
 		stats.pricing = nil
-		assert.NotContains(t, renderUsageStats(stats, s), "Cost:")
+		assert.NotContains(t, renderUsageStats(stats, s, 80), "Cost:")
 	})
 
 	t.Run("with rewrite", func(t *testing.T) {
@@ -144,7 +144,7 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 			rewrite: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
 			pricing: testPricing,
 		}
-		got := renderUsageStats(stats, s)
+		got := renderUsageStats(stats, s, 80)
 		checkIdx := strings.Index(got, "Check:")
 		rewriteIdx := strings.Index(got, "Rewrite:")
 		require.Greater(t, checkIdx, -1)
@@ -161,7 +161,7 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 		}
 
 		stats.pricing = nil
-		withoutPrice := renderUsageStats(stats, s)
+		withoutPrice := renderUsageStats(stats, s, 80)
 		assert.NotContains(t, withoutPrice, "Cost:")
 		assert.Contains(t, withoutPrice, "Rewrite:")
 	})
@@ -189,4 +189,204 @@ func TestOverlayCenter(t *testing.T) {
 	for l := range strings.SplitSeq(wide, "\n") {
 		assert.LessOrEqual(t, len(l), 20, "the modal is clamped to the width")
 	}
+}
+
+func TestRenderUsageStatsShowsCacheUsage(t *testing.T) {
+	t.Parallel()
+
+	s := styles.New(true)
+
+	t.Run("no cache usage renders no cache row or notes", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage:   llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+			check:   &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			rewrite: &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.NotContains(t, got, "Cache:")
+		assert.NotContains(t, got, "Cached:")
+		assert.NotContains(t, got, "cached")
+		assert.NotContains(t, got, "cache write")
+	})
+
+	t.Run("primary cache read only", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage: llm.Usage{InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 500, TotalTokens: 12_500},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "Cache:")
+		assert.Contains(t, got, "10,000 read")
+		assert.NotContains(t, got, "written")
+	})
+
+	t.Run("primary cache write only", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage: llm.Usage{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500, TotalTokens: 12_500},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "Cache:")
+		assert.Contains(t, got, "12,000 written")
+		assert.NotContains(t, got, "read")
+	})
+
+	t.Run("primary cache read and write", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			usage: llm.Usage{InputTokens: 12_500, CachedInputTokens: 2_000, CacheWriteTokens: 10_000, OutputTokens: 500, TotalTokens: 13_000},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "Cache:")
+		assert.Contains(t, got, "2,000 read, 10,000 written")
+	})
+
+	t.Run("check and rewrite inline cache notes stay within 80 columns", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name    string
+			check   *llm.Usage
+			rewrite *llm.Usage
+			wants   []string
+		}{
+			{
+				name:  "check read only",
+				check: &llm.Usage{InputTokens: 30_000, CachedInputTokens: 28_000, OutputTokens: 500},
+				wants: []string{"30,000 input (28,000 cached), 500 output tokens"},
+			},
+			{
+				name:  "check write only",
+				check: &llm.Usage{InputTokens: 30_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+				wants: []string{"30,000 input (12,000 cache write), 500 output tokens"},
+			},
+			{
+				name:    "check read and write wraps cleanly and rewrite shows cached",
+				check:   &llm.Usage{InputTokens: 30_000, CachedInputTokens: 28_000, CacheWriteTokens: 1_500, OutputTokens: 500},
+				rewrite: &llm.Usage{InputTokens: 1_800, CachedInputTokens: 1_000, OutputTokens: 40},
+				wants: []string{
+					"30,000 input (28,000 cached, 1,500 cache write)",
+					"500 output tokens",
+					"1,800 input (1,000 cached), 40 output tokens",
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				stats := &usageStats{
+					usage:   llm.Usage{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+					check:   tc.check,
+					rewrite: tc.rewrite,
+					pricing: testPricing,
+				}
+				got := renderUsageStats(stats, s, 80)
+				for _, want := range tc.wants {
+					assert.Contains(t, got, want)
+				}
+				for line := range strings.SplitSeq(got, "\n") {
+					assert.LessOrEqual(t, lipgloss.Width(line), 80, "line %q", line)
+				}
+			})
+		}
+	})
+
+	t.Run("check inline cache wraps within a 60-column terminal without truncating output", func(t *testing.T) {
+		t.Parallel()
+
+		const narrowWidth = 60
+		base := strings.Repeat(strings.Repeat(" ", narrowWidth)+"\n", 24) + strings.Repeat(" ", narrowWidth)
+
+		cases := []struct {
+			name  string
+			check *llm.Usage
+			wants []string
+		}{
+			{
+				name:  "read only",
+				check: &llm.Usage{InputTokens: 30_000, CachedInputTokens: 28_000, OutputTokens: 500},
+				wants: []string{"30,000 input (28,000 cached)", "500 output tokens"},
+			},
+			{
+				name:  "write only",
+				check: &llm.Usage{InputTokens: 30_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+				wants: []string{"30,000 input (12,000 cache write)", "500 output tokens"},
+			},
+			{
+				name:  "read and write",
+				check: &llm.Usage{InputTokens: 30_000, CachedInputTokens: 28_000, CacheWriteTokens: 1_500, OutputTokens: 500},
+				wants: []string{"30,000 input, 500 output tokens", "(28,000 cached, 1,500 cache write)"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				stats := &usageStats{
+					usage: llm.Usage{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+					check: tc.check,
+				}
+				modal := renderUsageStats(stats, s, narrowWidth)
+				for line := range strings.SplitSeq(modal, "\n") {
+					assert.LessOrEqual(t, lipgloss.Width(line), narrowWidth, "line %q", line)
+				}
+
+				overlaid := overlayCenter(base, modal, narrowWidth, 25)
+				for _, want := range tc.wants {
+					assert.Contains(t, overlaid, want)
+				}
+			})
+		}
+	})
+
+	t.Run("sub-60-column terminals wrap primary cache and fallback call usage without clipping", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("50-column check read and write", func(t *testing.T) {
+			t.Parallel()
+
+			const width = 50
+			base := strings.Repeat(strings.Repeat(" ", width)+"\n", 24) + strings.Repeat(" ", width)
+			stats := &usageStats{
+				usage: llm.Usage{InputTokens: 12_000, OutputTokens: 500},
+				check: &llm.Usage{InputTokens: 30_000, CachedInputTokens: 28_000, CacheWriteTokens: 1_500, OutputTokens: 500},
+			}
+			modal := renderUsageStats(stats, s, width)
+			for line := range strings.SplitSeq(modal, "\n") {
+				assert.LessOrEqual(t, lipgloss.Width(line), width, "line %q", line)
+			}
+
+			overlaid := overlayCenter(base, modal, width, 25)
+			for _, want := range []string{"30,000 input", "500 output tokens", "28,000 cached", "1,500 cache write"} {
+				assert.Contains(t, overlaid, want)
+			}
+		})
+
+		t.Run("44-column primary cache read and write", func(t *testing.T) {
+			t.Parallel()
+
+			const width = 44
+			base := strings.Repeat(strings.Repeat(" ", width)+"\n", 24) + strings.Repeat(" ", width)
+			stats := &usageStats{
+				usage: llm.Usage{InputTokens: 400_000, CachedInputTokens: 280_000, CacheWriteTokens: 120_000, OutputTokens: 500},
+			}
+			modal := renderUsageStats(stats, s, width)
+			for line := range strings.SplitSeq(modal, "\n") {
+				assert.LessOrEqual(t, lipgloss.Width(line), width, "line %q", line)
+			}
+
+			overlaid := overlayCenter(base, modal, width, 25)
+			for _, want := range []string{"280,000 read", "120,000 written"} {
+				assert.Contains(t, overlaid, want)
+			}
+		})
+	})
 }
