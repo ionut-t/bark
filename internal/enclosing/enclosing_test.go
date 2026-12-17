@@ -979,6 +979,21 @@ func TestKeepDensest_ReclaimsChildLinesToFitParent(t *testing.T) {
 	assert.Equal(t, [][]int{{1}}, active, "parent should replace child after reclaiming child's lines")
 }
 
+func TestKeepDensest_SkipsOversizedBlocks(t *testing.T) {
+	files := []string{"service.ts"}
+	perFile := [][]block{
+		{
+			makeTestBlock("LargeService", 25, makeLines(1, 25), 0, 300),
+			makeTestBlock("first", 4, makeLines(1, 4), 10, 50),
+			makeTestBlock("second", 5, makeLines(6, 5), 60, 120),
+		},
+	}
+
+	active := keepDensest(files, perFile, 10)
+
+	assert.Equal(t, [][]int{{1, 2}}, active, "small children should still be kept when oversized parent cannot fit")
+}
+
 func TestBudgetHeap_Less(t *testing.T) {
 	t.Parallel()
 
@@ -1060,6 +1075,7 @@ class Second {
 		"   reset() {\n" +
 		"-    this.n = 0;\n" +
 		"+    this.n = 1;\n" +
+		"   }\n" +
 		"@@ -10,2 +10,2 @@\n" +
 		"   reset() {\n" +
 		"-    this.n = 0;\n" +
@@ -1079,30 +1095,38 @@ class Second {
 	assert.Len(t, snippets, 2)
 }
 
-func TestIsTestFile(t *testing.T) {
+func TestIsTestPath(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		path string
-		want bool
+		path     string
+		wantPath bool
+		wantFile bool
 	}{
-		{"a_test.go", true},
-		{"pkg/test_helper.py", true},
-		{"src/app.test.ts", true},
-		{"src/app.spec.tsx", true},
-		{"src/__tests__/a.ts", true},
-		{"test/service.js", true},
-		{"tests/integration.rs", true},
-		{"pkg/tests/helper.py", true},
-		{"src/tests.ts", false},
-		{"src/attest/main.go", false},
-		{"src/service.go", false},
+		{"a_test.go", true, true},
+		{"pkg/test_helper.py", true, true},
+		{"src/app.test.ts", true, true},
+		{"src/App.Test.tsx", true, true},
+		{"src/app.spec.tsx", true, true},
+		{"__tests__/a.ts", true, true},
+		{"src/__tests__/a.ts", true, true},
+		{"src/__Tests__/a.ts", true, true},
+		{"test/service.js", true, false},
+		{"tests/integration.rs", true, false},
+		{"tests/support.js", true, false},
+		{"Tests/support.js", true, false},
+		{"pkg/tests/helper.py", true, false},
+		{"src/__tests__/../service.ts", false, false},
+		{"src/tests.ts", false, false},
+		{"src/attest/main.go", false, false},
+		{"src/service.go", false, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, isTestFile(tt.path))
+			assert.Equal(t, tt.wantPath, isTestPath(tt.path))
+			assert.Equal(t, tt.wantFile, isTestFile(tt.path))
 		})
 	}
 }

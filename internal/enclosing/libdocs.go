@@ -101,7 +101,7 @@ func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
 		if isType {
 			rank = 1
 		}
-		if isTestFile(c.Path) {
+		if isTestPath(c.Path) {
 			rank += 2
 		}
 

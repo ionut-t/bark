@@ -1317,7 +1317,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 			seen[key] = s
 			sites++
 
-			if isTestFile(p) {
+			if isTestPath(p) {
 				test = append(test, s)
 			} else {
 				prod = append(prod, s)
@@ -1805,20 +1805,36 @@ func (r *related) dynamicImports(f *parsedFile, imp tsImport, d decl) bool {
 	return mod != "" && slices.ContainsFunc(r.findExport(mod, imp.name, refCall, map[string]bool{}), d.same)
 }
 
+// isTestFile reports whether p is a test file by filename convention or under
+// __tests__/. Related-declaration candidate lookup uses this so helpers under
+// test/ or tests/ stay eligible.
 func isTestFile(p string) bool {
 	p = strings.ToLower(p)
-	base := path.Base(p)
-	if strings.HasPrefix(base, "test_") ||
+	return isTestBase(path.Base(p)) || hasDir(p, "__tests__")
+}
+
+// isTestPath reports whether p is a test file or sits inside a conventional
+// test directory (test/, tests/, __tests__/). Used for prod-over-test ranking.
+func isTestPath(p string) bool {
+	p = strings.ToLower(p)
+	return isTestBase(path.Base(p)) || hasDir(p, "__tests__", "test", "tests")
+}
+
+func isTestBase(base string) bool {
+	return strings.HasPrefix(base, "test_") ||
 		strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "_test") ||
-		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
-		return true
+		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
+}
+
+func hasDir(p string, names ...string) bool {
+	dir := path.Dir(p)
+	if dir == "." {
+		return false
 	}
 
-	if dir := path.Dir(p); dir != "." {
-		for seg := range strings.SplitSeq(dir, "/") {
-			if seg == "test" || seg == "tests" || seg == "__tests__" {
-				return true
-			}
+	for seg := range strings.SplitSeq(dir, "/") {
+		if slices.Contains(names, seg) {
+			return true
 		}
 	}
 

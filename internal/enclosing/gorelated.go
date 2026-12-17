@@ -248,7 +248,7 @@ func (r *related) goCallerPieces(
 		}
 		seen[key] = s
 
-		if isTestFile(cs.Path) {
+		if isTestPath(cs.Path) {
 			test = append(test, s)
 		} else {
 			prod = append(prod, s)

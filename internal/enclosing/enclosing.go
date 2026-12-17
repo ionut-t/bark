@@ -747,10 +747,14 @@ func keepDensest(files []string, perFile [][]block, budget int) [][]int {
 		parents[f] = parentIndices(blocks)
 		refs[f] = make([]budgetRef, len(blocks))
 		holders[f] = make(map[int][]int)
-		test := isTestFile(files[f])
+		test := isTestPath(files[f])
 
 		for i, b := range blocks {
 			lines := b.lines()
+			if lines > budget {
+				refs[f][i].heapIdx = -1
+				continue
+			}
 			refs[f][i] = budgetRef{
 				file:       f,
 				i:          i,
