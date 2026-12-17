@@ -76,13 +76,13 @@ func (c *providerCredentials) detectProvider() (string, error) {
 	if c.hasAnthropic {
 		return "anthropic", nil
 	}
-	if c.hasOpenRouter {
-		return "openrouter", nil
-	}
 	if c.hasOllama {
 		return "ollama", nil
 	}
-	return "", fmt.Errorf("%w: set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, OLLAMA_HOST, or both VERTEXAI_PROJECT_ID and VERTEXAI_LOCATION", ErrNoProviderConfigured)
+	if c.hasOpenRouter {
+		return "openrouter", nil
+	}
+	return "", fmt.Errorf("%w: set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, OLLAMA_HOST, OPENROUTER_API_KEY, or both VERTEXAI_PROJECT_ID and VERTEXAI_LOCATION", ErrNoProviderConfigured)
 }
 
 // validateProvider checks if credentials exist for the specified provider

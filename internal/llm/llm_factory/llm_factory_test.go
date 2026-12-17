@@ -72,6 +72,7 @@ func TestResolveProvider(t *testing.T) {
 	vertexOnly := &providerCredentials{hasVertexAI: true}
 	geminiOnly := &providerCredentials{hasGemini: true}
 	openRouterOnly := &providerCredentials{hasOpenRouter: true}
+	ollamaAndOpenRouter := &providerCredentials{hasOllama: true, hasOpenRouter: true}
 
 	tests := []struct {
 		name     string
@@ -110,6 +111,8 @@ func TestResolveProvider(t *testing.T) {
 		{name: "vendor/model keeps configured", provider: "openrouter", model: "qwen/qwen3-coder", creds: all, want: "openrouter"},
 		{name: "vendor/model not inferred over other provider", provider: "gemini", model: "qwen/qwen3-coder", creds: all, want: "gemini"},
 		{name: "vendor/model without provider detects openrouter when only its key is set", model: "qwen/qwen3-coder", creds: openRouterOnly, want: "openrouter"},
+		{name: "vendor/model without provider keeps local ollama over openrouter", model: "qwen/qwen3-coder", creds: ollamaAndOpenRouter, want: "ollama"},
+		{name: "unknown without provider keeps local ollama over openrouter", model: "llama3", creds: ollamaAndOpenRouter, want: "ollama"},
 		{name: "vendor/model without provider prefers direct provider keys", model: "qwen/qwen3-coder", creds: all, want: "gemini"},
 		{name: "ollama tag isn't openai", provider: "ollama", model: "gpt-oss:20b", creds: all, want: "ollama"},
 		{name: "unknown without provider detects", model: "llama3", creds: geminiOnly, want: "gemini"},

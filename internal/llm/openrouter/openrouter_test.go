@@ -9,6 +9,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -240,8 +241,9 @@ func TestErrorsNameOpenRouter(t *testing.T) {
 	t.Run("raw metadata fallback is dropped and secrets/control chars sanitized", func(t *testing.T) {
 		t.Parallel()
 
-		secret := "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
-		body := `{"error":{"code":502,"message":"\u001b[31mBad key ` + secret + `\nline2\u001b[0m","metadata":{"raw":"raw upstream dump ` + secret + `"}}}`
+		secret := "sk-" + "proj-" + strings.Repeat("Ab3_-", 10)
+		splitSecret := "sk-" + `\u001b[31m` + "proj-" + strings.Repeat("Ab3_-", 10)
+		body := `{"error":{"code":502,"message":"\u001b[31mBad key ` + splitSecret + `\nline2\u001b[0m","metadata":{"raw":"raw upstream dump ` + secret + `"}}}`
 
 		c := newClient("qwen/qwen3-coder", "k", "", option.WithHTTPClient(&http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -260,6 +262,73 @@ func TestErrorsNameOpenRouter(t *testing.T) {
 		assert.NotContains(t, err.Error(), secret)
 		assert.NotContains(t, err.Error(), "raw upstream dump")
 		assert.NotContains(t, err.Error(), "\x1b")
+	})
+
+	t.Run("metadata.raw as JSON object in HTTP and SSE errors", func(t *testing.T) {
+		t.Parallel()
+
+		httpBody := `{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":{"error":{"message":"upstream object error"}}}}}`
+		c := newClient("qwen/qwen3-coder", "k", "", option.WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(httpBody)),
+					Request:    r,
+				}, nil
+			}),
+		}), option.WithMaxRetries(0))
+
+		_, err := c.Generate(t.Context(), "", "prompt")
+		require.Error(t, err)
+		assert.Equal(t, "openrouter API error (502 Bad Gateway): Provider returned error: upstream object error", err.Error())
+
+		sse := "data: " + httpBody + "\n\n"
+		sc := newClient("qwen/qwen3-coder", "k", "", option.WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+					Request:    r,
+				}, nil
+			}),
+		}), option.WithMaxRetries(0))
+
+		out, errc := sc.Stream(t.Context(), "", "prompt")
+		for range out {
+		}
+		streamErr := <-errc
+		require.Error(t, streamErr)
+		assert.Equal(t, "openrouter stream error: Provider returned error: upstream object error", streamErr.Error())
+	})
+
+	t.Run("unhandled SSE error object without message uses fixed fallback and preserves Unwrap", func(t *testing.T) {
+		t.Parallel()
+
+		secret := "sk-" + "proj-" + strings.Repeat("Ab3_-", 10)
+		sse := "data: " + `{"error":{"code":500,"metadata":{"secret":"` + secret + `"}}}` + "\n\n"
+		c := newClient("qwen/qwen3-coder", "k", "", option.WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+					Request:    r,
+				}, nil
+			}),
+		}), option.WithMaxRetries(0))
+
+		out, errc := c.Stream(t.Context(), "", "prompt")
+		for range out {
+		}
+		err := <-errc
+		require.Error(t, err)
+		assert.Equal(t, "openrouter stream error: upstream error", err.Error())
+		assert.NotContains(t, err.Error(), secret)
+
+		var se *ssestream.StreamError
+		assert.ErrorAs(t, err, &se)
 	})
 
 	t.Run("HTTP 200 top-level error without status surfaces provider message", func(t *testing.T) {

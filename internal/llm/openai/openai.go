@@ -155,10 +155,12 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 		params := o.params(ctx, system, prompt)
 
 		stream := o.client.Responses.NewStreaming(ctx, params)
+		var usage *llm.Usage
+		var truncated, finished bool
 		// Runs before close(errChan). The send must not block: errChan may
 		// already hold an earlier error that nobody reads, so the first wins.
 		defer func() {
-			if err := stream.Close(); err != nil {
+			if err := stream.Close(); err != nil && !finished {
 				select {
 				case errChan <- fmt.Errorf("close stream: %w", err):
 				default:
@@ -166,8 +168,7 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			}
 		}()
 
-		var usage *llm.Usage
-		var truncated, finished bool
+	streamLoop:
 		for stream.Next() {
 			select {
 			case <-ctx.Done():
@@ -179,15 +180,15 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			event := stream.Current()
 			switch event.Type {
 			case "response.completed":
-				usage = usageOf(event.AsResponseCompleted().Response.Usage)
+				usage = responseUsage(event.AsResponseCompleted().Response)
 				finished = true
-				continue
+				break streamLoop
 			case "response.incomplete":
 				resp := event.AsResponseIncomplete().Response
-				usage = usageOf(resp.Usage)
+				usage = responseUsage(resp)
 				truncated = atLimit(resp)
 				finished = true
-				continue
+				break streamLoop
 			case "response.failed":
 				resp := event.AsResponseFailed().Response
 				errChan <- o.failedError(resp.Error)
@@ -222,21 +223,24 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			}
 		}
 
+		if finished {
+			if usage != nil || truncated {
+				select {
+				case out <- llm.Response{Usage: usage, Truncated: truncated, Time: time.Now()}:
+				case <-ctx.Done():
+					errChan <- ctx.Err()
+					return
+				}
+			}
+			return
+		}
+
 		if err := stream.Err(); err != nil {
 			errChan <- o.wrapError(err)
-		} else if !finished {
-			if ctx.Err() != nil {
-				errChan <- ctx.Err()
-			} else {
-				errChan <- fmt.Errorf("%s stream ended before the response completed", o.providerName())
-			}
-		} else if usage != nil || truncated {
-			select {
-			case out <- llm.Response{Usage: usage, Truncated: truncated, Time: time.Now()}:
-			case <-ctx.Done():
-				errChan <- ctx.Err()
-				return
-			}
+		} else if ctx.Err() != nil {
+			errChan <- ctx.Err()
+		} else {
+			errChan <- fmt.Errorf("%s stream ended before the response completed", o.providerName())
 		}
 	}()
 
@@ -308,21 +312,40 @@ func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParam
 		return llm.Response{}, o.wrapError(err)
 	}
 
+	usage := responseUsage(*resp)
+	truncated := atLimit(*resp)
+
 	if resp.Status == responses.ResponseStatusFailed || resp.Error.Message != "" || resp.Error.Code != "" {
-		return llm.Response{}, o.failedError(resp.Error)
+		return llm.Response{
+			Time:      time.Now(),
+			Usage:     usage,
+			Truncated: truncated,
+		}, o.failedError(resp.Error)
 	}
 
 	text := resp.OutputText()
 	if text == "" {
-		return llm.Response{}, fmt.Errorf("no response from LLM")
+		return llm.Response{
+			Time:      time.Now(),
+			Usage:     usage,
+			Truncated: truncated,
+		}, fmt.Errorf("no response from LLM")
 	}
 
 	return llm.Response{
 		Content:   text,
 		Time:      time.Now(),
-		Usage:     usageOf(resp.Usage),
-		Truncated: atLimit(*resp),
+		Usage:     usage,
+		Truncated: truncated,
 	}, nil
+}
+
+func responseUsage(resp responses.Response) *llm.Usage {
+	raw := resp.JSON.Usage.Raw()
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	return usageOf(resp.Usage)
 }
 
 func (o *OpenAI) failedError(err responses.ResponseError) error {
@@ -360,6 +383,23 @@ func (e *apiError) Error() string {
 
 func (e *apiError) Unwrap() error { return e.err }
 
+// streamError surfaces a sanitized message for *ssestream.StreamError without
+// exposing raw upstream event payloads in Error(), while preserving Unwrap.
+type streamError struct {
+	provider string
+	message  string
+	err      error
+}
+
+func (e *streamError) Error() string {
+	if e.message != "" {
+		return fmt.Sprintf("%s stream error: %s", e.provider, e.message)
+	}
+	return fmt.Sprintf("%s stream error: upstream error", e.provider)
+}
+
+func (e *streamError) Unwrap() error { return e.err }
+
 func (o *OpenAI) wrapError(err error) error {
 	if err == nil {
 		return nil
@@ -380,17 +420,19 @@ func (o *OpenAI) wrapError(err error) error {
 			Error struct {
 				Message  string `json:"message"`
 				Metadata struct {
-					Raw string `json:"raw"`
+					Raw json.RawMessage `json:"raw"`
 				} `json:"metadata"`
 			} `json:"error"`
 		}
+		var msg string
 		if json.Unmarshal(se.Event.Data, &payload) == nil {
-			msg := appendDetail(sanitizeErrorMessage(payload.Error.Message), extractRawMessage(payload.Error.Metadata.Raw))
-			if msg != "" {
-				return fmt.Errorf("%s stream error: %s", o.providerName(), msg)
-			}
+			msg = appendDetail(sanitizeErrorMessage(payload.Error.Message), extractRawMessage(payload.Error.Metadata.Raw))
 		}
-		return fmt.Errorf("%s stream error: %w", o.providerName(), err)
+		return &streamError{
+			provider: o.providerName(),
+			message:  msg,
+			err:      err,
+		}
 	}
 
 	return fmt.Errorf("%s request failed: %w", o.providerName(), err)
@@ -402,7 +444,7 @@ func metadataDetail(f respjson.Field) string {
 		return ""
 	}
 	var meta struct {
-		Raw string `json:"raw"`
+		Raw json.RawMessage `json:"raw"`
 	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
 		return ""
@@ -410,10 +452,17 @@ func metadataDetail(f respjson.Field) string {
 	return extractRawMessage(meta.Raw)
 }
 
-func extractRawMessage(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+func extractRawMessage(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
 		return ""
+	}
+	var encoded string
+	if json.Unmarshal([]byte(trimmed), &encoded) == nil {
+		trimmed = strings.TrimSpace(encoded)
+		if trimmed == "" || trimmed == "null" {
+			return ""
+		}
 	}
 	var nested struct {
 		Message string `json:"message"`
@@ -421,7 +470,7 @@ func extractRawMessage(raw string) string {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal([]byte(raw), &nested) == nil {
+	if json.Unmarshal([]byte(trimmed), &nested) == nil {
 		if m := sanitizeErrorMessage(nested.Error.Message); m != "" {
 			return m
 		}
@@ -440,7 +489,6 @@ func sanitizeErrorMessage(msg string) string {
 	if msg == "" {
 		return ""
 	}
-	msg, _ = redact.Mask(msg)
 	msg = ansiEscapeRE.ReplaceAllString(msg, "")
 	msg = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
@@ -449,6 +497,7 @@ func sanitizeErrorMessage(msg string) string {
 		return r
 	}, msg)
 	msg = strings.Join(strings.Fields(msg), " ")
+	msg, _ = redact.Mask(msg)
 	runes := []rune(msg)
 	if len(runes) > maxErrorMessageRunes {
 		return string(runes[:maxErrorMessageRunes]) + "..."

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/llm/llmtest"
@@ -343,4 +344,93 @@ func TestGenerateFailedPromptTooLongAndStatuslessErrorEnvelope(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, "openai request failed: upstream stalled", err.Error())
 	})
+}
+
+func TestGenerateEmptyTextPreservesUsageAndTruncated(t *testing.T) {
+	t.Parallel()
+
+	body := `{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"incomplete",` +
+		`"incomplete_details":{"reason":"max_output_tokens"},"output":[],` +
+		`"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":0},"output_tokens":500,"output_tokens_details":{"reasoning_tokens":500},"total_tokens":600,"cost":0.0123}}`
+
+	o := &OpenAI{
+		model: "gpt-test",
+		client: openai.NewClient(
+			option.WithAPIKey("test"),
+			option.WithBaseURL("http://llm.test"),
+			option.WithHTTPClient(llmtest.JSONClient(body)),
+			option.WithMaxRetries(0),
+		),
+	}
+
+	resp, err := o.Generate(t.Context(), "", "prompt")
+	require.EqualError(t, err, "no response from LLM")
+	assert.True(t, resp.Truncated)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, int64(600), resp.Usage.TotalTokens)
+	require.NotNil(t, resp.Usage.Cost)
+	assert.InDelta(t, 0.0123, *resp.Usage.Cost, 1e-12)
+}
+
+func TestStreamStopsImmediatelyOnTerminalEventWithoutEOF(t *testing.T) {
+	t.Parallel()
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+
+	go func() {
+		_, _ = pw.Write([]byte(
+			"event: response.output_text.delta\n" +
+				`data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"done","logprobs":[],"sequence_number":1}` + "\n\n" +
+				"event: response.completed\n" +
+				`data: {"type":"response.completed","sequence_number":2,"response":` + responseJSON("completed", "null") + `}` + "\n\n",
+		))
+		// Keep pipe open without sending EOF to prove Stream exits on the terminal event.
+	}()
+
+	o := &OpenAI{
+		model: "gpt-test",
+		client: openai.NewClient(
+			option.WithAPIKey("test"),
+			option.WithBaseURL("http://llm.test"),
+			option.WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       pr,
+						Request:    r,
+					}, nil
+				}),
+			}),
+			option.WithMaxRetries(0),
+		),
+	}
+
+	out, errc := o.Stream(t.Context(), "", "prompt")
+	done := make(chan struct{})
+	var text string
+	var usage *llm.Usage
+	var streamErr error
+	go func() {
+		defer close(done)
+		for r := range out {
+			text += r.Content
+			if r.Usage != nil {
+				usage = r.Usage
+			}
+		}
+		streamErr = <-errc
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream waited for EOF after response.completed")
+	}
+
+	require.NoError(t, streamErr)
+	assert.Equal(t, "done", text)
+	require.NotNil(t, usage)
+	assert.Equal(t, int64(15), usage.TotalTokens)
 }
