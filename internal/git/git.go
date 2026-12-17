@@ -845,8 +845,9 @@ func HasCommit(ctx context.Context, sha string) bool {
 var ErrNoOrigin = errors.New("remote origin is not configured")
 
 // urlCredentialsRe matches userinfo in a URL so credentials embedded in a
-// remote or proxy URL are never echoed in error messages.
-var urlCredentialsRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/?#\s]+@`)
+// remote or proxy URL are never echoed in error messages. When a URL is
+// ambiguous, the pattern masks too much rather than too little.
+var urlCredentialsRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@`)
 
 // FetchCommit fetches sha from origin into the local repository without tags
 // or updating FETCH_HEAD, so commits no branch points to anymore (for example,

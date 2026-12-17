@@ -1383,14 +1383,24 @@ func TestFetchCommit(t *testing.T) {
 				want: "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
 			},
 			{
-				name: "query parameter with @ stays unchanged",
-				in:   "fatal: unable to access 'https://example.com?contact=ops@example.net'",
-				want: "fatal: unable to access 'https://example.com?contact=ops@example.net'",
+				name: "question mark in password is masked",
+				in:   "fatal: unable to access 'https://user:pa?ss@host/repo'",
+				want: "fatal: unable to access 'https://[REDACTED]@host/repo'",
 			},
 			{
-				name: "fragment with @ stays unchanged",
+				name: "hash in password is masked",
+				in:   "fatal: unable to access 'https://user:pa#ss@host/repo'",
+				want: "fatal: unable to access 'https://[REDACTED]@host/repo'",
+			},
+			{
+				name: "query parameter with @ over-masks rather than leaking",
+				in:   "fatal: unable to access 'https://example.com?contact=ops@example.net'",
+				want: "fatal: unable to access 'https://[REDACTED]@example.net'",
+			},
+			{
+				name: "fragment with @ over-masks rather than leaking",
 				in:   "fatal: unable to access 'https://example.com#ops@example.net'",
-				want: "fatal: unable to access 'https://example.com#ops@example.net'",
+				want: "fatal: unable to access 'https://[REDACTED]@example.net'",
 			},
 		}
 
