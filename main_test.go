@@ -70,6 +70,8 @@ func runBarkIn(t *testing.T, home string, in *os.File, args ...string) barkResul
 		"HOME=" + home,
 		"PATH=" + os.Getenv("PATH"),
 		"TERM=dumb",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -251,6 +253,9 @@ func TestSourceFlag_DoesNotWaitOnOpenStdin(t *testing.T) {
 // picked from it is only looked up among the reviewers: a path there must
 // not read a local file into the prompt.
 func TestPreferredReviewers_PathNotRead(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 	secret := filepath.Join(t.TempDir(), "private.md")
 	require.NoError(t, os.WriteFile(secret, []byte("PRIVATE-NOTES-CONTENT"), 0o644))
 

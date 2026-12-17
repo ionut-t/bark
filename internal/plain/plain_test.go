@@ -1366,6 +1366,9 @@ func TestResolveReviewer(t *testing.T) {
 	// Run from a subdirectory, the repository's reviewer is still found
 	// at its root.
 	t.Run("repo reviewer file from a subdirectory", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 		root := t.TempDir()
 		t.Chdir(root)
 		require.NoError(t, exec.Command("git", "init", "-q").Run())

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -120,6 +119,9 @@ func TestCommitIgnoredOnlyChanges(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 			dir := t.TempDir()
 			t.Chdir(dir)
 			gitRun(t, dir, "init", "-q", "-b", "main")
@@ -204,13 +206,14 @@ func TestReviewOptionSetsStagedOnly(t *testing.T) {
 // list, and going back from the reviewers shows the list, loaded already,
 // to pick another.
 func TestReviewHash(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"},
-	} {
-		require.NoError(t, exec.Command("git", args...).Run())
-	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+	gitRun(t, dir, "init", "-q")
+	gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "first")
+
 	commit, err := git.GetCommit(t.Context(), "HEAD")
 	require.NoError(t, err)
 
