@@ -622,6 +622,160 @@ func TestReviewDiff_NewSideFile(t *testing.T) {
 	})
 }
 
+func TestReviewDiff_PinnedToCommit(t *testing.T) {
+	lockSpecs := []string{":(top,glob)**/yarn.lock"}
+	panicPick := func(string) bool { panic("git diffs these") }
+
+	t.Run("branch", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		commitFile(t, dir, "base.txt", "feature base\n")
+		commitFile(t, dir, "yarn.lock", "pkg 1.0\n")
+
+		r, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+		require.NoError(t, err)
+		assert.True(t, IsCommitSHA(r.source))
+
+		runGit(t, dir, "checkout", "main")
+		commitFile(t, dir, "main-later.txt", "later on main\n")
+
+		content, err := r.NewSideFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "feature\n", string(content))
+
+		content, err = r.NewSideFile(t.Context(), "base.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "feature base\n", string(content))
+
+		content, err = r.RepoFile(t.Context(), "base.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "feature base\n", string(content))
+
+		got, err := r.Grep(t.Context(), "feature", "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"base.txt", "feature.txt"}, got)
+
+		got, err = r.Grep(t.Context(), "later", "*.txt")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+
+		runGit(t, dir, "reset", "--hard", "feature")
+		pathsDiff, ok := r.PathsDiff(t.Context(), lockSpecs, panicPick)
+		assert.True(t, ok)
+		assert.Contains(t, pathsDiff, "+pkg 1.0")
+	})
+
+	t.Run("commit with relative ref", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("second\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "yarn.lock"), []byte("pkg 2.0\n"), 0o644))
+		runGit(t, dir, "add", "feature.txt", "yarn.lock")
+		runGit(t, dir, "commit", "-m", "second with lockfile")
+		commitFile(t, dir, "feature.txt", "third\n")
+
+		r, err := GetReviewDiff(t.Context(), CommitDiff("HEAD~1"))
+		require.NoError(t, err)
+		assert.True(t, IsCommitSHA(r.source))
+
+		runGit(t, dir, "checkout", "main")
+
+		content, err := r.NewSideFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "second\n", string(content))
+
+		content, err = r.RepoFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "second\n", string(content))
+
+		_, err = r.NewSideFile(t.Context(), "main-only.txt")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+
+		got, err := r.Grep(t.Context(), "second", "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"feature.txt"}, got)
+
+		got, err = r.Grep(t.Context(), "third", "*.txt")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+
+		got, err = r.Grep(t.Context(), "added", "*.txt")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+
+		pathsDiff, ok := r.PathsDiff(t.Context(), lockSpecs, panicPick)
+		assert.True(t, ok)
+		assert.Contains(t, pathsDiff, "+pkg 2.0")
+	})
+
+	t.Run("commit with branch name", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("v1\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "yarn.lock"), []byte("pkg 1.0\n"), 0o644))
+		runGit(t, dir, "add", "feature.txt", "yarn.lock")
+		runGit(t, dir, "commit", "-m", "v1 with lockfile")
+
+		r, err := GetReviewDiff(t.Context(), CommitDiff("feature"))
+		require.NoError(t, err)
+		assert.True(t, IsCommitSHA(r.source))
+
+		commitFile(t, dir, "feature.txt", "v2\n")
+
+		content, err := r.NewSideFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "v1\n", string(content))
+
+		content, err = r.RepoFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "v1\n", string(content))
+
+		got, err := r.Grep(t.Context(), "v1", "*.txt")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"feature.txt"}, got)
+
+		got, err = r.Grep(t.Context(), "v2", "*.txt")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+
+		pathsDiff, ok := r.PathsDiff(t.Context(), lockSpecs, panicPick)
+		assert.True(t, ok)
+		assert.Contains(t, pathsDiff, "+pkg 1.0")
+	})
+
+	t.Run("commit with annotated tag", func(t *testing.T) {
+		dir := newDivergedRepo(t)
+		runGit(t, dir, "tag", "-a", "v1", "-m", "release")
+
+		r, err := GetReviewDiff(t.Context(), CommitDiff("v1"))
+		require.NoError(t, err)
+		assert.Equal(t, revParse(t, dir, "HEAD"), r.source)
+
+		runGit(t, dir, "tag", "-d", "v1")
+
+		content, err := r.NewSideFile(t.Context(), "feature.txt")
+		require.NoError(t, err)
+		assert.Equal(t, "feature\n", string(content))
+	})
+
+	t.Run("commit rejects non-commit", func(t *testing.T) {
+		newDivergedRepo(t)
+
+		_, err := GetReviewDiff(t.Context(), CommitDiff("HEAD^{tree}"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a commit")
+
+		_, err = GetReviewDiff(t.Context(), CommitDiff("no-such-commit"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a commit")
+
+		_, err = GetReviewDiff(t.Context(), CommitDiff("^HEAD"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a commit")
+
+		_, err = GetReviewDiff(t.Context(), BranchDiff("^main"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a commit")
+	})
+}
+
 func TestReviewDiff_NewSideIsRemote(t *testing.T) {
 	dir := newDivergedRepo(t)
 	localSHA := revParse(t, dir, "feature")
