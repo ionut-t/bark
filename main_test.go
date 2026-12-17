@@ -67,7 +67,7 @@ func runBarkIn(t *testing.T, home string, in *os.File, args ...string) barkResul
 		cmd.Stdin = in
 	}
 	cmd.Dir = home
-	cmd.Env = gittest.IsolatedEnv([]string{
+	cmd.Env = gittest.IsolatedEnv(t, []string{
 		"HOME=" + home,
 		"PATH=" + os.Getenv("PATH"),
 		"TERM=dumb",

@@ -3,26 +3,37 @@ package gittest
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
 
+const isolatedGlobalConfig = "[core]\n\texcludesFile =\n\tattributesFile =\n"
+
 type envPair struct {
 	key   string
 	value string
 }
 
-func isolatedPairs() []envPair {
+func writeIsolatedGlobalConfig(t testing.TB) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(path, []byte(isolatedGlobalConfig), 0o644); err != nil {
+		t.Fatalf("write isolated gitconfig: %v", err)
+	}
+
+	return path
+}
+
+func isolatedPairs(globalCfg string) []envPair {
 	return []envPair{
-		{key: "GIT_CONFIG_GLOBAL", value: os.DevNull},
+		{key: "GIT_CONFIG_GLOBAL", value: globalCfg},
 		{key: "GIT_CONFIG_NOSYSTEM", value: "1"},
-		{key: "GIT_CONFIG_COUNT", value: "2"},
-		{key: "GIT_CONFIG_KEY_0", value: "core.excludesFile"},
-		{key: "GIT_CONFIG_VALUE_0", value: os.DevNull},
-		{key: "GIT_CONFIG_KEY_1", value: "core.attributesFile"},
-		{key: "GIT_CONFIG_VALUE_1", value: os.DevNull},
+		{key: "GIT_ATTR_NOSYSTEM", value: "1"},
+		{key: "GIT_CONFIG_COUNT", value: "0"},
 		{key: "GIT_CONFIG_PARAMETERS", value: ""},
 	}
 }
@@ -48,8 +59,10 @@ func isIsolatedKey(key string, pairs []envPair) bool {
 // IsolatedEnv returns a copy of env with inherited git configuration variables
 // stripped and isolation entries appended so git ignores user, system,
 // command-scope, and default XDG excludes/attributes configuration.
-func IsolatedEnv(env []string) []string {
-	pairs := isolatedPairs()
+func IsolatedEnv(t testing.TB, env []string) []string {
+	t.Helper()
+
+	pairs := isolatedPairs(writeIsolatedGlobalConfig(t))
 	out := make([]string, 0, len(env)+len(pairs))
 
 	for _, entry := range env {
@@ -73,7 +86,7 @@ func IsolatedEnv(env []string) []string {
 // from the parent process.
 //
 // It mutates environment variables, so the test can't be parallel.
-func IsolateConfig(t *testing.T) {
+func IsolateConfig(t testing.TB) {
 	t.Helper()
 
 	// Enforce the non-parallel guard and restore any existing GIT_CONFIG on
@@ -83,7 +96,7 @@ func IsolateConfig(t *testing.T) {
 		t.Fatalf("unset GIT_CONFIG: %v", err)
 	}
 
-	for _, p := range isolatedPairs() {
+	for _, p := range isolatedPairs(writeIsolatedGlobalConfig(t)) {
 		t.Setenv(p.key, p.value)
 	}
 }

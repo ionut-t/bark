@@ -17,7 +17,7 @@ func gitRun(t *testing.T, dir string, args ...string) {
 
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(gittest.IsolatedEnv(os.Environ()),
+	cmd.Env = append(gittest.IsolatedEnv(t, os.Environ()),
 		"GIT_AUTHOR_NAME=t",
 		"GIT_AUTHOR_EMAIL=t@t",
 		"GIT_COMMITTER_NAME=t",

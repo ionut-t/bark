@@ -153,13 +153,49 @@ func TestIsolateConfig_IgnoresDefaultExcludesAndAttributes(t *testing.T) {
 	assertDefaultExcludesAndAttributesIgnored(t, os.Environ())
 }
 
+func assertRepoExcludesAndAttributesRespected(t *testing.T, env []string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	runGit(t, dir, env, "init", "-q")
+
+	exclPath := filepath.Join(dir, "local.ignore")
+	attrPath := filepath.Join(dir, "local.attributes")
+	require.NoError(t, os.WriteFile(exclPath, []byte("*.ignored\n"), 0o644))
+	require.NoError(t, os.WriteFile(attrPath, []byte("*.bin binary\n"), 0o644))
+
+	runGit(t, dir, env, "config", "core.excludesFile", exclPath)
+	runGit(t, dir, env, "config", "core.attributesFile", attrPath)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.ignored"), []byte("x\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.bin"), []byte("hello\n"), 0o644))
+	runGit(t, dir, env, "add", "a.bin")
+
+	runGit(t, dir, env, "check-ignore", "a.ignored")
+
+	diff := exec.Command("git", "diff", "--cached")
+	diff.Dir = dir
+	diff.Env = env
+
+	out, err := diff.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), "Binary files")
+}
+
+func TestIsolateConfig_RespectsRepoExcludesAndAttributes(t *testing.T) {
+	setupXDGConfig(t)
+	IsolateConfig(t)
+
+	assertRepoExcludesAndAttributesRespected(t, os.Environ())
+}
+
 func TestIsolatedEnv(t *testing.T) {
 	for _, tt := range signingCases(t) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.setup(t)
 
 			dir := t.TempDir()
-			env := IsolatedEnv(os.Environ())
+			env := IsolatedEnv(t, os.Environ())
 			env = append(env,
 				"GIT_AUTHOR_NAME=t",
 				"GIT_AUTHOR_EMAIL=t@t",
@@ -177,11 +213,17 @@ func TestIsolatedEnv_RemovesGitConfig(t *testing.T) {
 	extCfg := filepath.Join(t.TempDir(), "external-gitconfig")
 	t.Setenv("GIT_CONFIG", extCfg)
 
-	assertConfigWriteStaysInRepo(t, extCfg, IsolatedEnv(os.Environ()))
+	assertConfigWriteStaysInRepo(t, extCfg, IsolatedEnv(t, os.Environ()))
 }
 
 func TestIsolatedEnv_IgnoresDefaultExcludesAndAttributes(t *testing.T) {
 	setupXDGConfig(t)
 
-	assertDefaultExcludesAndAttributesIgnored(t, IsolatedEnv(os.Environ()))
+	assertDefaultExcludesAndAttributesIgnored(t, IsolatedEnv(t, os.Environ()))
+}
+
+func TestIsolatedEnv_RespectsRepoExcludesAndAttributes(t *testing.T) {
+	setupXDGConfig(t)
+
+	assertRepoExcludesAndAttributesRespected(t, IsolatedEnv(t, os.Environ()))
 }
