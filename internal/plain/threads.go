@@ -233,7 +233,7 @@ func threadsToCheck(w io.Writer, hist prreview.History, checking bool, head, sin
 		return nil, nil
 	}
 
-	maps.fetchMissing(w, threadCommits(hist.Threads))
+	maps.fetchMissing(context.Background(), w, threadCommits(hist.Threads))
 
 	return changedThreads(w, hist.Threads, threadCodeAt(maps, since))
 }
@@ -297,7 +297,7 @@ func newLineMaps(head string) *lineMaps {
 // head isn't local, no valid commit is missing, or an earlier fetch already
 // hit an unrecoverable remote failure (such as ErrNoOrigin or a timeout).
 // w receives a progress line before fetching begins.
-func (l *lineMaps) fetchMissing(w io.Writer, commits []string) {
+func (l *lineMaps) fetchMissing(ctx context.Context, w io.Writer, commits []string) {
 	if l.head == "" || len(commits) == 0 || l.stopErr != nil {
 		return
 	}
@@ -318,19 +318,19 @@ func (l *lineMaps) fetchMissing(w io.Writer, commits []string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 
 	// Only fetch when head is local (without head, GetLineMap would still fail).
-	if !git.HasCommit(ctx, l.head) {
+	if !git.HasCommit(checkCtx, l.head) {
 		return
 	}
 
 	var missing []string
 	for _, c := range candidates {
-		if !git.HasCommit(ctx, c) {
-			if ctx.Err() != nil {
-				l.stopErr = ctx.Err()
+		if !git.HasCommit(checkCtx, c) {
+			if checkCtx.Err() != nil {
+				l.stopErr = checkCtx.Err()
 				return
 			}
 
@@ -345,7 +345,7 @@ func (l *lineMaps) fetchMissing(w io.Writer, commits []string) {
 		_, _ = fmt.Fprintf(w, "bark: fetching %d missing commit(s) from origin\n", len(missing))
 	}
 
-	totalCtx, totalCancel := context.WithTimeout(context.Background(), l.totalTimeout)
+	totalCtx, totalCancel := context.WithTimeout(ctx, l.totalTimeout)
 	defer totalCancel()
 
 	fetchedAny := false

@@ -470,7 +470,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		}
 
 		var dismissW strings.Builder
-		maps.fetchMissing(&dismissW, prreview.DismissedCommits(fs, prior))
+		maps.fetchMissing(t.Context(), &dismissW, prreview.DismissedCommits(fs, prior))
 		assert.Empty(t, dismissW.String())
 
 		mapper := lineMapper(maps)
@@ -514,7 +514,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 		var w strings.Builder
 		maps := newLineMaps(head)
-		maps.fetchMissing(&w, prreview.DismissedCommits(fs, prior))
+		maps.fetchMissing(t.Context(), &w, prreview.DismissedCommits(fs, prior))
 		got := sameLinesHint(&w, prior, lineMapper(maps))(fs)
 
 		assert.Equal(t, map[int]findings.Finding{0: prior[0]}, got)
@@ -530,7 +530,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 		var w strings.Builder
 		maps := newLineMaps(head)
-		maps.fetchMissing(&w, []string{orphaned})
+		maps.fetchMissing(t.Context(), &w, []string{orphaned})
 		assert.Equal(t, "bark: fetching 1 missing commit(s) from origin\n", w.String())
 
 		_, err1 := maps.get(orphaned, "a.go")
@@ -541,7 +541,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		// print progress nor retry the fetch, while still reporting the recorded reason.
 		runGitCmd(t, ".", "remote", "set-url", "origin", remoteURL)
 		w.Reset()
-		maps.fetchMissing(&w, []string{orphaned})
+		maps.fetchMissing(t.Context(), &w, []string{orphaned})
 		assert.Empty(t, w.String())
 
 		_, err2 := maps.get(orphaned, "b.go")
@@ -616,7 +616,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 		var w strings.Builder
 		maps := newLineMaps(head)
-		maps.fetchMissing(&w, []string{head})
+		maps.fetchMissing(t.Context(), &w, []string{head})
 		assert.Empty(t, w.String())
 		assert.Empty(t, maps.fetched)
 
@@ -625,7 +625,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 		// When commit is local and head is missing, commit must not be fetched.
 		missingHead := newLineMaps(strings.Repeat("c", 40))
-		missingHead.fetchMissing(&w, []string{head})
+		missingHead.fetchMissing(t.Context(), &w, []string{head})
 		assert.Empty(t, w.String())
 		assert.Empty(t, missingHead.fetched)
 
@@ -703,13 +703,13 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			return git.FetchCommit(ctx, sha)
 		}
 
-		maps.fetchMissing(nil, []string{older})
+		maps.fetchMissing(t.Context(), nil, []string{older})
 		_, err := maps.get(older, "a.go")
 		require.ErrorIs(t, err, git.ErrCommitMissing)
 
 		// Phase 2 (e.g. dismissed points): fetching newer brings older in as an ancestor
 		// and clears the stale ErrCommitMissing entry from l.lookups.
-		maps.fetchMissing(nil, []string{newer})
+		maps.fetchMissing(t.Context(), nil, []string{newer})
 
 		m, err := maps.get(older, "a.go")
 		require.NoError(t, err)
@@ -732,12 +732,12 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			}
 
 			var w strings.Builder
-			maps.fetchMissing(&w, []string{c1, c2})
+			maps.fetchMissing(t.Context(), &w, []string{c1, c2})
 			assert.Equal(t, 1, calls, "must stop after first ErrNoOrigin")
 
 			// A later phase with a brand-new commit must not fetch again or print progress.
 			w.Reset()
-			maps.fetchMissing(&w, []string{c3})
+			maps.fetchMissing(t.Context(), &w, []string{c3})
 			assert.Equal(t, 1, calls, "subsequent phase must not retry after ErrNoOrigin")
 			assert.Empty(t, w.String())
 
@@ -759,12 +759,12 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			}
 
 			var w strings.Builder
-			maps.fetchMissing(&w, []string{c1, c2})
+			maps.fetchMissing(t.Context(), &w, []string{c1, c2})
 			assert.Equal(t, 1, calls, "must stop after first timeout")
 
 			// A later phase with a brand-new commit must not fetch again or print progress.
 			w.Reset()
-			maps.fetchMissing(&w, []string{c3})
+			maps.fetchMissing(t.Context(), &w, []string{c3})
 			assert.Equal(t, 1, calls, "subsequent phase must not retry after timeout")
 			assert.Empty(t, w.String())
 
@@ -790,7 +790,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			}
 
 			var w strings.Builder
-			maps.fetchMissing(&w, []string{c1, c2})
+			maps.fetchMissing(t.Context(), &w, []string{c1, c2})
 			assert.Equal(t, 1, calls, "must stop once fetchCtx expires")
 
 			_, err2 := maps.get(c2, "a.go")
@@ -798,24 +798,31 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 			assert.ErrorContains(t, err2, context.DeadlineExceeded.Error())
 		})
 
-		t.Run("total fetch budget expires before next commit", func(t *testing.T) {
+		t.Run("total fetch budget bounds fetch deadline and stops before next commit", func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
 			calls := 0
 			maps := newLineMaps(head)
-			maps.fetchTimeout = time.Second
-			maps.totalTimeout = 15 * time.Millisecond
+			maps.fetchTimeout = time.Hour
+			maps.totalTimeout = time.Minute
 			maps.fetch = func(ctx context.Context, _ string) error {
 				calls++
-				<-ctx.Done()
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok, "fetch context must inherit totalTimeout deadline")
+				assert.LessOrEqual(t, time.Until(deadline), maps.totalTimeout)
+				assert.Greater(t, time.Until(deadline), time.Duration(0))
+				cancel()
 				return nil
 			}
 
 			var w strings.Builder
-			maps.fetchMissing(&w, []string{c1, c2})
-			assert.Equal(t, 1, calls, "must stop when totalCtx expires between commits")
+			maps.fetchMissing(parent, &w, []string{c1, c2})
+			assert.Equal(t, 1, calls, "must stop when totalCtx ends between commits")
 
 			_, err2 := maps.get(c2, "a.go")
 			require.ErrorIs(t, err2, git.ErrCommitMissing)
-			assert.ErrorContains(t, err2, context.DeadlineExceeded.Error())
+			assert.ErrorContains(t, err2, context.Canceled.Error())
 		})
 	})
 
@@ -824,12 +831,12 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 		var w strings.Builder
 		maps := newLineMaps(head)
-		maps.fetchMissing(&w, []string{"", "abc1234", "HEAD:main"})
+		maps.fetchMissing(t.Context(), &w, []string{"", "abc1234", "HEAD:main"})
 		assert.Empty(t, w.String())
 		assert.Empty(t, maps.fetched)
 
 		// Actually exercises w == nil when fetching a missing commit.
-		maps.fetchMissing(nil, []string{orphaned})
+		maps.fetchMissing(t.Context(), nil, []string{orphaned})
 		assert.True(t, git.HasCommit(t.Context(), orphaned))
 	})
 }

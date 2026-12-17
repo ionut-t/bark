@@ -1382,6 +1382,16 @@ func TestFetchCommit(t *testing.T) {
 				in:   "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
 				want: "fatal: unable to access 'https://github.com/org/repo.git/' by user@example.com",
 			},
+			{
+				name: "query parameter with @ stays unchanged",
+				in:   "fatal: unable to access 'https://example.com?contact=ops@example.net'",
+				want: "fatal: unable to access 'https://example.com?contact=ops@example.net'",
+			},
+			{
+				name: "fragment with @ stays unchanged",
+				in:   "fatal: unable to access 'https://example.com#ops@example.net'",
+				want: "fatal: unable to access 'https://example.com#ops@example.net'",
+			},
 		}
 
 		for _, tc := range cases {

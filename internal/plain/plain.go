@@ -461,7 +461,7 @@ func RunReview(opts ReviewOptions) error {
 		checkReview.Prior = hist.Findings
 		if hint := sameLinesHint(os.Stderr, hist.Findings, lineMapper(maps)); hint != nil {
 			checkReview.SameLines = func(fs []findings.Finding) map[int]findings.Finding {
-				maps.fetchMissing(os.Stderr, prreview.DismissedCommits(fs, hist.Findings))
+				maps.fetchMissing(context.Background(), os.Stderr, prreview.DismissedCommits(fs, hist.Findings))
 				return hint(fs)
 			}
 		}
