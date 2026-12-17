@@ -65,7 +65,7 @@ func (c *Client) Mask(system, prompt string) (string, string) {
 // placeholders for text in the code (a string that will break at runtime)
 // and copy them into the code they suggest.
 const Note = "Note: placeholders such as `[REDACTED:aws-access-key-id]` above stand for values Bark masked because they look like secrets. " +
-	"The code holds the original value, not the placeholder: don't treat a placeholder as a bug in the code, " +
+	"The original text holds the original value, not the placeholder: don't treat a placeholder as a bug in the code, " +
 	"don't judge whether the value is real, and never copy a placeholder into code you write."
 
 // Prompts masks the secrets in a call's system prompt and prompt, as

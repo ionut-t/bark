@@ -196,6 +196,7 @@ func TestNoteDoesNotClaimRealSecret(t *testing.T) {
 	assert.NotContains(t, lower, "hardcoded secret")
 
 	assert.Contains(t, Note, "`[REDACTED:aws-access-key-id]`")
+	assert.Contains(t, Note, "masked because they look like secrets")
 	assert.Contains(t, Note, "don't treat a placeholder as a bug")
 	assert.Contains(t, Note, "don't judge whether the value is real")
 	assert.Contains(t, Note, "never copy a placeholder into code you write")
