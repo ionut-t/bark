@@ -17,8 +17,7 @@ func gitRun(t *testing.T, dir string, args ...string) {
 
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), gittest.IsolatedEnv()...)
-	cmd.Env = append(cmd.Env,
+	cmd.Env = append(gittest.IsolatedEnv(os.Environ()),
 		"GIT_AUTHOR_NAME=t",
 		"GIT_AUTHOR_EMAIL=t@t",
 		"GIT_COMMITTER_NAME=t",
@@ -54,6 +53,7 @@ func TestGitRunIgnoresExternalConfig(t *testing.T) {
 		{
 			name: "system config",
 			setup: func(t *testing.T) {
+				t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
 				t.Setenv("GIT_CONFIG_SYSTEM", writeConfig(t))
 			},
 		},
