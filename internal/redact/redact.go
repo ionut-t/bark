@@ -1,8 +1,8 @@
 // Package redact masks secrets in text before it's sent to a model
 // provider: API keys of the common providers and private keys, found by
-// their shape with Bark's own rules and Betterleaks'. It makes no model call. A masked secret becomes a
-// placeholder that names its kind, such as [REDACTED:github-token], so the
-// model can still point out that a secret is hard-coded.
+// their shape with Bark's own rules and Betterleaks'. It makes no model call.
+// A masked secret becomes a placeholder that names its kind, such as
+// [REDACTED:github-token].
 //
 // Masking never adds or removes a line, so line numbers in a masked diff or
 // file still hold, and masked text masks to itself.

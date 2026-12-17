@@ -555,7 +555,7 @@ Two sets of rules do the finding:
   - private keys (`-----BEGIN … PRIVATE KEY-----` blocks)
 - **[Betterleaks](https://github.com/betterleaks/betterleaks)'**, a few hundred of them: GitLab, npm, PyPI, SendGrid, Twilio, Hugging Face and Azure storage keys, JWTs, and some generic ones (a random-looking value assigned to something like `api_key`). It's built in, needs nothing installed, makes no network calls, and skips lock files, `go.sum` and vendored code.
 
-A masked secret becomes a placeholder naming its kind, like `[REDACTED:github-token]`, so the review can still tell you off for hard-coding it. The prompt ends with a note telling the model the real code has the real secret. Bark warns on stderr once per secret (the TUI does it when it exits):
+A masked secret becomes a placeholder naming its kind, like `[REDACTED:github-token]`. The prompt ends with a note telling the model the placeholder stands for a masked value rather than text in the code, and not to copy it into code it writes. Bark warns on stderr once per secret (the TUI does it when it exits):
 
 ```
 bark: warning: masked 1 secret(s) before sending them to the model provider: aws-access-key-id (config/prod.env)

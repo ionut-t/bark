@@ -187,3 +187,16 @@ func TestClientSharedPromptMatchesWithSecretInSystem(t *testing.T) {
 
 	assert.Equal(t, rec.prompts[0], rec.shared[0])
 }
+
+func TestNoteDoesNotClaimRealSecret(t *testing.T) {
+	lower := strings.ToLower(Note)
+
+	assert.NotContains(t, lower, "real secret")
+	assert.NotContains(t, lower, "hard-coded secret")
+	assert.NotContains(t, lower, "hardcoded secret")
+
+	assert.Contains(t, Note, "`[REDACTED:aws-access-key-id]`")
+	assert.Contains(t, Note, "don't treat a placeholder as a bug")
+	assert.Contains(t, Note, "don't judge whether the value is real")
+	assert.Contains(t, Note, "never copy a placeholder into code you write")
+}

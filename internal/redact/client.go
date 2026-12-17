@@ -64,9 +64,9 @@ func (c *Client) Mask(system, prompt string) (string, string) {
 // Note ends a prompt that had secrets masked. Without it, models take the
 // placeholders for text in the code (a string that will break at runtime)
 // and copy them into the code they suggest.
-const Note = "Note: placeholders such as `[REDACTED:aws-access-key-id]` above stand for secrets that Bark masked before sending this to you. " +
-	"The code holds the real secret, not the placeholder: read each one as the hard-coded secret it names, " +
-	"and never copy a placeholder into code you write."
+const Note = "Note: placeholders such as `[REDACTED:aws-access-key-id]` above stand for values Bark masked because they look like secrets. " +
+	"The code holds the original value, not the placeholder: don't treat a placeholder as a bug in the code, " +
+	"don't judge whether the value is real, and never copy a placeholder into code you write."
 
 // Prompts masks the secrets in a call's system prompt and prompt, as
 // Client sends them, and returns what it found. When it masked any in the
