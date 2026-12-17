@@ -1539,6 +1539,9 @@ func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string)
 		if provider == "ollama" {
 			return nil, "Ollama runs locally and has no prices"
 		}
+		if provider == "openrouter" {
+			return nil, "OpenRouter reports cost on each call, not from the prices file"
+		}
 		return nil, "no prices file; run bark prices to download one"
 	}
 

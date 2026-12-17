@@ -10,13 +10,16 @@ import (
 )
 
 // Meter is an llm.LLM that adds up what the calls made through it cost
-// (when pricing is non-nil) and their token and prompt-cache usage.
+// (from each call's provider-reported cost or pricing when non-nil) and
+// their token and prompt-cache usage.
 type Meter struct {
 	llm.LLM
 	pricing *Pricing
 
 	mu               sync.Mutex
 	calls, marked    int
+	costCalls        int
+	usedPricing      bool
 	total, markedUSD float64
 	tokens, markedT  counts
 	parts            []part
@@ -57,7 +60,7 @@ func (m *Meter) Pricing() *Pricing {
 // Generate makes the call and counts its cost.
 func (m *Meter) Generate(ctx context.Context, system, prompt string) (llm.Response, error) {
 	resp, err := m.LLM.Generate(ctx, system, prompt)
-	m.add(resp.Usage)
+	m.record(resp.Usage, err == nil)
 	return resp, err
 }
 
@@ -68,7 +71,7 @@ func (m *Meter) SharesPrompts() bool { return llm.SharesPrompts(m.LLM) }
 // GenerateShared makes the call and counts its cost.
 func (m *Meter) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
 	resp, err := llm.GenerateShared(ctx, m.LLM, system, shared, prompt)
-	m.add(resp.Usage)
+	m.record(resp.Usage, err == nil)
 	return resp, err
 }
 
@@ -80,8 +83,12 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 	go func() {
 		defer close(out)
 		var usage *llm.Usage
-		defer func() { m.add(usage) }()
+		var gotContent bool
+		defer func() { m.record(usage, gotContent) }()
 		for r := range in {
+			if r.Content != "" {
+				gotContent = true
+			}
 			if r.Usage != nil {
 				usage = r.Usage
 			}
@@ -95,20 +102,35 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 	return out, errs
 }
 
-func (m *Meter) add(u *llm.Usage) {
+func (m *Meter) record(u *llm.Usage, completed bool) {
 	if u == nil {
+		if !completed {
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.calls++
 		return
 	}
 
 	var cost float64
-	if m.pricing != nil {
-		cost = m.pricing.Cost(*u)
+	var hasCost, usedPricing bool
+	if u.Cost != nil {
+		cost, hasCost = *u.Cost, true
+	} else if m.pricing != nil {
+		cost, hasCost, usedPricing = m.pricing.Cost(*u), true, true
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls++
-	m.total += cost
+	if hasCost {
+		m.costCalls++
+		m.total += cost
+	}
+	if usedPricing {
+		m.usedPricing = true
+	}
 	m.tokens.input += u.InputTokens
 	m.tokens.cacheRead += u.CachedInputTokens
 	m.tokens.cacheWrite += u.CacheWriteTokens
@@ -142,22 +164,25 @@ func (m *Meter) Mark(label string) {
 }
 
 // Total returns the cost of every call so far, and how many there were. A
-// nil Meter or one without pricing has none.
+// nil Meter, or one where any call lacked a cost, returns zero.
 func (m *Meter) Total() (usd float64, calls int) {
-	if m == nil || m.pricing == nil {
+	if m == nil {
 		return 0, 0
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.calls == 0 || m.costCalls != m.calls {
+		return 0, 0
+	}
 	return m.total, m.calls
 }
 
 // Summary describes what the calls cost, with each marked step's part when
-// there is more than one, and the prices' date:
+// there is more than one, and the prices' date when a prices file was used:
 //
 //	cost $0.0234: review $0.0123, check $0.0111 (prices from 2026-11-09)
 //
-// It is empty without calls, or for a nil Meter.
+// It is empty without calls, when any call lacks a cost, or for a nil Meter.
 func (m *Meter) Summary() string {
 	c := m.Cost()
 	if c == nil {
@@ -171,7 +196,10 @@ func (m *Meter) Summary() string {
 		}
 		s += ": " + strings.Join(items, ", ")
 	}
-	return s + " (prices from " + c.PricesDate + ")"
+	if c.PricesDate != "" {
+		s += " (prices from " + c.PricesDate + ")"
+	}
+	return s
 }
 
 // CacheSummary describes how many input tokens each marked step read from
@@ -247,8 +275,9 @@ type Cost struct {
 	// "review", "check", "verdict rewrite", and "other" for calls no step
 	// was marked for.
 	Steps []Step `json:"steps"`
-	// PricesDate is the date of the prices the cost was counted with.
-	PricesDate string `json:"pricesDate"`
+	// PricesDate is the date of the prices the cost was counted with, when
+	// counted from a prices file.
+	PricesDate string `json:"pricesDate,omitempty"`
 }
 
 // Step is what one step of a command cost.
@@ -259,14 +288,14 @@ type Step struct {
 
 // Cost returns what the calls cost so far, with each marked step's part
 // (see Mark), rounded to a millionth of a dollar. It is nil without calls,
-// without pricing, or for a nil Meter.
+// when any call lacked a cost, or for a nil Meter.
 func (m *Meter) Cost() *Cost {
-	if m == nil || m.pricing == nil {
+	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.calls == 0 {
+	if m.calls == 0 || m.costCalls != m.calls {
 		return nil
 	}
 	steps := make([]Step, 0, len(m.parts)+1)
@@ -276,7 +305,11 @@ func (m *Meter) Cost() *Cost {
 	if m.calls > m.marked {
 		steps = append(steps, Step{Name: "other", USD: roundUSD(m.total - m.markedUSD)})
 	}
-	return &Cost{USD: roundUSD(m.total), Calls: m.calls, Steps: steps, PricesDate: m.pricing.Date}
+	var pricesDate string
+	if m.usedPricing && m.pricing != nil {
+		pricesDate = m.pricing.Date
+	}
+	return &Cost{USD: roundUSD(m.total), Calls: m.calls, Steps: steps, PricesDate: pricesDate}
 }
 
 // roundUSD rounds usd to a millionth of a dollar, so sums of float prices

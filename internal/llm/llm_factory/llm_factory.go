@@ -13,6 +13,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/llm/gemini"
 	"github.com/ionut-t/bark/v2/internal/llm/ollama"
 	"github.com/ionut-t/bark/v2/internal/llm/openai"
+	"github.com/ionut-t/bark/v2/internal/llm/openrouter"
 	"github.com/ionut-t/bark/v2/internal/llm/vertexai"
 )
 
@@ -30,11 +31,13 @@ type providerCredentials struct {
 	openAIAPIKey      string
 	ollamaHost        string
 	anthropicAPIKey   string
+	openRouterAPIKey  string
 	hasGemini         bool
 	hasVertexAI       bool
 	hasOpenAI         bool
 	hasOllama         bool
 	hasAnthropic      bool
+	hasOpenRouter     bool
 }
 
 // loadCredentials reads and validates environment variables
@@ -46,6 +49,7 @@ func loadCredentials() *providerCredentials {
 		openAIAPIKey:      os.Getenv("OPENAI_API_KEY"),
 		ollamaHost:        os.Getenv("OLLAMA_HOST"),
 		anthropicAPIKey:   os.Getenv("ANTHROPIC_API_KEY"),
+		openRouterAPIKey:  os.Getenv("OPENROUTER_API_KEY"),
 	}
 
 	creds.hasGemini = creds.geminiAPIKey != ""
@@ -53,6 +57,7 @@ func loadCredentials() *providerCredentials {
 	creds.hasOpenAI = creds.openAIAPIKey != ""
 	creds.hasOllama = creds.ollamaHost != ""
 	creds.hasAnthropic = creds.anthropicAPIKey != ""
+	creds.hasOpenRouter = creds.openRouterAPIKey != ""
 
 	return creds
 }
@@ -71,10 +76,13 @@ func (c *providerCredentials) detectProvider() (string, error) {
 	if c.hasAnthropic {
 		return "anthropic", nil
 	}
+	if c.hasOpenRouter {
+		return "openrouter", nil
+	}
 	if c.hasOllama {
 		return "ollama", nil
 	}
-	return "", fmt.Errorf("%w: set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, OLLAMA_HOST, or both VERTEXAI_PROJECT_ID and VERTEXAI_LOCATION", ErrNoProviderConfigured)
+	return "", fmt.Errorf("%w: set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, OLLAMA_HOST, or both VERTEXAI_PROJECT_ID and VERTEXAI_LOCATION", ErrNoProviderConfigured)
 }
 
 // validateProvider checks if credentials exist for the specified provider
@@ -102,6 +110,10 @@ func (c *providerCredentials) validateProvider(provider string) error {
 	case "anthropic":
 		if !c.hasAnthropic {
 			return fmt.Errorf("%w for Anthropic: ANTHROPIC_API_KEY not set", ErrMissingCredentials)
+		}
+	case "openrouter":
+		if !c.hasOpenRouter {
+			return fmt.Errorf("%w for OpenRouter: OPENROUTER_API_KEY not set", ErrMissingCredentials)
 		}
 	case "ollama":
 		// Ollama runs locally; no credentials required
@@ -142,6 +154,8 @@ func New(ctx context.Context, cfg config.Config) (llm.LLM, string, error) {
 		l = openai.New(model, creds.openAIAPIKey, effort)
 	case "anthropic":
 		l = anthropic.New(model, creds.anthropicAPIKey, effort)
+	case "openrouter":
+		l = openrouter.New(model, creds.openRouterAPIKey, effort)
 	case "ollama":
 		l = ollama.New(model)
 	default:

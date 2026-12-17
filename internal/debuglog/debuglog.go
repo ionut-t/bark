@@ -154,7 +154,9 @@ func (l *Log) Finish(err error) {
 		if u.CachedInputTokens > 0 || u.CacheWriteTokens > 0 {
 			l.printf("              %d input read from the cache, %d written to it\n", u.CachedInputTokens, u.CacheWriteTokens)
 		}
-		if l.pricing != nil {
+		if u.Cost != nil {
+			l.printf("cost:         %s\n", prices.FormatUSD(*u.Cost))
+		} else if l.pricing != nil {
 			l.printf("cost:         %s (prices from %s, %s)\n", prices.FormatUSD(l.pricing.Cost(*u)), l.pricing.Date, l.pricing.Path)
 		}
 	}

@@ -1609,7 +1609,7 @@ func TestPrintUsage(t *testing.T) {
 // directories at a fresh temporary tree. It returns the cache directory.
 func isolateProvider(t *testing.T) string {
 	t.Helper()
-	for _, key := range []string{"GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OLLAMA_HOST", "VERTEXAI_PROJECT_ID", "VERTEXAI_LOCATION", "BARK_DEMO_MOCK"} {
+	for _, key := range []string{"GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OLLAMA_HOST", "VERTEXAI_PROJECT_ID", "VERTEXAI_LOCATION", "BARK_DEMO_MOCK"} {
 		t.Setenv(key, "")
 	}
 	root := t.TempDir()
@@ -1773,6 +1773,13 @@ func TestDryRunPricing(t *testing.T) {
 		pricing, why := dryRunPricing(cfg(config.Data{LLMProvider: "ollama", LLMModel: "llama3"}), cache)
 		assert.Nil(t, pricing)
 		assert.Contains(t, why, "Ollama")
+	})
+
+	t.Run("openrouter", func(t *testing.T) {
+		cache := isolateProvider(t)
+		pricing, why := dryRunPricing(cfg(config.Data{LLMProvider: "openrouter", LLMModel: "qwen/qwen3-coder"}), cache)
+		assert.Nil(t, pricing)
+		assert.Contains(t, why, "OpenRouter")
 	})
 
 	t.Run("no model", func(t *testing.T) {

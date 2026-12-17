@@ -121,6 +121,21 @@ func TestLogWithoutPricingShowsNoCost(t *testing.T) {
 	assert.NotContains(t, string(content), "cache")
 }
 
+func TestLogShowsProviderReportedCostWithoutPricing(t *testing.T) {
+	t.Parallel()
+
+	l, err := start(t.TempDir(), "check", Meta{}, time.Now())
+	require.NoError(t, err)
+	l.Write("x", &llm.Usage{InputTokens: 10, OutputTokens: 1, TotalTokens: 11, Cost: new(0.0048)})
+	l.Finish(nil)
+
+	content, err := os.ReadFile(l.Path())
+	require.NoError(t, err)
+	got := string(content)
+	assert.Contains(t, got, "cost:         $0.0048\n")
+	assert.NotContains(t, got, "prices from")
+}
+
 // The prompts are logged as they were sent: with secrets masked (see
 // redact.Wrap), so the log doesn't keep another copy of them.
 func TestLogMasksSecretsInPrompts(t *testing.T) {

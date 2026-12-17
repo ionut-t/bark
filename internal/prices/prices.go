@@ -1,7 +1,8 @@
 // Package prices works out what a model call cost from its token usage and
 // a prices file that `bark prices` saves from models.dev. Bark never
 // downloads prices on its own: without a prices file, or for a model the
-// file doesn't list (and for Ollama, which is local), there is no cost.
+// file doesn't list (and for Ollama, which is local, and OpenRouter, which
+// reports cost on each response), there is no cost lookup.
 package prices
 
 import (
@@ -63,7 +64,8 @@ type Tier struct {
 }
 
 // providerIDs maps Bark's provider names to models.dev's provider ids.
-// Ollama runs locally and has no prices.
+// Ollama runs locally and has no prices; OpenRouter reports cost on each
+// response.
 var providerIDs = map[string]string{
 	"gemini":    "google",
 	"vertexai":  "google-vertex",
@@ -85,9 +87,9 @@ var ErrNotListed = errors.New("no price listed")
 
 // For returns the prices for provider's model from the repo's prices file
 // (RepoPath) or, without one, from cacheDir's. It returns nil and no error
-// when there is no prices file or the provider has no prices (Ollama). An
-// unreadable file is an error, and so is a model the file doesn't list
-// (wrapping ErrNotListed).
+// when there is no prices file or the provider has no price table (Ollama,
+// OpenRouter). An unreadable file is an error, and so is a model the file
+// doesn't list (wrapping ErrNotListed).
 func For(cacheDir, provider, model string) (*Pricing, error) {
 	id, ok := providerIDs[provider]
 	if !ok {

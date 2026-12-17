@@ -83,6 +83,8 @@ func (c *providerCredentials) has(provider string) bool {
 		return c.hasOpenAI
 	case "anthropic":
 		return c.hasAnthropic
+	case "openrouter":
+		return c.hasOpenRouter
 	case "ollama":
 		return c.hasOllama
 	}

@@ -21,6 +21,9 @@ type Usage struct {
 	// CacheWriteTokens are input tokens written to the prompt cache
 	// (Anthropic, OpenAI).
 	CacheWriteTokens int64
+	// Cost is the call's cost in USD when the provider reports it directly
+	// (OpenRouter); nil when the provider only reports token counts.
+	Cost *float64
 }
 
 // ThinkingTokens counts tokens in the total that are neither input nor

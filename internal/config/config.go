@@ -147,7 +147,7 @@ type Config interface {
 // when saving and when loading.
 type Data struct {
 	Editor        string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
-	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
+	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
 	LLMModel      string `toml:"llm_model" comment:"The LLM model to call (required)"`
 	MaxDiffTokens uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
 	// MaxDiffLines is the deprecated max_diff_lines setting, superseded by
@@ -161,7 +161,7 @@ type Data struct {
 	FailOn             string   `toml:"fail_on" comment:"Make a plain review exit with status 3 when it keeps a finding of this severity or higher: critical, high, medium or low. Turns on structured findings in plain mode; the TUI ignores it (default: empty, never fails)"`
 	HouseRules         bool     `toml:"house_rules" comment:"Whether reviews check the change against the repository's house rules (default: true)"`
 	HouseRulesFiles    []string `toml:"house_rules_files" comment:"The house rules files, most important first. A name (AGENTS.md) is also looked for in the folders above changed files; a path (docs/STYLE.md) is read from that place only. Empty means AGENTS.md and CLAUDE.md"`
-	Effort             string   `toml:"effort" comment:"How hard the model thinks before answering: low, medium or high. Mapped to Gemini's thinking level (or budget on Gemini 2.5), OpenAI's reasoning effort and Anthropic's effort with adaptive thinking; Ollama ignores it. Lower is faster and cheaper (default: empty, the model's own default)"`
+	Effort             string   `toml:"effort" comment:"How hard the model thinks before answering: low, medium or high. Mapped to Gemini's thinking level (or budget on Gemini 2.5), OpenAI's and OpenRouter's reasoning effort and Anthropic's effort with adaptive thinking; Ollama ignores it. Lower is faster and cheaper (default: empty, the model's own default)"`
 	LLMTimeout         string   `toml:"llm_timeout" comment:"How long one model call (a review, the check of its findings, a commit message or a PR description) may take before Bark gives up, as a duration such as 10m or 90s. Raise it for slow models or large diffs (default: empty, 10m for reviews and checks and 3m for commit messages and PR descriptions)"`
 	PreferredReviewers []string `toml:"preferred_reviewers" comment:"Reviewer names a review picks one from at random when neither --as nor .bark/reviewer.md names one (default: empty)"`
 }
@@ -973,7 +973,7 @@ func isValidProvider(provider string) bool {
 
 // supportedProviders lists every LLM provider Bark accepts, in the order
 // shown to users.
-var supportedProviders = []string{"gemini", "vertexai", "openai", "anthropic", "ollama"}
+var supportedProviders = []string{"gemini", "vertexai", "openai", "anthropic", "openrouter", "ollama"}
 
 // SupportedProviders returns the LLM providers Bark accepts.
 func SupportedProviders() []string {

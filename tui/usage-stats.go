@@ -89,8 +89,7 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 	if stats.rewrite != nil {
 		rows = append(rows, row("Rewrite:", formatCallUsage(*stats.rewrite, valueWidth)))
 	}
-	if p := stats.pricing; p != nil {
-		total, parts := costSummary(stats, p)
+	if total, parts := costSummary(stats); total != "" {
 		rows = append(rows, row("Cost:", total))
 		if parts != "" {
 			rows = append(rows, row("Breakdown:", parts))
@@ -106,35 +105,63 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 		Render(content)
 }
 
-// costSummary is the cost of the calls, with the date of the prices, and
-// what each part cost: the review, its check and any verdict rewrite; ""
-// for a review alone. Two rows, so the panel stays narrow enough for an
-// 80-column terminal.
-func costSummary(stats *usageStats, p *prices.Pricing) (total, parts string) {
-	from := " (prices from " + p.Date + ")"
-	review := p.Cost(stats.usage)
-	if stats.check == nil && stats.rewrite == nil {
-		return prices.FormatUSD(review) + from, ""
+// costSummary is the cost of the calls, with the date of the prices when a
+// prices file was used, and what each part cost: the review, its check and
+// any verdict rewrite; "" for a review alone. Two rows, so the panel stays
+// narrow enough for an 80-column terminal. Returns ("", "") if any call
+// lacks a cost.
+func costSummary(stats *usageStats) (total, parts string) {
+	p := stats.pricing
+	review, usedPricing, ok := callCost(stats.usage, p)
+	if !ok {
+		return "", ""
 	}
 
-	// Each call on its own: a long-context tier depends on one call's
-	// prompt.
 	usd := review
 	items := []string{"review " + prices.FormatUSD(review)}
 
 	if stats.check != nil {
-		c := p.Cost(*stats.check)
+		c, fromPricing, ok := callCost(*stats.check, p)
+		if !ok {
+			return "", ""
+		}
+		usedPricing = usedPricing || fromPricing
 		usd += c
 		items = append(items, "check "+prices.FormatUSD(c))
 	}
 
 	if stats.rewrite != nil {
-		r := p.Cost(*stats.rewrite)
+		r, fromPricing, ok := callCost(*stats.rewrite, p)
+		if !ok {
+			return "", ""
+		}
+		usedPricing = usedPricing || fromPricing
 		usd += r
 		items = append(items, "verdict rewrite "+prices.FormatUSD(r))
 	}
 
+	from := ""
+	if usedPricing && p != nil {
+		from = " (prices from " + p.Date + ")"
+	}
+	if stats.check == nil && stats.rewrite == nil {
+		return prices.FormatUSD(usd) + from, ""
+	}
+
 	return prices.FormatUSD(usd) + from, strings.Join(items, ", ")
+}
+
+// callCost returns u's cost in USD: from u.Cost when the provider reported
+// it, or else from p when non-nil (each call on its own: a long-context
+// tier depends on one call's prompt).
+func callCost(u llm.Usage, p *prices.Pricing) (usd float64, fromPricing, ok bool) {
+	if u.Cost != nil {
+		return *u.Cost, false, true
+	}
+	if p != nil {
+		return p.Cost(u), true, true
+	}
+	return 0, false, false
 }
 
 const (

@@ -23,13 +23,14 @@ go install github.com/ionut-t/bark/v2@latest
 
 ## Quick start
 
-Set an API key for one provider: `GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, or `VERTEXAI_PROJECT_ID` with `VERTEXAI_LOCATION` for Vertex AI. Ollama needs no key; Bark talks to `OLLAMA_HOST`, or `http://localhost:11434` if that's unset.
+Set an API key for one provider: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`, or `VERTEXAI_PROJECT_ID` with `VERTEXAI_LOCATION` for Vertex AI. Ollama needs no key; Bark talks to `OLLAMA_HOST`, or `http://localhost:11434` if that's unset.
 
 Pick a model too. Bark has no default model, since none works with every provider:
 
 ```bash
-bark config --model claude-sonnet-5-5               # the provider follows from the name
-bark config --provider ollama --model qwen3-coder   # Ollama needs the provider spelled out
+bark config --model claude-sonnet-5-5                       # the provider follows from the name
+bark config --provider openrouter --model qwen/qwen3-coder # OpenRouter needs the provider spelled out
+bark config --provider ollama --model qwen3-coder          # Ollama needs the provider spelled out
 ```
 
 Then:
@@ -239,7 +240,7 @@ The fields, briefly:
 - `unchecked` says why the check didn't rule on a finding (it still counts). `escalates` names the earlier point a finding repeats at a higher severity (it's posted and counts). `repaired` means Bark had to fix the model's broken JSON for it, so some fields may be cut short.
 - `checked` is how many findings the check ruled on: 0 when the check is off or failed.
 - `text` holds model output that wasn't in the findings format. `truncated` means the model hit its output limit. `partial` says how much of a [cut-down diff](#large-diffs) was reviewed.
-- `cost` is what the run cost in USD, step by step, counted like the [`cost` line on stderr](#costs). Missing when there are no prices for the model (no prices file, or Ollama).
+- `cost` is what the run cost in USD, step by step, counted like the [`cost` line on stderr](#costs). OpenRouter reports cost on each response without a prices file (and omits `pricesDate`). Missing when there are no prices for the model (no prices file, or Ollama).
 - **Nothing to review** (only [ignored files](#ignoring-files) changed, or nothing new since the last review with `--comment`): exit 0, empty `findings`, and a `note` saying why.
 - `version` only goes up when a field is renamed, removed or changes meaning. New fields can appear without warning.
 
@@ -467,7 +468,7 @@ You usually don't need to set a provider; Bark guesses it from the model name:
 - `claude-*` → Anthropic
 - `gpt-*` (except `gpt-oss`, which usually runs locally), `o3`-style names, `chatgpt-*`, `codex-*`, `ft:` fine-tunes → OpenAI
 - `gemini-*` → Gemini or Vertex AI (whichever you configured, otherwise whichever has credentials, Gemini first)
-- anything else, including any name with a `:` tag like `qwen3:8b` → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`
+- anything else, including OpenRouter's `vendor/model` names and any name with a `:` tag like `qwen3:8b` → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`. OpenRouter models need `--provider openrouter` or `llm_provider = "openrouter"` unless no higher-priority credential is set.
 
 A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
 
@@ -599,6 +600,7 @@ In the TUI, `ctrl+t` shows the last task's cost and prompt-cache reads and write
 - Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
 - Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.
 - No prices file or Ollama: no cost shown. A model the prices file doesn't list: no cost shown, and a warning saying so.
+- **OpenRouter:** reports each call's cost directly on the response, so no prices file is needed (`bark: cost ...` appears without a `(prices from ...)` date). Dry runs have no call response, so they don't estimate cost for OpenRouter.
 
 For CI, commit the prices to the repo. Bark reads `.bark/prices.json` before its cache. From the repo's top level:
 
@@ -621,6 +623,7 @@ It applies to every call in a run, the check included. Per provider:
 
 - **Gemini and Vertex AI:** thinking level on Gemini 3 and later; a thinking budget of 1,024, 8,192 or 24,576 tokens on Gemini 2.5.
 - **OpenAI:** reasoning effort. Only reasoning models (gpt-5, o-series) accept it.
+- **OpenRouter:** reasoning effort (`reasoning.effort`).
 - **Anthropic:** effort, with adaptive thinking on. Models that don't think by default (Opus 4.6–4.8) start thinking when it's set, so `high` can cost _more_ than leaving it alone.
 - **Ollama:** ignored.
 

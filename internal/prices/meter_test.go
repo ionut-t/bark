@@ -2,6 +2,7 @@ package prices
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -317,5 +318,128 @@ func TestMeterCacheSummary(t *testing.T) {
 		assert.Zero(t, usd)
 		assert.Zero(t, calls)
 		assert.Equal(t, "cache: review wrote 12,000; check read 12,000 of 14,000 input tokens", m.CacheSummary())
+	})
+}
+
+func TestMeterProviderReportedCost(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single step without prices file omits prices date", func(t *testing.T) {
+		t.Parallel()
+
+		m := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 100, OutputTokens: 20, Cost: new(0.0015)}}, nil)
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+
+		assert.Equal(t, "cost $0.0015", m.Summary())
+		c := m.Cost()
+		require.NotNil(t, c)
+		assert.Empty(t, c.PricesDate)
+
+		raw, err := json.Marshal(c)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "pricesDate")
+	})
+
+	t.Run("multi-step sums provider costs", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 100, OutputTokens: 20, Cost: new(0.0123)},
+			{InputTokens: 200, OutputTokens: 30, Cost: new(0.0111)},
+		}}
+		m := NewMeter(client, nil)
+
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+		_, err = m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("check")
+
+		assert.Equal(t, "cost $0.0234: review $0.0123, check $0.0111", m.Summary())
+		usd, calls := m.Total()
+		assert.Equal(t, 2, calls)
+		assert.InDelta(t, 0.0234, usd, 1e-12)
+	})
+
+	t.Run("free model zero cost is still reported", func(t *testing.T) {
+		t.Parallel()
+
+		m := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 100, OutputTokens: 20, Cost: new(0.0)}}, nil)
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+
+		assert.Equal(t, "cost $0.0000", m.Summary())
+		usd, calls := m.Total()
+		assert.Equal(t, 1, calls)
+		assert.Zero(t, usd)
+	})
+
+	t.Run("missing cost on one call omits total", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 100, OutputTokens: 20, Cost: new(0.01)},
+			{InputTokens: 200, OutputTokens: 30},
+		}}
+		m := NewMeter(client, nil)
+
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+		_, err = m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("check")
+
+		assert.Nil(t, m.Cost())
+		assert.Empty(t, m.Summary())
+		usd, calls := m.Total()
+		assert.Zero(t, usd)
+		assert.Zero(t, calls)
+	})
+
+	t.Run("provider cost takes precedence over pricing", func(t *testing.T) {
+		t.Parallel()
+
+		m := NewMeter(fakeLLM{usage: &llm.Usage{InputTokens: 1_000_000, OutputTokens: 500_000, Cost: new(0.0042)}}, testPricing)
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+
+		assert.Equal(t, "cost $0.0042", m.Summary())
+	})
+
+	t.Run("successful call with nil usage withholds incomplete total", func(t *testing.T) {
+		t.Parallel()
+
+		client := &seqLLM{usages: []*llm.Usage{
+			{InputTokens: 100, OutputTokens: 20, Cost: new(0.01)},
+			nil,
+			nil,
+		}}
+		m := NewMeter(client, nil)
+
+		_, err := m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("review")
+
+		_, err = m.Generate(context.Background(), "s", "p")
+		require.NoError(t, err)
+		m.Mark("check")
+
+		out, errc := m.Stream(context.Background(), "s", "p")
+		for range out {
+		}
+		require.NoError(t, <-errc)
+		m.Mark("rewrite")
+
+		assert.Nil(t, m.Cost())
+		assert.Empty(t, m.Summary())
+		usd, calls := m.Total()
+		assert.Zero(t, usd)
+		assert.Zero(t, calls)
 	})
 }

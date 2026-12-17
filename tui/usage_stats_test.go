@@ -171,7 +171,9 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 func assertCost(t *testing.T, wantTotal, wantParts string, stats *usageStats, p *prices.Pricing) {
 	t.Helper()
 
-	total, parts := costSummary(stats, p)
+	copyStats := *stats
+	copyStats.pricing = p
+	total, parts := costSummary(&copyStats)
 	assert.Equal(t, wantTotal, total)
 	assert.Equal(t, wantParts, parts)
 }
@@ -388,5 +390,54 @@ func TestRenderUsageStatsShowsCacheUsage(t *testing.T) {
 				assert.Contains(t, overlaid, want)
 			}
 		})
+	})
+}
+
+func TestRenderUsageStatsShowsProviderReportedCost(t *testing.T) {
+	t.Parallel()
+
+	s := styles.New(true)
+
+	t.Run("single call without prices file", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			provider: "openrouter",
+			model:    "qwen/qwen3-coder",
+			usage:    llm.Usage{InputTokens: 1_000, OutputTokens: 200, TotalTokens: 1_200, Cost: new(0.0042)},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "$0.0042")
+		assert.NotContains(t, got, "prices from")
+		assert.NotContains(t, got, "Breakdown:")
+	})
+
+	t.Run("review, check and rewrite without prices file", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			provider: "openrouter",
+			model:    "qwen/qwen3-coder",
+			usage:    llm.Usage{InputTokens: 1_000, OutputTokens: 200, TotalTokens: 1_200, Cost: new(0.012)},
+			check:    &llm.Usage{InputTokens: 3_000, OutputTokens: 100, TotalTokens: 3_100, Cost: new(0.031)},
+			rewrite:  &llm.Usage{InputTokens: 400, OutputTokens: 20, TotalTokens: 420, Cost: new(0.0009)},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "$0.0439")
+		assert.Contains(t, got, "review $0.0120, check $0.0310, verdict rewrite $0.0009")
+		assert.NotContains(t, got, "prices from")
+	})
+
+	t.Run("free zero cost is shown", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			provider: "openrouter",
+			model:    "qwen/qwen3-coder:free",
+			usage:    llm.Usage{InputTokens: 1_000, OutputTokens: 200, TotalTokens: 1_200, Cost: new(0.0)},
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "$0.0000")
+		assert.NotContains(t, got, "prices from")
 	})
 }
