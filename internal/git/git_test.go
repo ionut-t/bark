@@ -637,6 +637,11 @@ func TestReviewDiff_PinnedToCommit(t *testing.T) {
 
 		runGit(t, dir, "checkout", "main")
 		commitFile(t, dir, "main-later.txt", "later on main\n")
+		// Git before 2.40 reads attributes from the working tree, so the
+		// pinned reads can't ignore these there.
+		if attrSourceOK() {
+			commitFile(t, dir, ".gitattributes", "yarn.lock -diff\nfeature.txt binary\n")
+		}
 
 		content, err := r.NewSideFile(t.Context(), "feature.txt")
 		require.NoError(t, err)
@@ -654,12 +659,20 @@ func TestReviewDiff_PinnedToCommit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"base.txt", "feature.txt"}, got)
 
+		listed, err := r.ListFiles(t.Context(), "*.txt")
+		require.NoError(t, err)
+		assert.Contains(t, listed, "feature.txt")
+
 		got, err = r.Grep(t.Context(), "later", "*.txt")
 		require.NoError(t, err)
 		assert.Empty(t, got)
 
-		runGit(t, dir, "reset", "--hard", "feature")
 		pathsDiff, ok := r.PathsDiff(t.Context(), lockSpecs, panicPick)
+		assert.True(t, ok)
+		assert.Contains(t, pathsDiff, "+pkg 1.0")
+
+		runGit(t, dir, "reset", "--hard", "feature")
+		pathsDiff, ok = r.PathsDiff(t.Context(), lockSpecs, panicPick)
 		assert.True(t, ok)
 		assert.Contains(t, pathsDiff, "+pkg 1.0")
 	})
@@ -677,6 +690,11 @@ func TestReviewDiff_PinnedToCommit(t *testing.T) {
 		assert.True(t, IsCommitSHA(r.source))
 
 		runGit(t, dir, "checkout", "main")
+		// Git before 2.40 reads attributes from the working tree, so the
+		// pinned reads can't ignore these there.
+		if attrSourceOK() {
+			commitFile(t, dir, ".gitattributes", "yarn.lock -diff\nfeature.txt binary\n")
+		}
 
 		content, err := r.NewSideFile(t.Context(), "feature.txt")
 		require.NoError(t, err)
@@ -692,6 +710,10 @@ func TestReviewDiff_PinnedToCommit(t *testing.T) {
 		got, err := r.Grep(t.Context(), "second", "*.txt")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"feature.txt"}, got)
+
+		listed, err := r.ListFiles(t.Context(), "*.txt")
+		require.NoError(t, err)
+		assert.Contains(t, listed, "feature.txt")
 
 		got, err = r.Grep(t.Context(), "third", "*.txt")
 		require.NoError(t, err)
@@ -773,6 +795,137 @@ func TestReviewDiff_PinnedToCommit(t *testing.T) {
 		_, err = GetReviewDiff(t.Context(), BranchDiff("^main"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is not a commit")
+	})
+
+	t.Run("commit diff reads attributes from the commit", func(t *testing.T) {
+		if !attrSourceOK() {
+			t.Skip("git before 2.40 has no --attr-source")
+		}
+
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("feature.txt -diff\n"), 0o644))
+
+		r, err := GetReviewDiff(t.Context(), CommitDiff("HEAD"))
+		require.NoError(t, err)
+		assert.Contains(t, r.Diff, "+feature")
+		assert.Contains(t, r.Stat, "feature.txt")
+		assert.NotContains(t, r.Stat, "Bin")
+	})
+
+	t.Run("branch diff reads attributes from the commit", func(t *testing.T) {
+		if !attrSourceOK() {
+			t.Skip("git before 2.40 has no --attr-source")
+		}
+
+		dir := newDivergedRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("feature.txt -diff\n"), 0o644))
+
+		r, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+		require.NoError(t, err)
+		assert.Contains(t, r.Diff, "+feature")
+		assert.Contains(t, r.Stat, "feature.txt")
+		assert.NotContains(t, r.Stat, "Bin")
+	})
+}
+
+func TestWithAttrSource(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, []string{"diff", "a"}, withAttrSource(false, "HEAD", "diff", "a"))
+	assert.Equal(t, []string{"--attr-source=HEAD", "diff", "a"}, withAttrSource(true, "HEAD", "diff", "a"))
+	assert.Equal(t, []string{"diff", "a"}, withAttrSource(true, "", "diff", "a"))
+}
+
+func TestResolveBranchEndpoints(t *testing.T) {
+	shaA := strings.Repeat("a", 40)
+	shaB := strings.Repeat("b", 40)
+	parentA := strings.Repeat("1", 40)
+	parentB := strings.Repeat("2", 40)
+
+	t.Run("stable HEAD succeeds on first attempt", func(t *testing.T) {
+		calls := 0
+		resolve := func(_ context.Context, rev string) (string, error) {
+			calls++
+			switch rev {
+			case "HEAD":
+				return shaA, nil
+			case "HEAD~1":
+				return parentA, nil
+			default:
+				return "", errors.New("unexpected rev")
+			}
+		}
+
+		base, head, err := resolveBranchEndpointsWith(t.Context(), "HEAD~1", resolve)
+		require.NoError(t, err)
+		assert.Equal(t, parentA, base)
+		assert.Equal(t, shaA, head)
+		assert.Equal(t, 3, calls)
+	})
+
+	t.Run("retries when HEAD moves once during base resolution", func(t *testing.T) {
+		headCalls := 0
+		resolve := func(_ context.Context, rev string) (string, error) {
+			switch rev {
+			case "HEAD":
+				headCalls++
+				if headCalls == 1 {
+					return shaA, nil
+				}
+				return shaB, nil
+			case "HEAD~1":
+				if headCalls == 1 {
+					return parentA, nil
+				}
+				return parentB, nil
+			default:
+				return "", errors.New("unexpected rev")
+			}
+		}
+
+		base, head, err := resolveBranchEndpointsWith(t.Context(), "HEAD~1", resolve)
+		require.NoError(t, err)
+		assert.Equal(t, parentB, base)
+		assert.Equal(t, shaB, head)
+		assert.Equal(t, 4, headCalls)
+	})
+
+	t.Run("fails when HEAD keeps moving", func(t *testing.T) {
+		headCalls := 0
+		resolve := func(_ context.Context, rev string) (string, error) {
+			switch rev {
+			case "HEAD":
+				headCalls++
+				if headCalls%2 == 1 {
+					return shaA, nil
+				}
+				return shaB, nil
+			case "HEAD~1":
+				return parentA, nil
+			default:
+				return "", errors.New("unexpected rev")
+			}
+		}
+
+		_, _, err := resolveBranchEndpointsWith(t.Context(), "HEAD~1", resolve)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "HEAD moved")
+	})
+
+	t.Run("invalid baseRev returns immediately without retrying", func(t *testing.T) {
+		calls := 0
+		resolve := func(_ context.Context, rev string) (string, error) {
+			calls++
+			if rev == "HEAD" {
+				return shaA, nil
+			}
+			return "", errors.New("no-such-branch is not a commit")
+		}
+
+		_, _, err := resolveBranchEndpointsWith(t.Context(), "no-such-branch", resolve)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no-such-branch is not a commit")
+		assert.Equal(t, 2, calls)
 	})
 }
 
