@@ -1153,3 +1153,96 @@ func TestDropContained_EdgeCases(t *testing.T) {
 
 	assert.Equal(t, []string{"outerSameStart", "equalFirst", "outerLater", "dupText", "dupText"}, texts)
 }
+
+func TestDeclarations_PythonDecorated(t *testing.T) {
+	t.Run("decorated function body, decorator, and combined edits", func(t *testing.T) {
+		src := []byte(`@task(retries=3)
+@cache
+def run(x):
+    return x + 1
+`)
+		want := []string{strings.TrimSpace(string(src))}
+
+		// Line 4: inside function body -> includes both decorators.
+		snippets, err := Declarations("jobs.py", src, []int{4}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, snippets)
+
+		// Line 1: inside decorator -> includes the whole decorated definition.
+		snippets, err = Declarations("jobs.py", src, []int{1}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, snippets)
+
+		// Lines 1 and 4: decorator and body together -> emitted once.
+		snippets, err = Declarations("jobs.py", src, []int{1, 4}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, snippets)
+
+		// Name reported for the decorated block is the function's name.
+		blocks, err := declarations("jobs.py", src, []int{4}, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, blocks, 1)
+		assert.Equal(t, "run", blocks[0].name)
+	})
+
+	t.Run("decorated class and undecorated method", func(t *testing.T) {
+		src := []byte(`@dataclass(frozen=True)
+class Item:
+    count: int = 0
+
+    def bump(self):
+        return self.count + 1
+`)
+		// Line 3: class field -> emits the decorated class with its decorator.
+		snippets, err := Declarations("item.py", src, []int{3}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{strings.TrimSpace(string(src))}, snippets)
+
+		// Line 6: inside undecorated method -> emits only the method, not the class.
+		snippets, err = Declarations("item.py", src, []int{6}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"def bump(self):\n        return self.count + 1"}, snippets)
+	})
+
+	t.Run("wholly added decorated method does not emit enclosing class", func(t *testing.T) {
+		src := "class Suite:\n" +
+			"    def existing(self):\n" +
+			"        return 1\n" +
+			"\n" +
+			"    @patch('mod.fn')\n" +
+			"    def test_added(self, mock_fn):\n" +
+			"        assert mock_fn is not None\n"
+		diff := "diff --git a/test_suite.py b/test_suite.py\n" +
+			"--- a/test_suite.py\n" +
+			"+++ b/test_suite.py\n" +
+			"@@ -4,0 +5,3 @@\n" +
+			"+    @patch('mod.fn')\n" +
+			"+    def test_added(self, mock_fn):\n" +
+			"+        assert mock_fn is not None\n"
+		read := func(context.Context, string) ([]byte, error) { return []byte(src), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), diff, read)
+		require.NoError(t, err)
+		assert.Empty(t, got.Text)
+	})
+
+	t.Run("deletion above decorated function", func(t *testing.T) {
+		declsFor := func(t *testing.T, src, diff string) string {
+			t.Helper()
+			read := func(context.Context, string) ([]byte, error) { return []byte(src), nil }
+			got, err := DeclarationsForDiff(t.Context(), diff, read)
+			require.NoError(t, err)
+			return got.Text
+		}
+
+		src := "@cache\ndef kept():\n    return 1\n"
+		diffFn := "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" +
+			"@@ -1,4 +1,1 @@\n-def old():\n-    return 0\n-\n @cache\n"
+		assert.Empty(t, declsFor(t, src, diffFn))
+
+		srcKeep := "@keep\ndef kept():\n    return 1\n"
+		diffDec := "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" +
+			"@@ -1,2 +1,1 @@\n-@old\n @keep\n"
+		assert.Contains(t, declsFor(t, srcKeep, diffDec), "@keep\ndef kept():\n    return 1")
+	})
+}

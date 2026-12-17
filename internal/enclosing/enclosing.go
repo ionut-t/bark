@@ -36,7 +36,8 @@ func isStructuralNode(langName string, nodeType string) bool {
 			nodeType == "mod_item"
 	case "python":
 		return nodeType == "function_definition" ||
-			nodeType == "class_definition"
+			nodeType == "class_definition" ||
+			nodeType == "decorated_definition"
 	case "typescript", "tsx", "javascript":
 		// export_statement is included so that changes inside a decorator
 		// (e.g. Angular's @Component metadata, including inline templates and
@@ -197,6 +198,9 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 		var structuralNode *gotreesitter.Node
 		for curr != nil {
 			if isStructuralNode(entry.Name, curr.Type(lang)) && (!above[line] || curr.StartPoint().Row < row) {
+				if p := curr.Parent(); entry.Name == "python" && p != nil && p.Type(lang) == "decorated_definition" {
+					curr = p
+				}
 				structuralNode = curr
 				break
 			}
