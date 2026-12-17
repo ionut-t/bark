@@ -608,3 +608,208 @@ func TestTruncateName(t *testing.T) {
 		})
 	}
 }
+
+func TestDeclarations_DropsNestedBlocks(t *testing.T) {
+	t.Run("class and methods", func(t *testing.T) {
+		src := []byte(`class Service {
+  private ready = true;
+
+  load() {
+    return this.ready;
+  }
+
+  save(v: boolean) {
+    this.ready = v;
+  }
+}
+`)
+		// Line 2 hits the class body; lines 5 and 9 hit its methods.
+		// Only the enclosing class should be emitted.
+		snippets, err := Declarations("service.ts", src, []int{2, 5, 9}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{strings.TrimSpace(string(src))}, snippets)
+	})
+
+	t.Run("nested arrow functions", func(t *testing.T) {
+		src := []byte(`suite("orders", () => {
+  test("first", async () => {
+    return 1;
+  });
+  resetState();
+  test("second", async () => {
+    return 2;
+  });
+});
+`)
+		// Line 3 hits the first inner arrow before line 5 hits the outer arrow,
+		// and line 7 hits the second inner arrow after it.
+		snippets, err := Declarations("orders.test.ts", src, []int{3, 5, 7}, nil)
+		require.NoError(t, err)
+		expected := []string{
+			"() => {\n  test(\"first\", async () => {\n    return 1;\n  });\n  resetState();\n  test(\"second\", async () => {\n    return 2;\n  });\n}",
+		}
+		assert.Equal(t, expected, snippets)
+	})
+
+	t.Run("sibling methods not dropped", func(t *testing.T) {
+		src := []byte(`class Service {
+  private ready = true;
+
+  load() {
+    return this.ready;
+  }
+
+  save(v: boolean) {
+    this.ready = v;
+  }
+}
+`)
+		snippets, err := Declarations("service.ts", src, []int{5, 9}, nil)
+		require.NoError(t, err)
+		expected := []string{
+			"load() {\n    return this.ready;\n  }",
+			"save(v: boolean) {\n    this.ready = v;\n  }",
+		}
+		assert.Equal(t, expected, snippets)
+	})
+}
+
+func TestDeclarationsForDiff_PrefersProductionOverTestFiles(t *testing.T) {
+	type fn = struct {
+		name           string
+		lines, changed int
+	}
+
+	t.Run("go test vs production", func(t *testing.T) {
+		// a_test.go is alphabetically first and denser than b.go, but b.go is
+		// production code and must stay ahead of test blocks under the 800-line cap.
+		testSrc, testDiff := goFuncs("a_test.go", fn{"testOne", 300, 250}, fn{"testTwo", 300, 250})
+		prodSrc, prodDiff := goFuncs("b.go", fn{"prodOne", 250, 50}, fn{"prodTwo", 250, 50})
+		files := map[string]string{"a_test.go": testSrc, "b.go": prodSrc}
+		read := func(_ context.Context, path string) ([]byte, error) { return []byte(files[path]), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), testDiff+prodDiff, read)
+		require.NoError(t, err)
+
+		assert.Contains(t, got.Text, "func prodOne() {")
+		assert.Contains(t, got.Text, "func prodTwo() {")
+		assert.Contains(t, got.Text, "func testOne() {")
+		assert.NotContains(t, got.Text, "func testTwo() {")
+		assert.Equal(t, []Dropped{{File: "a_test.go", Name: "testTwo", Lines: 300, Changed: 250}}, got.Dropped)
+	})
+
+	t.Run("ts __tests__ vs production", func(t *testing.T) {
+		tsFuncs := func(path string, funcs ...fn) (string, string) {
+			var s, d strings.Builder
+			fmt.Fprintf(&d, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n", path, path, path, path)
+			line := 1
+			for _, f := range funcs {
+				fmt.Fprintf(&s, "function %s() {\n", f.name)
+				line++
+				fmt.Fprintf(&d, "@@ -%d,0 +%d,%d @@\n", line-1, line, f.changed)
+				for i := range f.lines - 2 {
+					s.WriteString("  return 0;\n")
+					if i < f.changed {
+						d.WriteString("+  return 0;\n")
+					}
+					line++
+				}
+				s.WriteString("}\n\n")
+				line += 2
+			}
+			return s.String(), d.String()
+		}
+
+		testPath := "src/__tests__/service.integration-test.ts"
+		prodPath := "src/service.ts"
+		testSrc, testDiff := tsFuncs(testPath, fn{"testOne", 300, 250}, fn{"testTwo", 300, 250})
+		prodSrc, prodDiff := tsFuncs(prodPath, fn{"prodOne", 250, 50}, fn{"prodTwo", 250, 50})
+		files := map[string]string{testPath: testSrc, prodPath: prodSrc}
+		read := func(_ context.Context, path string) ([]byte, error) { return []byte(files[path]), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), testDiff+prodDiff, read)
+		require.NoError(t, err)
+
+		assert.Contains(t, got.Text, "function prodOne() {")
+		assert.Contains(t, got.Text, "function prodTwo() {")
+		assert.Contains(t, got.Text, "function testOne() {")
+		assert.NotContains(t, got.Text, "function testTwo() {")
+		assert.Equal(t, []Dropped{{File: testPath, Name: "testTwo", Lines: 300, Changed: 250}}, got.Dropped)
+	})
+}
+
+func TestDeclarationsForDiff_NestedBlocksUnderBudget(t *testing.T) {
+	t.Run("keeps inner block when enclosing block exceeds budget", func(t *testing.T) {
+		var src strings.Builder
+		src.WriteString("class BigService {\n")
+		src.WriteString("  private ready = false;\n")
+		src.WriteString("  compute(v: number) {\n")
+		src.WriteString("    this.ready = true;\n")
+		src.WriteString("    return v + 1;\n")
+		src.WriteString("  }\n")
+		filler := 805
+		for range filler {
+			src.WriteString("  // filler\n")
+		}
+		src.WriteString("}\n")
+		totalLines := 7 + filler
+
+		diff := "diff --git a/service.ts b/service.ts\n" +
+			"--- a/service.ts\n" +
+			"+++ b/service.ts\n" +
+			"@@ -2,3 +2,3 @@\n" +
+			"-  private ready = true;\n" +
+			"+  private ready = false;\n" +
+			"   compute(v: number) {\n" +
+			"-    this.ready = false;\n" +
+			"+    this.ready = true;\n"
+		read := func(context.Context, string) ([]byte, error) { return []byte(src.String()), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), diff, read)
+		require.NoError(t, err)
+
+		assert.Contains(t, got.Text, "compute(v: number) {")
+		assert.NotContains(t, got.Text, "class BigService {")
+		assert.Equal(t, []Dropped{{File: "service.ts", Name: "BigService", Lines: totalLines, Changed: 2}}, got.Dropped)
+	})
+
+	t.Run("emits enclosing block without repeating denser inner method", func(t *testing.T) {
+		src := `class SmallService {
+  private ready = false;
+
+  compute(v: number) {
+    v += 1;
+    v += 2;
+    v += 3;
+    return v;
+  }
+
+  helper() {
+    return this.ready;
+  }
+}
+`
+		diff := "diff --git a/service.ts b/service.ts\n" +
+			"--- a/service.ts\n" +
+			"+++ b/service.ts\n" +
+			"@@ -2,6 +2,6 @@\n" +
+			"-  private ready = true;\n" +
+			"+  private ready = false;\n" +
+			" \n" +
+			"   compute(v: number) {\n" +
+			"-    v += 0;\n" +
+			"-    v += 0;\n" +
+			"-    v += 0;\n" +
+			"+    v += 1;\n" +
+			"+    v += 2;\n" +
+			"+    v += 3;\n"
+		read := func(context.Context, string) ([]byte, error) { return []byte(src), nil }
+
+		got, err := DeclarationsForDiff(t.Context(), diff, read)
+		require.NoError(t, err)
+
+		assert.Contains(t, got.Text, "class SmallService {")
+		assert.Equal(t, 1, strings.Count(got.Text, "compute(v: number)"))
+		assert.Empty(t, got.Dropped)
+	})
+}

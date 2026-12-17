@@ -100,6 +100,7 @@ func detectLanguage(filePath string) *grammars.LangEntry {
 // it whole. A nil added leaves nothing out.
 func Declarations(filePath string, source []byte, modifiedLines []int, added map[int]bool) ([]string, error) {
 	blocks, err := declarations(filePath, source, modifiedLines, added, nil)
+	blocks = dropContained(blocks)
 	snippets := make([]string, 0, len(blocks))
 	for _, b := range blocks {
 		snippets = append(snippets, b.text)
@@ -110,17 +111,25 @@ func Declarations(filePath string, source []byte, modifiedLines []int, added map
 	return snippets, err
 }
 
-// block is one enclosing declaration: its trimmed source, its name (see
-// declName) and how many of the diff's modified lines it holds.
+// block is one enclosing declaration: its trimmed source, byte range in
+// the file, its name (see declName) and how many of the diff's modified
+// lines it holds.
 type block struct {
 	text    string
 	name    string
+	start   uint32
+	end     uint32
 	changed int
 }
 
 // lines is the number of lines the block takes in the prompt.
 func (b block) lines() int {
 	return strings.Count(b.text, "\n") + 1
+}
+
+// contains reports whether b's byte range encloses other's.
+func (b block) contains(other block) bool {
+	return b.start <= other.start && other.end <= b.end
 }
 
 // declarations returns the enclosing declarations of modifiedLines, as
@@ -155,8 +164,10 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 
 	sourceLines := strings.Split(string(source), "\n")
 
+	type span struct{ start, end uint32 }
+
 	var blocks []block
-	seen := make(map[string]bool)
+	seen := make(map[span]bool)
 
 	for _, line := range modifiedLines {
 		// Tree-sitter rows are 0-indexed.
@@ -186,14 +197,16 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 		if structuralNode != nil && !allAdded(structuralNode, added) {
 			start := structuralNode.StartByte()
 			end := structuralNode.EndByte()
-			if start < end && end <= uint32(len(source)) {
-				snippet := string(source[start:end])
-				snippet = strings.TrimSpace(snippet)
-				if snippet != "" && !seen[snippet] {
-					seen[snippet] = true
+			s := span{start, end}
+			if start < end && end <= uint32(len(source)) && !seen[s] {
+				seen[s] = true
+				snippet := strings.TrimSpace(string(source[start:end]))
+				if snippet != "" {
 					blocks = append(blocks, block{
 						text:    snippet,
 						name:    declName(structuralNode, lang, source),
+						start:   start,
+						end:     end,
 						changed: countWithin(structuralNode, modifiedLines),
 					})
 				}
@@ -202,6 +215,46 @@ func declarations(filePath string, source []byte, modifiedLines []int, added, ab
 	}
 
 	return blocks, nil
+}
+
+// dropContained removes any block whose byte range lies inside another block
+// of the same file (for example, a method already shown inside its enclosing
+// class) and deduplicates any remaining blocks with identical text.
+func dropContained(blocks []block) []block {
+	if len(blocks) <= 1 {
+		return blocks
+	}
+
+	out := make([]block, 0, len(blocks))
+	seen := make(map[string]bool, len(blocks))
+
+	for i, b := range blocks {
+		nested := false
+		for j, other := range blocks {
+			if i != j && other.contains(b) && (other.start < b.start || b.end < other.end || j < i) {
+				nested = true
+				break
+			}
+		}
+		if nested || seen[b.text] {
+			continue
+		}
+
+		seen[b.text] = true
+		out = append(out, b)
+	}
+
+	return out
+}
+
+// coveredByKept reports whether b is already emitted inside any kept block of the same file.
+func coveredByKept(blocks []block, kept []bool, b block) bool {
+	for k, ok := range kept {
+		if ok && (blocks[k].contains(b) || blocks[k].text == b.text) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxNameLen caps a declaration name taken from its first line.
@@ -497,7 +550,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 		}
 		perFile[i], _ = declarations(file, content, modifiedMap[file], added[file], above[file])
 	}
-	kept := keepDensest(perFile, maxEnclosingLines)
+	kept := keepDensest(files, perFile, maxEnclosingLines)
 
 	var sb strings.Builder
 	var dropped []Dropped
@@ -508,7 +561,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 			if kept[i][j] {
 				snippets = append(snippets, b.text)
 				code = append(code, strings.Split(b.text, "\n")...)
-			} else {
+			} else if !coveredByKept(perFile[i], kept[i], b) {
 				dropped = append(dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed})
 			}
 		}
@@ -538,32 +591,75 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 }
 
 // keepDensest reports which of perFile's blocks fit in budget lines. Blocks
-// with the most changed lines per line go first (ties: the smaller block,
-// then diff order), so a large declaration with one changed line can't
-// crowd out small ones that are mostly changed. Measured on Bark's four
-// diffs over the cap (C4): 82% of changed lines kept, against 51% in path
-// order, for the same lines.
-func keepDensest(perFile [][]block, budget int) [][]bool {
-	type ref struct{ file, i, lines, changed int }
+// in production files go ahead of test files; within each group, blocks with
+// the most changed lines per line go first (ties: the smaller block, then diff
+// order), so a large declaration with one changed line can't crowd out small
+// ones that are mostly changed. Measured on Bark's four diffs over the cap
+// (C4): 82% of changed lines kept, against 51% in path order, for the same
+// lines.
+func keepDensest(files []string, perFile [][]block, budget int) [][]bool {
+	type ref struct {
+		file    int
+		i       int
+		lines   int
+		changed int
+		test    bool
+	}
+
 	var refs []ref
 	kept := make([][]bool, len(perFile))
 	for f, blocks := range perFile {
 		kept[f] = make([]bool, len(blocks))
+		test := isTestFile(files[f])
 		for i, b := range blocks {
-			refs = append(refs, ref{f, i, b.lines(), b.changed})
+			refs = append(refs, ref{
+				file:    f,
+				i:       i,
+				lines:   b.lines(),
+				changed: b.changed,
+				test:    test,
+			})
 		}
 	}
+
 	slices.SortStableFunc(refs, func(a, b ref) int {
+		if a.test != b.test {
+			if !a.test {
+				return -1
+			}
+			return 1
+		}
 		// a.changed/a.lines vs b.changed/b.lines, without division.
 		if c := cmp.Compare(b.changed*a.lines, a.changed*b.lines); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.lines, b.lines)
 	})
+
 	for _, r := range refs {
-		if r.lines <= budget {
+		blocks := perFile[r.file]
+		fileKept := kept[r.file]
+		b := blocks[r.i]
+		if coveredByKept(blocks, fileKept, b) {
+			continue
+		}
+
+		reclaim := 0
+		for k, ok := range fileKept {
+			if ok && b.contains(blocks[k]) {
+				reclaim += blocks[k].lines()
+			}
+		}
+
+		if r.lines-reclaim <= budget {
+			for k, ok := range fileKept {
+				if ok && b.contains(blocks[k]) {
+					fileKept[k] = false
+					budget += blocks[k].lines()
+				}
+			}
+			fileKept[r.i] = true
 			budget -= r.lines
-			kept[r.file][r.i] = true
 		}
 	}
 	return kept
