@@ -281,6 +281,9 @@ func TestProviderForModel(t *testing.T) {
 		{model: "gpt-registry/acme/code", want: ""},
 		{model: "claude-org/repo/model", want: ""},
 		{model: "gemini-hub/team/model", want: ""},
+		{model: "qwen/\u212aoder", want: ""},
+		{model: "claude-\x1bsonnet", want: ""},
+		{model: "qwen/qwen\x1bcoder", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // oSeries matches OpenAI's reasoning models: o1, o3-mini, o4-mini, ...
@@ -25,14 +24,17 @@ var openRouterSuffixes = map[string]bool{
 }
 
 // providersForModel returns the providers that serve model, in the order
-// Bark prefers them, or nil when the name doesn't say. It only claims
-// names whose shape is unambiguous:
+// Bark prefers them, or nil when the name doesn't say. After trimming leading
+// and trailing whitespace, it leaves names containing whitespace, control
+// bytes, or non-ASCII characters uninferred (checked before case folding).
+// It only claims names whose shape is unambiguous:
 //   - Anthropic (claude-*), Gemini / Vertex AI (gemini-*, models/gemini-*),
 //     and OpenAI (gpt-*, chatgpt-*, codex-*, o1/o3-*, ft:*), excluding gpt-oss
-//   - OpenRouter / Ollama: openrouter/* returns ["openrouter"] only; other
-//     single-slash vendor/model slugs (with lowercase ASCII
-//     alphanumeric/hyphen/underscore vendor, [a-z0-9._-] model containing at
-//     least one [a-z0-9], and optional known OpenRouter suffixes :free, :nitro,
+//   - OpenRouter / Ollama: openrouter/* and chained OpenRouter suffixes
+//     (multiple ':' separators, e.g. :free:nitro) return ["openrouter"] only;
+//     bare or single-suffix single-slash vendor/model slugs (with lowercase
+//     ASCII alphanumeric/hyphen/underscore vendor, [a-z0-9._-] model containing
+//     at least one [a-z0-9], and optional known OpenRouter suffix :free, :nitro,
 //     :floor, :online, :exacto, :thinking, :extended, :beta) return
 //     ["openrouter", "ollama"] so configured Ollama or OLLAMA_HOST without
 //     OPENROUTER_API_KEY stays on Ollama, while OpenRouter is preferred
@@ -41,10 +43,14 @@ var openRouterSuffixes = map[string]bool{
 //     Gemini, and unknown ':' tags (qwen3:8b, user/llama3:8b) are left
 //     uninferred.
 func providersForModel(model string) []string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
-		return nil
+	trimmed := strings.TrimSpace(model)
+	for i := range len(trimmed) {
+		if trimmed[i] < 0x21 || trimmed[i] > 0x7e {
+			return nil
+		}
 	}
+
+	m := strings.ToLower(trimmed)
 
 	if rest, ok := strings.CutPrefix(m, "models/"); ok {
 		if strings.HasPrefix(rest, "gemini-") && !strings.ContainsAny(rest, ":/") {
@@ -99,7 +105,7 @@ func openRouterProviders(m string) []string {
 		}
 	}
 
-	if vendor == "openrouter" {
+	if vendor == "openrouter" || len(parts) > 2 {
 		return []string{"openrouter"}
 	}
 

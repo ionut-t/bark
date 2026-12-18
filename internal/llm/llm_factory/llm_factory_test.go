@@ -111,6 +111,7 @@ func TestResolveProvider(t *testing.T) {
 		{name: "bare vendor/model over unpinned gemini with ollama creds only", provider: "gemini", model: "user/local-model", creds: ollamaOnly, want: "ollama"},
 		{name: "suffixed vendor/model keeps configured ollama", provider: "ollama", model: "acme/code:beta", creds: all, want: "ollama"},
 		{name: "openrouter floor suffix keeps configured ollama", provider: "ollama", model: "qwen/qwen3-coder:floor", creds: all, want: "ollama"},
+		{name: "chained openrouter suffixes switch from ollama to openrouter", provider: "ollama", model: "qwen/qwen3-coder:free:nitro", creds: all, want: "openrouter"},
 		{name: "multi-slash gpt- prefix keeps configured ollama", provider: "ollama", model: "gpt-registry/acme/code", creds: all, want: "ollama"},
 		{name: "openrouter/auto switches from ollama to openrouter", provider: "ollama", model: "openrouter/auto", creds: all, want: "openrouter"},
 

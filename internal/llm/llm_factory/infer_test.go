@@ -35,7 +35,7 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "suffix exacto", model: "qwen/qwen3-coder:exacto", want: []string{"openrouter", "ollama"}},
 		{name: "suffix extended", model: "anthropic/claude-sonnet-4.5:extended", want: []string{"openrouter", "ollama"}},
 		{name: "suffix beta", model: "openai/gpt-5:beta", want: []string{"openrouter", "ollama"}},
-		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter", "ollama"}},
+		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter"}},
 		{name: "case-insensitive and trimmed", model: "  Qwen/Qwen3-Coder:FREE  ", want: []string{"openrouter", "ollama"}},
 
 		// Existing providers preserved.
@@ -95,6 +95,9 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "internal unicode whitespace openrouter", model: "qwen/qwen\u00a0coder", want: nil},
 		{name: "internal unicode whitespace claude", model: "claude-\u00a0sonnet", want: nil},
 		{name: "internal unicode whitespace models gemini", model: "models/gemini-\u00a0pro", want: nil},
+		{name: "unicode kelvin sign", model: "qwen/\u212aoder", want: nil},
+		{name: "control character in claude", model: "claude-\x1bsonnet", want: nil},
+		{name: "control character in openrouter", model: "qwen/qwen\x1bcoder", want: nil},
 
 		// Plain unknown names.
 		{name: "llama3", model: "llama3", want: nil},
