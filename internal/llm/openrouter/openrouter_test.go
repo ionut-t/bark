@@ -95,6 +95,7 @@ func TestStreamExtractsCostAndFreeZeroCost(t *testing.T) {
 	}{
 		{name: "paid", costJSON: `"cost":0.0012`, wantCost: 0.0012},
 		{name: "free", costJSON: `"cost":0`, wantCost: 0},
+		{name: "byok", costJSON: `"cost":0,"is_byok":true,"cost_details":{"upstream_inference_cost":0.0123}`, wantCost: 0.0123},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,6 +142,111 @@ func TestStreamExtractsCostAndFreeZeroCost(t *testing.T) {
 			assert.Equal(t, int64(10), usage.CachedInputTokens)
 			require.NotNil(t, usage.Cost)
 			assert.InDelta(t, tc.wantCost, *usage.Cost, 1e-12)
+		})
+	}
+}
+
+func TestBYOKCostExtraction(t *testing.T) {
+	t.Parallel()
+
+	wantPtr := func(v float64) *float64 { return &v }
+
+	tests := []struct {
+		name      string
+		usageJSON string
+		wantCost  *float64
+	}{
+		{
+			name:      "non-byok with upstream_inference_cost does not double-count",
+			usageJSON: `"cost":0.0042,"is_byok":false,"cost_details":{"upstream_inference_cost":0.0042}`,
+			wantCost:  wantPtr(0.0042),
+		},
+		{
+			name:      "byok within free allowance uses upstream_inference_cost",
+			usageJSON: `"cost":0,"is_byok":true,"cost_details":{"upstream_inference_cost":0.0123}`,
+			wantCost:  wantPtr(0.0123),
+		},
+		{
+			name:      "byok with platform fee adds cost and upstream_inference_cost",
+			usageJSON: `"cost":0.0006,"is_byok":true,"cost_details":{"upstream_inference_cost":0.012}`,
+			wantCost:  wantPtr(0.0126),
+		},
+		{
+			name:      "byok with omitted cost withholds cost",
+			usageJSON: `"is_byok":true,"cost_details":{"upstream_inference_cost":0.012}`,
+			wantCost:  nil,
+		},
+		{
+			name:      "byok with null cost withholds cost",
+			usageJSON: `"cost":null,"is_byok":true,"cost_details":{"upstream_inference_cost":0.012}`,
+			wantCost:  nil,
+		},
+		{
+			name:      "malformed is_byok flag withholds cost",
+			usageJSON: `"cost":0,"is_byok":"true","cost_details":{"upstream_inference_cost":0.0123}`,
+			wantCost:  nil,
+		},
+		{
+			name:      "null is_byok flag withholds cost",
+			usageJSON: `"cost":0,"is_byok":null,"cost_details":{"upstream_inference_cost":0.0123}`,
+			wantCost:  nil,
+		},
+		{
+			name:      "omitted is_byok flag uses cost",
+			usageJSON: `"cost":0.0042`,
+			wantCost:  wantPtr(0.0042),
+		},
+		{
+			name:      "byok with explicit zero upstream_inference_cost returns zero",
+			usageJSON: `"cost":0,"is_byok":true,"cost_details":{"upstream_inference_cost":0}`,
+			wantCost:  wantPtr(0),
+		},
+		{
+			name:      "byok with null upstream_inference_cost withholds cost",
+			usageJSON: `"cost":0,"is_byok":true,"cost_details":{"upstream_inference_cost":null}`,
+			wantCost:  nil,
+		},
+		{
+			name:      "byok with missing cost_details withholds cost",
+			usageJSON: `"cost":0,"is_byok":true`,
+			wantCost:  nil,
+		},
+		{
+			name:      "byok with negative cost withholds cost",
+			usageJSON: `"cost":-1,"is_byok":true,"cost_details":{"upstream_inference_cost":0.01}`,
+			wantCost:  nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			respBody := `{"id":"r","object":"response","created_at":0,"model":"openai/gpt-6.2-sol","status":"completed",` +
+				`"incomplete_details":null,"output":[{"type":"message","id":"m","role":"assistant","status":"completed",` +
+				`"content":[{"type":"output_text","text":"ok","annotations":[]}]}],` +
+				`"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120,` + tt.usageJSON + `}}`
+
+			c := newClient("openai/gpt-6.2-sol", "k", "", option.WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(respBody)),
+						Request:    r,
+					}, nil
+				}),
+			}), option.WithMaxRetries(0))
+
+			resp, err := c.Generate(t.Context(), "", "prompt")
+			require.NoError(t, err)
+			require.NotNil(t, resp.Usage)
+			if tt.wantCost == nil {
+				assert.Nil(t, resp.Usage.Cost)
+				return
+			}
+			require.NotNil(t, resp.Usage.Cost)
+			assert.InDelta(t, *tt.wantCost, *resp.Usage.Cost, 1e-12)
 		})
 	}
 }

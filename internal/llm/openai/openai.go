@@ -542,24 +542,118 @@ func atLimit(r responses.Response) bool {
 
 // usageOf converts OpenAI's usage. Its input count includes cached tokens,
 // and its output count includes reasoning. Providers such as OpenRouter
-// also report a top-level cost field in USD.
+// also report a top-level cost field in USD (and for BYOK calls where
+// is_byok is true, report the OpenRouter platform fee in cost and the
+// provider inference cost in cost_details.upstream_inference_cost).
 func usageOf(u responses.ResponseUsage) *llm.Usage {
-	usage := &llm.Usage{
+	return &llm.Usage{
 		InputTokens:       u.InputTokens,
 		OutputTokens:      u.OutputTokens,
 		TotalTokens:       u.TotalTokens,
 		CachedInputTokens: u.InputTokensDetails.CachedTokens,
 		CacheWriteTokens:  u.InputTokensDetails.CacheWriteTokens,
+		Cost:              usageCost(u.JSON.ExtraFields),
 	}
+}
 
-	if f, ok := u.JSON.ExtraFields["cost"]; ok {
-		if raw := f.Raw(); raw != "" && raw != "null" {
-			var cost float64
-			if err := json.Unmarshal([]byte(raw), &cost); err == nil && !math.IsNaN(cost) && !math.IsInf(cost, 0) && cost >= 0 {
-				usage.Cost = &cost
+func usageCost(fields map[string]respjson.Field) *float64 {
+	var cost float64
+	hasCost := false
+	if f, ok := fields["cost"]; ok {
+		if raw := strings.TrimSpace(f.Raw()); raw != "" && raw != "null" {
+			v, valid := parseNonNegativeFloat(raw)
+			if !valid {
+				return nil
 			}
+
+			cost = v
+			hasCost = true
 		}
 	}
 
-	return usage
+	byok, ok := isBYOK(fields)
+	if !ok {
+		return nil
+	}
+
+	if byok {
+		if !hasCost {
+			return nil
+		}
+
+		upstream, ok := upstreamInferenceCost(fields)
+		if !ok {
+			return nil
+		}
+
+		total := cost + upstream
+		if math.IsNaN(total) || math.IsInf(total, 0) || total < 0 {
+			return nil
+		}
+
+		return &total
+	}
+
+	if !hasCost {
+		return nil
+	}
+	return &cost
+}
+
+func parseNonNegativeFloat(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return 0, false
+	}
+
+	var v float64
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return 0, false
+	}
+
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+
+	return v, true
+}
+
+func isBYOK(fields map[string]respjson.Field) (bool, bool) {
+	f, ok := fields["is_byok"]
+	if !ok {
+		return false, true
+	}
+
+	raw := strings.TrimSpace(f.Raw())
+	if raw == "" || raw == "null" {
+		return false, false
+	}
+
+	var byok bool
+	if json.Unmarshal([]byte(raw), &byok) != nil {
+		return false, false
+	}
+
+	return byok, true
+}
+
+func upstreamInferenceCost(fields map[string]respjson.Field) (float64, bool) {
+	f, ok := fields["cost_details"]
+	if !ok {
+		return 0, false
+	}
+
+	raw := strings.TrimSpace(f.Raw())
+	if raw == "" || raw == "null" {
+		return 0, false
+	}
+
+	var details struct {
+		UpstreamInferenceCost json.RawMessage `json:"upstream_inference_cost"`
+	}
+	if json.Unmarshal([]byte(raw), &details) != nil {
+		return 0, false
+	}
+
+	return parseNonNegativeFloat(string(details.UpstreamInferenceCost))
 }
