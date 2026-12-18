@@ -229,6 +229,8 @@ jobs:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
+    # One file to download and one commit to push.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -251,14 +253,26 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.release-please.outputs.tag_name }}
           TAP: ${{ github.repository_owner }}/homebrew-tap
+          # Git asks this helper for the token on clone and push, so it never
+          # lands in a command line or in tap/.git/config. The shell expands
+          # $TAP_TOKEN when Git runs the helper.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$TAP_TOKEN"; }; f'
         run: |
           if [ -z "$TAP_TOKEN" ]; then
             echo "::error::HOMEBREW_TAP_TOKEN isn't set, so $TAP still has the previous release"
             exit 1
           fi
-          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/${TAP}.git" tap
+          git clone --depth 1 "https://github.com/${TAP}.git" tap
           cd tap
           mkdir -p Formula
+          # A rerun of an older release mustn't replace a newer formula.
+          current=$(grep -o -m 1 'download/v[0-9.]*/' Formula/bark.rb 2>/dev/null | sed 's|download/||; s|/||') || true
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
+            exit 0
+          fi
           cp "$RUNNER_TEMP/bark.rb" Formula/bark.rb
           git add Formula/bark.rb
           # A rerun after a successful push has nothing to commit.

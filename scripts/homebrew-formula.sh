@@ -19,6 +19,16 @@ tag="$1"
 checksums="$2"
 repo="${3:-ionut-t/bark}"
 
+# Both end up inside Ruby strings, so only accept what a release can be.
+if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "tag must look like v2.9.0, got: $tag" >&2
+	exit 2
+fi
+if ! [[ "$repo" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; then
+	echo "repository must look like owner/repo, got: $repo" >&2
+	exit 2
+fi
+
 # sha256 BINARY prints the binary's checksum, failing if it isn't listed.
 sha256() {
 	local sum
