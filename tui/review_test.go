@@ -11,6 +11,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/coffee/styles"
+	editor "github.com/ionut-t/goeditor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,4 +106,24 @@ func TestReviewLogsReasoningOfAFailedStream(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "===== reasoning (summary) =====\nReading the diff.\n")
 	assert.Contains(t, string(content), "error:        boom\n")
+}
+
+// Quitting mid-review finishes its debug log, which keeps the reasoning
+// so far: it is written only when the log finishes.
+func TestQuitFinishesTheDebugLog(t *testing.T) {
+	t.Setenv(debuglog.EnvVar, "1")
+
+	m := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "system", "prompt", 80, 24, nil)
+	m.setLogInfo(t.TempDir(), "openai")
+	_ = m.startReview(context.Background())
+	path := m.debugLog.Path()
+
+	m, _ = m.Update(streamChunkMsg{reasoning: "Reading the diff."})
+	m, _ = m.Update(editor.QuitMsg{})
+	assert.Nil(t, m.debugLog)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "===== reasoning (summary) =====\nReading the diff.\n")
+	assert.Contains(t, string(content), "error:        quit before the review finished\n")
 }

@@ -210,16 +210,17 @@ func usageOf(md *genai.GenerateContentResponseUsageMetadata) *llm.Usage {
 	if md == nil {
 		return nil
 	}
+	// The tool-use prompt is input, billed as such; left out, it would
+	// pass for thinking in what the total holds beyond input and output.
+	input := int64(md.PromptTokenCount) + int64(md.ToolUsePromptTokenCount)
 	// Without a total, thinking would look like part of the output and
 	// go unpriced (see llm.Usage.ThinkingTokens): sum the counts instead.
-	// Not the tool-use prompt, which InputTokens leaves out: it would pass
-	// for thinking.
 	total := int64(md.TotalTokenCount)
 	if total == 0 {
-		total = int64(md.PromptTokenCount) + int64(md.CandidatesTokenCount) + int64(md.ThoughtsTokenCount)
+		total = input + int64(md.CandidatesTokenCount) + int64(md.ThoughtsTokenCount)
 	}
 	return &llm.Usage{
-		InputTokens:       int64(md.PromptTokenCount),
+		InputTokens:       input,
 		OutputTokens:      int64(md.CandidatesTokenCount),
 		TotalTokens:       total,
 		CachedInputTokens: int64(md.CachedContentTokenCount),

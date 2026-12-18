@@ -168,146 +168,162 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 		params := o.params(ctx, system, prompt)
 		o.askReasoning(ctx, &params)
 
-		stream := o.client.Responses.NewStreaming(ctx, params)
-		var usage *llm.Usage
-		var truncated, finished bool
-		// Runs before close(errChan), and closes the stream open then,
-		// the retry's included. The send must not block: errChan may
-		// already hold an earlier error that nobody reads, so the first wins.
-		defer func() {
-			if err := stream.Close(); err != nil && !finished {
-				select {
-				case errChan <- fmt.Errorf("close stream: %w", err):
-				default:
-				}
-			}
-		}()
-
 		// A summary the account may not have is no reason to lose the
-		// answer: on its refusal, before any event, ask again without it
-		// and say why there is none (see summaryRefused).
-		next := stream.Next()
-		var noted bool
-		if !next && summaryRefused(params, stream.Err()) {
-			note := noSummaryNote(stream.Err())
-			_ = stream.Close()
-			params.Reasoning.Summary = ""
-			stream = o.client.Responses.NewStreaming(ctx, params)
-			select {
-			case out <- llm.Response{Reasoning: note, Time: time.Now()}:
-			case <-ctx.Done():
-				errChan <- ctx.Err()
-				return
-			}
-			noted = true
-			next = stream.Next()
-		}
-		// The reasoning is sent only when asked for: OpenRouter sends it
-		// regardless. part names the summary or text part the last of it
-		// came from, so the next part starts a paragraph of its own; the
-		// deltas don't end with a line break. final is the reasoning of
-		// the last response, for a provider that sent no deltas of it.
-		wantReasoning := llm.WantsReasoning(ctx)
-		var part, final string
-		if noted {
-			// The note came first: the reasoning starts a paragraph.
-			part = noteKey
-		}
-
-	streamLoop:
-		for ; next; next = stream.Next() {
-			select {
-			case <-ctx.Done():
-				errChan <- ctx.Err()
-				return
-			default:
-			}
-
-			event := stream.Current()
-			switch event.Type {
-			case "response.completed":
-				resp := event.AsResponseCompleted().Response
-				usage = responseUsage(resp)
-				if wantReasoning && (part == "" || part == noteKey) {
-					final = reasoningOf(resp)
-				}
-				finished = true
-				break streamLoop
-			case "response.incomplete":
-				resp := event.AsResponseIncomplete().Response
-				usage = responseUsage(resp)
-				truncated = atLimit(resp)
-				if wantReasoning && (part == "" || part == noteKey) {
-					final = reasoningOf(resp)
-				}
-				finished = true
-				break streamLoop
-			case "response.failed":
-				resp := event.AsResponseFailed().Response
-				errChan <- o.failedError(resp.Error)
-				return
-			case "error":
-				e := event.AsError()
-				msg := sanitizeErrorMessage(e.Message)
-				if msg == "" {
-					msg = "stream error"
-				}
-				errChan <- fmt.Errorf("%s stream error: %s", o.providerName(), msg)
-				return
-			}
-
-			var resp llm.Response
-			switch event.Type {
-			case "response.output_text.delta":
-				resp.Content = event.AsResponseOutputTextDelta().Delta
-			case "response.reasoning_summary_text.delta":
-				d := event.AsResponseReasoningSummaryTextDelta()
-				resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s summary %d", d.ItemID, d.SummaryIndex), d.Delta)
-			case "response.reasoning_text.delta":
-				d := event.AsResponseReasoningTextDelta()
-				resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s text %d", d.ItemID, d.ContentIndex), d.Delta)
-			}
-			if !wantReasoning {
-				resp.Reasoning = ""
-			}
-			if resp.Content == "" && resp.Reasoning == "" {
-				continue
-			}
-			resp.Time = time.Now()
-
-			select {
-			case out <- resp:
-			case <-ctx.Done():
-				errChan <- ctx.Err()
-				return
-			}
-		}
-
-		if finished {
-			if final != "" && noted {
-				final = "\n\n" + final
-			}
-			if usage != nil || truncated || final != "" {
+		// answer: on its refusal, before anything was sent, ask again
+		// without it and say why there is none (see summaryRefused).
+		noted := false
+		for {
+			refusal, err := o.streamOnce(ctx, params, noted, out)
+			if refusal != "" && !noted {
+				params.Reasoning.Summary = ""
 				select {
-				case out <- llm.Response{Reasoning: final, Usage: usage, Truncated: truncated, Time: time.Now()}:
+				case out <- llm.Response{Reasoning: noSummaryNote(refusal), Time: time.Now()}:
 				case <-ctx.Done():
 					errChan <- ctx.Err()
 					return
 				}
+				noted = true
+				continue
+			}
+			if err != nil {
+				errChan <- err
 			}
 			return
-		}
-
-		if err := stream.Err(); err != nil {
-			errChan <- o.wrapError(err)
-		} else if ctx.Err() != nil {
-			errChan <- ctx.Err()
-		} else {
-			errChan <- fmt.Errorf("%s stream ended before the response completed", o.providerName())
 		}
 	}()
 
 	return out, errChan
+}
+
+// streamOnce streams one call with params to out. noted says a note on a
+// refused summary went first. When the provider refuses the summary
+// params asked for before anything was sent, as an HTTP error or as an
+// error in the stream (OpenRouter opens the stream before the model's
+// provider answers), it returns why, and sends nothing.
+func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewParams, noted bool, out chan<- llm.Response) (refusal string, err error) {
+	stream := o.client.Responses.NewStreaming(ctx, params)
+	var usage *llm.Usage
+	var truncated, finished, sent bool
+	// A close error is reported only when nothing went wrong before it.
+	defer func() {
+		if cerr := stream.Close(); cerr != nil && !finished && err == nil && refusal == "" {
+			err = fmt.Errorf("close stream: %w", cerr)
+		}
+	}()
+
+	send := func(resp llm.Response) error {
+		resp.Time = time.Now()
+		select {
+		case out <- resp:
+			sent = true
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	// The reasoning is sent only when asked for: OpenRouter sends it
+	// regardless. part names the summary or text part the last of it came
+	// from, so the next part starts a paragraph of its own; the deltas
+	// don't end with a line break.
+	wantReasoning := llm.WantsReasoning(ctx)
+	var part string
+	if noted {
+		// The note came first: the reasoning starts a paragraph.
+		part = noteKey
+	}
+	// final returns the reasoning of the last response, for a provider
+	// that sent no deltas of it.
+	final := func(resp responses.Response) string {
+		if !wantReasoning || (part != "" && part != noteKey) {
+			return ""
+		}
+		r := reasoningOf(resp)
+		if r != "" && noted {
+			r = "\n\n" + r
+		}
+		return r
+	}
+
+	for stream.Next() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
+		event := stream.Current()
+		var resp llm.Response
+		switch event.Type {
+		case "response.completed":
+			r := event.AsResponseCompleted().Response
+			usage = responseUsage(r)
+			resp.Reasoning = final(r)
+			finished = true
+		case "response.incomplete":
+			r := event.AsResponseIncomplete().Response
+			usage = responseUsage(r)
+			truncated = atLimit(r)
+			resp.Reasoning = final(r)
+			finished = true
+		case "response.failed":
+			r := event.AsResponseFailed().Response
+			if why := failedRefusal(params, r.Error); why != "" && !sent {
+				return why, nil
+			}
+			// Kept for the debug log: they may say why the call failed.
+			if reasoning, u := final(r), responseUsage(r); reasoning != "" || u != nil {
+				if err := send(llm.Response{Reasoning: reasoning, Usage: u}); err != nil {
+					return "", err
+				}
+			}
+			return "", o.failedError(r.Error)
+		case "error":
+			e := event.AsError()
+			msg := sanitizeErrorMessage(e.Message)
+			if !sent && params.Reasoning.Summary != "" && refusesSummary(0, errorFields{Message: e.Message, Param: e.Param, Code: e.Code}) {
+				return nonEmpty(msg), nil
+			}
+			if msg == "" {
+				msg = "stream error"
+			}
+			return "", fmt.Errorf("%s stream error: %s", o.providerName(), msg)
+		case "response.output_text.delta":
+			resp.Content = event.AsResponseOutputTextDelta().Delta
+		case "response.reasoning_summary_text.delta":
+			d := event.AsResponseReasoningSummaryTextDelta()
+			resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s summary %d", d.ItemID, d.SummaryIndex), d.Delta)
+		case "response.reasoning_text.delta":
+			d := event.AsResponseReasoningTextDelta()
+			resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s text %d", d.ItemID, d.ContentIndex), d.Delta)
+		}
+		if !wantReasoning {
+			resp.Reasoning = ""
+		}
+
+		if finished {
+			resp.Usage, resp.Truncated = usage, truncated
+			if resp.Usage == nil && !resp.Truncated && resp.Reasoning == "" {
+				return "", nil
+			}
+			return "", send(resp)
+		}
+		if resp.Content == "" && resp.Reasoning == "" {
+			continue
+		}
+		if err := send(resp); err != nil {
+			return "", err
+		}
+	}
+
+	if err := stream.Err(); err != nil {
+		if why := refusalOf(params, err); why != "" && !sent {
+			return why, nil
+		}
+		return "", o.wrapError(err)
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return "", fmt.Errorf("%s stream ended before the response completed", o.providerName())
 }
 
 func (o *OpenAI) Generate(ctx context.Context, system, prompt string) (llm.Response, error) {
@@ -372,10 +388,15 @@ func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParam
 
 	o.askReasoning(ctx, &params)
 	resp, err := o.client.Responses.New(ctx, params)
-	// As in Stream: on a refused summary, ask again without it.
+	// As in Stream: on a refused summary, as an error or a failed
+	// response, ask again without it.
 	var note string
-	if summaryRefused(params, err) {
-		note = noSummaryNote(err)
+	why := refusalOf(params, err)
+	if err == nil && resp.Status == responses.ResponseStatusFailed {
+		why = failedRefusal(params, resp.Error)
+	}
+	if why != "" {
+		note = noSummaryNote(why)
 		params.Reasoning.Summary = ""
 		resp, err = o.client.Responses.New(ctx, params)
 	}
@@ -421,31 +442,146 @@ func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParam
 	}, nil
 }
 
-// summaryRefused reports whether err is the provider refusing the reasoning
-// summary params asked for, as OpenAI does for an organization it hasn't
-// verified: a 400 about the reasoning.summary parameter, whether OpenAI's
-// own or one OpenRouter passes on in its error's metadata.
-func summaryRefused(params responses.ResponseNewParams, err error) bool {
-	apiErr, ok := errors.AsType[*openai.Error](err)
-	if !ok || params.Reasoning.Summary == "" || apiErr.StatusCode != http.StatusBadRequest {
+// errorFields are the parts of a provider's error a refusal of the
+// reasoning summary is judged by.
+type errorFields struct {
+	Message string `json:"message"`
+	Param   string `json:"param"`
+	Code    string `json:"code"`
+}
+
+// refusesSummary reports whether errs, an error and the upstream one it
+// carries if any, refuse the reasoning summary, as OpenAI does for an
+// organization it hasn't verified. That takes a request error (status 400,
+// or 0 when there is none) naming the reasoning.summary parameter, or a
+// message about the summary; never a rate limit, quota or server error,
+// whatever its message echoes of the request. Only the parsed fields
+// count, never the rest of the payload.
+func refusesSummary(status int, errs ...errorFields) bool {
+	if status != 0 && status != http.StatusBadRequest {
 		return false
 	}
-	if apiErr.Param == "reasoning.summary" {
-		return true
+
+	refused := false
+	for _, e := range errs {
+		code := strings.ToLower(e.Code)
+		for _, transient := range []string{"rate_limit", "quota", "server_error", "overloaded", "timeout", "unavailable"} {
+			if strings.Contains(code, transient) {
+				return false
+			}
+		}
+
+		msg := strings.ToLower(e.Message)
+		if e.Param == "reasoning.summary" || strings.Contains(msg, "reasoning.summary") || strings.Contains(msg, "reasoning summar") {
+			refused = true
+		}
 	}
-	text := strings.ToLower(apiErr.Message + " " + apiErr.JSON.ExtraFields["metadata"].Raw())
-	return strings.Contains(text, "reasoning.summary") || strings.Contains(text, "reasoning summar")
+	return refused
+}
+
+// upstreamError parses the error OpenRouter passes on from the model's
+// provider in its metadata.raw: JSON, maybe encoded as a string, holding
+// {"error": {...}} or the fields themselves. A code that is a number is
+// left out: the status says as much.
+func upstreamError(raw json.RawMessage) errorFields {
+	trimmed := strings.TrimSpace(string(raw))
+	var encoded string
+	if json.Unmarshal([]byte(trimmed), &encoded) == nil {
+		trimmed = encoded
+	}
+
+	var wrapped struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(trimmed), &wrapped) == nil && len(wrapped.Error) > 0 && wrapped.Error[0] == '{' {
+		trimmed = string(wrapped.Error)
+	}
+	return parseErrorFields([]byte(trimmed))
+}
+
+// parseErrorFields reads errorFields from a JSON object, whatever the
+// type of its code.
+func parseErrorFields(data []byte) errorFields {
+	var e struct {
+		Message string          `json:"message"`
+		Param   string          `json:"param"`
+		Code    json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(data, &e) != nil {
+		return errorFields{}
+	}
+	f := errorFields{Message: e.Message, Param: e.Param}
+	_ = json.Unmarshal(e.Code, &f.Code)
+	return f
+}
+
+// refusalOf says why the provider refused the reasoning summary params
+// asked for (see refusesSummary), or "" when err is no such refusal: an
+// HTTP error, OpenAI's own or one OpenRouter passes on in its error's
+// metadata, or an error payload OpenRouter sends in the stream it opened
+// before the model's provider answered.
+func refusalOf(params responses.ResponseNewParams, err error) string {
+	if params.Reasoning.Summary == "" || err == nil {
+		return ""
+	}
+
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
+		metadata := apiErr.JSON.ExtraFields["metadata"]
+		var meta struct {
+			Raw json.RawMessage `json:"raw"`
+		}
+		_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
+		outer := errorFields{Message: apiErr.Message, Param: apiErr.Param, Code: apiErr.Code}
+		if !refusesSummary(apiErr.StatusCode, outer, upstreamError(meta.Raw)) {
+			return ""
+		}
+		return nonEmpty(appendDetail(sanitizeErrorMessage(apiErr.Message), metadataDetail(metadata)))
+	}
+
+	if se, ok := errors.AsType[*ssestream.StreamError](err); ok {
+		var payload struct {
+			Error json.RawMessage `json:"error"`
+		}
+		_ = json.Unmarshal(se.Event.Data, &payload)
+		var detail struct {
+			Code     json.RawMessage `json:"code"`
+			Metadata struct {
+				Raw json.RawMessage `json:"raw"`
+			} `json:"metadata"`
+		}
+		_ = json.Unmarshal(payload.Error, &detail)
+		var status int
+		_ = json.Unmarshal(detail.Code, &status)
+		outer := parseErrorFields(payload.Error)
+		if !refusesSummary(status, outer, upstreamError(detail.Metadata.Raw)) {
+			return ""
+		}
+		return nonEmpty(appendDetail(sanitizeErrorMessage(outer.Message), extractRawMessage(detail.Metadata.Raw)))
+	}
+
+	return ""
+}
+
+// failedRefusal says why the provider refused the reasoning summary params
+// asked for, when a response failed for it (see refusesSummary), or "".
+func failedRefusal(params responses.ResponseNewParams, e responses.ResponseError) string {
+	if params.Reasoning.Summary == "" || !refusesSummary(0, errorFields{Message: e.Message, Code: string(e.Code)}) {
+		return ""
+	}
+	return nonEmpty(sanitizeErrorMessage(e.Message))
+}
+
+// nonEmpty is msg, or a stand-in when the provider gave no message.
+func nonEmpty(msg string) string {
+	if msg == "" {
+		return "the request was refused"
+	}
+	return msg
 }
 
 // noSummaryNote says why a call has no reasoning summary, in its place.
-func noSummaryNote(err error) string {
-	msg := "the request was refused"
-	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
-		if m := appendDetail(sanitizeErrorMessage(apiErr.Message), metadataDetail(apiErr.JSON.ExtraFields["metadata"])); m != "" {
-			msg = m
-		}
-	}
-	return "(No reasoning summary: the provider refused to send one, so Bark asked again without it: " + msg + ")"
+func noSummaryNote(why string) string {
+	return "(No reasoning summary: the provider refused to send one, so Bark asked again without it: " + why + ")"
 }
 
 // joinParagraphs joins the parts that aren't empty, a paragraph each.

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"github.com/ionut-t/bark/v2/internal/config"
+	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/instructions"
@@ -465,4 +467,28 @@ func TestLLMTimeoutDefaults(t *testing.T) {
 	assert.Equal(t, 3*time.Minute, (&Model{}).textTimeout(), "text, no config")
 	assert.Equal(t, 3*time.Minute, unset.textTimeout(), "text, llm_timeout unset")
 	assert.Equal(t, 90*time.Second, set.textTimeout(), "text, llm_timeout set")
+}
+
+// ctrl+c mid-review finishes the review's debug log before quitting.
+func TestCtrlCFinishesTheReviewLog(t *testing.T) {
+	t.Setenv(debuglog.EnvVar, "1")
+
+	review := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "system", "prompt", 80, 24, nil)
+	review.setLogInfo(t.TempDir(), "openai")
+	_ = review.startReview(context.Background())
+	path := review.debugLog.Path()
+
+	var m tea.Model = Model{
+		config:      config.New("", config.Data{}),
+		width:       80,
+		height:      24,
+		currentView: viewReview,
+		review:      review,
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	require.NotNil(t, cmd)
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "error:        quit before the review finished\n")
 }

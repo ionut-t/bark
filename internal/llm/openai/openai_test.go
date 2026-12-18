@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -624,4 +625,214 @@ func TestStreamReasoningFromTheLastResponse(t *testing.T) {
 	require.NoError(t, <-errc)
 	assert.Equal(t, "answer", content)
 	assert.Equal(t, "Reading the diff.", reasoning)
+}
+
+// streamRefusingServer opens every stream with a 200, as OpenRouter does
+// before the model's provider answers, then sends refusal as the stream's
+// first event when the request asks for a summary, and answers otherwise.
+func streamRefusingServer(t *testing.T, refusal string) (*OpenAI, func() []string) {
+	t.Helper()
+
+	stream := "event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"answer","logprobs":[],"sequence_number":1}` + "\n\n" +
+		"event: response.completed\n" +
+		`data: {"type":"response.completed","sequence_number":2,"response":` + answerJSON + `}` + "\n\n"
+
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(": OPENROUTER PROCESSING\n\n"))
+		if strings.Contains(string(raw), `"summary"`) {
+			_, _ = w.Write([]byte(refusal))
+			return
+		}
+		_, _ = w.Write([]byte(stream))
+	}))
+	t.Cleanup(srv.Close)
+
+	o := &OpenAI{provider: "openrouter", model: "gpt-test", effort: "low", client: openai.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+	return o, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bodies)
+	}
+}
+
+// A summary refused inside a stream that already opened is retried
+// without it too, whether the refusal comes as an error payload or as an
+// error event; the note says why.
+func TestStreamSummaryRefusedInTheStream(t *testing.T) {
+	t.Parallel()
+
+	for name, refusal := range map[string]string{
+		"error payload": `data: {"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"error\":{\"message\":\"Your organization must be verified to generate reasoning summaries.\",\"param\":\"reasoning.summary\"}}"}}}` + "\n\n",
+		"error event": "event: error\n" +
+			`data: {"type":"error","code":"unsupported_value","message":"Your organization must be verified to generate reasoning summaries.","param":"reasoning.summary","sequence_number":1}` + "\n\n",
+		"failed response": "event: response.failed\n" +
+			`data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",` +
+			`"error":{"code":"invalid_prompt","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}}` + "\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			o, bodies := streamRefusingServer(t, refusal)
+			out, errc := o.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+			var content, reasoning string
+			for r := range out {
+				content += r.Content
+				reasoning += r.Reasoning
+			}
+			require.NoError(t, <-errc)
+			assert.Equal(t, "answer", content)
+			assert.Contains(t, reasoning, "must be verified")
+
+			got := bodies()
+			require.Len(t, got, 2)
+			assert.NotContains(t, got[1], `"summary"`)
+		})
+	}
+}
+
+// Any other error in the stream fails the call, without a retry.
+func TestStreamOtherErrorNotRetried(t *testing.T) {
+	t.Parallel()
+
+	o, bodies := streamRefusingServer(t, "event: error\n"+
+		`data: {"type":"error","code":"server_error","message":"The server had an error.","param":null,"sequence_number":1}`+"\n\n")
+	out, errc := o.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+	for range out {
+	}
+	require.Error(t, <-errc)
+	assert.Len(t, bodies(), 1)
+}
+
+// A failed response keeps its reasoning and usage for the debug log.
+func TestStreamFailedResponseKeepsReasoning(t *testing.T) {
+	t.Parallel()
+
+	failed := "event: response.failed\n" +
+		`data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",` +
+		`"error":{"code":"server_error","message":"upstream overloaded"},"incomplete_details":null,` +
+		`"output":[{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"Still weighing the loop."}]}],` + usageJSON + `}}` + "\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(failed))
+	}))
+	t.Cleanup(srv.Close)
+	o := &OpenAI{provider: "openai", model: "gpt-test", effort: "low", client: openai.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+
+	out, errc := o.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+	var reasoning string
+	var usage *llm.Usage
+	for r := range out {
+		reasoning += r.Reasoning
+		if r.Usage != nil {
+			usage = r.Usage
+		}
+	}
+	require.ErrorContains(t, <-errc, "upstream overloaded")
+	assert.Equal(t, "Still weighing the loop.", reasoning)
+	require.NotNil(t, usage)
+}
+
+// summaryServer answers a request asking for a summary with status and
+// body, and any other with answerJSON. It counts the calls.
+func summaryServer(t *testing.T, status int, body string) (*OpenAI, func() int) {
+	t.Helper()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(raw), `"summary"`) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		_, _ = w.Write([]byte(answerJSON))
+	}))
+	t.Cleanup(srv.Close)
+
+	o := &OpenAI{provider: "openrouter", model: "gpt-test", effort: "low", client: openai.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+	return o, func() int { return int(calls.Load()) }
+}
+
+// A rate limit, quota or server error is no refused summary, whatever it
+// echoes of the request: the call fails, without a retry.
+func TestTransientErrorEchoingSummaryNotRetried(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"rate limit": {http.StatusTooManyRequests, `{"error":{"message":"Rate limit reached for reasoning summaries.",` +
+			`"type":"requests","param":"reasoning.summary","code":"rate_limit_exceeded"}}`},
+		"wrapped rate limit": {http.StatusTooManyRequests, `{"error":{"message":"Provider returned error","code":429,"metadata":{` +
+			`"raw":"{\"error\":{\"message\":\"Rate limit reached.\",\"param\":\"reasoning.summary\",\"code\":\"rate_limit_exceeded\"}}"}}}`},
+		"quota in a 400": {http.StatusBadRequest, `{"error":{"message":"You exceeded your quota for reasoning summaries.",` +
+			`"param":"reasoning.summary","code":"insufficient_quota"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			o, calls := summaryServer(t, tc.status, tc.body)
+			_, err := o.Generate(llm.WithReasoning(t.Context()), "", "prompt")
+			require.Error(t, err)
+			assert.Equal(t, 1, calls())
+		})
+	}
+}
+
+// A 200 whose response failed for the summary is retried without it, as
+// the stream does.
+func TestGenerateRetriesFailedResponseRefusingSummary(t *testing.T) {
+	t.Parallel()
+
+	o, calls := summaryServer(t, http.StatusOK, `{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",`+
+		`"error":{"code":"invalid_prompt","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}`)
+
+	resp, err := o.Generate(llm.WithReasoning(t.Context()), "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "answer", resp.Content)
+	assert.Contains(t, resp.Reasoning, "must be verified")
+	assert.Equal(t, 2, calls())
+}
+
+// In a stream too, a transient error never passes for a refused summary.
+func TestStreamTransientErrorEchoingSummaryNotRetried(t *testing.T) {
+	t.Parallel()
+
+	for name, refusal := range map[string]string{
+		"error payload": `data: {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"{\"error\":{\"message\":\"Rate limit reached.\",\"param\":\"reasoning.summary\"}}"}}}` + "\n\n",
+		"error event": "event: error\n" +
+			`data: {"type":"error","code":"rate_limit_exceeded","message":"Rate limit reached for reasoning summaries.","param":"reasoning.summary","sequence_number":1}` + "\n\n",
+		"failed response": "event: response.failed\n" +
+			`data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",` +
+			`"error":{"code":"rate_limit_exceeded","message":"Rate limit reached for reasoning summaries."},"incomplete_details":null,"output":[]}}` + "\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			o, bodies := streamRefusingServer(t, refusal)
+			out, errc := o.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+			for range out {
+			}
+			require.Error(t, <-errc)
+			assert.Len(t, bodies(), 1)
+		})
+	}
 }

@@ -652,6 +652,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.reviewCancelFunc != nil {
 				m.reviewCancelFunc()
 			}
+			m.review.finishLog(errQuit)
 
 			if m.operationCancelFunc != nil {
 				m.operationCancelFunc()

@@ -42,16 +42,22 @@ func TestUsageOfWithoutTotal(t *testing.T) {
 	assert.False(t, inOutput)
 }
 
-// A tool-use prompt count never passes for thinking in a total Bark sums.
-func TestUsageOfWithoutTotalLeavesToolUseOut(t *testing.T) {
+// The tool-use prompt counts as input, so it never passes for thinking,
+// with or without a total.
+func TestUsageOfCountsToolUseAsInput(t *testing.T) {
 	t.Parallel()
 
-	got := usageOf(&genai.GenerateContentResponseUsageMetadata{
-		PromptTokenCount:        100,
-		CandidatesTokenCount:    20,
-		ToolUsePromptTokenCount: 30,
-	})
-	assert.Zero(t, got.ThinkingTokens())
-	tokens, _ := got.Reasoning()
-	assert.Zero(t, tokens)
+	for _, total := range []int32{0, 150} {
+		got := usageOf(&genai.GenerateContentResponseUsageMetadata{
+			PromptTokenCount:        100,
+			CandidatesTokenCount:    20,
+			ToolUsePromptTokenCount: 30,
+			TotalTokenCount:         total,
+		})
+		assert.Equal(t, int64(130), got.InputTokens)
+		assert.Equal(t, int64(150), got.TotalTokens)
+		assert.Zero(t, got.ThinkingTokens())
+		tokens, _ := got.Reasoning()
+		assert.Zero(t, tokens)
+	}
 }

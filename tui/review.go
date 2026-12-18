@@ -462,6 +462,7 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 		return m, nil
 
 	case editor.QuitMsg:
+		m.finishLog(errQuit)
 		return m, tea.Quit
 
 	case editor.SaveMsg:
@@ -660,6 +661,10 @@ func (m *reviewModel) streamContext(ctx context.Context) context.Context {
 	}
 	return ctx
 }
+
+// errQuit ends the debug log of a review quit before it finished: the log
+// keeps the reasoning and stats it would lose otherwise.
+var errQuit = errors.New("quit before the review finished")
 
 func (m *reviewModel) finishLog(err error) {
 	m.debugLog.Finish(err)
