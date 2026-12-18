@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -789,6 +790,10 @@ func TestTransientErrorEchoingSummaryNotRetried(t *testing.T) {
 			`{\"reasoning.summary\": \"auto\"}.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}`},
 		"upstream rate limit in a 400": {http.StatusBadRequest, `{"error":{"message":"Provider returned error","code":400,"metadata":{` +
 			`"raw":"{\"error\":{\"message\":\"Too many reasoning summaries.\",\"code\":429}}"}}}`},
+		"another parameter blamed, no code": {http.StatusBadRequest, `{"error":{"message":"Too many tokens for a request with ` +
+			`{\"reasoning.summary\":\"auto\"}.","param":"input","code":null}}`},
+		"unreadable upstream code": {http.StatusBadRequest, `{"error":{"message":"Provider returned error","code":400,"metadata":{` +
+			`"raw":"{\"error\":{\"message\":\"Too many reasoning summaries.\",\"code\":429.0}}"}}}`},
 		"unknown code": {http.StatusBadRequest, `{"error":{"message":"Reasoning summaries are paused.","param":"reasoning.summary","code":"maintenance"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -840,5 +845,35 @@ func TestStreamTransientErrorEchoingSummaryNotRetried(t *testing.T) {
 			require.Error(t, <-errc)
 			assert.Len(t, bodies(), 1)
 		})
+	}
+}
+
+// A status is read alike whether a layer writes it as a number or as a
+// string: both are a 400 that may refuse the summary.
+func TestSummaryRefusalStatusAsNumberOrString(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{`400`, `"400"`} {
+		for name, refusal := range map[string]string{
+			"stream payload": `data: {"error":{"message":"Your organization must be verified to generate reasoning summaries.",` +
+				`"param":"reasoning.summary","code":` + code + `}}` + "\n\n",
+			"wrapped upstream": `data: {"error":{"message":"Provider returned error","code":400,"metadata":{"raw":` +
+				strconv.Quote(`{"error":{"message":"Your organization must be verified to generate reasoning summaries.","param":"reasoning.summary","code":`+code+`}}`) +
+				`}}}` + "\n\n",
+		} {
+			t.Run(name+" "+code, func(t *testing.T) {
+				t.Parallel()
+
+				o, bodies := streamRefusingServer(t, refusal)
+				out, errc := o.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+				var content string
+				for r := range out {
+					content += r.Content
+				}
+				require.NoError(t, <-errc)
+				assert.Equal(t, "answer", content)
+				assert.Len(t, bodies(), 2)
+			})
+		}
 	}
 }

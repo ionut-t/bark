@@ -459,13 +459,31 @@ type errorFields struct {
 // whatever its message mentions.
 var requestErrorCodes = []string{"", "invalid_request_error", "unsupported_value", "invalid_value", "unsupported_parameter"}
 
+// unreadableCode stands for a code given that Bark could not read: never
+// one of requestErrorCodes, so it never passes for a refusal.
+const unreadableCode = "(unreadable)"
+
+// setCode puts code in f: as Status when it is a number written as a
+// string, as the SDK gives OpenRouter's numeric codes, or as Code.
+func (f *errorFields) setCode(code string) {
+	if n, err := strconv.Atoi(code); err == nil {
+		f.Status = n
+		return
+	}
+	f.Code = code
+}
+
 // refusesSummary reports whether errs, an error and the upstream one it
 // carries if any, refuse the reasoning summary, as OpenAI does for an
 // organization it hasn't verified. Unsure means no: every layer must be a
 // request error (status 400, or none given, and one of requestErrorCodes)
-// and one of them must name the reasoning.summary parameter or be about
-// the summary in its message. Only the parsed fields count, never the
-// rest of the payload.
+// that names no other parameter, and one of them must name the
+// reasoning.summary parameter or be about the summary in its message.
+// Only the parsed fields count, never the rest of the payload.
+//
+// The rest is settled as no retry, as it is no clear refusal: a failed
+// response's own codes, such as invalid_prompt, whatever their message.
+// A refusal that is missed fails the call, with BARK_DEBUG only.
 func refusesSummary(status int, errs ...errorFields) bool {
 	if status != 0 && status != http.StatusBadRequest {
 		return false
@@ -474,6 +492,10 @@ func refusesSummary(status int, errs ...errorFields) bool {
 	refused := false
 	for _, e := range errs {
 		if e.Status != 0 && e.Status != http.StatusBadRequest || !slices.Contains(requestErrorCodes, strings.ToLower(e.Code)) {
+			return false
+		}
+		// The provider blamed another parameter: a quoted option is not it.
+		if e.Param != "" && e.Param != "reasoning.summary" {
 			return false
 		}
 
@@ -490,6 +512,9 @@ func refusesSummary(status int, errs ...errorFields) bool {
 // {"error": {...}} or the fields themselves.
 func upstreamError(raw json.RawMessage) errorFields {
 	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return errorFields{}
+	}
 	var encoded string
 	if json.Unmarshal([]byte(trimmed), &encoded) == nil {
 		trimmed = encoded
@@ -505,7 +530,8 @@ func upstreamError(raw json.RawMessage) errorFields {
 }
 
 // parseErrorFields reads errorFields from a JSON object: a code that is a
-// number goes to Status.
+// number, or one written as a string, goes to Status. What it cannot read
+// gets unreadableCode, unlike a code that is absent or null.
 func parseErrorFields(data []byte) errorFields {
 	var e struct {
 		Message string          `json:"message"`
@@ -513,11 +539,17 @@ func parseErrorFields(data []byte) errorFields {
 		Code    json.RawMessage `json:"code"`
 	}
 	if json.Unmarshal(data, &e) != nil {
-		return errorFields{}
+		return errorFields{Code: unreadableCode}
 	}
+
 	f := errorFields{Message: e.Message, Param: e.Param}
-	if json.Unmarshal(e.Code, &f.Code) != nil {
-		_ = json.Unmarshal(e.Code, &f.Status)
+	var code string
+	switch raw := strings.TrimSpace(string(e.Code)); {
+	case raw == "" || raw == "null":
+	case json.Unmarshal(e.Code, &code) == nil:
+		f.setCode(code)
+	case json.Unmarshal(e.Code, &f.Status) != nil:
+		f.Code = unreadableCode
 	}
 	return f
 }
@@ -538,11 +570,8 @@ func refusalOf(params responses.ResponseNewParams, err error) string {
 			Raw json.RawMessage `json:"raw"`
 		}
 		_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
-		outer := errorFields{Message: apiErr.Message, Param: apiErr.Param, Code: apiErr.Code}
-		// The SDK gives a numeric code, OpenRouter's, as a string.
-		if n, err := strconv.Atoi(outer.Code); err == nil {
-			outer.Code, outer.Status = "", n
-		}
+		outer := errorFields{Message: apiErr.Message, Param: apiErr.Param}
+		outer.setCode(apiErr.Code)
 		if !refusesSummary(apiErr.StatusCode, outer, upstreamError(meta.Raw)) {
 			return ""
 		}
@@ -555,16 +584,13 @@ func refusalOf(params responses.ResponseNewParams, err error) string {
 		}
 		_ = json.Unmarshal(se.Event.Data, &payload)
 		var detail struct {
-			Code     json.RawMessage `json:"code"`
 			Metadata struct {
 				Raw json.RawMessage `json:"raw"`
 			} `json:"metadata"`
 		}
 		_ = json.Unmarshal(payload.Error, &detail)
-		var status int
-		_ = json.Unmarshal(detail.Code, &status)
 		outer := parseErrorFields(payload.Error)
-		if !refusesSummary(status, outer, upstreamError(detail.Metadata.Raw)) {
+		if !refusesSummary(0, outer, upstreamError(detail.Metadata.Raw)) {
 			return ""
 		}
 		return nonEmpty(appendDetail(sanitizeErrorMessage(outer.Message), extractRawMessage(detail.Metadata.Raw)))
