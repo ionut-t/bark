@@ -17,9 +17,19 @@ Bark also writes your commit messages and pull request descriptions, because "fi
 
 ## Install
 
+With Homebrew, on macOS or Linux:
+
+```bash
+brew install ionut-t/tap/bark
+```
+
+Or with Go:
+
 ```bash
 go install github.com/ionut-t/bark/v2@latest
 ```
+
+Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https://github.com/ionut-t/bark/releases).
 
 ## Quick start
 

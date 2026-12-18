@@ -161,6 +161,11 @@ jobs:
 
           ## Installation
 
+          ### Homebrew (macOS and Linux)
+          ```bash
+          brew install ionut-t/tap/bark
+          ```
+
           ### macOS (Apple Silicon)
           ```bash
           curl -L https://github.com/${{ github.repository }}/releases/download/$VERSION/bark-darwin-arm64 -o bark && chmod +x bark
@@ -215,3 +220,53 @@ jobs:
 
           # Update the release with combined content
           gh release edit $VERSION --notes-file combined.md
+
+  # Points the Homebrew formula in ionut-t/homebrew-tap at the new release.
+  # GITHUB_TOKEN can't push to another repository, so this uses the
+  # HOMEBREW_TAP_TOKEN secret: a fine-grained token with "Contents: read and
+  # write" on the tap repository only.
+  homebrew:
+    needs: [release-please, publish]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Write the formula
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.release-please.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release download "$VERSION" --repo "$REPO" --pattern checksums.txt --dir "$RUNNER_TEMP"
+          scripts/homebrew-formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" "$REPO" > "$RUNNER_TEMP/bark.rb"
+
+      - name: Push to the tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.release-please.outputs.tag_name }}
+          TAP: ${{ github.repository_owner }}/homebrew-tap
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN isn't set, so $TAP still has the previous release"
+            exit 1
+          fi
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/${TAP}.git" tap
+          cd tap
+          mkdir -p Formula
+          cp "$RUNNER_TEMP/bark.rb" Formula/bark.rb
+          git add Formula/bark.rb
+          # A rerun after a successful push has nothing to commit.
+          if git diff --cached --quiet; then
+            echo "Formula/bark.rb is already at $VERSION"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "bark ${VERSION#v}"
+          git push origin HEAD
