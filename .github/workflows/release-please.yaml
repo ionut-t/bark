@@ -281,18 +281,30 @@ jobs:
             base=$(git rev-parse HEAD)
 
             # A rerun of an older release mustn't replace a newer formula. The
-            # release comes from the formula's url lines for this repository's
-            # binaries, exactly as scripts/homebrew-formula.sh writes them.
-            # Every url or mirror line, and every line that mentions a release
-            # download, must be one, and they must all name the same release.
-            # Anything else, a hand edit included, stops here without
-            # overwriting: the check would rather stop than guess.
+            # tap's formula is trusted only if it's exactly what
+            # scripts/homebrew-formula.sh writes for its own release and
+            # checksums, so regenerate it from those and compare. Anything
+            # else, a hand edit or a source line in any form, stops here
+            # without overwriting.
             if [ -f Formula/bark.rb ]; then
-              mentions=$(grep -cE '/releases/download/|^[[:space:]]*(url|mirror)[[:space:](]' Formula/bark.rb || true)
-              urls=$(grep -c "$url_re" Formula/bark.rb || true)
-              current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | sort -u)
-              if [ "$mentions" -eq 0 ] || [ "$urls" -ne "$mentions" ] || [ "$(printf '%s\n' "$current" | grep -c .)" -ne 1 ]; then
-                echo "::error::can't tell which release $TAP's Formula/bark.rb has, so it's left as it is"
+              current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | head -n 1)
+              # Each binary's url line is followed by its sha256 line; pair
+              # them into a checksums.txt for the generator.
+              awk '
+                match($0, /\/releases\/download\/[^\/"]+\/bark-[a-z0-9-]+"/) {
+                  bin = substr($0, RSTART, RLENGTH - 1)
+                  sub(/.*\//, "", bin)
+                  next
+                }
+                bin != "" && match($0, /sha256 "[0-9a-f]+"/) {
+                  print substr($0, RSTART + 8, RLENGTH - 9) "  " bin
+                  bin = ""
+                }
+              ' Formula/bark.rb > "$RUNNER_TEMP/tap-checksums.txt"
+              if [ -z "$current" ] ||
+                ! "$GITHUB_WORKSPACE/scripts/homebrew-formula.sh" "$current" "$RUNNER_TEMP/tap-checksums.txt" "$REPO" > "$RUNNER_TEMP/tap-bark.rb" 2> /dev/null ||
+                ! cmp -s "$RUNNER_TEMP/tap-bark.rb" Formula/bark.rb; then
+                echo "::error::$TAP's Formula/bark.rb isn't what scripts/homebrew-formula.sh writes for its release, so it's left as it is. If this release changed the formula's template, put the new formula in the tap by hand once."
                 exit 1
               fi
               if [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
