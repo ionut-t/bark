@@ -76,11 +76,12 @@ jobs:
             "gemini") export GEMINI_API_KEY="$BARK_API_KEY" ;;
             "openai") export OPENAI_API_KEY="$BARK_API_KEY" ;;
             "anthropic") export ANTHROPIC_API_KEY="$BARK_API_KEY" ;;
+            "openrouter") export OPENROUTER_API_KEY="$BARK_API_KEY" ;;
             "vertexai"|"ollama")
-              echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported in this workflow. Use gemini, openai or anthropic." >&2
+              echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported in this workflow. Use gemini, openai, anthropic or openrouter." >&2
               exit 1 ;;
-            "") echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the BARK_PROVIDER variable: gemini, openai or anthropic." >&2; exit 1 ;;
-            *) echo "Error: unknown provider '$PROVIDER'. Use gemini, openai or anthropic." >&2; exit 1 ;;
+            "") echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the BARK_PROVIDER variable: gemini, openai, anthropic or openrouter." >&2; exit 1 ;;
+            *) echo "Error: unknown provider '$PROVIDER'. Use gemini, openai, anthropic or openrouter." >&2; exit 1 ;;
           esac
           echo "Provider: $PROVIDER, model: $BARK_MODEL"
 
@@ -181,11 +182,12 @@ jobs:
             "gemini") export GEMINI_API_KEY="$BARK_API_KEY" ;;
             "openai") export OPENAI_API_KEY="$BARK_API_KEY" ;;
             "anthropic") export ANTHROPIC_API_KEY="$BARK_API_KEY" ;;
+            "openrouter") export OPENROUTER_API_KEY="$BARK_API_KEY" ;;
             "vertexai"|"ollama")
-              echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported in this workflow. Use gemini, openai or anthropic." >&2
+              echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported in this workflow. Use gemini, openai, anthropic or openrouter." >&2
               exit 1 ;;
-            "") echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the BARK_PROVIDER variable: gemini, openai or anthropic." >&2; exit 1 ;;
-            *) echo "Error: unknown provider '$PROVIDER'. Use gemini, openai or anthropic." >&2; exit 1 ;;
+            "") echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the BARK_PROVIDER variable: gemini, openai, anthropic or openrouter." >&2; exit 1 ;;
+            *) echo "Error: unknown provider '$PROVIDER'. Use gemini, openai, anthropic or openrouter." >&2; exit 1 ;;
           esac
           echo "Provider: $PROVIDER, model: $BARK_MODEL"
 

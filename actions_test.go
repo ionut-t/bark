@@ -235,6 +235,42 @@ func TestProviderForModel(t *testing.T) {
 		{model: "llama3.1", want: ""},
 		{model: "omni-model", want: ""},
 		{model: "", want: ""},
+
+		// OpenRouter slugs and suffixes.
+		{provider: "OpenRouter", model: "gpt-5.4-mini", want: "openrouter"},
+		{model: "qwen/qwen3-coder", want: "openrouter"},
+		{model: "deepseek/deepseek-v4.1-flash", want: "openrouter"},
+		{model: "z-ai/glm-5.3-flash", want: "openrouter"},
+		{model: "01-ai/yi-large", want: "openrouter"},
+		{model: "openai/gpt-6.2-sol", want: "openrouter"},
+		{model: "openrouter/auto", want: "openrouter"},
+		{model: "qwen/qwen3-coder:free", want: "openrouter"},
+		{model: "openai/gpt-6.2-sol:floor", want: "openrouter"},
+		{model: "deepseek/deepseek-v4.1-flash:nitro", want: "openrouter"},
+		{model: "qwen/qwen3-coder:free:nitro", want: "openrouter"},
+		{model: "  Qwen/Qwen3-Coder:FREE  ", want: "openrouter"},
+
+		// Excluded / malformed OpenRouter-like names.
+		{model: "user/llama3:8b", want: ""},
+		{model: "user/llama3:latest", want: ""},
+		{model: "hf.co/org/model", want: ""},
+		{model: "hf.co/model", want: ""},
+		{model: "./local-model", want: ""},
+		{model: "../local-model", want: ""},
+		{model: "localhost:5000/model", want: ""},
+		{model: "models/foo", want: ""},
+		{model: "models/a/b", want: ""},
+		{model: "models/gemini-2.5-pro:foo", want: ""},
+		{model: "models/gemini-2.5-pro/bar", want: ""},
+		{model: "/foo", want: ""},
+		{model: "foo/", want: ""},
+		{model: "qwen/qwen3-coder:", want: ""},
+		{model: "qwen/qwen3-coder:free:", want: ""},
+		{model: "qwen/qwen3-coder::free", want: ""},
+		{model: "qwen/:free", want: ""},
+		{model: "qwen/.", want: ""},
+		{model: "qwen/..", want: ""},
+		{model: "qwen/qwen3 coder", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {
@@ -360,6 +396,10 @@ func TestProviderPickedInSteps(t *testing.T) {
 		{provider: "ollama", model: "llama3.1", wantErr: "provider 'ollama' needs more than an API key"},
 		{model: "gpt-5.4-mini", wantStdout: "Provider: openai, model: gpt-5.4-mini\n"},
 		{provider: "Anthropic", model: "gpt-5.4-mini", wantStdout: "Provider: anthropic, model: gpt-5.4-mini\n"},
+		{model: "qwen/qwen3-coder", wantStdout: "Provider: openrouter, model: qwen/qwen3-coder\n"},
+		{model: "qwen/qwen3-coder:floor", wantStdout: "Provider: openrouter, model: qwen/qwen3-coder:floor\n"},
+		{provider: "OpenRouter", model: "gpt-5.4-mini", wantStdout: "Provider: openrouter, model: gpt-5.4-mini\n"},
+		{model: "user/llama3:8b", wantErr: "can't tell the provider from the model name 'user/llama3:8b'"},
 	}
 	for name, step := range scripts {
 		run := step.run
@@ -368,6 +408,7 @@ func TestProviderPickedInSteps(t *testing.T) {
 		end := strings.Index(run, log)
 		require.True(t, start >= 0 && end > start, name)
 		script := run[start : end+len(log)]
+		assert.Contains(t, script, `export OPENROUTER_API_KEY="$BARK_API_KEY"`, name)
 
 		for _, tt := range tests {
 			t.Run(name+"/"+tt.provider+"/"+tt.model, func(t *testing.T) {

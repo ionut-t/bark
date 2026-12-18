@@ -13,10 +13,11 @@ inputs:
     default: ""
   provider:
     description: |
-      LLM provider to use: gemini, openai or anthropic. Omit to infer it
-      from the model name: claude-* is anthropic, gemini-* is gemini, and
-      gpt-*, chatgpt-*, codex-* and o1, o3-mini... are openai. Set it for a
-      model whose name doesn't say.
+      LLM provider to use: gemini, openai, anthropic or openrouter. Omit to
+      infer it from the model name: claude-* is anthropic, gemini-* is gemini,
+      gpt-*, chatgpt-*, codex-* and o1, o3-mini... are openai, and vendor/model
+      (with optional OpenRouter suffixes like :free or :floor) is openrouter.
+      Set it for a model whose name doesn't say.
     required: false
     default: ""
   api-key:
@@ -123,16 +124,19 @@ runs:
           "anthropic")
             export ANTHROPIC_API_KEY="$BARK_API_KEY"
             ;;
+          "openrouter")
+            export OPENROUTER_API_KEY="$BARK_API_KEY"
+            ;;
           "vertexai"|"ollama")
-            echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported by this action. Use gemini, openai or anthropic." >&2
+            echo "Error: provider '$PROVIDER' needs more than an API key (Vertex AI: service-account credentials; Ollama: a reachable server) and is not supported by this action. Use gemini, openai, anthropic or openrouter." >&2
             exit 1
             ;;
           "")
-            echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the provider input: gemini, openai or anthropic." >&2
+            echo "Error: can't tell the provider from the model name '$BARK_MODEL'. Set the provider input: gemini, openai, anthropic or openrouter." >&2
             exit 1
             ;;
           *)
-            echo "Error: unknown provider '$PROVIDER'. Use gemini, openai or anthropic." >&2
+            echo "Error: unknown provider '$PROVIDER'. Use gemini, openai, anthropic or openrouter." >&2
             exit 1
             ;;
         esac
