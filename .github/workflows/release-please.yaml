@@ -161,11 +161,6 @@ jobs:
 
           ## Installation
 
-          ### Homebrew (macOS and Linux)
-          ```bash
-          brew install ionut-t/tap/bark
-          ```
-
           ### macOS (Apple Silicon)
           ```bash
           curl -L https://github.com/${{ github.repository }}/releases/download/$VERSION/bark-darwin-arm64 -o bark && chmod +x bark
@@ -224,7 +219,9 @@ jobs:
   # Points the Homebrew formula in ionut-t/homebrew-tap at the new release.
   # GITHUB_TOKEN can't push to another repository, so this uses the
   # HOMEBREW_TAP_TOKEN secret: a fine-grained token with "Contents: read and
-  # write" on the tap repository only.
+  # write" on the tap repository only. Once the tap has the release, the
+  # release notes get the Homebrew install command, so they never offer a
+  # formula the tap doesn't have yet.
   homebrew:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
@@ -232,7 +229,8 @@ jobs:
     # One file to download and one commit to push.
     timeout-minutes: 10
     permissions:
-      contents: read
+      # For adding the Homebrew command to the release notes.
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -249,6 +247,7 @@ jobs:
           scripts/homebrew-formula.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" "$REPO" > "$RUNNER_TEMP/bark.rb"
 
       - name: Push to the tap
+        id: tap
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.release-please.outputs.tag_name }}
@@ -278,9 +277,40 @@ jobs:
           # A rerun after a successful push has nothing to commit.
           if git diff --cached --quiet; then
             echo "Formula/bark.rb is already at $VERSION"
+          else
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -m "bark ${VERSION#v}"
+            git push origin HEAD
+          fi
+          echo "at_version=true" >> "$GITHUB_OUTPUT"
+
+      - name: Add Homebrew to the release notes
+        if: ${{ steps.tap.outputs.at_version == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.release-please.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+          FORMULA: ${{ github.repository_owner }}/tap/bark
+        run: |
+          gh release view "$VERSION" --repo "$REPO" --json body -q .body > "$RUNNER_TEMP/notes.md"
+          # A rerun finds the section already there.
+          if grep -qF "brew install $FORMULA" "$RUNNER_TEMP/notes.md"; then
+            echo "The release notes already have the Homebrew command"
             exit 0
           fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "bark ${VERSION#v}"
-          git push origin HEAD
+          # First under "## Installation", or at the end if the notes lost
+          # that heading.
+          awk -v formula="$FORMULA" '
+            function brew() {
+              print ""
+              print "### Homebrew (macOS and Linux)"
+              print "```bash"
+              print "brew install " formula
+              print "```"
+            }
+            { print }
+            /^## Installation[[:space:]]*$/ && !done { brew(); done = 1 }
+            END { if (!done) brew() }
+          ' "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/notes-brew.md"
+          gh release edit "$VERSION" --repo "$REPO" --notes-file "$RUNNER_TEMP/notes-brew.md"
