@@ -290,9 +290,14 @@ jobs:
 
             if [ -f Formula/bark.rb ]; then
               # A rerun of an older release mustn't replace a newer formula.
-              # Leaving the tap alone is always safe, so this needs no more
-              # than the release in the formula's url lines.
-              current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | head -n 1)
+              # The release comes from the formula's url lines, which must
+              # all name the same one.
+              releases=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | sort -u)
+              if [ "$(printf '%s\n' "$releases" | grep -c .)" -gt 1 ]; then
+                echo "::error::$TAP's Formula/bark.rb names more than one release ($(echo $releases)), so it's left as it is; look at it before rerunning"
+                exit 1
+              fi
+              current=$releases
               if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
                 echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
                 exit 0
