@@ -273,7 +273,7 @@ jobs:
           # they wrote. Three pushes at most; the fourth pass only checks
           # whether the last one landed after all.
           repo_re=$(printf '%s' "$REPO" | sed 's/[.]/\\./g')
-          url_re="^[[:space:]]*url \"https://github\\.com/$repo_re/releases/download/\\(v[0-9][0-9.]*\\)/bark-[a-z0-9-]*\"[[:space:]]*\$"
+          url_re="^[[:space:]]*url \"https://github\\.com/$repo_re/releases/download/\\(v[0-9]\\{1,\\}\\.[0-9]\\{1,\\}\\.[0-9]\\{1,\\}\\)/bark-[a-z0-9-]*\"[[:space:]]*\$"
           for attempt in 1 2 3 4; do
             if [ "$attempt" -gt 1 ]; then
               git reset --hard FETCH_HEAD
@@ -282,11 +282,13 @@ jobs:
 
             # A rerun of an older release mustn't replace a newer formula. The
             # release comes from the formula's url lines for this repository's
-            # binaries. Every line that mentions a release download must be
-            # one, and they must all name the same release; anything else
-            # stops here, because the check can't tell older from newer.
+            # binaries, exactly as scripts/homebrew-formula.sh writes them.
+            # Every url or mirror line, and every line that mentions a release
+            # download, must be one, and they must all name the same release.
+            # Anything else, a hand edit included, stops here without
+            # overwriting: the check would rather stop than guess.
             if [ -f Formula/bark.rb ]; then
-              mentions=$(grep -c '/releases/download/' Formula/bark.rb || true)
+              mentions=$(grep -cE '/releases/download/|^[[:space:]]*(url|mirror)[[:space:](]' Formula/bark.rb || true)
               urls=$(grep -c "$url_re" Formula/bark.rb || true)
               current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | sort -u)
               if [ "$mentions" -eq 0 ] || [ "$urls" -ne "$mentions" ] || [ "$(printf '%s\n' "$current" | grep -c .)" -ne 1 ]; then
