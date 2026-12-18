@@ -251,6 +251,7 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.release-please.outputs.tag_name }}
           TAP: ${{ github.repository_owner }}/homebrew-tap
+          REPO: ${{ github.repository }}
           # Git asks this helper for the token on clone and push, so it never
           # lands in a command line or in tap/.git/config. The shell expands
           # $TAP_TOKEN when Git runs the helper.
@@ -269,20 +270,26 @@ jobs:
           # Other releases, of Bark or of other projects in the tap, can push
           # between the clone and the push. A failed push whose branch moved
           # starts again from the new tip, so the version check sees what
-          # they wrote.
-          for attempt in 1 2 3; do
+          # they wrote. Three pushes at most; the fourth pass only checks
+          # whether the last one landed after all.
+          repo_re=$(printf '%s' "$REPO" | sed 's/[.]/\\./g')
+          url_re="^[[:space:]]*url \"https://github\\.com/$repo_re/releases/download/\\(v[0-9][0-9.]*\\)/bark-[a-z0-9-]*\"[[:space:]]*\$"
+          for attempt in 1 2 3 4; do
             if [ "$attempt" -gt 1 ]; then
               git reset --hard FETCH_HEAD
             fi
             base=$(git rev-parse HEAD)
 
             # A rerun of an older release mustn't replace a newer formula. The
-            # release comes from the formula's url lines, which must all name
-            # the same one; anything else stops here, because the check can't
-            # tell older from newer.
+            # release comes from the formula's url lines for this repository's
+            # binaries. Every line that mentions a release download must be
+            # one, and they must all name the same release; anything else
+            # stops here, because the check can't tell older from newer.
             if [ -f Formula/bark.rb ]; then
-              current=$(sed -n 's|^[[:space:]]*url "https://github\.com/[^"]*/releases/download/\(v[0-9][0-9.]*\)/[^"]*"[[:space:]]*$|\1|p' Formula/bark.rb | sort -u)
-              if [ "$(printf '%s\n' "$current" | grep -c .)" -ne 1 ]; then
+              mentions=$(grep -c '/releases/download/' Formula/bark.rb || true)
+              urls=$(grep -c "$url_re" Formula/bark.rb || true)
+              current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | sort -u)
+              if [ "$mentions" -eq 0 ] || [ "$urls" -ne "$mentions" ] || [ "$(printf '%s\n' "$current" | grep -c .)" -ne 1 ]; then
                 echo "::error::can't tell which release $TAP's Formula/bark.rb has, so it's left as it is"
                 exit 1
               fi
@@ -300,6 +307,10 @@ jobs:
               echo "Formula/bark.rb is already at $VERSION"
               echo "at_version=true" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::$TAP kept moving; rerun this job"
+              exit 1
             fi
             git -c user.name="github-actions[bot]" \
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -319,8 +330,6 @@ jobs:
             fi
             echo "$TAP moved during the update; trying again"
           done
-          echo "::error::$TAP kept moving; rerun this job"
-          exit 1
 
   # The Homebrew command goes into the release notes only once the tap has
   # the release, so the notes never offer a formula the tap doesn't have yet.
