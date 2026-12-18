@@ -342,7 +342,7 @@ func (o *OpenAI) SharesPrompts() bool {
 // openaiModel returns the normalized OpenAI model name when the client targets
 // OpenAI directly or an openai/* model on OpenRouter, or "" otherwise.
 func (o *OpenAI) openaiModel() string {
-	m := strings.ToLower(strings.TrimSpace(o.model))
+	m := strings.ToLower(o.model)
 
 	switch o.providerName() {
 	case "openai":
@@ -354,14 +354,45 @@ func (o *OpenAI) openaiModel() string {
 		}
 
 		parts := strings.Split(rest, ":")
-		if slices.Contains(parts[1:], "") {
+		if !isOpenRouterSlug(parts[0]) {
 			return ""
+		}
+
+		for _, suffix := range parts[1:] {
+			if !isOpenRouterModifier(suffix) {
+				return ""
+			}
 		}
 
 		return parts[0]
 	default:
 		return ""
 	}
+}
+
+func isOpenRouterSlug(s string) bool {
+	return isOpenRouterToken(s, true)
+}
+
+func isOpenRouterModifier(s string) bool {
+	return isOpenRouterToken(s, false)
+}
+
+func isOpenRouterToken(s string, allowDot bool) bool {
+	hasAlnum := false
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			hasAlnum = true
+			continue
+		}
+		if c == '_' || c == '-' || (allowDot && c == '.') {
+			continue
+		}
+		return false
+	}
+
+	return hasAlnum
 }
 
 func (o *OpenAI) supportsExplicitCache() bool {
@@ -374,12 +405,16 @@ var gptVersion = regexp.MustCompile(`^gpt-(\d+)(?:\.(\d+))?(?:-|$)`)
 
 // instructionsAfterInput reports whether model is known to be GPT-6.2 or
 // later.
-func instructionsAfterInput(model string) bool { return gptAtLeast(model, 6, 2) }
+func instructionsAfterInput(model string) bool {
+	return gptAtLeast(model, 6, 2)
+}
 
 // supportsExplicitCache reports whether model is known to be GPT-5.6 or
 // later, the earliest models that accept prompt_cache_options and
 // prompt_cache_breakpoint.
-func supportsExplicitCache(model string) bool { return gptAtLeast(model, 5, 6) }
+func supportsExplicitCache(model string) bool {
+	return gptAtLeast(model, 5, 6)
+}
 
 func gptAtLeast(model string, minMajor, minMinor int) bool {
 	m := gptVersion.FindStringSubmatch(model)
@@ -795,7 +830,9 @@ func (e *streamError) Error() string {
 	return fmt.Sprintf("%s stream error: upstream error", e.provider)
 }
 
-func (e *streamError) Unwrap() error { return e.err }
+func (e *streamError) Unwrap() error {
+	return e.err
+}
 
 func (o *OpenAI) wrapError(err error) error {
 	if err == nil {
