@@ -138,14 +138,22 @@ type streamReadyMsg struct {
 	startedAt time.Time
 }
 
+// streamErrorMsg ends a stream with error. content and reasoning are what
+// arrived since the last chunk, for the debug log: on a failed call it is
+// the evidence the log is for.
 type streamErrorMsg struct {
-	error error
+	error     error
+	content   string
+	reasoning string
 }
 
 // truncated in a stream message is true once the model said it stopped at
 // its output limit.
 type streamChunkMsg struct {
-	content   string
+	content string
+	// reasoning is the model's reasoning summary that arrived with
+	// content, never part of the review.
+	reasoning string
 	usage     llm.Usage
 	hasUsage  bool
 	truncated bool
@@ -334,6 +342,11 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 		return m, watchStreamCmd(m.respChan, m.errChan)
 
 	case streamChunkMsg:
+		m.debugLog.Reason(msg.reasoning)
+		if msg.content == "" && !msg.hasUsage && !msg.truncated {
+			return m, watchStreamCmd(m.respChan, m.errChan)
+		}
+
 		if msg.hasUsage {
 			m.debugLog.Write(msg.content, &msg.usage)
 		} else {
@@ -377,6 +390,8 @@ func (m reviewModel) Update(msg tea.Msg) (reviewModel, tea.Cmd) {
 
 	case streamErrorMsg:
 		m.loader.Stop()
+		m.debugLog.Reason(msg.reasoning)
+		m.debugLog.Write(msg.content, nil)
 		m.finishLog(msg.error)
 		m.loading = false
 		m.loadingChunks = false
@@ -499,7 +514,7 @@ func startStreamCmd(llm llm.LLM, ctx context.Context, system, prompt string) tea
 
 func watchStreamCmd(respChan <-chan llm.Response, errChan <-chan error) tea.Cmd {
 	return func() tea.Msg {
-		var buf strings.Builder
+		var buf, reasoning strings.Builder
 		var deadline <-chan time.Time
 		var usage llm.Usage
 		var hasUsage, truncated bool
@@ -511,8 +526,8 @@ func watchStreamCmd(respChan <-chan llm.Response, errChan <-chan error) tea.Cmd 
 					// Flush any buffered content first; the streamChunkMsg
 					// handler re-arms the watch, which then sees the closed
 					// channel and completes.
-					if buf.Len() > 0 {
-						return streamChunkMsg{content: buf.String(), usage: usage, hasUsage: hasUsage, truncated: truncated}
+					if buf.Len() > 0 || reasoning.Len() > 0 {
+						return streamChunkMsg{content: buf.String(), reasoning: reasoning.String(), usage: usage, hasUsage: hasUsage, truncated: truncated}
 					}
 					// Providers buffer a late error before closing both
 					// channels, and select picks randomly between ready
@@ -536,12 +551,13 @@ func watchStreamCmd(respChan <-chan llm.Response, errChan <-chan error) tea.Cmd 
 				}
 				truncated = truncated || resp.Truncated
 				buf.WriteString(resp.Content)
+				reasoning.WriteString(resp.Reasoning)
 				if deadline == nil {
 					deadline = time.After(streamCoalesceWindow)
 				}
 
 			case <-deadline:
-				return streamChunkMsg{content: buf.String(), usage: usage, hasUsage: hasUsage, truncated: truncated}
+				return streamChunkMsg{content: buf.String(), reasoning: reasoning.String(), usage: usage, hasUsage: hasUsage, truncated: truncated}
 
 			case err, ok := <-errChan:
 				if !ok {
@@ -556,7 +572,7 @@ func watchStreamCmd(respChan <-chan llm.Response, errChan <-chan error) tea.Cmd 
 					if errors.Is(err, context.Canceled) {
 						return streamCompleteMsg{usage: usage, hasUsage: hasUsage, truncated: truncated}
 					}
-					return streamErrorMsg{error: err}
+					return streamErrorMsg{error: err, content: buf.String(), reasoning: reasoning.String()}
 				}
 			}
 		}
@@ -628,15 +644,21 @@ func (m *reviewModel) startReview(ctx context.Context) tea.Cmd {
 	m.editor.SetExtraHighlightedContextLines(streamingHighlightContextLines)
 	m.editor.SetContent("")
 
-	streamCtx := ctx
-	if m.check != nil {
-		streamCtx = llm.WithWillShare(streamCtx)
-	}
-
 	return tea.Batch(
 		m.loader.Continue(loadingMessages[:]),
-		startStreamCmd(m.llm, streamCtx, m.system, m.prompt),
+		startStreamCmd(m.llm, m.streamContext(ctx), m.system, m.prompt),
 	)
+}
+
+// streamContext marks ctx for the review's call: its prompt is shared with
+// the check's call when there is one, and its reasoning is asked for when
+// the debug log will show it.
+func (m *reviewModel) streamContext(ctx context.Context) context.Context {
+	ctx = m.debugLog.Context(ctx)
+	if m.check != nil {
+		ctx = llm.WithWillShare(ctx)
+	}
+	return ctx
 }
 
 func (m *reviewModel) finishLog(err error) {

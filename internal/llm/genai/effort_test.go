@@ -37,7 +37,7 @@ func TestConfigEffort(t *testing.T) {
 			t.Parallel()
 
 			g := &GenAI{model: tt.model, effort: tt.effort}
-			cfg := g.config("system")
+			cfg := g.config("system", false)
 			require.NotNil(t, cfg)
 			assert.Equal(t, "system", cfg.SystemInstruction.Parts[0].Text)
 			assert.Equal(t, tt.want, cfg.ThinkingConfig)
@@ -49,8 +49,8 @@ func TestConfigEffort(t *testing.T) {
 func TestConfigEmpty(t *testing.T) {
 	t.Parallel()
 
-	assert.Nil(t, (&GenAI{model: "gemini-3.6-flash"}).config(""))
-	cfg := (&GenAI{model: "gemini-3.6-flash", effort: "low"}).config("")
+	assert.Nil(t, (&GenAI{model: "gemini-3.6-flash"}).config("", false))
+	cfg := (&GenAI{model: "gemini-3.6-flash", effort: "low"}).config("", false)
 	require.NotNil(t, cfg)
 	assert.Nil(t, cfg.SystemInstruction)
 	assert.Equal(t, genai.ThinkingLevelLow, cfg.ThinkingConfig.ThinkingLevel)

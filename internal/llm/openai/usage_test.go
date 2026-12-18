@@ -11,17 +11,18 @@ import (
 )
 
 // OpenAI's input count already includes cached tokens, and its output
-// count includes reasoning.
+// count includes reasoning, which it also reports on its own.
 func TestUsageOf(t *testing.T) {
 	t.Parallel()
 
 	got := usageOf(responses.ResponseUsage{
-		InputTokens:        4_000,
-		InputTokensDetails: responses.ResponseUsageInputTokensDetails{CachedTokens: 3_000, CacheWriteTokens: 500},
-		OutputTokens:       700,
-		TotalTokens:        4_700,
+		InputTokens:         4_000,
+		InputTokensDetails:  responses.ResponseUsageInputTokensDetails{CachedTokens: 3_000, CacheWriteTokens: 500},
+		OutputTokens:        700,
+		OutputTokensDetails: responses.ResponseUsageOutputTokensDetails{ReasoningTokens: 400},
+		TotalTokens:         4_700,
 	})
-	assert.Equal(t, &llm.Usage{InputTokens: 4_000, OutputTokens: 700, TotalTokens: 4_700, CachedInputTokens: 3_000, CacheWriteTokens: 500}, got)
+	assert.Equal(t, &llm.Usage{InputTokens: 4_000, OutputTokens: 700, TotalTokens: 4_700, CachedInputTokens: 3_000, CacheWriteTokens: 500, ReasoningTokens: 400}, got)
 	assert.Zero(t, got.ThinkingTokens())
 }
 

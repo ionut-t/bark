@@ -19,8 +19,13 @@ type GenAI struct {
 }
 
 // config builds a request's config, nil when there is nothing to set.
-func (g *GenAI) config(system string) *genai.GenerateContentConfig {
+// reasoning asks for thought summaries (see llm.WithReasoning); only with
+// an effort, as models that don't think may reject a thinking config.
+func (g *GenAI) config(system string, reasoning bool) *genai.GenerateContentConfig {
 	thinking := thinkingConfig(g.model, g.effort)
+	if thinking != nil && reasoning {
+		thinking.IncludeThoughts = true
+	}
 	if system == "" && thinking == nil {
 		return nil
 	}
@@ -90,7 +95,8 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 		}
 
 		contents := genai.Text(prompt)
-		stream := g.client.Models.GenerateContentStream(ctx, g.model, contents, g.config(system))
+		wantReasoning := llm.WantsReasoning(ctx)
+		stream := g.client.Models.GenerateContentStream(ctx, g.model, contents, g.config(system, wantReasoning))
 
 		var usage *llm.Usage
 		var truncated bool
@@ -115,12 +121,16 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 				truncated = truncated || atLimit(resp)
 				if content := resp.Candidates[0].Content; content != nil {
 					for _, part := range content.Parts {
+						resp := llm.Response{Content: part.Text, Time: time.Now()}
+						if part.Thought {
+							resp.Content = ""
+							if wantReasoning {
+								resp.Reasoning = part.Text
+							}
+						}
 						// Send response, but also watch for cancellation
 						select {
-						case out <- llm.Response{
-							Content: part.Text,
-							Time:    time.Now(),
-						}:
+						case out <- resp:
 						case <-ctx.Done():
 							errChan <- ctx.Err()
 							return
@@ -148,7 +158,7 @@ func (g *GenAI) Generate(ctx context.Context, system, prompt string) (llm.Respon
 		return llm.Response{}, ctx.Err()
 	}
 
-	result, err := g.client.Models.GenerateContent(ctx, g.model, genai.Text(prompt), g.config(system))
+	result, err := g.client.Models.GenerateContent(ctx, g.model, genai.Text(prompt), g.config(system, llm.WantsReasoning(ctx)))
 	if err != nil {
 		return llm.Response{}, fmt.Errorf("genai request failed: %w", err)
 	}
@@ -157,12 +167,35 @@ func (g *GenAI) Generate(ctx context.Context, system, prompt string) (llm.Respon
 		return llm.Response{}, fmt.Errorf("no response from LLM")
 	}
 
+	var reasoning string
+	if llm.WantsReasoning(ctx) {
+		reasoning = thoughts(result)
+	}
+
 	return llm.Response{
 		Content:   result.Text(),
+		Reasoning: reasoning,
 		Time:      time.Now(),
 		Usage:     usageOf(result.UsageMetadata),
 		Truncated: atLimit(result),
 	}, nil
+}
+
+// thoughts joins the thought summary parts of resp's first candidate,
+// which Text leaves out.
+func thoughts(resp *genai.GenerateContentResponse) string {
+	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+		return ""
+	}
+
+	var text strings.Builder
+	for _, part := range resp.Candidates[0].Content.Parts {
+		if part.Thought {
+			text.WriteString(part.Text)
+		}
+	}
+
+	return text.String()
 }
 
 // atLimit says whether the answer stopped because it reached the output
@@ -177,10 +210,19 @@ func usageOf(md *genai.GenerateContentResponseUsageMetadata) *llm.Usage {
 	if md == nil {
 		return nil
 	}
+	// Without a total, thinking would look like part of the output and
+	// go unpriced (see llm.Usage.ThinkingTokens): sum the counts instead.
+	// Not the tool-use prompt, which InputTokens leaves out: it would pass
+	// for thinking.
+	total := int64(md.TotalTokenCount)
+	if total == 0 {
+		total = int64(md.PromptTokenCount) + int64(md.CandidatesTokenCount) + int64(md.ThoughtsTokenCount)
+	}
 	return &llm.Usage{
 		InputTokens:       int64(md.PromptTokenCount),
 		OutputTokens:      int64(md.CandidatesTokenCount),
-		TotalTokens:       int64(md.TotalTokenCount),
+		TotalTokens:       total,
 		CachedInputTokens: int64(md.CachedContentTokenCount),
+		ReasoningTokens:   int64(md.ThoughtsTokenCount),
 	}
 }

@@ -596,7 +596,7 @@ With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, 
 bark: cost $0.0234: review $0.0123, check $0.0101, verdict rewrite $0.0010 (prices from 2026-11-09)
 ```
 
-In the TUI, `ctrl+t` shows the last task's cost and prompt-cache reads and writes (for a review, the review, the check and any verdict rewrite). When a provider reports prompt-cache usage, plain mode also prints a `bark: cache:` line on stderr (even without a prices file). `BARK_DEBUG=1` logs show each call's cost.
+In the TUI, `ctrl+t` shows the last task's cost, prompt-cache reads and writes, and the tokens spent thinking (not on Anthropic, which doesn't count them apart). For a review that covers the review, the check and any verdict rewrite. When a provider reports prompt-cache usage, plain mode also prints a `bark: cache:` line on stderr (even without a prices file). `BARK_DEBUG=1` logs show each call's cost and thinking tokens.
 
 - Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
 - Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.
@@ -629,6 +629,13 @@ It applies to every call in a run, the check included. Per provider:
 - **Ollama:** ignored.
 
 A model that can't think may reject the request. Bark doesn't check model names first; you'll find out.
+
+#### Reasoning
+
+With `BARK_DEBUG=1` and an effort set, each call's log also gets the model's reasoning summary, handy when a finding is wrong about code the model could see. Only the log shows it.
+
+- Asking for a summary normally adds no request. If OpenAI or OpenRouter refuses the summary, Bark asks once more without it. On Claude, the answer may start a little later.
+- Providers don't always send one: OpenAI may want your organization verified first, and can skip the summary on long prompts. Ollama never sends one.
 
 ### Timeouts
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -165,4 +166,45 @@ func TestWatchStreamReportsTruncated(t *testing.T) {
 		}
 		require.True(t, truncated, "last response %+v", last)
 	}
+}
+
+// Reasoning deltas are coalesced apart from the answer, in arrival order.
+// The coalescing window may close between them, so every message is read.
+func TestWatchStreamKeepsReasoningApart(t *testing.T) {
+	respChan := make(chan llm.Response, 4)
+	errChan := make(chan error, 1)
+	respChan <- llm.Response{Reasoning: "Reading "}
+	respChan <- llm.Response{Reasoning: "the diff."}
+	respChan <- llm.Response{Content: "answer"}
+	close(respChan)
+
+	var content, reasoning string
+	for {
+		msg := watchStreamCmd(respChan, errChan)()
+		if _, done := msg.(streamCompleteMsg); done {
+			break
+		}
+		require.IsType(t, streamChunkMsg{}, msg)
+		content += msg.(streamChunkMsg).content
+		reasoning += msg.(streamChunkMsg).reasoning
+	}
+	require.Equal(t, "answer", content)
+	require.Equal(t, "Reading the diff.", reasoning)
+}
+
+// A stream that fails keeps what arrived since the last chunk, reasoning
+// included, for the debug log.
+func TestWatchStreamErrorKeepsBufferedReasoning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		respChan := make(chan llm.Response)
+		errChan := make(chan error, 1)
+		go func() {
+			respChan <- llm.Response{Reasoning: "Reading the diff."}
+			errChan <- errors.New("boom")
+		}()
+
+		msg := watchStreamCmd(respChan, errChan)()
+		require.IsType(t, streamErrorMsg{}, msg)
+		require.Equal(t, "Reading the diff.", msg.(streamErrorMsg).reasoning)
+	})
 }

@@ -21,6 +21,11 @@ type Usage struct {
 	// CacheWriteTokens are input tokens written to the prompt cache
 	// (Anthropic, OpenAI).
 	CacheWriteTokens int64
+	// ReasoningTokens are the tokens the model spent thinking, as the
+	// provider reports them: part of OutputTokens on OpenAI and OpenRouter,
+	// outside it on Gemini (see Reasoning). 0 when not reported: Anthropic
+	// counts thinking in OutputTokens without a count of its own.
+	ReasoningTokens int64
 	// Cost is the call's cost in USD when the provider reports it directly
 	// (OpenRouter); nil when the provider only reports token counts.
 	Cost *float64
@@ -32,10 +37,29 @@ func (u Usage) ThinkingTokens() int64 {
 	return max(0, u.TotalTokens-u.InputTokens-u.OutputTokens)
 }
 
+// Reasoning returns the tokens the model spent thinking, and whether
+// OutputTokens counts them. When the total holds tokens beyond input and
+// output (Gemini), the thinking is those: ReasoningTokens when reported,
+// ThinkingTokens otherwise.
+func (u Usage) Reasoning() (tokens int64, inOutput bool) {
+	if other := u.ThinkingTokens(); other > 0 {
+		if u.ReasoningTokens > 0 {
+			return u.ReasoningTokens, false
+		}
+		return other, false
+	}
+	return u.ReasoningTokens, true
+}
+
 type Response struct {
 	Content string
-	Time    time.Time
-	Usage   *Usage
+	// Reasoning is the summary of the model's thinking the provider
+	// returned, kept apart from Content: never part of the answer. It is
+	// sent only when ctx was marked with WithReasoning. A stream sends it in
+	// chunks of their own, with Content empty.
+	Reasoning string
+	Time      time.Time
+	Usage     *Usage
 	// Truncated is true when the model stopped at its output limit, so the
 	// answer ends early. A stream sets it on its last response.
 	Truncated bool
@@ -96,5 +120,25 @@ func WillShare(ctx context.Context) bool {
 	}
 
 	v, _ := ctx.Value(willShareKey{}).(bool)
+	return v
+}
+
+type reasoningKey struct{}
+
+// WithReasoning marks ctx for a call whose reasoning summary the BARK_DEBUG
+// log will keep. Providers ask for it only then, and only when an effort
+// is set: asking costs no request, but can delay the answer, and some
+// accounts need extra setup for it (OpenAI's organization verification).
+func WithReasoning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reasoningKey{}, true)
+}
+
+// WantsReasoning reports whether ctx was marked with WithReasoning.
+func WantsReasoning(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+
+	v, _ := ctx.Value(reasoningKey{}).(bool)
 	return v
 }

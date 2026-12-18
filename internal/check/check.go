@@ -187,6 +187,7 @@ func call(ctx context.Context, client llm.LLM, system string, in Input, fs []fin
 		}
 		log = startLog(system, logged)
 	}
+	ctx = log.Context(ctx)
 	var resp llm.Response
 	var err error
 	if in.ReviewPrompt != "" {
@@ -194,6 +195,7 @@ func call(ctx context.Context, client llm.LLM, system string, in Input, fs []fin
 	} else {
 		resp, err = client.Generate(ctx, system, prompt)
 	}
+	log.Reason(resp.Reasoning)
 	log.Write(resp.Content, resp.Usage)
 	log.Finish(err)
 	return resp, err

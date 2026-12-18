@@ -944,11 +944,17 @@ func RunPR(opts PROptions) error {
 // A structured review is rendered to Markdown as it arrives, without the
 // findings less severe than minSeverity.
 func streamResponse(ctx context.Context, client llm.LLM, system, promptText string, out io.Writer, structured bool, minSeverity findings.Severity, debugLog *debuglog.Log) (output string, truncated bool, err error) {
-	responseChan, errChan := client.Stream(ctx, system, promptText)
+	// The reasoning goes to the debug log only: plain output may be posted
+	// or read by programs, and never shows it.
+	responseChan, errChan := client.Stream(debugLog.Context(ctx), system, promptText)
 
 	renderer := findings.Renderer{Min: minSeverity}
 	var text strings.Builder
 	for chunk := range responseChan {
+		debugLog.Reason(chunk.Reasoning)
+		if chunk.Content == "" && chunk.Usage == nil && !chunk.Truncated {
+			continue
+		}
 		text.WriteString(chunk.Content)
 		truncated = truncated || chunk.Truncated
 		debugLog.Write(chunk.Content, chunk.Usage)
@@ -1032,7 +1038,8 @@ func finishReview(out io.Writer, output string, truncated, stream, structured bo
 // fullResponse returns the whole review once it is complete, and whether the
 // model cut it off at its output limit.
 func fullResponse(ctx context.Context, client llm.LLM, system, promptText string, debugLog *debuglog.Log) (output string, truncated bool, err error) {
-	response, err := client.Generate(ctx, system, promptText)
+	response, err := client.Generate(debugLog.Context(ctx), system, promptText)
+	debugLog.Reason(response.Reasoning)
 	debugLog.Write(response.Content, response.Usage)
 	debugLog.Finish(err)
 	if err != nil {

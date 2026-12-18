@@ -1,14 +1,17 @@
 // Package debuglog writes a debug log of each model call when BARK_DEBUG is
-// set: the prompts, the raw model output (before any rendering), timings and
-// token usage, one file per call in <storage>/logs.
+// set: the prompts, the raw model output (before any rendering), the model's
+// reasoning summary, timings and token usage, one file per call in
+// <storage>/logs.
 package debuglog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -44,6 +47,9 @@ type Log struct {
 	first   time.Duration
 	usage   *llm.Usage
 	written bool
+	// reasoning is the model's reasoning summary so far, written in a
+	// section of its own when the call finishes.
+	reasoning strings.Builder
 }
 
 // Enabled reports whether BARK_DEBUG turns logging on.
@@ -130,6 +136,24 @@ func (l *Log) Write(content string, usage *llm.Usage) {
 	l.printf("%s", content)
 }
 
+// Context marks ctx so the call asks for the model's reasoning summary
+// (see llm.WithReasoning), for Reason to log. A nil Log returns ctx.
+func (l *Log) Context(ctx context.Context) context.Context {
+	if l == nil {
+		return ctx
+	}
+	return llm.WithReasoning(ctx)
+}
+
+// Reason adds a chunk of the model's reasoning summary. It is kept apart
+// from the raw output and written when the call finishes, after it.
+func (l *Log) Reason(text string) {
+	if l == nil {
+		return
+	}
+	l.reasoning.WriteString(text)
+}
+
 // Finish writes timings, token usage and err (if any), and closes the file.
 func (l *Log) Finish(err error) {
 	if l == nil {
@@ -138,6 +162,10 @@ func (l *Log) Finish(err error) {
 	total := time.Since(l.start)
 
 	l.printf("\n")
+	if l.reasoning.Len() > 0 {
+		l.section("reasoning (summary)")
+		l.printf("%s\n", strings.TrimRight(l.reasoning.String(), "\n"))
+	}
 	l.section("stats")
 	if l.written {
 		l.printf("first output: %.1fs\n", l.first.Seconds())
@@ -148,8 +176,10 @@ func (l *Log) Finish(err error) {
 	if u := l.usage; u != nil {
 		l.printf("tokens:       %d input, %d output, %d total\n", u.InputTokens, u.OutputTokens, u.TotalTokens)
 		// Gemini counts thinking in the total but not in the output.
-		if other := u.ThinkingTokens(); other > 0 {
-			l.printf("              %d other (thinking)\n", other)
+		if n, inOutput := u.Reasoning(); n > 0 && inOutput {
+			l.printf("              %d of the output reasoning\n", n)
+		} else if n > 0 {
+			l.printf("              %d thinking, in the total but not the output\n", n)
 		}
 		if u.CachedInputTokens > 0 || u.CacheWriteTokens > 0 {
 			l.printf("              %d input read from the cache, %d written to it\n", u.CachedInputTokens, u.CacheWriteTokens)

@@ -78,8 +78,18 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 	if cache := formatCacheCounts(stats.usage, "read", "written", valueWidth); cache != "" {
 		rows = append(rows, row("Cache:", cache))
 	}
+	// Reasoning tokens show with the output that counts them (OpenAI,
+	// OpenRouter), or on a row of their own (Gemini's thinking, outside it).
+	output := prices.FormatTokens(stats.usage.OutputTokens) + " tokens"
+	reasoning, inOutput := stats.usage.Reasoning()
+	if reasoning > 0 && inOutput {
+		output = appendFitting(output, "("+prices.FormatTokens(reasoning)+" reasoning)", valueWidth)
+	}
+	rows = append(rows, row("Output:", output))
+	if reasoning > 0 && !inOutput {
+		rows = append(rows, row("Thinking:", prices.FormatTokens(reasoning)+" tokens"))
+	}
 	rows = append(rows,
-		row("Output:", prices.FormatTokens(stats.usage.OutputTokens)+" tokens"),
 		row("Total:", prices.FormatTokens(stats.usage.TotalTokens)+" tokens"),
 		row("Duration:", formatDuration(d)),
 	)
@@ -190,6 +200,34 @@ func formatCacheCounts(u llm.Usage, readLabel, writeLabel string, maxWidth int) 
 func formatCallUsage(u llm.Usage, maxWidth int) string {
 	baseIn := prices.FormatTokens(u.InputTokens) + " input"
 	out := prices.FormatTokens(u.OutputTokens) + " output tokens"
+	return withThinking(callIO(u, baseIn, out, maxWidth), u, maxWidth)
+}
+
+// withThinking ends a call's usage with the tokens it spent thinking, when
+// the provider counts them, on the last line if they fit.
+func withThinking(s string, u llm.Usage, maxWidth int) string {
+	reasoning, inOutput := u.Reasoning()
+	switch {
+	case reasoning > 0 && inOutput:
+		return appendFitting(s, "("+prices.FormatTokens(reasoning)+" reasoning)", maxWidth)
+	case reasoning > 0:
+		return appendFitting(s, "(+ "+prices.FormatTokens(reasoning)+" thinking)", maxWidth)
+	}
+	return s
+}
+
+// appendFitting adds detail to the last line of s when the line stays
+// within maxWidth, or on a line of its own otherwise.
+func appendFitting(s, detail string, maxWidth int) string {
+	last := s[strings.LastIndex(s, "\n")+1:]
+	if len(last)+1+len(detail) <= maxWidth {
+		return s + " " + detail
+	}
+	return s + "\n" + detail
+}
+
+// callIO lays out a call's input, cache and output counts within maxWidth.
+func callIO(u llm.Usage, baseIn, out string, maxWidth int) string {
 	io := baseIn + ", " + out
 	if len(io) > maxWidth {
 		io = baseIn + "\n" + out

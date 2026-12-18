@@ -45,7 +45,7 @@ func TestLogWritesPromptsRawOutputAndStats(t *testing.T) {
 	assert.Contains(t, got, "===== system =====\nSYSTEM\n")
 	assert.Contains(t, got, "===== prompt =====\nPROMPT\n")
 	assert.Contains(t, got, "===== response (raw) =====\n"+`{"type":"intro","text":"Hi"}`+"\n")
-	assert.Contains(t, got, "tokens:       100 input, 20 output, 150 total\n              30 other (thinking)\n")
+	assert.Contains(t, got, "tokens:       100 input, 20 output, 150 total\n              30 thinking, in the total but not the output\n")
 	assert.Contains(t, got, "error:        boom\n")
 	assert.Regexp(t, `first output: \d+\.\ds\n`, got)
 }
@@ -174,5 +174,87 @@ func TestLogsStartedInTheSameMillisecondGetTheirOwnFiles(t *testing.T) {
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Contains(t, string(content), fmt.Sprintf("PROMPT %d\n", i))
+	}
+}
+
+// The reasoning goes in a section of its own after the raw output, not
+// mixed into it, and doesn't count as the first output.
+func TestLogWritesReasoningApart(t *testing.T) {
+	t.Parallel()
+
+	l, err := start(t.TempDir(), "review", Meta{}, time.Now())
+	require.NoError(t, err)
+	l.Reason("Reading ")
+	l.Write("", nil)
+	l.Reason("the diff.\n")
+	l.Write("answer", &llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15})
+	l.Finish(nil)
+
+	content, err := os.ReadFile(l.Path())
+	require.NoError(t, err)
+	assert.Contains(t, string(content),
+		"===== response (raw) =====\nanswer\n"+
+			"\n===== reasoning (summary) =====\nReading the diff.\n"+
+			"\n===== stats =====\n")
+}
+
+func TestLogWithoutReasoningHasNoSection(t *testing.T) {
+	t.Parallel()
+
+	l, err := start(t.TempDir(), "review", Meta{}, time.Now())
+	require.NoError(t, err)
+	l.Write("answer", nil)
+	l.Finish(nil)
+
+	content, err := os.ReadFile(l.Path())
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "reasoning")
+}
+
+// A call asks for the reasoning only when there is a log to write it to.
+func TestContextAsksForReasoningOnlyWithALog(t *testing.T) {
+	t.Parallel()
+
+	var off *Log
+	off.Reason("x")
+	assert.False(t, llm.WantsReasoning(off.Context(t.Context())))
+
+	l, err := start(t.TempDir(), "review", Meta{}, time.Now())
+	require.NoError(t, err)
+	defer l.Finish(nil)
+	assert.True(t, llm.WantsReasoning(l.Context(t.Context())))
+}
+
+// Reasoning tokens the provider counts in the output are said to be part
+// of it; none are mentioned when it doesn't count them.
+func TestLogShowsReasoningTokens(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name  string
+		usage llm.Usage
+		want  string
+	}{
+		{name: "in the output", usage: llm.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120, ReasoningTokens: 15}, want: "              15 of the output reasoning\n"},
+		{name: "outside the output", usage: llm.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 170, ReasoningTokens: 45}, want: "              45 thinking, in the total but not the output\n"},
+		{name: "not counted", usage: llm.Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			l, err := start(t.TempDir(), "review", Meta{}, time.Now())
+			require.NoError(t, err)
+			l.Write("x", &tt.usage)
+			l.Finish(nil)
+
+			content, err := os.ReadFile(l.Path())
+			require.NoError(t, err)
+			if tt.want == "" {
+				assert.NotContains(t, string(content), "reasoning")
+				assert.NotContains(t, string(content), "thinking")
+				return
+			}
+			assert.Contains(t, string(content), tt.want)
+		})
 	}
 }

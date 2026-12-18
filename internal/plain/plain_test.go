@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/check"
 	"github.com/ionut-t/bark/v2/internal/config"
+	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/git/gittest"
@@ -34,18 +36,23 @@ import (
 
 // fakeLLM returns output whole from Generate, and from Stream in chunks of
 // chunkSize bytes, so lines are split across chunks.
+// reasoning, if set, comes first, when the call asks for it.
 type fakeLLM struct {
 	output    string
 	chunkSize int
 	truncated bool
+	reasoning string
 }
 
-func (f fakeLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+func (f fakeLLM) Stream(ctx context.Context, _, _ string) (<-chan llm.Response, <-chan error) {
 	out := make(chan llm.Response)
 	errc := make(chan error, 1)
 	go func() {
 		defer close(out)
 		defer close(errc)
+		if f.reasoning != "" && llm.WantsReasoning(ctx) {
+			out <- llm.Response{Reasoning: f.reasoning}
+		}
 		for i := 0; i < len(f.output); i += f.chunkSize {
 			out <- llm.Response{Content: f.output[i:min(i+f.chunkSize, len(f.output))]}
 		}
@@ -56,8 +63,12 @@ func (f fakeLLM) Stream(context.Context, string, string) (<-chan llm.Response, <
 	return out, errc
 }
 
-func (f fakeLLM) Generate(context.Context, string, string) (llm.Response, error) {
-	return llm.Response{Content: f.output, Truncated: f.truncated}, nil
+func (f fakeLLM) Generate(ctx context.Context, _, _ string) (llm.Response, error) {
+	resp := llm.Response{Content: f.output, Truncated: f.truncated}
+	if llm.WantsReasoning(ctx) {
+		resp.Reasoning = f.reasoning
+	}
+	return resp, nil
 }
 
 const structuredOutput = `{"file":"a.go","line":2,"severity":"high","category":"bug","title":"Nil map","body":"m is nil.","remark":"Illogical."}` + "\n" +
@@ -2094,5 +2105,42 @@ func TestNeedsHistory(t *testing.T) {
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, needsHistory(tt.opts, tt.checking, tt.incremental), tt.name)
+	}
+}
+
+// The reasoning is asked for only for the BARK_DEBUG log and goes there
+// alone: plain output, which may be posted, never shows it.
+func TestReviewReasoningGoesToTheDebugLogOnly(t *testing.T) {
+	client := fakeLLM{output: structuredOutput, chunkSize: 7, reasoning: "Reading the diff."}
+
+	for _, debug := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("debug %v, stream %v", debug, stream), func(t *testing.T) {
+				t.Setenv(debuglog.EnvVar, strconv.FormatBool(debug))
+				dir := t.TempDir()
+				log, err := debuglog.Start(dir, "review", debuglog.Meta{})
+				require.NoError(t, err)
+
+				var out strings.Builder
+				var raw string
+				if stream {
+					raw, _, err = streamResponse(context.Background(), client, "", "", &out, true, "", log)
+				} else {
+					raw, _, err = fullResponse(context.Background(), client, "", "", log)
+				}
+				require.NoError(t, err)
+				finishReview(&out, raw, false, stream, true, "", nil, nil)
+				assert.Equal(t, renderedReview, out.String())
+				assert.Equal(t, structuredOutput, raw)
+
+				if !debug {
+					assert.NoDirExists(t, filepath.Join(dir, "logs"))
+					return
+				}
+				content, err := os.ReadFile(log.Path())
+				require.NoError(t, err)
+				assert.Contains(t, string(content), "===== reasoning (summary) =====\nReading the diff.\n")
+			})
+		}
 	}
 }

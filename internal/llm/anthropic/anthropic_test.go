@@ -554,3 +554,230 @@ func TestGenerateNoTextNamesTheLimit(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "stop reason: model_context_window_exceeded")
 }
+
+// thinkingServer streams two thinking blocks, then the answer, and records the
+// bodies of the message requests it gets.
+func thinkingServer(t *testing.T) (*Anthropic, func() []string) {
+	t.Helper()
+
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: message_start\n" +
+				`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Looking at "}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"the diff."}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Then the tests."}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":1}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"answer"}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":2}` + "\n\n" +
+				"event: message_delta\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}` + "\n\n" +
+				"event: message_stop\n" +
+				`data: {"type":"message_stop"}` + "\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+
+	a := &Anthropic{model: "claude-test", effort: "low", client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+	return a, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bodies)
+	}
+}
+
+// The thinking comes back as Reasoning, apart from the answer, a paragraph
+// a block, from a stream and from Generate alike.
+func TestReasoningKeptApartFromAnswer(t *testing.T) {
+	t.Parallel()
+
+	a, _ := thinkingServer(t)
+	ctx := llm.WithReasoning(t.Context())
+
+	out, errc := a.Stream(ctx, "", "prompt")
+	var content, reasoning string
+	for r := range out {
+		assert.False(t, r.Content != "" && r.Reasoning != "", "a chunk carries either the answer or the reasoning")
+		content += r.Content
+		reasoning += r.Reasoning
+	}
+	require.NoError(t, <-errc)
+	assert.Equal(t, "answer", content)
+	assert.Equal(t, "Looking at the diff.\n\nThen the tests.", reasoning)
+
+	resp, err := a.Generate(ctx, "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "answer", resp.Content)
+	assert.Equal(t, "Looking at the diff.\n\nThen the tests.", resp.Reasoning)
+}
+
+// The summary is asked for only when the call wants the reasoning and has
+// an effort, which turns on adaptive thinking; otherwise the request is
+// as it was.
+func TestReasoningAskedOnlyWhenWantedWithEffort(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		effort string
+		want   bool
+		asked  bool
+	}{
+		{name: "wanted with effort", effort: "low", want: true, asked: true},
+		{name: "not wanted", effort: "low"},
+		{name: "wanted without effort", want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			a, bodies := thinkingServer(t)
+			a.effort = tt.effort
+			ctx := t.Context()
+			if tt.want {
+				ctx = llm.WithReasoning(ctx)
+			}
+
+			out, errc := a.Stream(ctx, "", "prompt")
+			for range out {
+			}
+			require.NoError(t, <-errc)
+			_, err := a.Generate(ctx, "", "prompt")
+			require.NoError(t, err)
+
+			got := bodies()
+			require.Len(t, got, 2)
+			for _, body := range got {
+				assert.Equal(t, tt.asked, strings.Contains(body, `"display":"summarized"`), body)
+				assert.Equal(t, tt.effort != "", strings.Contains(body, `"thinking":{`), body)
+			}
+		})
+	}
+}
+
+// Thinking a call didn't ask for is dropped: models up to Opus and Sonnet
+// 4.6 send it anyway.
+func TestReasoningDroppedWhenNotWanted(t *testing.T) {
+	t.Parallel()
+
+	a, _ := thinkingServer(t)
+
+	out, errc := a.Stream(t.Context(), "", "prompt")
+	var content string
+	for r := range out {
+		assert.Empty(t, r.Reasoning)
+		content += r.Content
+	}
+	require.NoError(t, <-errc)
+	assert.Equal(t, "answer", content)
+
+	resp, err := a.Generate(t.Context(), "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "answer", resp.Content)
+	assert.Empty(t, resp.Reasoning)
+}
+
+// A call that reaches its output limit while thinking fails without an
+// answer, but keeps the thinking and usage, which say why.
+func TestGenerateKeepsReasoningWithoutAnswer(t *testing.T) {
+	t.Parallel()
+
+	body := `{"id":"m","type":"message","role":"assistant","model":"claude-test",` +
+		`"content":[{"type":"thinking","thinking":"Still weighing the loop.","signature":"s"}],"stop_reason":"max_tokens",` +
+		`"usage":{"input_tokens":10,"output_tokens":5}}`
+	a := &Anthropic{model: "claude-test", effort: "low", client: anthropic.NewClient(
+		option.WithAPIKey("test"),
+		option.WithBaseURL("http://llm.test"),
+		option.WithHTTPClient(messageClient(t, body)),
+		option.WithMaxRetries(0),
+	)}
+
+	resp, err := a.Generate(llm.WithReasoning(t.Context()), "", "prompt")
+	require.Error(t, err)
+	assert.Equal(t, "Still weighing the loop.", resp.Reasoning)
+	assert.True(t, resp.Truncated)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, int64(5), resp.Usage.OutputTokens)
+
+	resp, err = a.Generate(t.Context(), "", "prompt")
+	require.Error(t, err)
+	assert.Empty(t, resp.Reasoning)
+}
+
+// Thinking that arrives with its block's start, not in a delta, streams
+// too, a paragraph after the block before; an empty block adds no break.
+func TestStreamThinkingAtBlockStart(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: message_start\n" +
+				`data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"Looking at the diff.","signature":""}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":1}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"Then the tests."}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":2}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"answer"}}` + "\n\n" +
+				"event: message_delta\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}` + "\n\n" +
+				"event: message_stop\n" +
+				`data: {"type":"message_stop"}` + "\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+
+	a := &Anthropic{model: "claude-test", effort: "low", client: anthropic.NewClient(
+		option.WithAPIKey("test"), option.WithBaseURL(srv.URL), option.WithMaxRetries(0),
+	)}
+
+	out, errc := a.Stream(llm.WithReasoning(t.Context()), "", "prompt")
+	var content, reasoning string
+	for r := range out {
+		content += r.Content
+		reasoning += r.Reasoning
+	}
+	require.NoError(t, <-errc)
+	assert.Equal(t, "answer", content)
+	assert.Equal(t, "Looking at the diff.\n\nThen the tests.", reasoning)
+}

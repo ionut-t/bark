@@ -158,6 +158,17 @@ func (a *Anthropic) params(system, prompt string) anthropic.MessageNewParams {
 	return params
 }
 
+// askReasoning makes params return the thinking as a summary when ctx asks
+// for it (see llm.WithReasoning): models from Opus 4.7 on omit it unless
+// asked. Only with an effort, which turns on adaptive thinking: setting
+// thinking without one would turn it on for models that otherwise answer
+// without it, and older models reject adaptive thinking.
+func (a *Anthropic) askReasoning(ctx context.Context, params *anthropic.MessageNewParams) {
+	if params.Thinking.OfAdaptive != nil && llm.WantsReasoning(ctx) {
+		params.Thinking.OfAdaptive.Display = anthropic.ThinkingConfigAdaptiveDisplaySummarized
+	}
+}
+
 func New(model, apiKey, effort string) *Anthropic {
 	httpClient := llm.HTTPClient()
 	client := anthropic.NewClient(option.WithAPIKey(apiKey), option.WithHTTPClient(httpClient))
@@ -183,6 +194,7 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 		}
 
 		params := a.params(system, prompt)
+		a.askReasoning(ctx, &params)
 		params.MaxTokens = a.outputCap(ctx)
 
 		stream := a.client.Messages.NewStreaming(ctx, params, contextWindowBeta)
@@ -201,6 +213,21 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 		var usage *llm.Usage
 		var counts usageCounts
 		var truncated, stopped bool
+		// The thinking is sent only when asked for: models up to Opus and
+		// Sonnet 4.6 send it regardless. Each block's first text, at its
+		// start or in a delta, starts a paragraph after an earlier block's.
+		wantReasoning := llm.WantsReasoning(ctx)
+		var reasoned, newBlock bool
+		thinking := func(text string) string {
+			if !wantReasoning || text == "" {
+				return ""
+			}
+			if reasoned && newBlock {
+				text = "\n\n" + text
+			}
+			reasoned, newBlock = true, false
+			return text
+		}
 		for stream.Next() {
 			select {
 			case <-ctx.Done():
@@ -213,6 +240,21 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 			switch ev := event.AsAny().(type) {
 			case anthropic.MessageStopEvent:
 				stopped = true
+			case anthropic.ContentBlockStartEvent:
+				if ev.ContentBlock.Type != "thinking" {
+					continue
+				}
+				newBlock = true
+				text := thinking(ev.ContentBlock.Thinking)
+				if text == "" {
+					continue
+				}
+				select {
+				case out <- llm.Response{Reasoning: text, Time: time.Now()}:
+				case <-ctx.Done():
+					errChan <- ctx.Err()
+					return
+				}
 			case anthropic.MessageStartEvent:
 				u := ev.Message.Usage
 				counts.input, counts.cacheRead, counts.cacheWrite = u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens
@@ -235,13 +277,20 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 				}
 				usage = counts.usage()
 			case anthropic.ContentBlockDeltaEvent:
-				textDelta, ok := ev.Delta.AsAny().(anthropic.TextDelta)
-				if !ok || textDelta.Text == "" {
+				var resp llm.Response
+				switch delta := ev.Delta.AsAny().(type) {
+				case anthropic.TextDelta:
+					resp.Content = delta.Text
+				case anthropic.ThinkingDelta:
+					resp.Reasoning = thinking(delta.Thinking)
+				}
+				if resp.Content == "" && resp.Reasoning == "" {
 					continue
 				}
+				resp.Time = time.Now()
 
 				select {
-				case out <- llm.Response{Content: textDelta.Text, Time: time.Now()}:
+				case out <- resp:
 				case <-ctx.Done():
 					errChan <- ctx.Err()
 					return
@@ -272,6 +321,7 @@ func (a *Anthropic) Generate(ctx context.Context, system, prompt string) (llm.Re
 	}
 
 	params := a.params(system, prompt)
+	a.askReasoning(ctx, &params)
 	params.MaxTokens = a.outputCap(ctx)
 	wait := a.retryWait
 	if wait <= 0 {
@@ -279,6 +329,9 @@ func (a *Anthropic) Generate(ctx context.Context, system, prompt string) (llm.Re
 	}
 	for attempt := 0; ; attempt++ {
 		resp, err := a.generateOnce(ctx, params)
+		if !llm.WantsReasoning(ctx) {
+			resp.Reasoning = ""
+		}
 		if err == nil || attempt == streamRetries || !retryable(err) {
 			return resp, err
 		}
@@ -394,13 +447,26 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 	// Thinking blocks can come before the text, and the text can be split
 	// across several blocks, so join every text block.
 	var text strings.Builder
+	var reasoning []string
 	types := make([]string, 0, len(message.Content))
 	for _, block := range message.Content {
 		types = append(types, block.Type)
-		if tb, ok := block.AsAny().(anthropic.TextBlock); ok {
-			text.WriteString(tb.Text)
+		switch b := block.AsAny().(type) {
+		case anthropic.TextBlock:
+			text.WriteString(b.Text)
+		case anthropic.ThinkingBlock:
+			if b.Thinking != "" {
+				reasoning = append(reasoning, b.Thinking)
+			}
 		}
 	}
+
+	usage := usageCounts{
+		input:      message.Usage.InputTokens,
+		cacheRead:  message.Usage.CacheReadInputTokens,
+		cacheWrite: message.Usage.CacheCreationInputTokens,
+		output:     message.Usage.OutputTokens,
+	}.usage()
 
 	if text.Len() == 0 {
 		blocks := "none"
@@ -413,18 +479,21 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 			reason = limit
 		}
 
-		return llm.Response{}, fmt.Errorf("no text in anthropic response (content blocks: %s; stop reason: %s)", blocks, reason)
+		// The thinking and usage are kept: they may say why there's no
+		// answer, as when the model reached its output limit thinking.
+		return llm.Response{
+			Reasoning: strings.Join(reasoning, "\n\n"),
+			Time:      time.Now(),
+			Usage:     usage,
+			Truncated: limit != "",
+		}, fmt.Errorf("no text in anthropic response (content blocks: %s; stop reason: %s)", blocks, reason)
 	}
 
 	return llm.Response{
-		Content: text.String(),
-		Time:    time.Now(),
-		Usage: usageCounts{
-			input:      message.Usage.InputTokens,
-			cacheRead:  message.Usage.CacheReadInputTokens,
-			cacheWrite: message.Usage.CacheCreationInputTokens,
-			output:     message.Usage.OutputTokens,
-		}.usage(),
+		Content:   text.String(),
+		Reasoning: strings.Join(reasoning, "\n\n"),
+		Time:      time.Now(),
+		Usage:     usage,
 		Truncated: limit != "",
 	}, nil
 }

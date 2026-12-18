@@ -441,3 +441,54 @@ func TestRenderUsageStatsShowsProviderReportedCost(t *testing.T) {
 		assert.NotContains(t, got, "prices from")
 	})
 }
+
+// Reasoning tokens show with the output they are part of (OpenAI,
+// OpenRouter), or on a row of their own when they are outside it (Gemini);
+// nothing shows when the provider doesn't count them (Anthropic).
+func TestRenderUsageStatsShowsReasoningTokens(t *testing.T) {
+	t.Parallel()
+
+	s := styles.New(true)
+
+	inOutput := renderUsageStats(&usageStats{
+		usage: llm.Usage{InputTokens: 10_000, OutputTokens: 1_200, TotalTokens: 11_200, ReasoningTokens: 800},
+		check: &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500, ReasoningTokens: 300},
+	}, s, 80)
+	assert.Contains(t, inOutput, "1,200 tokens (800 reasoning)")
+	assert.Contains(t, inOutput, "30,000 input, 500 output tokens (300 reasoning)")
+	assert.NotContains(t, inOutput, "Thinking:")
+
+	outside := renderUsageStats(&usageStats{
+		usage: llm.Usage{InputTokens: 10_000, OutputTokens: 300, TotalTokens: 12_300, ReasoningTokens: 2_000},
+		check: &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 31_500, ReasoningTokens: 1_000},
+	}, s, 80)
+	assert.Contains(t, outside, "Thinking:")
+	assert.Contains(t, outside, "2,000 tokens")
+	assert.Contains(t, outside, "30,000 input, 500 output tokens (+ 1,000 thinking)")
+	assert.Less(t, strings.Index(outside, "Output:"), strings.Index(outside, "Thinking:"))
+	assert.Less(t, strings.Index(outside, "Thinking:"), strings.Index(outside, "Total:"))
+
+	unreported := renderUsageStats(&usageStats{
+		usage: llm.Usage{InputTokens: 10_000, OutputTokens: 1_200, TotalTokens: 11_200},
+	}, s, 80)
+	assert.NotContains(t, unreported, "reasoning")
+	assert.NotContains(t, unreported, "Thinking:")
+}
+
+// On a narrow screen the reasoning count moves to a line of its own rather
+// than push the panel past the width it was given.
+func TestRenderUsageStatsFitsReasoningInNarrowWidth(t *testing.T) {
+	t.Parallel()
+
+	got := renderUsageStats(&usageStats{
+		provider: "openai",
+		model:    "gpt-test",
+		usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 32_000, TotalTokens: 42_000, ReasoningTokens: 28_000},
+		check:    &llm.Usage{InputTokens: 30_000, OutputTokens: 5_000, TotalTokens: 35_000, ReasoningTokens: 3_000},
+	}, styles.New(true), 48)
+	assert.Contains(t, got, "28,000 reasoning")
+	assert.Contains(t, got, "3,000 reasoning")
+	for line := range strings.SplitSeq(got, "\n") {
+		assert.LessOrEqual(t, lipgloss.Width(line), 48, "line %q", line)
+	}
+}

@@ -498,3 +498,84 @@ func TestErrorsNameOpenRouter(t *testing.T) {
 		assert.Equal(t, "openrouter request failed: upstream quota exceeded", err.Error())
 	})
 }
+
+// sseClient answers a stream with body and any other call with whole.
+func sseClient(t *testing.T, sse, whole string) option.RequestOption {
+	t.Helper()
+
+	return option.WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			body, typ := whole, "application/json"
+			if strings.Contains(string(raw), `"stream":true`) {
+				body, typ = sse, "text/event-stream"
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{typ}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		}),
+	})
+}
+
+// Models that show their reasoning (DeepSeek, Qwen) send it as reasoning
+// text, not a summary; it comes back as Reasoning, a paragraph a part,
+// apart from the answer.
+func TestReasoningText(t *testing.T) {
+	t.Parallel()
+
+	const response = `{"id":"r","object":"response","created_at":0,"model":"deepseek/deepseek-r1","status":"completed","incomplete_details":null,` +
+		`"output":[{"type":"reasoning","id":"rs","summary":[],"content":[{"type":"reasoning_text","text":"First the loop."},{"type":"reasoning_text","text":"Then the map."}]},` +
+		`{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],` +
+		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+	sse := "event: response.reasoning_text.delta\n" +
+		`data: {"type":"response.reasoning_text.delta","item_id":"rs","output_index":0,"content_index":0,"delta":"First ","sequence_number":1}` + "\n\n" +
+		"event: response.reasoning_text.delta\n" +
+		`data: {"type":"response.reasoning_text.delta","item_id":"rs","output_index":0,"content_index":0,"delta":"the loop.","sequence_number":2}` + "\n\n" +
+		"event: response.reasoning_text.delta\n" +
+		`data: {"type":"response.reasoning_text.delta","item_id":"rs","output_index":0,"content_index":1,"delta":"Then the map.","sequence_number":3}` + "\n\n" +
+		"event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","item_id":"m","output_index":1,"content_index":0,"delta":"answer","logprobs":[],"sequence_number":4}` + "\n\n" +
+		"event: response.completed\n" +
+		`data: {"type":"response.completed","sequence_number":5,"response":` + response + `}` + "\n\n"
+
+	c := newClient("deepseek/deepseek-r1", "sk-or-v1-testkey", "low", sseClient(t, sse, response), option.WithMaxRetries(0))
+	ctx := llm.WithReasoning(t.Context())
+
+	out, errc := c.Stream(ctx, "", "prompt")
+	var content, reasoning string
+	for r := range out {
+		content += r.Content
+		reasoning += r.Reasoning
+	}
+	require.NoError(t, <-errc)
+	assert.Equal(t, "answer", content)
+	assert.Equal(t, "First the loop.\n\nThen the map.", reasoning)
+
+	resp, err := c.Generate(ctx, "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "answer", resp.Content)
+	assert.Equal(t, "First the loop.\n\nThen the map.", resp.Reasoning)
+}
+
+// OpenRouter's docs show summary parts as plain strings, not OpenAI's
+// objects; those are read too.
+func TestReasoningSummaryAsStrings(t *testing.T) {
+	t.Parallel()
+
+	const response = `{"id":"r","object":"response","created_at":0,"model":"openai/o4-mini","status":"completed","incomplete_details":null,` +
+		`"output":[{"type":"reasoning","id":"rs","summary":["Reading the diff.","Checking the loop."]},` +
+		`{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],` +
+		`"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+
+	c := newClient("openai/o4-mini", "sk-or-v1-testkey", "low", sseClient(t, "", response), option.WithMaxRetries(0))
+
+	resp, err := c.Generate(llm.WithReasoning(t.Context()), "", "prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "answer", resp.Content)
+	assert.Equal(t, "Reading the diff.\n\nChecking the loop.", resp.Reasoning)
+}

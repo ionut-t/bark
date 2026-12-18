@@ -147,7 +147,8 @@ func Revise(ctx context.Context, client llm.LLM, persona string, events, extra [
 		log = startLog(system, prompt)
 	}
 
-	resp, err := client.Generate(ctx, system, prompt)
+	resp, err := client.Generate(log.Context(ctx), system, prompt)
+	log.Reason(resp.Reasoning)
 	log.Write(resp.Content, resp.Usage)
 	log.Finish(err)
 	if err != nil {

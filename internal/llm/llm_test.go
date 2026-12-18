@@ -52,3 +52,37 @@ func TestUsageThinkingTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageReasoning(t *testing.T) {
+	tests := []struct {
+		name     string
+		usage    Usage
+		tokens   int64
+		inOutput bool
+	}{
+		{name: "not reported", usage: Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120}, inOutput: true},
+		{
+			name:     "openai reasoning is part of the output",
+			usage:    Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120, ReasoningTokens: 15},
+			tokens:   15,
+			inOutput: true,
+		},
+		{
+			name:   "gemini thinking is outside the output, as reported",
+			usage:  Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 170, ReasoningTokens: 45},
+			tokens: 45,
+		},
+		{
+			name:   "gemini thinking without a reported count is the rest of the total",
+			usage:  Usage{InputTokens: 100, OutputTokens: 20, TotalTokens: 170},
+			tokens: 50,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokens, inOutput := tt.usage.Reasoning()
+			assert.Equal(t, tt.tokens, tokens)
+			assert.Equal(t, tt.inOutput, inOutput)
+		})
+	}
+}
