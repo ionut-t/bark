@@ -448,15 +448,24 @@ type errorFields struct {
 	Message string `json:"message"`
 	Param   string `json:"param"`
 	Code    string `json:"code"`
+	// Status is a code given as a number, as OpenRouter gives the HTTP
+	// status of the error it wraps; 0 when there is none.
+	Status int `json:"-"`
 }
+
+// requestErrorCodes are the codes a refused summary may come with: those
+// of a request with an option the account may not use. Any other code,
+// such as a rate limit or a prompt too long, is never taken for one,
+// whatever its message mentions.
+var requestErrorCodes = []string{"", "invalid_request_error", "unsupported_value", "invalid_value", "unsupported_parameter"}
 
 // refusesSummary reports whether errs, an error and the upstream one it
 // carries if any, refuse the reasoning summary, as OpenAI does for an
-// organization it hasn't verified. That takes a request error (status 400,
-// or 0 when there is none) naming the reasoning.summary parameter, or a
-// message about the summary; never a rate limit, quota or server error,
-// whatever its message echoes of the request. Only the parsed fields
-// count, never the rest of the payload.
+// organization it hasn't verified. Unsure means no: every layer must be a
+// request error (status 400, or none given, and one of requestErrorCodes)
+// and one of them must name the reasoning.summary parameter or be about
+// the summary in its message. Only the parsed fields count, never the
+// rest of the payload.
 func refusesSummary(status int, errs ...errorFields) bool {
 	if status != 0 && status != http.StatusBadRequest {
 		return false
@@ -464,11 +473,8 @@ func refusesSummary(status int, errs ...errorFields) bool {
 
 	refused := false
 	for _, e := range errs {
-		code := strings.ToLower(e.Code)
-		for _, transient := range []string{"rate_limit", "quota", "server_error", "overloaded", "timeout", "unavailable"} {
-			if strings.Contains(code, transient) {
-				return false
-			}
+		if e.Status != 0 && e.Status != http.StatusBadRequest || !slices.Contains(requestErrorCodes, strings.ToLower(e.Code)) {
+			return false
 		}
 
 		msg := strings.ToLower(e.Message)
@@ -481,8 +487,7 @@ func refusesSummary(status int, errs ...errorFields) bool {
 
 // upstreamError parses the error OpenRouter passes on from the model's
 // provider in its metadata.raw: JSON, maybe encoded as a string, holding
-// {"error": {...}} or the fields themselves. A code that is a number is
-// left out: the status says as much.
+// {"error": {...}} or the fields themselves.
 func upstreamError(raw json.RawMessage) errorFields {
 	trimmed := strings.TrimSpace(string(raw))
 	var encoded string
@@ -499,8 +504,8 @@ func upstreamError(raw json.RawMessage) errorFields {
 	return parseErrorFields([]byte(trimmed))
 }
 
-// parseErrorFields reads errorFields from a JSON object, whatever the
-// type of its code.
+// parseErrorFields reads errorFields from a JSON object: a code that is a
+// number goes to Status.
 func parseErrorFields(data []byte) errorFields {
 	var e struct {
 		Message string          `json:"message"`
@@ -511,7 +516,9 @@ func parseErrorFields(data []byte) errorFields {
 		return errorFields{}
 	}
 	f := errorFields{Message: e.Message, Param: e.Param}
-	_ = json.Unmarshal(e.Code, &f.Code)
+	if json.Unmarshal(e.Code, &f.Code) != nil {
+		_ = json.Unmarshal(e.Code, &f.Status)
+	}
 	return f
 }
 
@@ -532,6 +539,10 @@ func refusalOf(params responses.ResponseNewParams, err error) string {
 		}
 		_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
 		outer := errorFields{Message: apiErr.Message, Param: apiErr.Param, Code: apiErr.Code}
+		// The SDK gives a numeric code, OpenRouter's, as a string.
+		if n, err := strconv.Atoi(outer.Code); err == nil {
+			outer.Code, outer.Status = "", n
+		}
 		if !refusesSummary(apiErr.StatusCode, outer, upstreamError(meta.Raw)) {
 			return ""
 		}

@@ -678,7 +678,7 @@ func TestStreamSummaryRefusedInTheStream(t *testing.T) {
 			`data: {"type":"error","code":"unsupported_value","message":"Your organization must be verified to generate reasoning summaries.","param":"reasoning.summary","sequence_number":1}` + "\n\n",
 		"failed response": "event: response.failed\n" +
 			`data: {"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",` +
-			`"error":{"code":"invalid_prompt","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}}` + "\n\n",
+			`"error":{"code":"","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}}` + "\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -785,6 +785,11 @@ func TestTransientErrorEchoingSummaryNotRetried(t *testing.T) {
 			`"raw":"{\"error\":{\"message\":\"Rate limit reached.\",\"param\":\"reasoning.summary\",\"code\":\"rate_limit_exceeded\"}}"}}}`},
 		"quota in a 400": {http.StatusBadRequest, `{"error":{"message":"You exceeded your quota for reasoning summaries.",` +
 			`"param":"reasoning.summary","code":"insufficient_quota"}}`},
+		"prompt too long quoting the options": {http.StatusBadRequest, `{"error":{"message":"Too many tokens for a request with ` +
+			`{\"reasoning.summary\": \"auto\"}.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}`},
+		"upstream rate limit in a 400": {http.StatusBadRequest, `{"error":{"message":"Provider returned error","code":400,"metadata":{` +
+			`"raw":"{\"error\":{\"message\":\"Too many reasoning summaries.\",\"code\":429}}"}}}`},
+		"unknown code": {http.StatusBadRequest, `{"error":{"message":"Reasoning summaries are paused.","param":"reasoning.summary","code":"maintenance"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -803,7 +808,7 @@ func TestGenerateRetriesFailedResponseRefusingSummary(t *testing.T) {
 	t.Parallel()
 
 	o, calls := summaryServer(t, http.StatusOK, `{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"failed",`+
-		`"error":{"code":"invalid_prompt","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}`)
+		`"error":{"code":"","message":"Your organization must be verified to generate reasoning summaries."},"incomplete_details":null,"output":[]}`)
 
 	resp, err := o.Generate(llm.WithReasoning(t.Context()), "", "prompt")
 	require.NoError(t, err)
@@ -817,7 +822,8 @@ func TestStreamTransientErrorEchoingSummaryNotRetried(t *testing.T) {
 	t.Parallel()
 
 	for name, refusal := range map[string]string{
-		"error payload": `data: {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"{\"error\":{\"message\":\"Rate limit reached.\",\"param\":\"reasoning.summary\"}}"}}}` + "\n\n",
+		"error payload":       `data: {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"{\"error\":{\"message\":\"Rate limit reached.\",\"param\":\"reasoning.summary\"}}"}}}` + "\n\n",
+		"upstream rate limit": `data: {"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"error\":{\"message\":\"Too many reasoning summaries.\",\"code\":429}}"}}}` + "\n\n",
 		"error event": "event: error\n" +
 			`data: {"type":"error","code":"rate_limit_exceeded","message":"Rate limit reached for reasoning summaries.","param":"reasoning.summary","sequence_number":1}` + "\n\n",
 		"failed response": "event: response.failed\n" +
