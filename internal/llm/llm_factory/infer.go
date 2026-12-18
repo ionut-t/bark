@@ -29,20 +29,25 @@ var openRouterSuffixes = map[string]bool{
 // names whose shape is unambiguous:
 //   - Anthropic (claude-*), Gemini / Vertex AI (gemini-*, models/gemini-*),
 //     and OpenAI (gpt-*, chatgpt-*, codex-*, o1/o3-*, ft:*), excluding gpt-oss
-//   - OpenRouter / Ollama: bare single-slash vendor/model slugs (with
-//     lowercase ASCII alphanumeric/hyphen/underscore vendor) return
+//   - OpenRouter / Ollama: openrouter/* returns ["openrouter"] only; other
+//     single-slash vendor/model slugs (with lowercase ASCII
+//     alphanumeric/hyphen/underscore vendor, [a-z0-9._-] model containing at
+//     least one [a-z0-9], and optional known OpenRouter suffixes :free, :nitro,
+//     :floor, :online, :exacto, :thinking, :extended, :beta) return
 //     ["openrouter", "ollama"] so configured Ollama or OLLAMA_HOST without
 //     OPENROUTER_API_KEY stays on Ollama, while OpenRouter is preferred
-//     otherwise. openrouter/* and slugs with known OpenRouter suffixes
-//     (:free, :nitro, :floor, :online, :exacto, :thinking, :extended, :beta)
-//     return ["openrouter"] only. Multi-slash registry paths (hf.co/org/model),
-//     dotted hostnames, models/* names other than Gemini, and unknown ':' tags
-//     (qwen3:8b, user/llama3:8b) are left uninferred.
+//     otherwise. Multi-slash registry paths (hf.co/org/model,
+//     gpt-registry/acme/code), dotted hostnames, models/* names other than
+//     Gemini, and unknown ':' tags (qwen3:8b, user/llama3:8b) are left
+//     uninferred.
 func providersForModel(model string) []string {
 	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
+		return nil
+	}
 
 	if rest, ok := strings.CutPrefix(m, "models/"); ok {
-		if strings.HasPrefix(rest, "gemini-") && !strings.ContainsAny(rest, ":/") && strings.IndexFunc(rest, unicode.IsSpace) < 0 {
+		if strings.HasPrefix(rest, "gemini-") && !strings.ContainsAny(rest, ":/") {
 			return []string{"gemini", "vertexai"}
 		}
 		return nil
@@ -58,7 +63,7 @@ func providersForModel(model string) []string {
 	}
 
 	switch {
-	case strings.Contains(m, ":"):
+	case strings.ContainsAny(m, ":/"):
 		return nil
 	case strings.HasPrefix(m, "claude-"):
 		return []string{"anthropic"}
@@ -78,18 +83,13 @@ func providersForModel(model string) []string {
 }
 
 func openRouterProviders(m string) []string {
-	if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
-		return nil
-	}
-
 	vendor, rest, ok := strings.Cut(m, "/")
 	if !ok || !isOpenRouterVendor(vendor) || rest == "" || strings.Contains(rest, "/") {
 		return nil
 	}
 
 	parts := strings.Split(rest, ":")
-	base := parts[0]
-	if base == "" || base == "." || base == ".." {
+	if !isOpenRouterModelSlug(parts[0]) {
 		return nil
 	}
 
@@ -99,11 +99,33 @@ func openRouterProviders(m string) []string {
 		}
 	}
 
-	if vendor == "openrouter" || len(parts) > 1 {
+	if vendor == "openrouter" {
 		return []string{"openrouter"}
 	}
 
 	return []string{"openrouter", "ollama"}
+}
+
+func isOpenRouterModelSlug(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	hasAlnum := false
+	for i := range len(s) {
+		c := s[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if isLower || isDigit {
+			hasAlnum = true
+			continue
+		}
+		if c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+
+	return hasAlnum
 }
 
 func isOpenRouterVendor(s string) bool {

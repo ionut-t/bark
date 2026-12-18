@@ -303,6 +303,47 @@ func TestErrorsNameOpenRouter(t *testing.T) {
 		assert.Equal(t, "openrouter stream error: Provider returned error: upstream object error", streamErr.Error())
 	})
 
+	t.Run("metadata.raw unexpected error or message field type does not hide valid message", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name string
+			raw  string
+			want string
+		}{
+			{
+				name: "string error alongside top-level message",
+				raw:  `{"message":"Upstream quota exhausted","error":"rate_limit"}`,
+				want: "openrouter API error (502 Bad Gateway): Provider returned error: Upstream quota exhausted",
+			},
+			{
+				name: "non-string message alongside nested error.message",
+				raw:  `{"error":{"message":"upstream object error"},"message":123}`,
+				want: "openrouter API error (502 Bad Gateway): Provider returned error: upstream object error",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				body := `{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":` + tc.raw + `}}}`
+				c := newClient("qwen/qwen3-coder", "k", "", option.WithHTTPClient(&http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusBadGateway,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(body)),
+							Request:    r,
+						}, nil
+					}),
+				}), option.WithMaxRetries(0))
+
+				_, err := c.Generate(t.Context(), "", "prompt")
+				require.Error(t, err)
+				assert.Equal(t, tc.want, err.Error())
+			})
+		}
+	})
+
 	t.Run("unhandled SSE error object without message uses fixed fallback and preserves Unwrap", func(t *testing.T) {
 		t.Parallel()
 

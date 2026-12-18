@@ -464,20 +464,36 @@ func extractRawMessage(raw json.RawMessage) string {
 			return ""
 		}
 	}
-	var nested struct {
-		Message string `json:"message"`
-		Error   struct {
+
+	var fields struct {
+		Message json.RawMessage `json:"message"`
+		Error   json.RawMessage `json:"error"`
+	}
+
+	if json.Unmarshal([]byte(trimmed), &fields) != nil {
+		return ""
+	}
+
+	if len(fields.Error) > 0 {
+		var nested struct {
 			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal([]byte(trimmed), &nested) == nil {
-		if m := sanitizeErrorMessage(nested.Error.Message); m != "" {
-			return m
 		}
-		if m := sanitizeErrorMessage(nested.Message); m != "" {
-			return m
+		if json.Unmarshal(fields.Error, &nested) == nil {
+			if m := sanitizeErrorMessage(nested.Message); m != "" {
+				return m
+			}
 		}
 	}
+
+	if len(fields.Message) > 0 {
+		var msg string
+		if json.Unmarshal(fields.Message, &msg) == nil {
+			if m := sanitizeErrorMessage(msg); m != "" {
+				return m
+			}
+		}
+	}
+
 	return ""
 }
 

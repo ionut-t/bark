@@ -270,7 +270,17 @@ func TestProviderForModel(t *testing.T) {
 		{model: "qwen/:free", want: ""},
 		{model: "qwen/.", want: ""},
 		{model: "qwen/..", want: ""},
+		{model: "qwen/???", want: ""},
+		{model: "qwen/---", want: ""},
+		{model: "qwen/...", want: ""},
+		{model: "qwen/foo?bar", want: ""},
 		{model: "qwen/qwen3 coder", want: ""},
+		{model: "qwen/qwen\u00a0coder", want: ""},
+		{model: "claude-\u00a0sonnet", want: ""},
+		{model: "models/gemini-\u00a0pro", want: ""},
+		{model: "gpt-registry/acme/code", want: ""},
+		{model: "claude-org/repo/model", want: ""},
+		{model: "gemini-hub/team/model", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {

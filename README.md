@@ -468,7 +468,7 @@ You usually don't need to set a provider; Bark guesses it from the model name:
 - `claude-*` → Anthropic
 - `gpt-*` (except `gpt-oss`, which usually runs locally), `o3`-style names, `chatgpt-*`, `codex-*`, `ft:` fine-tunes → OpenAI
 - `gemini-*` → Gemini or Vertex AI (whichever you configured, otherwise whichever has credentials, Gemini first)
-- `vendor/model` (e.g. `qwen/qwen3-coder`) → OpenRouter or Ollama (whichever you configured, otherwise whichever has credentials, OpenRouter first); `openrouter/*` and names with an OpenRouter suffix (`:free`, `:floor`, `:nitro`, …) → OpenRouter
+- `vendor/model` (e.g. `qwen/qwen3-coder`, optionally with an OpenRouter suffix such as `:free`, `:floor` or `:nitro`) → OpenRouter or Ollama (whichever you configured, otherwise whichever has credentials, OpenRouter first); `openrouter/*` → OpenRouter
 - anything else, including multi-slash registry paths (`hf.co/org/model`) and names with Ollama `:` tags (`qwen3:8b`, `user/llama3:8b`) → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `OPENROUTER_API_KEY`
 
 A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.

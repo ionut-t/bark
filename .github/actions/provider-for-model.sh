@@ -56,7 +56,9 @@ is_openrouter_model() {
   esac
 
   case "$base" in
-    "" | "." | "..") return 1 ;;
+    "" | *[!a-z0-9._-]*) return 1 ;;
+    *[a-z0-9]*) ;;
+    *) return 1 ;;
   esac
 
   while [ -n "$suffixes" ]; do
@@ -84,7 +86,7 @@ fi
 MODEL=$(normalize "${BARK_MODEL:-}")
 
 case "$MODEL" in
-  *[[:space:]]*) exit 0 ;;
+  *[[:space:]]* | *[![:print:]]*) exit 0 ;;
   models/*)
     REST=${MODEL#models/}
     case "$REST" in
@@ -105,7 +107,7 @@ if is_openrouter_model "$MODEL"; then
 fi
 
 case "$MODEL" in
-  *:*) ;;
+  *:* | */*) ;;
   claude-*) echo anthropic ;;
   gemini-*) echo gemini ;;
   gpt-oss*) ;;

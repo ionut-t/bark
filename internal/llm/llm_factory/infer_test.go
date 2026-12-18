@@ -24,18 +24,19 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "anthropic on openrouter", model: "anthropic/claude-sonnet-4.5", want: []string{"openrouter", "ollama"}},
 		{name: "google on openrouter", model: "google/gemini-2.5-pro", want: []string{"openrouter", "ollama"}},
 
-		// openrouter/* and known OpenRouter suffixes stay OpenRouter-only.
+		// openrouter/* stays OpenRouter-only; vendor/model with OpenRouter suffixes allows Ollama when configured.
 		{name: "openrouter auto", model: "openrouter/auto", want: []string{"openrouter"}},
-		{name: "suffix free", model: "qwen/qwen3-coder:free", want: []string{"openrouter"}},
-		{name: "suffix floor", model: "openai/gpt-6.2-sol:floor", want: []string{"openrouter"}},
-		{name: "suffix nitro", model: "deepseek/deepseek-v4.1-flash:nitro", want: []string{"openrouter"}},
-		{name: "suffix thinking", model: "qwen/qwen3-235b-a22b:thinking", want: []string{"openrouter"}},
-		{name: "suffix online", model: "openai/gpt-5:online", want: []string{"openrouter"}},
-		{name: "suffix exacto", model: "qwen/qwen3-coder:exacto", want: []string{"openrouter"}},
-		{name: "suffix extended", model: "anthropic/claude-sonnet-4.5:extended", want: []string{"openrouter"}},
-		{name: "suffix beta", model: "openai/gpt-5:beta", want: []string{"openrouter"}},
-		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter"}},
-		{name: "case-insensitive and trimmed", model: "  Qwen/Qwen3-Coder:FREE  ", want: []string{"openrouter"}},
+		{name: "openrouter free", model: "openrouter/free", want: []string{"openrouter"}},
+		{name: "suffix free", model: "qwen/qwen3-coder:free", want: []string{"openrouter", "ollama"}},
+		{name: "suffix floor", model: "openai/gpt-6.2-sol:floor", want: []string{"openrouter", "ollama"}},
+		{name: "suffix nitro", model: "deepseek/deepseek-v4.1-flash:nitro", want: []string{"openrouter", "ollama"}},
+		{name: "suffix thinking", model: "qwen/qwen3-235b-a22b:thinking", want: []string{"openrouter", "ollama"}},
+		{name: "suffix online", model: "openai/gpt-5:online", want: []string{"openrouter", "ollama"}},
+		{name: "suffix exacto", model: "qwen/qwen3-coder:exacto", want: []string{"openrouter", "ollama"}},
+		{name: "suffix extended", model: "anthropic/claude-sonnet-4.5:extended", want: []string{"openrouter", "ollama"}},
+		{name: "suffix beta", model: "openai/gpt-5:beta", want: []string{"openrouter", "ollama"}},
+		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter", "ollama"}},
+		{name: "case-insensitive and trimmed", model: "  Qwen/Qwen3-Coder:FREE  ", want: []string{"openrouter", "ollama"}},
 
 		// Existing providers preserved.
 		{name: "models/gemini", model: "models/gemini-3-pro", want: []string{"gemini", "vertexai"}},
@@ -54,10 +55,16 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "gpt-oss:20b", model: "gpt-oss:20b", want: nil},
 		{name: "qwen3:8b", model: "qwen3:8b", want: nil},
 
-		// Intentionally uninferred: multi-slash registry paths.
+		// Intentionally uninferred: multi-slash registry paths (even with hosted prefixes).
 		{name: "hf.co multi-slash", model: "hf.co/org/model", want: nil},
 		{name: "hf.co multi-slash with tag", model: "hf.co/org/model:q4_k_m", want: nil},
 		{name: "ollama registry path", model: "registry.ollama.ai/library/llama3:8b", want: nil},
+		{name: "multi-slash gpt prefix", model: "gpt-registry/acme/code", want: nil},
+		{name: "multi-slash claude prefix", model: "claude-org/repo/model", want: nil},
+		{name: "multi-slash gemini prefix", model: "gemini-hub/team/model", want: nil},
+		{name: "multi-slash o3 prefix", model: "o3-org/team/model", want: nil},
+		{name: "multi-slash chatgpt prefix", model: "chatgpt-org/team/model", want: nil},
+		{name: "multi-slash codex prefix", model: "codex-org/team/model", want: nil},
 
 		// Intentionally uninferred: dots/hostnames/paths in vendor.
 		{name: "dotted vendor", model: "hf.co/model", want: nil},
@@ -80,7 +87,14 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "empty base model before suffix", model: "qwen/:free", want: nil},
 		{name: "dot base model", model: "qwen/.", want: nil},
 		{name: "dotdot base model", model: "qwen/..", want: nil},
+		{name: "punctuation-only question marks", model: "qwen/???", want: nil},
+		{name: "punctuation-only dashes", model: "qwen/---", want: nil},
+		{name: "punctuation-only dots", model: "qwen/...", want: nil},
+		{name: "punctuation in base model", model: "qwen/foo?bar", want: nil},
 		{name: "internal whitespace", model: "qwen/qwen3 coder", want: nil},
+		{name: "internal unicode whitespace openrouter", model: "qwen/qwen\u00a0coder", want: nil},
+		{name: "internal unicode whitespace claude", model: "claude-\u00a0sonnet", want: nil},
+		{name: "internal unicode whitespace models gemini", model: "models/gemini-\u00a0pro", want: nil},
 
 		// Plain unknown names.
 		{name: "llama3", model: "llama3", want: nil},

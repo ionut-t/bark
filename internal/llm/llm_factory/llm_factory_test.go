@@ -105,11 +105,13 @@ func TestResolveProvider(t *testing.T) {
 		{name: "openrouter vendor/model without provider beats other keys", model: "qwen/qwen3-coder", creds: all, want: "openrouter"},
 		{name: "openrouter/auto over openai", provider: "openai", model: "openrouter/auto", creds: all, want: "openrouter"},
 
-		// Bare vendor/model slugs run on both OpenRouter and Ollama.
+		// Bare and suffixed vendor/model slugs run on both OpenRouter and Ollama.
 		{name: "bare vendor/model keeps configured ollama", provider: "ollama", model: "user/local-model", creds: all, want: "ollama"},
 		{name: "bare vendor/model with ollama creds only", model: "user/local-model", creds: ollamaOnly, want: "ollama"},
 		{name: "bare vendor/model over unpinned gemini with ollama creds only", provider: "gemini", model: "user/local-model", creds: ollamaOnly, want: "ollama"},
-		{name: "suffixed vendor/model switches from ollama to openrouter", provider: "ollama", model: "qwen/qwen3-coder:floor", creds: all, want: "openrouter"},
+		{name: "suffixed vendor/model keeps configured ollama", provider: "ollama", model: "acme/code:beta", creds: all, want: "ollama"},
+		{name: "openrouter floor suffix keeps configured ollama", provider: "ollama", model: "qwen/qwen3-coder:floor", creds: all, want: "ollama"},
+		{name: "multi-slash gpt- prefix keeps configured ollama", provider: "ollama", model: "gpt-registry/acme/code", creds: all, want: "ollama"},
 		{name: "openrouter/auto switches from ollama to openrouter", provider: "ollama", model: "openrouter/auto", creds: all, want: "openrouter"},
 
 		// Gemini models run on both Gemini and Vertex AI.
