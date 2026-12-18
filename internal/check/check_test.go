@@ -1116,6 +1116,18 @@ func TestRunTooLongForSharingSendsOwnLayout(t *testing.T) {
 	assert.True(t, strings.HasPrefix(sent[1], "## PR #7: Add f\n\n## Diff\n\n"), sent[1])
 }
 
+func TestRunTooLongWithoutSharedPromptDoesNotRetry(t *testing.T) {
+	t.Parallel()
+
+	in := reviewInput()
+	events := []findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map"}}}
+	calls := 0
+	_, err := Run(context.Background(), fakeLLM{err: fmt.Errorf("request: %w", llm.ErrPromptTooLong), calls: &calls}, in, events, nil)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+	assert.Equal(t, 1, calls)
+}
+
 // The check is told what the evidence checker accepts: library code in the
 // review's prompt can inform it but isn't evidence (see Apply).
 func TestSystem_LibraryCodeIsntEvidence(t *testing.T) {

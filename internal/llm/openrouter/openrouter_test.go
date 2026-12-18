@@ -470,15 +470,15 @@ func TestExplicitCacheModeAndSharedPrompt(t *testing.T) {
 	})
 }
 
-func TestGenerateShared_PromptTooLong(t *testing.T) {
+func TestPromptTooLong(t *testing.T) {
 	t.Parallel()
 
-	errorClient := func(body string) llm.LLM {
+	responseClient := func(status int, contentType, body string) llm.LLM {
 		return newClient("openai/gpt-6.2-sol", "sk-or-v1-testkey", "", option.WithHTTPClient(&http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{
-					StatusCode: http.StatusBadRequest,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": []string{contentType}},
 					Body:       io.NopCloser(strings.NewReader(body)),
 					Request:    r,
 				}, nil
@@ -486,7 +486,7 @@ func TestGenerateShared_PromptTooLong(t *testing.T) {
 		}), option.WithMaxRetries(0))
 	}
 
-	tests := []struct {
+	httpTests := []struct {
 		name    string
 		body    string
 		wantErr bool
@@ -508,12 +508,82 @@ func TestGenerateShared_PromptTooLong(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
+	for _, tt := range httpTests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := llm.GenerateShared(t.Context(), errorClient(tt.body), "system", "shared", "prompt")
+			c := responseClient(http.StatusBadRequest, "application/json", tt.body)
+			for name, call := range map[string]func() error{
+				"Generate": func() error {
+					_, err := c.Generate(t.Context(), "system", "prompt")
+					return err
+				},
+				"GenerateShared": func() error {
+					_, err := llm.GenerateShared(t.Context(), c, "system", "shared", "prompt")
+					return err
+				},
+				"Stream": func() error {
+					out, errc := c.Stream(t.Context(), "system", "prompt")
+					for range out {
+					}
+					return <-errc
+				},
+			} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+
+					err := call()
+					require.Error(t, err)
+					if tt.wantErr {
+						assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+					} else {
+						assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
+					}
+				})
+			}
+		})
+	}
+
+	sseTests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{
+			name:    "SSE top-level error code",
+			body:    `{"error":{"code":"context_length_exceeded","message":"too long"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "SSE metadata raw as JSON string",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":"{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "SSE metadata raw as JSON object",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long"}}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "SSE other upstream error code",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"model_not_found","message":"bad"}}}}}`,
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range sseTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := responseClient(http.StatusOK, "text/event-stream", "data: "+tt.body+"\n\n")
+			out, errc := c.Stream(t.Context(), "system", "prompt")
+			for range out {
+			}
+
+			err := <-errc
 			require.Error(t, err)
+			var se *ssestream.StreamError
+			assert.ErrorAs(t, err, &se)
 			if tt.wantErr {
 				assert.ErrorIs(t, err, llm.ErrPromptTooLong)
 			} else {

@@ -285,7 +285,11 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			if msg == "" {
 				msg = "stream error"
 			}
-			return "", fmt.Errorf("%s stream error: %s", o.providerName(), msg)
+			err := fmt.Errorf("%s stream error: %s", o.providerName(), msg)
+			if e.Code == "context_length_exceeded" {
+				return "", fmt.Errorf("%w: %w", llm.ErrPromptTooLong, err)
+			}
+			return "", err
 		case "response.output_text.delta":
 			resp.Content = event.AsResponseOutputTextDelta().Delta
 		case "response.reasoning_summary_text.delta":
@@ -435,31 +439,8 @@ func gptAtLeast(model string, minMajor, minMinor int) bool {
 }
 
 // GenerateShared sends shared and prompt as two messages (see sharedParams).
-// A call over the model's context window wraps llm.ErrPromptTooLong.
 func (o *OpenAI) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
-	resp, err := o.generate(ctx, o.sharedParams(system, shared, prompt))
-	if !errors.Is(err, llm.ErrPromptTooLong) && isContextLengthExceeded(err) {
-		err = fmt.Errorf("%w: %w", llm.ErrPromptTooLong, err)
-	}
-	return resp, err
-}
-
-func isContextLengthExceeded(err error) bool {
-	apiErr, ok := errors.AsType[*openai.Error](err)
-	if !ok {
-		return false
-	}
-	if apiErr.Code == "context_length_exceeded" {
-		return true
-	}
-
-	metadata := apiErr.JSON.ExtraFields["metadata"]
-	var meta struct {
-		Raw json.RawMessage `json:"raw"`
-	}
-	_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
-
-	return upstreamError(meta.Raw).Code == "context_length_exceeded"
+	return o.generate(ctx, o.sharedParams(system, shared, prompt))
 }
 
 func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParams) (llm.Response, error) {
@@ -841,35 +822,63 @@ func (o *OpenAI) wrapError(err error) error {
 
 	if oe, ok := errors.AsType[*openai.Error](err); ok {
 		msg := appendDetail(sanitizeErrorMessage(oe.Message), metadataDetail(oe.JSON.ExtraFields["metadata"]))
-		return &apiError{
+		wrapped := error(&apiError{
 			provider: o.providerName(),
 			status:   oe.StatusCode,
 			message:  msg,
 			err:      err,
+		})
+		if isContextLengthExceeded(oe) {
+			return fmt.Errorf("%w: %w", llm.ErrPromptTooLong, wrapped)
 		}
+
+		return wrapped
 	}
 
 	if se, ok := errors.AsType[*ssestream.StreamError](err); ok {
 		var payload struct {
-			Error struct {
-				Message  string `json:"message"`
+			Error json.RawMessage `json:"error"`
+		}
+		var msg string
+		var tooLong bool
+		if json.Unmarshal(se.Event.Data, &payload) == nil && len(payload.Error) > 0 {
+			var detail struct {
 				Metadata struct {
 					Raw json.RawMessage `json:"raw"`
 				} `json:"metadata"`
-			} `json:"error"`
+			}
+			_ = json.Unmarshal(payload.Error, &detail)
+			outer := parseErrorFields(payload.Error)
+			msg = appendDetail(sanitizeErrorMessage(outer.Message), extractRawMessage(detail.Metadata.Raw))
+			tooLong = outer.Code == "context_length_exceeded" || upstreamError(detail.Metadata.Raw).Code == "context_length_exceeded"
 		}
-		var msg string
-		if json.Unmarshal(se.Event.Data, &payload) == nil {
-			msg = appendDetail(sanitizeErrorMessage(payload.Error.Message), extractRawMessage(payload.Error.Metadata.Raw))
-		}
-		return &streamError{
+		wrapped := error(&streamError{
 			provider: o.providerName(),
 			message:  msg,
 			err:      err,
+		})
+		if tooLong {
+			return fmt.Errorf("%w: %w", llm.ErrPromptTooLong, wrapped)
 		}
+
+		return wrapped
 	}
 
 	return fmt.Errorf("%s request failed: %w", o.providerName(), err)
+}
+
+func isContextLengthExceeded(oe *openai.Error) bool {
+	if oe.Code == "context_length_exceeded" {
+		return true
+	}
+
+	metadata := oe.JSON.ExtraFields["metadata"]
+	var meta struct {
+		Raw json.RawMessage `json:"raw"`
+	}
+	_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
+
+	return upstreamError(meta.Raw).Code == "context_length_exceeded"
 }
 
 func metadataDetail(f respjson.Field) string {

@@ -92,7 +92,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 	}
 	system := System() + git.FormatReviewNotes(in.Notes)
 	resp, err := call(ctx, client, system, in, fs, startLog)
-	if errors.Is(err, llm.ErrPromptTooLong) {
+	if in.ReviewPrompt != "" && errors.Is(err, llm.ErrPromptTooLong) {
 		// The review's prompt holds context the check's own layout leaves
 		// out; without it, the check may fit.
 		in.ReviewPrompt, in.ReviewCode, in.ReviewRelated = "", nil, nil

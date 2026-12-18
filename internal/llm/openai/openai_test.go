@@ -270,8 +270,8 @@ func TestSharesPrompts(t *testing.T) {
 }
 
 // OpenAI's error for a prompt over the context window is told apart, so
-// the check can fall back to its shorter layout.
-func TestGenerateShared_PromptTooLong(t *testing.T) {
+// callers can handle it uniformly.
+func TestPromptTooLong(t *testing.T) {
 	o := &OpenAI{
 		model: "gpt-6.2-sol",
 		client: openai.NewClient(
@@ -282,7 +282,10 @@ func TestGenerateShared_PromptTooLong(t *testing.T) {
 			option.WithMaxRetries(0),
 		),
 	}
-	_, err := o.GenerateShared(t.Context(), "system", "shared", "prompt")
+	_, err := o.Generate(t.Context(), "system", "prompt")
+	assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+
+	_, err = o.GenerateShared(t.Context(), "system", "shared", "prompt")
 	assert.ErrorIs(t, err, llm.ErrPromptTooLong)
 
 	o.client = openai.NewClient(
@@ -292,9 +295,54 @@ func TestGenerateShared_PromptTooLong(t *testing.T) {
 			`{"error":{"message":"bad","type":"invalid_request_error","param":"model","code":"model_not_found"}}`)),
 		option.WithMaxRetries(0),
 	)
+	_, err = o.Generate(t.Context(), "system", "prompt")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
+
 	_, err = o.GenerateShared(t.Context(), "system", "shared", "prompt")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
+
+	streamClient := func(sse string) *OpenAI {
+		return &OpenAI{
+			model: "gpt-6.2-sol",
+			client: openai.NewClient(
+				option.WithAPIKey("test"),
+				option.WithBaseURL("http://llm.test"),
+				option.WithHTTPClient(&http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+							Body:       io.NopCloser(strings.NewReader(sse)),
+							Request:    r,
+						}, nil
+					}),
+				}),
+				option.WithMaxRetries(0),
+			),
+		}
+	}
+
+	t.Run("SSE error event context_length_exceeded", func(t *testing.T) {
+		c := streamClient("event: error\ndata: " + `{"type":"error","code":"context_length_exceeded","message":"too long"}` + "\n\n")
+		out, errc := c.Stream(t.Context(), "system", "prompt")
+		for range out {
+		}
+		err := <-errc
+		require.Error(t, err)
+		assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+	})
+
+	t.Run("SSE error event server_error", func(t *testing.T) {
+		c := streamClient("event: error\ndata: " + `{"type":"error","code":"server_error","message":"boom"}` + "\n\n")
+		out, errc := c.Stream(t.Context(), "system", "prompt")
+		for range out {
+		}
+		err := <-errc
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
+	})
 }
 
 // reasoningServer answers with a two-part reasoning summary before the

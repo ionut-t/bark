@@ -83,8 +83,9 @@ type Sharer interface {
 	GenerateShared(ctx context.Context, system, shared, prompt string) (Response, error)
 }
 
-// ErrPromptTooLong is wrapped by a Sharer's GenerateShared when the
-// provider rejects the call as longer than the model's context window.
+// ErrPromptTooLong is wrapped when a provider rejects a call as longer than
+// the model's context window (used by check.Run to fall back from
+// GenerateShared to its standalone layout).
 var ErrPromptTooLong = errors.New("the prompt is longer than the model's context window")
 
 // SharesPrompts reports whether client sends a shared prompt on its own
