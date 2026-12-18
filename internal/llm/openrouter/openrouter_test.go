@@ -451,6 +451,7 @@ func TestExplicitCacheModeAndSharedPrompt(t *testing.T) {
 		assert.Equal(t, "check prompt", checkReq.Input[1].Content[0].Text)
 		assert.Nil(t, checkReq.Input[1].Content[0].PromptCacheBreakpoint)
 
+		require.Len(t, reviewReq.Input, 1)
 		assert.Equal(t, reviewReq.Input[0], checkReq.Input[0])
 	})
 }
