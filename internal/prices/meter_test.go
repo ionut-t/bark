@@ -735,4 +735,100 @@ func TestMeterTimeSummary(t *testing.T) {
 			assert.Equal(t, "time 14.2s: review 8.5s, check 4.2s, verdict rewrite 1.5s", m.TimeSummary())
 		})
 	})
+
+	t.Run("idle provider finishes when context is cancelled", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("preserves earlier provider error", func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				boom := errors.New("stream stalled after error")
+				client := stalledStreamLLM{err: boom, errDelay: time.Second}
+				m := NewMeter(client, testPricing)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go func() {
+					time.Sleep(2 * time.Second)
+					cancel()
+				}()
+
+				out, errc := m.Stream(ctx, "s", "p")
+				for range out {
+				}
+				require.ErrorIs(t, <-errc, boom)
+				m.Mark("review")
+
+				assert.Equal(t, "time 2.0s (failed)", m.TimeSummary())
+			})
+		})
+
+		t.Run("reports context cancellation when idle without error", func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				m := NewMeter(stalledStreamLLM{}, testPricing)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go func() {
+					time.Sleep(2 * time.Second)
+					cancel()
+				}()
+
+				out, errc := m.Stream(ctx, "s", "p")
+				for range out {
+				}
+				require.ErrorIs(t, <-errc, context.Canceled)
+				m.Mark("review")
+
+				assert.Equal(t, "time 2.0s (failed)", m.TimeSummary())
+			})
+		})
+	})
+
+	t.Run("stream error is recorded before becoming visible on errc", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			boom := errors.New("boom")
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 1200 * time.Millisecond, err: boom},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, errc := m.Stream(context.Background(), "s", "p")
+			require.ErrorIs(t, <-errc, boom)
+			m.Mark("review")
+
+			assert.Equal(t, "time 1.2s (failed)", m.TimeSummary())
+		})
+	})
+}
+
+type stalledStreamLLM struct {
+	err      error
+	errDelay time.Duration
+}
+
+func (stalledStreamLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	panic("not called")
+}
+
+func (s stalledStreamLLM) Stream(ctx context.Context, _, _ string) (<-chan llm.Response, <-chan error) {
+	out := make(chan llm.Response)
+	errc := make(chan error, 1)
+	if s.err != nil {
+		go func() {
+			select {
+			case <-time.After(s.errDelay):
+				errc <- s.err
+			case <-ctx.Done():
+			}
+			// Leave out and errc open to simulate a provider stalled in cleanup.
+		}()
+	}
+
+	return out, errc
 }

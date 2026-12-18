@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/lipgloss/v2"
@@ -638,7 +639,7 @@ func TestRenderUsageStatsTimeLabelsAndDurations(t *testing.T) {
 			assert.Contains(t, got, "30,000 input, 500 output tokens · 3.0s (failed)")
 		})
 
-		t.Run("instant failure with no usage omits Check row instead of showing 0s", func(t *testing.T) {
+		t.Run("instant failure with no usage shows failed without 0s", func(t *testing.T) {
 			t.Parallel()
 
 			stats := &usageStats{
@@ -649,7 +650,8 @@ func TestRenderUsageStatsTimeLabelsAndDurations(t *testing.T) {
 				checkFailed:   true,
 			}
 			got := renderUsageStats(stats, s, 80)
-			assert.NotContains(t, got, "Check:")
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "failed")
 			assert.NotContains(t, got, "0ms")
 			assert.NotContains(t, got, "(failed)")
 			assert.NotContains(t, got, "Total time:")
@@ -857,29 +859,64 @@ func TestRenderUsageStatsTimeLabelsAndDurations(t *testing.T) {
 			assert.NotContains(t, got, "Total time:")
 		})
 
-		t.Run("streamChunkMsg usage followed by empty streamCompleteMsg preserves review usage", func(t *testing.T) {
+		t.Run("instant check failure with nil lastUsage records Check failed", func(t *testing.T) {
 			t.Parallel()
 
 			m := Model{
 				config:  config.New("", config.Data{}),
 				pricing: testPricing,
 			}
-			updated, _ := m.Update(streamReadyMsg{startedAt: time.Now().Add(-time.Second)})
-			m = updated.(Model)
-			m.review.run = 1
+			m.review.run, m.review.checking = 1, true
 
-			updated, _ = m.Update(streamChunkMsg{
-				usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
-				hasUsage: true,
+			m.recordCheckUsage(checkDoneMsg{
+				run:           1,
+				err:           errors.New("boom"),
+				checkDuration: 2 * time.Millisecond,
 			})
-			m = updated.(Model)
-
-			updated, _ = m.Update(streamCompleteMsg{hasUsage: false})
-			m = updated.(Model)
 
 			require.NotNil(t, m.lastUsage)
-			assert.False(t, m.lastUsage.noUsage)
-			assert.Equal(t, int64(10_000), m.lastUsage.usage.InputTokens)
+			got := renderUsageStats(m.lastUsage, s, 80)
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "failed")
+			assert.NotContains(t, got, "0ms")
+			assert.NotContains(t, got, "(failed)")
+			assert.NotContains(t, got, "Cost:")
+			assert.NotContains(t, got, "Review time:")
+			assert.NotContains(t, got, "Total time:")
+		})
+
+		t.Run("streamChunkMsg usage followed by empty streamCompleteMsg preserves review usage and updates duration", func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				m := Model{
+					config:  config.New("", config.Data{}),
+					pricing: testPricing,
+				}
+				updated, _ := m.Update(streamReadyMsg{startedAt: time.Now()})
+				m = updated.(Model)
+				m.review.run = 1
+
+				time.Sleep(8 * time.Second)
+				updated, _ = m.Update(streamChunkMsg{
+					usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+					hasUsage: true,
+				})
+				m = updated.(Model)
+
+				time.Sleep(4 * time.Second)
+				updated, _ = m.Update(streamCompleteMsg{hasUsage: false})
+				m = updated.(Model)
+
+				require.NotNil(t, m.lastUsage)
+				assert.False(t, m.lastUsage.noUsage)
+				assert.Equal(t, int64(10_000), m.lastUsage.usage.InputTokens)
+				assert.Equal(t, 12*time.Second, m.lastUsage.duration)
+
+				got := renderUsageStats(m.lastUsage, s, 80)
+				assert.Contains(t, got, "12.0s")
+				assert.NotContains(t, got, "8.0s")
+			})
 		})
 	})
 }

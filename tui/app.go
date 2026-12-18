@@ -332,6 +332,8 @@ func (m *Model) recordCheckUsage(msg checkDoneMsg) {
 	if !m.hasCurrentReviewUsage(msg.run) {
 		if msg.usage == nil &&
 			msg.reviseUsage == nil &&
+			msg.err == nil &&
+			msg.reviseErr == nil &&
 			prices.RoundDuration(msg.checkDuration) == 0 &&
 			prices.RoundDuration(msg.reviseDuration) == 0 {
 			return
@@ -424,7 +426,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case msg.hasUsage:
 			m.recordUsage(msg.usage, m.streamDuration(), true)
-		case !m.hasCurrentReviewUsage(m.review.run) && !m.genStartedAt.IsZero():
+		case m.hasCurrentReviewUsage(m.review.run):
+			if !m.genStartedAt.IsZero() {
+				m.lastUsage.duration = m.streamDuration()
+			}
+		case !m.genStartedAt.IsZero():
 			// Clear any previous task's stats so a subsequent check never
 			// attaches to them.
 			m.lastUsage = &usageStats{

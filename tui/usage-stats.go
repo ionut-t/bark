@@ -241,6 +241,8 @@ func formatFollowupCall(u *llm.Usage, dur time.Duration, failed bool, maxWidth i
 		}
 	case d > 0:
 		s = prices.FormatDuration(d)
+	case failed:
+		return "failed"
 	default:
 		return ""
 	}

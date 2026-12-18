@@ -99,10 +99,10 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 		var gotContent bool
 		var streamErr error
 		defer func() {
+			m.record(usage, streamErr == nil && gotContent, streamErr != nil, time.Since(start))
 			if streamErr != nil {
 				outErrs <- streamErr
 			}
-			m.record(usage, streamErr == nil && gotContent, streamErr != nil, time.Since(start))
 		}()
 
 		for in != nil || errs != nil {
@@ -121,7 +121,9 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 				select {
 				case out <- r:
 				case <-ctx.Done():
-					streamErr = ctx.Err()
+					if streamErr == nil {
+						streamErr = ctx.Err()
+					}
 					return
 				}
 			case err, ok := <-errs:
@@ -132,6 +134,11 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 				if err != nil && streamErr == nil {
 					streamErr = err
 				}
+			case <-ctx.Done():
+				if streamErr == nil {
+					streamErr = ctx.Err()
+				}
+				return
 			}
 		}
 	}()
