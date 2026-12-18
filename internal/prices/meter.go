@@ -5,13 +5,14 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 )
 
 // Meter is an llm.LLM that adds up what the calls made through it cost
-// (from each call's provider-reported cost or pricing when non-nil) and
-// their token and prompt-cache usage.
+// (from each call's provider-reported cost or pricing when non-nil),
+// their token and prompt-cache usage, and how long each step took.
 type Meter struct {
 	llm.LLM
 	pricing *Pricing
@@ -23,6 +24,11 @@ type Meter struct {
 	total, markedUSD float64
 	tokens, markedT  counts
 	parts            []part
+
+	timedCalls, markedTimed int
+	duration, markedDur     time.Duration
+	stepFailed              bool
+	timeParts               []timePart
 }
 
 type counts struct {
@@ -59,8 +65,9 @@ func (m *Meter) Pricing() *Pricing {
 
 // Generate makes the call and counts its cost.
 func (m *Meter) Generate(ctx context.Context, system, prompt string) (llm.Response, error) {
+	start := time.Now()
 	resp, err := m.LLM.Generate(ctx, system, prompt)
-	m.record(resp.Usage, err == nil)
+	m.record(resp.Usage, err == nil, err != nil, time.Since(start))
 	return resp, err
 }
 
@@ -70,59 +77,96 @@ func (m *Meter) SharesPrompts() bool { return llm.SharesPrompts(m.LLM) }
 
 // GenerateShared makes the call and counts its cost.
 func (m *Meter) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
+	start := time.Now()
 	resp, err := llm.GenerateShared(ctx, m.LLM, system, shared, prompt)
-	m.record(resp.Usage, err == nil)
+	m.record(resp.Usage, err == nil, err != nil, time.Since(start))
 	return resp, err
 }
 
 // Stream passes the stream on and counts its cost when it ends, before the
 // response channel is closed.
 func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.Response, <-chan error) {
+	start := time.Now()
 	in, errs := m.LLM.Stream(ctx, system, prompt)
 	out := make(chan llm.Response)
+	outErrs := make(chan error, 1)
+
 	go func() {
 		defer close(out)
+		defer close(outErrs)
+
 		var usage *llm.Usage
 		var gotContent bool
-		defer func() { m.record(usage, gotContent) }()
-		for r := range in {
-			if r.Content != "" {
-				gotContent = true
+		var streamErr error
+		defer func() {
+			if streamErr != nil {
+				outErrs <- streamErr
 			}
-			if r.Usage != nil {
-				usage = r.Usage
-			}
+			m.record(usage, streamErr == nil && gotContent, streamErr != nil, time.Since(start))
+		}()
+
+		for in != nil || errs != nil {
 			select {
-			case out <- r:
-			case <-ctx.Done():
-				return
+			case r, ok := <-in:
+				if !ok {
+					in = nil
+					continue
+				}
+				if r.Content != "" {
+					gotContent = true
+				}
+				if r.Usage != nil {
+					usage = r.Usage
+				}
+				select {
+				case out <- r:
+				case <-ctx.Done():
+					streamErr = ctx.Err()
+					return
+				}
+			case err, ok := <-errs:
+				if !ok {
+					errs = nil
+					continue
+				}
+				if err != nil && streamErr == nil {
+					streamErr = err
+				}
 			}
 		}
 	}()
-	return out, errs
+
+	return out, outErrs
 }
 
-func (m *Meter) record(u *llm.Usage, completed bool) {
-	if u == nil {
-		if !completed {
-			return
-		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.calls++
-		return
-	}
-
+func (m *Meter) record(u *llm.Usage, completed, failed bool, elapsed time.Duration) {
 	var cost float64
 	var hasCost, usedPricing bool
-	if u.Cost != nil {
-		cost, hasCost = *u.Cost, true
-	} else if m.pricing != nil {
-		cost, hasCost, usedPricing = m.pricing.Cost(*u), true, true
+	if u != nil {
+		if u.Cost != nil {
+			cost, hasCost = *u.Cost, true
+		} else if m.pricing != nil {
+			cost, hasCost, usedPricing = m.pricing.Cost(*u), true, true
+		}
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.timedCalls++
+	m.duration += max(elapsed, 0)
+	// A step's failure reflects its final attempt so a retry within the
+	// same step (such as check.Run's ErrPromptTooLong fallback) clears an
+	// earlier failed attempt when it succeeds.
+	m.stepFailed = failed
+
+	if u == nil {
+		if completed {
+			m.calls++
+		}
+		return
+	}
+
 	m.calls++
 	if hasCost {
 		m.costCalls++
@@ -143,24 +187,39 @@ type part struct {
 	tokens counts
 }
 
+type timePart struct {
+	label    string
+	duration time.Duration
+	failed   bool
+}
+
 // Mark names the calls made since the last Mark (e.g. "review", "check")
-// for Summary and CacheSummary. Without calls since, it does nothing. A nil
-// Meter does nothing.
+// for Summary, CacheSummary, and TimeSummary. Without calls since, it does
+// nothing. A nil Meter does nothing.
 func (m *Meter) Mark(label string) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.calls == m.marked {
-		return
+
+	if m.calls > m.marked {
+		m.parts = append(m.parts, part{
+			label:  label,
+			usd:    m.total - m.markedUSD,
+			tokens: m.tokens.sub(m.markedT),
+		})
+		m.marked, m.markedUSD, m.markedT = m.calls, m.total, m.tokens
 	}
-	m.parts = append(m.parts, part{
-		label:  label,
-		usd:    m.total - m.markedUSD,
-		tokens: m.tokens.sub(m.markedT),
-	})
-	m.marked, m.markedUSD, m.markedT = m.calls, m.total, m.tokens
+
+	if m.timedCalls > m.markedTimed {
+		m.timeParts = append(m.timeParts, timePart{
+			label:    label,
+			duration: m.duration - m.markedDur,
+			failed:   m.stepFailed,
+		})
+		m.markedTimed, m.markedDur, m.stepFailed = m.timedCalls, m.duration, false
+	}
 }
 
 // Total returns the cost of every call so far, and how many there were. A
@@ -247,6 +306,67 @@ func (m *Meter) CacheSummary() string {
 	}
 
 	return "cache: " + strings.Join(items, "; ") + " input tokens"
+}
+
+// TimeSummary describes how long the model calls took, with each marked
+// step's duration when more than one measurable step ran:
+//
+//	time 14.2s: review 8.5s, check 4.2s, verdict rewrite 1.5s
+//
+// Steps whose duration rounds to zero are omitted; if none are measurable,
+// or for a nil Meter, it returns "".
+func (m *Meter) TimeSummary() string {
+	if m == nil {
+		return ""
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.timedCalls == 0 {
+		return ""
+	}
+
+	all := make([]timePart, len(m.timeParts), len(m.timeParts)+1)
+	copy(all, m.timeParts)
+	if m.timedCalls > m.markedTimed {
+		all = append(all, timePart{
+			label:    "other",
+			duration: m.duration - m.markedDur,
+			failed:   m.stepFailed,
+		})
+	}
+
+	var measurable []timePart
+	var total time.Duration
+	for _, p := range all {
+		if d := RoundDuration(p.duration); d > 0 {
+			measurable = append(measurable, p)
+			total += d
+		}
+	}
+	if len(measurable) == 0 {
+		return ""
+	}
+
+	s := "time " + FormatDuration(RoundDuration(total))
+	if len(measurable) == 1 {
+		if measurable[0].failed {
+			s += " (failed)"
+		}
+		return s
+	}
+
+	items := make([]string, len(measurable))
+	for i, p := range measurable {
+		item := p.label + " " + FormatDuration(RoundDuration(p.duration))
+		if p.failed {
+			item += " (failed)"
+		}
+		items[i] = item
+	}
+
+	return s + ": " + strings.Join(items, ", ")
 }
 
 func formatStepCache(c counts) string {

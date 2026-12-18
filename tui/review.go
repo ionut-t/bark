@@ -185,6 +185,13 @@ type checkDoneMsg struct {
 	// after the check, or nil if it made no call: a call of its own, so it
 	// is priced on its own.
 	reviseUsage *llm.Usage
+	// checkDuration is how long the check call took, measured from when
+	// the check started (also set on failure or timeout).
+	checkDuration time.Duration
+	// reviseDuration is how long the intro and verdict rewrite took,
+	// measured from when the rewrite started, or 0 if no rewrite call
+	// was made.
+	reviseDuration time.Duration
 }
 
 type reviewModel struct {
@@ -740,26 +747,44 @@ func (m *reviewModel) awaitsCheck(msg checkDoneMsg) bool {
 // of its own; if the rewrite fails, the original intro and verdict stay.
 func runCheckCmd(r check.Review, timeout time.Duration, run int, events []findings.Event, minSeverity findings.Severity) tea.Cmd {
 	return func() tea.Msg {
+		checkStart := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+
 		res, err := r.Run(ctx, events)
+		checkDuration := time.Since(checkStart)
 		if err != nil {
-			return checkDoneMsg{run: run, usage: res.Usage, err: err}
+			return checkDoneMsg{
+				run:           run,
+				usage:         res.Usage,
+				checkDuration: checkDuration,
+				err:           err,
+			}
 		}
 
-		reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
-		defer reviseCancel()
-		// A failed rewrite keeps the original intro and verdict.
-		rev, reviseErr := r.Revise(reviseCtx, res.Events, minSeverity)
+		rev := check.Revision{Events: res.Events}
+		var reviseErr error
+		var reviseDuration time.Duration
+		if r.Revises(res.Events, minSeverity) {
+			reviseStart := time.Now()
+			reviseCtx, reviseCancel := context.WithTimeout(context.Background(), timeout)
+			defer reviseCancel()
+
+			// A failed rewrite keeps the original intro and verdict.
+			rev, reviseErr = r.Revise(reviseCtx, res.Events, minSeverity)
+			reviseDuration = time.Since(reviseStart)
+		}
 
 		return checkDoneMsg{
-			run:         run,
-			usage:       res.Usage,
-			reviseUsage: rev.Usage,
-			events:      rev.Events,
-			checked:     res.Checked,
-			unchecked:   res.Unchecked,
-			reviseErr:   reviseErr,
+			run:            run,
+			usage:          res.Usage,
+			reviseUsage:    rev.Usage,
+			checkDuration:  checkDuration,
+			reviseDuration: reviseDuration,
+			events:         rev.Events,
+			checked:        res.Checked,
+			unchecked:      res.Unchecked,
+			reviseErr:      reviseErr,
 		}
 	}
 }

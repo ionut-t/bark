@@ -364,3 +364,46 @@ func TestFormatTokens(t *testing.T) {
 		assert.Equal(t, tc.want, FormatTokens(tc.n))
 	}
 }
+
+func TestRoundDuration(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{in: -5 * time.Second, want: 0},
+		{in: 0, want: 0},
+		{in: 4 * time.Millisecond, want: 0},
+		{in: 5 * time.Millisecond, want: 10 * time.Millisecond},
+		{in: 423 * time.Millisecond, want: 420 * time.Millisecond},
+		{in: 995 * time.Millisecond, want: time.Second},
+		{in: 4234 * time.Millisecond, want: 4200 * time.Millisecond},
+		{in: 59_950 * time.Millisecond, want: time.Minute},
+		{in: time.Minute + 5600*time.Millisecond, want: time.Minute + 6*time.Second},
+	}
+
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, RoundDuration(tc.in))
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   time.Duration
+		want string
+	}{
+		{in: 50 * time.Millisecond, want: "50ms"},
+		{in: 4200 * time.Millisecond, want: "4.2s"},
+		{in: 59_940 * time.Millisecond, want: "59.9s"},
+		{in: 59_950 * time.Millisecond, want: "1m 0s"},
+		{in: 59_990 * time.Millisecond, want: "1m 0s"},
+		{in: 3*time.Minute + 5*time.Second, want: "3m 5s"},
+	}
+
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, FormatDuration(tc.in))
+	}
+}

@@ -1616,6 +1616,111 @@ func TestPrintUsage(t *testing.T) {
 	assert.Empty(t, captureStderr(t, func() { printUsage(unpricedNoCache) }))
 }
 
+type delayedPlainLLM struct {
+	delays []time.Duration
+	usages []*llm.Usage
+	errs   []error
+	i      int
+}
+
+func (d *delayedPlainLLM) Generate(ctx context.Context, _, _ string) (llm.Response, error) {
+	idx := d.i
+	d.i++
+	if idx < len(d.delays) && d.delays[idx] > 0 {
+		select {
+		case <-time.After(d.delays[idx]):
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+	}
+
+	var u *llm.Usage
+	if idx < len(d.usages) {
+		u = d.usages[idx]
+	}
+	if idx < len(d.errs) && d.errs[idx] != nil {
+		return llm.Response{Usage: u}, d.errs[idx]
+	}
+	return llm.Response{Content: "ok", Usage: u}, nil
+}
+
+func (d *delayedPlainLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+	return nil, nil
+}
+
+func TestPrintUsageTimeSummary(t *testing.T) {
+	pricing := &prices.Pricing{
+		Price: prices.Price{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 1.25},
+		Date:  "2026-11-01",
+	}
+
+	t.Run("priced review, check, and verdict rewrite prints cost, cache, and time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &delayedPlainLLM{
+				delays: []time.Duration{
+					8500 * time.Millisecond,
+					4200 * time.Millisecond,
+					1500 * time.Millisecond,
+				},
+				usages: []*llm.Usage{
+					{InputTokens: 12_000, CacheWriteTokens: 12_000, OutputTokens: 500},
+					{InputTokens: 14_000, CachedInputTokens: 12_000, OutputTokens: 200},
+					{InputTokens: 800, OutputTokens: 40},
+				},
+			}
+			meter := prices.NewMeter(client, pricing)
+
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("review")
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("check")
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("verdict rewrite")
+
+			got := captureStderr(t, func() { printUsage(meter) })
+			assert.Contains(t, got, "bark: cost ")
+			assert.Contains(t, got, "bark: cache: ")
+			assert.Contains(t, got, "bark: time 14.2s: review 8.5s, check 4.2s, verdict rewrite 1.5s\n")
+		})
+	})
+
+	t.Run("unpriced single call still prints time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &delayedPlainLLM{
+				delays: []time.Duration{4200 * time.Millisecond},
+				usages: []*llm.Usage{{InputTokens: 1_000, OutputTokens: 50}},
+			}
+			meter := prices.NewMeter(client, nil)
+
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("commit")
+
+			got := captureStderr(t, func() { printUsage(meter) })
+			assert.Equal(t, "bark: time 4.2s\n", got)
+		})
+	})
+
+	t.Run("timed-out check prints both review cost and failed check time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := &delayedPlainLLM{
+				delays: []time.Duration{5 * time.Second, 3 * time.Minute},
+				usages: []*llm.Usage{{InputTokens: 10_000, OutputTokens: 1_000}, nil},
+				errs:   []error{nil, context.DeadlineExceeded},
+			}
+			meter := prices.NewMeter(client, pricing)
+
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("review")
+			_, _ = meter.Generate(context.Background(), "s", "p")
+			meter.Mark("check")
+
+			got := captureStderr(t, func() { printUsage(meter) })
+			assert.Contains(t, got, "bark: cost $0.0120 (prices from 2026-11-01)\n")
+			assert.Contains(t, got, "bark: time 3m 5s: review 5.0s, check 3m 0s (failed)\n")
+		})
+	})
+}
+
 // isolateProvider clears every provider's credentials and points Bark's
 // directories at a fresh temporary tree. It returns the cache directory.
 func isolateProvider(t *testing.T) string {

@@ -130,6 +130,7 @@ type Model struct {
 	pricing      *prices.Pricing
 	lastUsage    *usageStats
 	genStartedAt time.Time
+	reviewSeq    int
 	showStats    bool
 
 	viewport viewport.Model
@@ -288,23 +289,69 @@ func (m *Model) llmTimeout(def time.Duration) time.Duration {
 	return m.config.GetLLMTimeout(def)
 }
 
-func (m *Model) recordUsage(usage llm.Usage, duration time.Duration) {
-	m.lastUsage = &usageStats{
+func (m *Model) streamDuration() time.Duration {
+	if m.genStartedAt.IsZero() {
+		return 0
+	}
+
+	return time.Since(m.genStartedAt)
+}
+
+func (m *Model) hasCurrentReviewUsage(run int) bool {
+	return m.lastUsage != nil &&
+		m.lastUsage.isReview &&
+		m.lastUsage.reviewSeq == m.reviewSeq &&
+		m.lastUsage.reviewRun == run
+}
+
+func (m *Model) recordUsage(usage llm.Usage, duration time.Duration, isReview bool) {
+	stats := &usageStats{
 		usage:    usage,
 		provider: m.llmProvider,
 		model:    m.getLlmModelName(),
 		duration: duration,
+		isReview: isReview,
 		pricing:  m.pricing,
 	}
+	if isReview {
+		stats.reviewSeq = m.reviewSeq
+		stats.reviewRun = m.review.run
+	}
+
+	m.lastUsage = stats
 }
 
 // recordCheckUsage adds the usage of the check that followed the last
 // review to its stats, and of the intro and verdict rewrite after it,
 // unless the check is for a review that was restarted.
 func (m *Model) recordCheckUsage(msg checkDoneMsg) {
-	if m.lastUsage == nil || !m.review.awaitsCheck(msg) {
+	if !m.review.awaitsCheck(msg) {
 		return
 	}
+
+	if !m.hasCurrentReviewUsage(msg.run) {
+		if msg.usage == nil &&
+			msg.reviseUsage == nil &&
+			prices.RoundDuration(msg.checkDuration) == 0 &&
+			prices.RoundDuration(msg.reviseDuration) == 0 {
+			return
+		}
+
+		m.lastUsage = &usageStats{
+			provider:  m.llmProvider,
+			model:     m.getLlmModelName(),
+			isReview:  true,
+			noUsage:   true,
+			reviewSeq: m.reviewSeq,
+			reviewRun: msg.run,
+			pricing:   m.pricing,
+		}
+	}
+
+	m.lastUsage.checkDuration = msg.checkDuration
+	m.lastUsage.checkFailed = msg.err != nil
+	m.lastUsage.rewriteDuration = msg.reviseDuration
+	m.lastUsage.rewriteFailed = msg.reviseErr != nil
 
 	if msg.usage != nil {
 		u := *msg.usage
@@ -368,21 +415,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case streamReadyMsg:
 		m.genStartedAt = msg.startedAt
+		m.reviewSeq++
 	case streamChunkMsg:
 		if msg.hasUsage {
-			m.recordUsage(msg.usage, time.Since(m.genStartedAt))
+			m.recordUsage(msg.usage, m.streamDuration(), true)
 		}
 	case streamCompleteMsg:
-		if msg.hasUsage {
-			m.recordUsage(msg.usage, time.Since(m.genStartedAt))
+		switch {
+		case msg.hasUsage:
+			m.recordUsage(msg.usage, m.streamDuration(), true)
+		case !m.hasCurrentReviewUsage(m.review.run) && !m.genStartedAt.IsZero():
+			// Clear any previous task's stats so a subsequent check never
+			// attaches to them.
+			m.lastUsage = &usageStats{
+				provider:  m.llmProvider,
+				model:     m.getLlmModelName(),
+				duration:  m.streamDuration(),
+				isReview:  true,
+				noUsage:   true,
+				reviewSeq: m.reviewSeq,
+				reviewRun: m.review.run,
+				pricing:   m.pricing,
+			}
 		}
 	case commitResponseMsg:
 		if msg.hasUsage {
-			m.recordUsage(msg.usage, msg.duration)
+			m.recordUsage(msg.usage, msg.duration, false)
 		}
 	case prResponseMsg:
 		if msg.hasUsage {
-			m.recordUsage(msg.usage, msg.duration)
+			m.recordUsage(msg.usage, msg.duration, false)
 		}
 	case checkDoneMsg:
 		// Before the review model takes the message and stops waiting

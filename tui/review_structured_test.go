@@ -884,3 +884,183 @@ func TestReviewStartMarksWillShareOnlyWhenChecking(t *testing.T) {
 	assert.True(t, run(true))
 	assert.False(t, run(false))
 }
+
+func TestRunCheckCmdTiming(t *testing.T) {
+	t.Parallel()
+
+	events := []findings.Event{
+		{Intro: "Flawed."},
+		{Finding: &findings.Finding{
+			File:     "a.go",
+			Line:     2,
+			Severity: findings.High,
+			Title:    "Nil map",
+			Body:     "b",
+		}},
+		{Verdict: "Fix the map."},
+	}
+
+	t.Run("times check and rewrite independently from when each starts", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			m := newReviewModel(reviewers.Reviewer{Name: "Spock", Prompt: "You are Spock."}, "system", "prompt", 80, 40, nil)
+			m.setStructured(true)
+			_ = m.startReview(context.Background())
+
+			// Simulate review streaming taking 10s before check starts.
+			time.Sleep(10 * time.Second)
+
+			calls := 0
+			r := check.Review{
+				Diff:    checkDiff,
+				Persona: "You are Spock.",
+				Client: seqCheckLLM{
+					calls: &calls,
+					delays: []time.Duration{
+						4200 * time.Millisecond,
+						1500 * time.Millisecond,
+					},
+					outputs: []string{
+						`{"id":1,"verdict":"drop","reason":"m is never nil."}`,
+						`{"type":"verdict","text":"Proceed."}`,
+					},
+					usages: []*llm.Usage{
+						{InputTokens: 30_000, OutputTokens: 500},
+						{InputTokens: 800, OutputTokens: 40},
+					},
+				},
+			}
+
+			m.setCheck(time.Minute, r)
+			m, _ = m.Update(streamChunkMsg{content: `{"type":"intro","text":"Flawed."}` + "\n"})
+			m, _ = m.Update(streamChunkMsg{content: `{"file":"a.go","line":2,"severity":"high","title":"Nil map","body":"b"}` + "\n"})
+			m, _ = m.Update(streamChunkMsg{content: `{"type":"verdict","text":"Fix the map."}`})
+			_, cmd := m.Update(streamCompleteMsg{})
+			require.NotNil(t, cmd)
+
+			msg, ok := cmd().(checkDoneMsg)
+			require.True(t, ok)
+			require.NoError(t, msg.err)
+			require.NoError(t, msg.reviseErr)
+			assert.Equal(t, 2, calls)
+			assert.Equal(t, 4200*time.Millisecond, msg.checkDuration)
+			assert.Equal(t, 1500*time.Millisecond, msg.reviseDuration)
+		})
+	})
+
+	t.Run("check without rewrite leaves reviseDuration zero", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			r := check.Review{
+				Diff:    checkDiff,
+				Persona: "You are Spock.",
+				Client: seqCheckLLM{
+					calls:  &calls,
+					delays: []time.Duration{2500 * time.Millisecond},
+					outputs: []string{
+						`{"id":1,"verdict":"keep","evidence":"counts := make(map[string]int)"}`,
+					},
+					usages: []*llm.Usage{
+						{InputTokens: 20_000, OutputTokens: 300},
+					},
+				},
+			}
+
+			msg, ok := runCheckCmd(r, time.Minute, 1, events, "")().(checkDoneMsg)
+			require.True(t, ok)
+			require.NoError(t, msg.err)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, 2500*time.Millisecond, msg.checkDuration)
+			assert.Zero(t, msg.reviseDuration)
+		})
+	})
+
+	t.Run("timed-out check records elapsed time", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			r := check.Review{
+				Diff:    checkDiff,
+				Persona: "You are Spock.",
+				Client: seqCheckLLM{
+					calls:   &calls,
+					delays:  []time.Duration{5 * time.Minute},
+					outputs: []string{`{"id":1,"verdict":"keep","evidence":"counts := make(map[string]int)"}`},
+				},
+			}
+
+			msg, ok := runCheckCmd(r, 3*time.Minute, 1, events, "")().(checkDoneMsg)
+			require.True(t, ok)
+			require.Error(t, msg.err)
+			assert.Nil(t, msg.usage)
+			assert.Equal(t, 3*time.Minute, msg.checkDuration)
+			assert.Zero(t, msg.reviseDuration)
+		})
+	})
+
+	t.Run("failed check with usage records elapsed time", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			r := check.Review{
+				Diff:    checkDiff,
+				Persona: "You are Spock.",
+				Client: seqCheckLLM{
+					calls:   &calls,
+					delays:  []time.Duration{3 * time.Second},
+					outputs: []string{""},
+					errs:    []error{errors.New("boom")},
+					usages: []*llm.Usage{
+						{InputTokens: 12_000, OutputTokens: 100},
+					},
+				},
+			}
+
+			msg, ok := runCheckCmd(r, time.Minute, 1, events, "")().(checkDoneMsg)
+			require.True(t, ok)
+			require.Error(t, msg.err)
+			require.NotNil(t, msg.usage)
+			assert.Equal(t, 3*time.Second, msg.checkDuration)
+			assert.Zero(t, msg.reviseDuration)
+		})
+	})
+
+	t.Run("timed-out rewrite records both check and rewrite elapsed times", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			r := check.Review{
+				Diff:    checkDiff,
+				Persona: "You are Spock.",
+				Client: seqCheckLLM{
+					calls: &calls,
+					delays: []time.Duration{
+						2 * time.Second,
+						5 * time.Minute,
+					},
+					outputs: []string{
+						`{"id":1,"verdict":"drop","reason":"m is never nil."}`,
+						`{"type":"verdict","text":"Proceed."}`,
+					},
+					usages: []*llm.Usage{
+						{InputTokens: 30_000, OutputTokens: 500},
+					},
+				},
+			}
+
+			msg, ok := runCheckCmd(r, 3*time.Minute, 1, events, "")().(checkDoneMsg)
+			require.True(t, ok)
+			require.NoError(t, msg.err)
+			require.Error(t, msg.reviseErr)
+			assert.Nil(t, msg.reviseUsage)
+			assert.Equal(t, 2*time.Second, msg.checkDuration)
+			assert.Equal(t, 3*time.Minute, msg.reviseDuration)
+		})
+	})
+}

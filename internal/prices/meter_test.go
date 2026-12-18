@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/stretchr/testify/assert"
@@ -108,6 +110,7 @@ func TestNilMeter(t *testing.T) {
 	m.Mark("review")
 	assert.Empty(t, m.Summary())
 	assert.Empty(t, m.CacheSummary())
+	assert.Empty(t, m.TimeSummary())
 	assert.Nil(t, m.Pricing())
 	assert.Nil(t, m.Cost())
 	usd, calls := m.Total()
@@ -441,5 +444,295 @@ func TestMeterProviderReportedCost(t *testing.T) {
 		usd, calls := m.Total()
 		assert.Zero(t, usd)
 		assert.Zero(t, calls)
+	})
+}
+
+type timedCall struct {
+	delay   time.Duration
+	content string
+	usage   *llm.Usage
+	err     error
+}
+
+type timedSeqLLM struct {
+	calls []timedCall
+	i     int
+}
+
+func (s *timedSeqLLM) next(ctx context.Context) timedCall {
+	c := s.calls[s.i]
+	s.i++
+	if c.delay > 0 {
+		select {
+		case <-time.After(c.delay):
+		case <-ctx.Done():
+			return timedCall{err: ctx.Err()}
+		}
+	}
+	return c
+}
+
+func (s *timedSeqLLM) Generate(ctx context.Context, _, _ string) (llm.Response, error) {
+	c := s.next(ctx)
+	if c.err != nil {
+		return llm.Response{Usage: c.usage}, c.err
+	}
+	return llm.Response{Content: "ok", Usage: c.usage}, nil
+}
+
+func (s *timedSeqLLM) SharesPrompts() bool { return true }
+
+func (s *timedSeqLLM) GenerateShared(ctx context.Context, _, _, _ string) (llm.Response, error) {
+	return s.Generate(ctx, "", "")
+}
+
+func (s *timedSeqLLM) Stream(ctx context.Context, _, _ string) (<-chan llm.Response, <-chan error) {
+	out := make(chan llm.Response, 1)
+	errc := make(chan error, 1)
+
+	go func() {
+		defer close(out)
+		defer close(errc)
+		c := s.next(ctx)
+		if c.content != "" {
+			out <- llm.Response{Content: c.content, Usage: c.usage}
+			if c.err != nil {
+				errc <- c.err
+			}
+			return
+		}
+		if c.err != nil {
+			errc <- c.err
+			return
+		}
+		out <- llm.Response{Content: "ok", Usage: c.usage}
+	}()
+
+	return out, errc
+}
+
+func TestMeterTimeSummary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no calls or instant calls return empty", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 2 * time.Millisecond, usage: &llm.Usage{InputTokens: 100, OutputTokens: 10}},
+			}}
+			m := NewMeter(client, testPricing)
+			assert.Empty(t, m.TimeSummary())
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("review")
+			assert.Empty(t, m.TimeSummary())
+		})
+	})
+
+	t.Run("single call formats without step prefix", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 8500 * time.Millisecond, usage: &llm.Usage{InputTokens: 100, OutputTokens: 10}},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("review")
+
+			assert.Equal(t, "time 8.5s", m.TimeSummary())
+		})
+	})
+
+	t.Run("single failed call without usage shows failed without billing", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 3 * time.Minute, err: context.DeadlineExceeded},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.Error(t, err)
+			m.Mark("review")
+
+			assert.Equal(t, "time 3m 0s (failed)", m.TimeSummary())
+			usd, calls := m.Total()
+			assert.Zero(t, usd)
+			assert.Zero(t, calls)
+			assert.Nil(t, m.Cost())
+		})
+	})
+
+	t.Run("multiple steps via Stream, GenerateShared, and Generate", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			u := &llm.Usage{InputTokens: 1_000, OutputTokens: 100}
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 8500 * time.Millisecond, usage: u},
+				{delay: 4200 * time.Millisecond, usage: u},
+				{delay: 1500 * time.Millisecond, usage: u},
+			}}
+			m := NewMeter(client, testPricing)
+
+			out, errc := m.Stream(context.Background(), "s", "p")
+			for range out {
+			}
+			require.NoError(t, <-errc)
+			m.Mark("review")
+
+			_, err := m.GenerateShared(context.Background(), "s", "shared", "p")
+			require.NoError(t, err)
+			m.Mark("check")
+
+			_, err = m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("verdict rewrite")
+
+			assert.Equal(t, "time 14.2s: review 8.5s, check 4.2s, verdict rewrite 1.5s", m.TimeSummary())
+		})
+	})
+
+	t.Run("failed check with nil usage preserves review cost and shows failed step", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 8500 * time.Millisecond, usage: &llm.Usage{InputTokens: 1_000, OutputTokens: 500}},
+				{delay: 3 * time.Minute, err: context.DeadlineExceeded},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("review")
+
+			_, err = m.Generate(context.Background(), "s", "p")
+			require.Error(t, err)
+			m.Mark("check")
+
+			assert.Equal(t, "time 3m 9s: review 8.5s, check 3m 0s (failed)", m.TimeSummary())
+			assert.Equal(t, "cost $0.0020 (prices from 2026-11-09)", m.Summary())
+			require.NotNil(t, m.Cost())
+		})
+	})
+
+	t.Run("retried step clears failure when final call succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: time.Second, err: errors.New("transient")},
+				{delay: 2 * time.Second, usage: &llm.Usage{InputTokens: 1_000, OutputTokens: 100}},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, _ = m.Generate(context.Background(), "s", "p")
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("check")
+
+			assert.Equal(t, "time 3.0s", m.TimeSummary())
+		})
+	})
+
+	t.Run("trailing unmarked call renders as other and empty mark is omitted", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			u := &llm.Usage{InputTokens: 100, OutputTokens: 10}
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 2 * time.Second, usage: u},
+				{delay: time.Second, usage: u},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("review")
+			m.Mark("verdict rewrite")
+
+			_, err = m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+
+			assert.Equal(t, "time 3.0s: review 2.0s, other 1.0s", m.TimeSummary())
+		})
+	})
+
+	t.Run("stream that fails after yielding content is marked failed", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name  string
+			usage *llm.Usage
+		}{
+			{name: "without usage", usage: nil},
+			{name: "with usage", usage: &llm.Usage{InputTokens: 1_000, OutputTokens: 500}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					boom := errors.New("connection reset")
+					client := &timedSeqLLM{calls: []timedCall{
+						{
+							delay:   1200 * time.Millisecond,
+							content: "partial",
+							usage:   tc.usage,
+							err:     boom,
+						},
+					}}
+					m := NewMeter(client, testPricing)
+
+					out, errc := m.Stream(context.Background(), "s", "p")
+					for range out {
+					}
+					require.ErrorIs(t, <-errc, boom)
+					m.Mark("review")
+
+					assert.Equal(t, "time 1.2s (failed)", m.TimeSummary())
+					if tc.usage == nil {
+						usd, calls := m.Total()
+						assert.Zero(t, usd)
+						assert.Zero(t, calls)
+						assert.Nil(t, m.Cost())
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("total agrees with rounded step durations", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			u := &llm.Usage{InputTokens: 100, OutputTokens: 10}
+			client := &timedSeqLLM{calls: []timedCall{
+				{delay: 8540 * time.Millisecond, usage: u},
+				{delay: 4240 * time.Millisecond, usage: u},
+				{delay: 1540 * time.Millisecond, usage: u},
+			}}
+			m := NewMeter(client, testPricing)
+
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("review")
+
+			_, err = m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("check")
+
+			_, err = m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("verdict rewrite")
+
+			assert.Equal(t, "time 14.2s: review 8.5s, check 4.2s, verdict rewrite 1.5s", m.TimeSummary())
+		})
 	})
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 )
@@ -194,4 +195,38 @@ func FormatTokens(n int64) string {
 	}
 
 	return b.String()
+}
+
+// RoundDuration rounds d to the precision FormatDuration displays: 10ms
+// below a second, 100ms below a minute, and 1s from a minute up. Returns 0
+// for non-positive durations.
+func RoundDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+
+	switch {
+	case d < time.Second:
+		return d.Round(10 * time.Millisecond)
+	case d < time.Minute:
+		return d.Round(100 * time.Millisecond)
+	default:
+		return d.Round(time.Second)
+	}
+}
+
+// FormatDuration formats d for display (e.g., 50ms, 4.2s, 3m 5s).
+func FormatDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		if secs := d.Seconds(); secs < 59.95 {
+			return fmt.Sprintf("%.1fs", secs)
+		}
+
+		return "1m 0s"
+	default:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
 }

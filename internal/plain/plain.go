@@ -1568,14 +1568,18 @@ func meterCalls(client llm.LLM, cacheDir, provider, model string) *prices.Meter 
 	return prices.NewMeter(client, pricing)
 }
 
-// printUsage writes what the calls cost and their prompt-cache usage to
-// stderr, each only when there is something to report.
+// printUsage writes what the calls cost, their prompt-cache usage, and how
+// long they took to stderr, each only when there is something to report.
 func printUsage(meter *prices.Meter) {
 	if s := meter.Summary(); s != "" {
 		fmt.Fprintf(os.Stderr, "bark: %s\n", s)
 	}
 
 	if s := meter.CacheSummary(); s != "" {
+		fmt.Fprintf(os.Stderr, "bark: %s\n", s)
+	}
+
+	if s := meter.TimeSummary(); s != "" {
 		fmt.Fprintf(os.Stderr, "bark: %s\n", s)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/ionut-t/bark/v2/internal/config"
@@ -22,21 +23,41 @@ func TestRecordCheckUsageAddsTheCheckToTheReview(t *testing.T) {
 
 	m := &Model{pricing: testPricing, config: config.New("", config.Data{})}
 	m.review.run, m.review.checking = 2, true
-	m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+	m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0, true)
 
-	m.recordCheckUsage(checkDoneMsg{run: 1, usage: &llm.Usage{InputTokens: 1}})
+	m.recordCheckUsage(checkDoneMsg{
+		run:            1,
+		usage:          &llm.Usage{InputTokens: 1},
+		checkDuration:  2 * time.Second,
+		reviseDuration: time.Second,
+		reviseErr:      errors.New("stale"),
+	})
 	assert.Nil(t, m.lastUsage.check, "a check for a restarted review is ignored")
 	assert.Nil(t, m.lastUsage.rewrite)
+	assert.Zero(t, m.lastUsage.checkDuration)
+	assert.False(t, m.lastUsage.checkFailed)
+	assert.Zero(t, m.lastUsage.rewriteDuration)
+	assert.False(t, m.lastUsage.rewriteFailed)
 
-	m.recordCheckUsage(checkDoneMsg{run: 2, usage: &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500}})
+	m.recordCheckUsage(checkDoneMsg{
+		run:           2,
+		usage:         &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+		checkDuration: 4200 * time.Millisecond,
+	})
 	require.NotNil(t, m.lastUsage.check)
 	assert.Equal(t, int64(30_000), m.lastUsage.check.InputTokens)
+	assert.Equal(t, 4200*time.Millisecond, m.lastUsage.checkDuration)
+	assert.False(t, m.lastUsage.checkFailed)
 	assert.Nil(t, m.lastUsage.rewrite)
 	assertCost(t, "$0.0430 (prices from 2026-11-09)", "review $0.0120, check $0.0310", m.lastUsage, testPricing)
 
-	m.recordUsage(llm.Usage{InputTokens: 1_000, TotalTokens: 1_000}, 0)
+	m.recordUsage(llm.Usage{InputTokens: 1_000, TotalTokens: 1_000}, 0, true)
 	assert.Nil(t, m.lastUsage.check, "the next review starts without a check")
 	assert.Nil(t, m.lastUsage.rewrite, "the next review starts without a rewrite")
+	assert.Zero(t, m.lastUsage.checkDuration)
+	assert.False(t, m.lastUsage.checkFailed)
+	assert.Zero(t, m.lastUsage.rewriteDuration)
+	assert.False(t, m.lastUsage.rewriteFailed)
 	assertCost(t, "$0.0010 (prices from 2026-11-09)", "", m.lastUsage, testPricing)
 }
 
@@ -60,7 +81,7 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 
 		m := &Model{pricing: tiered, config: config.New("", config.Data{})}
 		m.review.run, m.review.checking = 2, true
-		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0, true)
 
 		m.recordCheckUsage(checkDoneMsg{
 			run:         2,
@@ -91,7 +112,7 @@ func TestRecordCheckUsageAddsTheRewrite(t *testing.T) {
 
 		m := &Model{pricing: testPricing, config: config.New("", config.Data{})}
 		m.review.run, m.review.checking = 2, true
-		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0)
+		m.recordUsage(llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000}, 0, true)
 
 		m.recordCheckUsage(checkDoneMsg{
 			run:         2,
@@ -130,6 +151,7 @@ func TestRenderUsageStatsShowsTheCheck(t *testing.T) {
 		assert.Contains(t, got, "review $0.0120, check $0.0310")
 		assert.NotContains(t, got, "Rewrite:")
 		assert.NotContains(t, got, "verdict rewrite")
+		assert.NotContains(t, got, "Total time:")
 
 		stats.pricing = nil
 		assert.NotContains(t, renderUsageStats(stats, s, 80), "Cost:")
@@ -491,4 +513,373 @@ func TestRenderUsageStatsFitsReasoningInNarrowWidth(t *testing.T) {
 	for line := range strings.SplitSeq(got, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), 48, "line %q", line)
 	}
+}
+
+func TestRenderUsageStatsTimeLabelsAndDurations(t *testing.T) {
+	t.Parallel()
+
+	s := styles.New(true)
+
+	t.Run("review uses Review time label even without check", func(t *testing.T) {
+		t.Parallel()
+
+		m := Model{config: config.New("", config.Data{})}
+		updated, _ := m.Update(streamChunkMsg{
+			usage:    llm.Usage{InputTokens: 1_000, OutputTokens: 100, TotalTokens: 1_100},
+			hasUsage: true,
+		})
+		m = updated.(Model)
+		got := renderUsageStats(m.lastUsage, s, 80)
+		assert.Contains(t, got, "Review time:")
+		assert.NotContains(t, got, "Duration:")
+		assert.NotContains(t, got, "Total time:")
+
+		updated, _ = m.Update(streamCompleteMsg{
+			usage:    llm.Usage{InputTokens: 1_000, OutputTokens: 100, TotalTokens: 1_100},
+			hasUsage: true,
+		})
+		m = updated.(Model)
+		got = renderUsageStats(m.lastUsage, s, 80)
+		assert.Contains(t, got, "Review time:")
+		assert.NotContains(t, got, "Duration:")
+		assert.NotContains(t, got, "Total time:")
+	})
+
+	t.Run("commit and PR tasks keep Duration label", func(t *testing.T) {
+		t.Parallel()
+
+		for _, msg := range []any{
+			commitResponseMsg{
+				usage:    llm.Usage{InputTokens: 500, OutputTokens: 50, TotalTokens: 550},
+				hasUsage: true,
+				duration: 1200 * time.Millisecond,
+			},
+			prResponseMsg{
+				usage:    llm.Usage{InputTokens: 500, OutputTokens: 50, TotalTokens: 550},
+				hasUsage: true,
+				duration: 2400 * time.Millisecond,
+			},
+		} {
+			m := Model{config: config.New("", config.Data{})}
+			updated, _ := m.Update(msg)
+			m = updated.(Model)
+			got := renderUsageStats(m.lastUsage, s, 80)
+			assert.Contains(t, got, "Duration:")
+			assert.NotContains(t, got, "Review time:")
+			assert.NotContains(t, got, "Total time:")
+		}
+	})
+
+	t.Run("check and rewrite durations render on their rows without altering review time", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			isReview:        true,
+			duration:        8500 * time.Millisecond,
+			usage:           llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+			check:           &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			checkDuration:   4200 * time.Millisecond,
+			rewrite:         &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+			rewriteDuration: 1500 * time.Millisecond,
+			pricing:         testPricing,
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "Review time:")
+		assert.Contains(t, got, "8.5s")
+		assert.NotContains(t, got, "Duration:")
+		assert.Contains(t, got, "30,000 input, 500 output tokens · 4.2s")
+		assert.Contains(t, got, "800 input, 40 output tokens · 1.5s")
+		assert.Contains(t, got, "Total time:")
+		assert.Contains(t, got, "14.2s")
+
+		rewriteIdx := strings.Index(got, "Rewrite:")
+		totalTimeIdx := strings.Index(got, "Total time:")
+		costIdx := strings.Index(got, "Cost:")
+		require.Greater(t, rewriteIdx, -1)
+		require.Greater(t, totalTimeIdx, rewriteIdx, "Total time sits after Rewrite")
+		require.Greater(t, costIdx, totalTimeIdx, "Total time sits before Cost")
+	})
+
+	t.Run("timed-out and failed check or rewrite", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("timed-out check without usage shows duration and failed without breaking cost", func(t *testing.T) {
+			t.Parallel()
+
+			stats := &usageStats{
+				isReview:      true,
+				duration:      5 * time.Second,
+				usage:         llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				checkDuration: 3 * time.Minute,
+				checkFailed:   true,
+				pricing:       testPricing,
+			}
+			got := renderUsageStats(stats, s, 80)
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "3m 0s (failed)")
+			assert.Contains(t, got, "Total time:")
+			assert.Contains(t, got, "3m 5s")
+			assert.Contains(t, got, "Cost:")
+			assert.Contains(t, got, "$0.0120")
+		})
+
+		t.Run("failed check with usage shows usage, duration, and failed", func(t *testing.T) {
+			t.Parallel()
+
+			stats := &usageStats{
+				isReview:      true,
+				duration:      5 * time.Second,
+				usage:         llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				check:         &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+				checkDuration: 3 * time.Second,
+				checkFailed:   true,
+			}
+			got := renderUsageStats(stats, s, 80)
+			assert.Contains(t, got, "30,000 input, 500 output tokens · 3.0s (failed)")
+		})
+
+		t.Run("instant failure with no usage omits Check row instead of showing 0s", func(t *testing.T) {
+			t.Parallel()
+
+			stats := &usageStats{
+				isReview:      true,
+				duration:      5 * time.Second,
+				usage:         llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				checkDuration: 2 * time.Millisecond,
+				checkFailed:   true,
+			}
+			got := renderUsageStats(stats, s, 80)
+			assert.NotContains(t, got, "Check:")
+			assert.NotContains(t, got, "0ms")
+			assert.NotContains(t, got, "(failed)")
+			assert.NotContains(t, got, "Total time:")
+		})
+
+		t.Run("timed-out rewrite without usage shows duration and failed", func(t *testing.T) {
+			t.Parallel()
+
+			stats := &usageStats{
+				isReview:        true,
+				duration:        5 * time.Second,
+				usage:           llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				check:           &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+				checkDuration:   2 * time.Second,
+				rewriteDuration: 2 * time.Minute,
+				rewriteFailed:   true,
+			}
+			got := renderUsageStats(stats, s, 80)
+			assert.Contains(t, got, "Rewrite:")
+			assert.Contains(t, got, "2m 0s (failed)")
+		})
+
+		t.Run("successful check without provider usage shows duration without failed", func(t *testing.T) {
+			t.Parallel()
+
+			stats := &usageStats{
+				isReview:      true,
+				duration:      5 * time.Second,
+				usage:         llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				checkDuration: 4200 * time.Millisecond,
+			}
+			got := renderUsageStats(stats, s, 80)
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "4.2s")
+			assert.NotContains(t, got, "(failed)")
+		})
+	})
+
+	t.Run("durations with cache, reasoning, and failed stay within width", func(t *testing.T) {
+		t.Parallel()
+
+		for _, width := range []int{80, 48} {
+			stats := &usageStats{
+				isReview: true,
+				provider: "openai",
+				model:    "gpt-test",
+				duration: 12 * time.Second,
+				usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				check: &llm.Usage{
+					InputTokens:       30_000,
+					CachedInputTokens: 28_000,
+					OutputTokens:      500,
+					ReasoningTokens:   300,
+				},
+				checkDuration: 4200 * time.Millisecond,
+				checkFailed:   true,
+				rewrite: &llm.Usage{
+					InputTokens:     800,
+					OutputTokens:    40,
+					ReasoningTokens: 10,
+				},
+				rewriteDuration: 1500 * time.Millisecond,
+				rewriteFailed:   true,
+			}
+			if width >= 80 {
+				stats.pricing = testPricing
+			}
+			got := renderUsageStats(stats, s, width)
+			assert.Contains(t, got, "4.2s")
+			assert.Contains(t, got, "1.5s")
+			assert.Contains(t, got, "(failed)")
+			for line := range strings.SplitSeq(got, "\n") {
+				assert.LessOrEqual(t, lipgloss.Width(line), width, "width %d line %q", width, line)
+			}
+		}
+	})
+
+	t.Run("total time agrees with rounded step durations", func(t *testing.T) {
+		t.Parallel()
+
+		stats := &usageStats{
+			isReview:        true,
+			duration:        8540 * time.Millisecond,
+			usage:           llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+			check:           &llm.Usage{InputTokens: 30_000, OutputTokens: 500, TotalTokens: 30_500},
+			checkDuration:   4240 * time.Millisecond,
+			rewrite:         &llm.Usage{InputTokens: 800, OutputTokens: 40, TotalTokens: 840},
+			rewriteDuration: 1540 * time.Millisecond,
+		}
+		got := renderUsageStats(stats, s, 80)
+		assert.Contains(t, got, "Review time:")
+		assert.Contains(t, got, "8.5s")
+		assert.Contains(t, got, "30,000 input, 500 output tokens · 4.2s")
+		assert.Contains(t, got, "800 input, 40 output tokens · 1.5s")
+		assert.Contains(t, got, "Total time:")
+		assert.Contains(t, got, "14.2s")
+		assert.NotContains(t, got, "14.3s")
+	})
+
+	t.Run("review without usage isolates check stats from prior tasks", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("commit stats are not overwritten by subsequent review check", func(t *testing.T) {
+			t.Parallel()
+
+			m := Model{
+				config:  config.New("", config.Data{}),
+				pricing: testPricing,
+			}
+			updated, _ := m.Update(commitResponseMsg{
+				usage:    llm.Usage{InputTokens: 500, OutputTokens: 50, TotalTokens: 550},
+				hasUsage: true,
+				duration: 1200 * time.Millisecond,
+			})
+			m = updated.(Model)
+
+			updated, _ = m.Update(streamReadyMsg{startedAt: time.Now().Add(-2 * time.Second)})
+			m = updated.(Model)
+			m.review.run, m.review.checking = 1, true
+
+			updated, _ = m.Update(streamCompleteMsg{hasUsage: false})
+			m = updated.(Model)
+
+			updated, _ = m.Update(checkDoneMsg{
+				run:           1,
+				usage:         &llm.Usage{InputTokens: 30_000, OutputTokens: 500},
+				checkDuration: 4200 * time.Millisecond,
+			})
+			m = updated.(Model)
+
+			require.NotNil(t, m.lastUsage)
+			assert.True(t, m.lastUsage.isReview)
+			assert.True(t, m.lastUsage.noUsage)
+
+			got := renderUsageStats(m.lastUsage, s, 80)
+			assert.NotContains(t, got, "500 tokens")
+			assert.NotContains(t, got, "Input:")
+			assert.NotContains(t, got, "Cost:")
+			assert.Contains(t, got, "Review time:")
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "30,000 input, 500 output tokens · 4.2s")
+			assert.Contains(t, got, "Total time:")
+		})
+
+		t.Run("previous review stats are not mutated by restarted review without usage", func(t *testing.T) {
+			t.Parallel()
+
+			m := Model{
+				config:  config.New("", config.Data{}),
+				pricing: testPricing,
+			}
+			updated, _ := m.Update(streamReadyMsg{startedAt: time.Now().Add(-3 * time.Second)})
+			m = updated.(Model)
+			m.review.run = 1
+			updated, _ = m.Update(streamCompleteMsg{
+				usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				hasUsage: true,
+			})
+			m = updated.(Model)
+
+			// Restarted review (run 2) reports no usage.
+			updated, _ = m.Update(streamReadyMsg{startedAt: time.Now()})
+			m = updated.(Model)
+			m.review.run, m.review.checking = 2, true
+
+			m.recordCheckUsage(checkDoneMsg{
+				run:           2,
+				usage:         &llm.Usage{InputTokens: 25_000, OutputTokens: 400},
+				checkDuration: 4200 * time.Millisecond,
+			})
+
+			require.NotNil(t, m.lastUsage)
+			assert.True(t, m.lastUsage.noUsage)
+
+			got := renderUsageStats(m.lastUsage, s, 80)
+			assert.NotContains(t, got, "10,000")
+			assert.NotContains(t, got, "Cost:")
+			assert.Contains(t, got, "25,000 input, 400 output tokens · 4.2s")
+		})
+
+		t.Run("nil lastUsage still records check usage and duration", func(t *testing.T) {
+			t.Parallel()
+
+			m := Model{
+				config:  config.New("", config.Data{}),
+				pricing: testPricing,
+			}
+			m.review.run, m.review.checking = 1, true
+
+			m.recordCheckUsage(checkDoneMsg{
+				run:           1,
+				usage:         &llm.Usage{InputTokens: 30_000, OutputTokens: 500},
+				checkDuration: 4200 * time.Millisecond,
+			})
+
+			require.NotNil(t, m.lastUsage)
+			got := renderUsageStats(m.lastUsage, s, 80)
+			assert.Contains(t, got, "Check:")
+			assert.Contains(t, got, "30,000 input, 500 output tokens · 4.2s")
+			assert.NotContains(t, got, "Input:")
+			assert.NotContains(t, got, "Output:")
+			assert.NotContains(t, got, "Total:")
+			assert.NotContains(t, got, "Cost:")
+			assert.NotContains(t, got, "Review time:")
+			assert.NotContains(t, got, "Total time:")
+		})
+
+		t.Run("streamChunkMsg usage followed by empty streamCompleteMsg preserves review usage", func(t *testing.T) {
+			t.Parallel()
+
+			m := Model{
+				config:  config.New("", config.Data{}),
+				pricing: testPricing,
+			}
+			updated, _ := m.Update(streamReadyMsg{startedAt: time.Now().Add(-time.Second)})
+			m = updated.(Model)
+			m.review.run = 1
+
+			updated, _ = m.Update(streamChunkMsg{
+				usage:    llm.Usage{InputTokens: 10_000, OutputTokens: 1_000, TotalTokens: 11_000},
+				hasUsage: true,
+			})
+			m = updated.(Model)
+
+			updated, _ = m.Update(streamCompleteMsg{hasUsage: false})
+			m = updated.(Model)
+
+			require.NotNil(t, m.lastUsage)
+			assert.False(t, m.lastUsage.noUsage)
+			assert.Equal(t, int64(10_000), m.lastUsage.usage.InputTokens)
+		})
+	})
 }

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -12,15 +11,23 @@ import (
 )
 
 type usageStats struct {
-	usage    llm.Usage
-	provider string
-	model    string
-	duration time.Duration
+	usage     llm.Usage
+	provider  string
+	model     string
+	duration  time.Duration
+	isReview  bool
+	noUsage   bool
+	reviewSeq int
+	reviewRun int
 	// check is the usage of the check that followed a review, or nil.
-	check *llm.Usage
+	check         *llm.Usage
+	checkDuration time.Duration
+	checkFailed   bool
 	// rewrite is the usage of the intro and verdict rewrite after the check,
 	// or nil if no rewrite call was made.
-	rewrite *llm.Usage
+	rewrite         *llm.Usage
+	rewriteDuration time.Duration
+	rewriteFailed   bool
 	// pricing, if not nil, adds the calls' cost.
 	pricing *prices.Pricing
 }
@@ -59,7 +66,7 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 	title := s.Primary.Bold(true).Render("LLM Usage")
 
 	// Calculate rounded duration (to nearest 10ms)
-	d := stats.duration.Round(10 * time.Millisecond)
+	d := prices.RoundDuration(stats.duration)
 
 	labelStyle := s.Subtext0.Width(15)
 	valueStyle := s.Text
@@ -73,31 +80,52 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 		"",
 		row("Provider:", stats.provider),
 		row("Model:", stats.model),
-		row("Input:", prices.FormatTokens(stats.usage.InputTokens)+" tokens"),
 	}
-	if cache := formatCacheCounts(stats.usage, "read", "written", valueWidth); cache != "" {
-		rows = append(rows, row("Cache:", cache))
+	if !stats.noUsage {
+		rows = append(rows, row("Input:", prices.FormatTokens(stats.usage.InputTokens)+" tokens"))
+		if cache := formatCacheCounts(stats.usage, "read", "written", valueWidth); cache != "" {
+			rows = append(rows, row("Cache:", cache))
+		}
+		// Reasoning tokens show with the output that counts them (OpenAI,
+		// OpenRouter), or on a row of their own (Gemini's thinking, outside it).
+		output := prices.FormatTokens(stats.usage.OutputTokens) + " tokens"
+		reasoning, inOutput := stats.usage.Reasoning()
+		if reasoning > 0 && inOutput {
+			output = appendFitting(output, "("+prices.FormatTokens(reasoning)+" reasoning)", valueWidth)
+		}
+		rows = append(rows, row("Output:", output))
+		if reasoning > 0 && !inOutput {
+			rows = append(rows, row("Thinking:", prices.FormatTokens(reasoning)+" tokens"))
+		}
+		rows = append(rows, row("Total:", prices.FormatTokens(stats.usage.TotalTokens)+" tokens"))
 	}
-	// Reasoning tokens show with the output that counts them (OpenAI,
-	// OpenRouter), or on a row of their own (Gemini's thinking, outside it).
-	output := prices.FormatTokens(stats.usage.OutputTokens) + " tokens"
-	reasoning, inOutput := stats.usage.Reasoning()
-	if reasoning > 0 && inOutput {
-		output = appendFitting(output, "("+prices.FormatTokens(reasoning)+" reasoning)", valueWidth)
+
+	checkRow := formatFollowupCall(stats.check, stats.checkDuration, stats.checkFailed, valueWidth)
+	rewriteRow := formatFollowupCall(stats.rewrite, stats.rewriteDuration, stats.rewriteFailed, valueWidth)
+
+	timeLabel := "Duration:"
+	if stats.isReview || checkRow != "" || rewriteRow != "" {
+		timeLabel = "Review time:"
 	}
-	rows = append(rows, row("Output:", output))
-	if reasoning > 0 && !inOutput {
-		rows = append(rows, row("Thinking:", prices.FormatTokens(reasoning)+" tokens"))
+
+	if !stats.noUsage || d > 0 {
+		rows = append(rows, row(timeLabel, prices.FormatDuration(d)))
 	}
-	rows = append(rows,
-		row("Total:", prices.FormatTokens(stats.usage.TotalTokens)+" tokens"),
-		row("Duration:", formatDuration(d)),
-	)
-	if stats.check != nil {
-		rows = append(rows, row("Check:", formatCallUsage(*stats.check, valueWidth)))
+	if checkRow != "" {
+		rows = append(rows, row("Check:", checkRow))
 	}
-	if stats.rewrite != nil {
-		rows = append(rows, row("Rewrite:", formatCallUsage(*stats.rewrite, valueWidth)))
+	if rewriteRow != "" {
+		rows = append(rows, row("Rewrite:", rewriteRow))
+	}
+
+	checkDur := prices.RoundDuration(stats.checkDuration)
+	rewriteDur := prices.RoundDuration(stats.rewriteDuration)
+	if !stats.noUsage || d > 0 {
+		if checkDur > 0 || rewriteDur > 0 {
+			rows = append(rows, row("Total time:", prices.FormatDuration(prices.RoundDuration(d+checkDur+rewriteDur))))
+		}
+	} else if checkDur > 0 && rewriteDur > 0 {
+		rows = append(rows, row("Total time:", prices.FormatDuration(prices.RoundDuration(checkDur+rewriteDur))))
 	}
 	if total, parts := costSummary(stats); total != "" {
 		rows = append(rows, row("Cost:", total))
@@ -121,6 +149,10 @@ func renderUsageStats(stats *usageStats, s styles.Styles, width int) string {
 // narrow enough for an 80-column terminal. Returns ("", "") if any call
 // lacks a cost.
 func costSummary(stats *usageStats) (total, parts string) {
+	if stats.noUsage {
+		return "", ""
+	}
+
 	p := stats.pricing
 	review, usedPricing, ok := callCost(stats.usage, p)
 	if !ok {
@@ -197,6 +229,29 @@ func formatCacheCounts(u llm.Usage, readLabel, writeLabel string, maxWidth int) 
 	return joined
 }
 
+func formatFollowupCall(u *llm.Usage, dur time.Duration, failed bool, maxWidth int) string {
+	d := prices.RoundDuration(dur)
+
+	var s string
+	switch {
+	case u != nil:
+		s = formatCallUsage(*u, maxWidth)
+		if d > 0 {
+			s = appendWithSep(s, " · ", prices.FormatDuration(d), maxWidth)
+		}
+	case d > 0:
+		s = prices.FormatDuration(d)
+	default:
+		return ""
+	}
+
+	if failed {
+		s = appendFitting(s, "(failed)", maxWidth)
+	}
+
+	return s
+}
+
 func formatCallUsage(u llm.Usage, maxWidth int) string {
 	baseIn := prices.FormatTokens(u.InputTokens) + " input"
 	out := prices.FormatTokens(u.OutputTokens) + " output tokens"
@@ -219,10 +274,17 @@ func withThinking(s string, u llm.Usage, maxWidth int) string {
 // appendFitting adds detail to the last line of s when the line stays
 // within maxWidth, or on a line of its own otherwise.
 func appendFitting(s, detail string, maxWidth int) string {
+	return appendWithSep(s, " ", detail, maxWidth)
+}
+
+// appendWithSep adds sep+detail to the last line of s when the line stays
+// within maxWidth, or puts detail on a line of its own otherwise.
+func appendWithSep(s, sep, detail string, maxWidth int) string {
 	last := s[strings.LastIndex(s, "\n")+1:]
-	if len(last)+1+len(detail) <= maxWidth {
-		return s + " " + detail
+	if lipgloss.Width(last)+lipgloss.Width(sep)+lipgloss.Width(detail) <= maxWidth {
+		return s + sep + detail
 	}
+
 	return s + "\n" + detail
 }
 
@@ -253,15 +315,4 @@ func callIO(u llm.Usage, baseIn, out string, maxWidth int) string {
 	}
 
 	return io + "\n" + cache
-}
-
-func formatDuration(d time.Duration) string {
-	switch {
-	case d < time.Second:
-		return fmt.Sprintf("%dms", d.Milliseconds())
-	case d < time.Minute:
-		return fmt.Sprintf("%.1fs", d.Seconds())
-	default:
-		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
-	}
 }
