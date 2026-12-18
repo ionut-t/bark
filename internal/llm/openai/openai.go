@@ -50,11 +50,12 @@ func applySystem(params *responses.ResponseNewParams, system string) {
 //
 // The prompt goes as one user message, built as sharedParams builds its
 // first, so a later call that shares it sends the same input up to there.
-// On GPT-5.6 and later, explicit cache mode is on with no breakpoint unless
-// the model shares prompts and ctx is marked with llm.WithWillShare, so
-// one-shot calls don't pay to write their prompt to the cache.
+// On GPT-5.6 and later (direct or OpenRouter openai/*), explicit cache mode is
+// on with no breakpoint unless the model shares prompts and ctx is marked with
+// llm.WithWillShare, so one-shot calls don't pay to write their prompt to the
+// cache.
 func (o *OpenAI) params(ctx context.Context, system, prompt string) responses.ResponseNewParams {
-	cache := supportsExplicitCache(o.model) && o.SharesPrompts() && llm.WillShare(ctx)
+	cache := o.supportsExplicitCache() && o.SharesPrompts() && llm.WillShare(ctx)
 	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
 		userMessage(prompt, cache),
 	}})
@@ -63,13 +64,12 @@ func (o *OpenAI) params(ctx context.Context, system, prompt string) responses.Re
 // sharedParams builds a request whose input is shared, then prompt, each a
 // user message. GPT-6.2 and later put the instructions after the input, so
 // the calls' different system prompts don't break the match. On GPT-5.6 and
-// later, explicit cache mode puts a breakpoint on shared only, so OpenAI
-// reads the earlier call's cache entry there and doesn't pay to write
-// prompt to the cache.
+// later (direct or OpenRouter openai/*), explicit cache mode puts a breakpoint
+// on shared only, so OpenAI reads the earlier call's cache entry there and
+// doesn't pay to write prompt to the cache.
 func (o *OpenAI) sharedParams(system, shared, prompt string) responses.ResponseNewParams {
-	explicit := o.providerName() == "openai" && supportsExplicitCache(o.model)
 	return o.paramsFor(system, responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
-		userMessage(shared, explicit),
+		userMessage(shared, o.supportsExplicitCache()),
 		userMessage(prompt, false),
 	}})
 }
@@ -96,7 +96,7 @@ func (o *OpenAI) paramsFor(system string, input responses.ResponseNewParamsInput
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(o.effort)}
 	}
 
-	if o.providerName() == "openai" && supportsExplicitCache(o.model) {
+	if o.supportsExplicitCache() {
 		params.PromptCacheOptions = responses.ResponseNewParamsPromptCacheOptions{Mode: "explicit"}
 	}
 
@@ -333,10 +333,39 @@ func (o *OpenAI) Generate(ctx context.Context, system, prompt string) (llm.Respo
 // SharesPrompts reports whether the model can read a shared prompt from
 // another call's cache (see llm.Sharer): only one that puts the
 // instructions after the input, which OpenAI's docs say GPT-6.2 and later
-// do. On others the calls' different instructions come first, so sharing
-// would only make the call longer.
+// do (including OpenRouter openai/* slugs). On others the calls' different
+// instructions come first, so sharing would only make the call longer.
 func (o *OpenAI) SharesPrompts() bool {
-	return o.providerName() == "openai" && instructionsAfterInput(o.model)
+	return instructionsAfterInput(o.openaiModel())
+}
+
+// openaiModel returns the normalized OpenAI model name when the client targets
+// OpenAI directly or an openai/* model on OpenRouter, or "" otherwise.
+func (o *OpenAI) openaiModel() string {
+	m := strings.ToLower(strings.TrimSpace(o.model))
+
+	switch o.providerName() {
+	case "openai":
+		return m
+	case "openrouter":
+		rest, ok := strings.CutPrefix(m, "openai/")
+		if !ok || rest == "" || strings.Contains(rest, "/") {
+			return ""
+		}
+
+		parts := strings.Split(rest, ":")
+		if slices.Contains(parts[1:], "") {
+			return ""
+		}
+
+		return parts[0]
+	default:
+		return ""
+	}
+}
+
+func (o *OpenAI) supportsExplicitCache() bool {
+	return supportsExplicitCache(o.openaiModel())
 }
 
 // gptVersion reads the version of a "gpt-N" or "gpt-N.M" model name, alone
@@ -374,11 +403,28 @@ func gptAtLeast(model string, minMajor, minMinor int) bool {
 // A call over the model's context window wraps llm.ErrPromptTooLong.
 func (o *OpenAI) GenerateShared(ctx context.Context, system, shared, prompt string) (llm.Response, error) {
 	resp, err := o.generate(ctx, o.sharedParams(system, shared, prompt))
-	var apiErr *openai.Error
-	if errors.As(err, &apiErr) && apiErr.Code == "context_length_exceeded" {
+	if !errors.Is(err, llm.ErrPromptTooLong) && isContextLengthExceeded(err) {
 		err = fmt.Errorf("%w: %w", llm.ErrPromptTooLong, err)
 	}
 	return resp, err
+}
+
+func isContextLengthExceeded(err error) bool {
+	apiErr, ok := errors.AsType[*openai.Error](err)
+	if !ok {
+		return false
+	}
+	if apiErr.Code == "context_length_exceeded" {
+		return true
+	}
+
+	metadata := apiErr.JSON.ExtraFields["metadata"]
+	var meta struct {
+		Raw json.RawMessage `json:"raw"`
+	}
+	_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
+
+	return upstreamError(meta.Raw).Code == "context_length_exceeded"
 }
 
 func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParams) (llm.Response, error) {

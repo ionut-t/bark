@@ -177,6 +177,7 @@ func TestParams_ExplicitCacheMode(t *testing.T) {
 		{name: "gpt-5.5 no cache options", model: "gpt-5.5", ctx: sharedCtx, wantExplicit: false, wantBreakpoint: false},
 		{name: "gpt-4o no cache options", model: "gpt-4o", ctx: sharedCtx, wantExplicit: false, wantBreakpoint: false},
 		{name: "fine-tuned unknown", model: "ft:gpt-6.2-sol:org::abc", ctx: sharedCtx, wantExplicit: false, wantBreakpoint: false},
+		{name: "openai vendor prefix rejected on direct openai", model: "openai/gpt-6.2-sol", ctx: sharedCtx, wantExplicit: false, wantBreakpoint: false},
 	}
 
 	for _, tt := range tests {
@@ -200,6 +201,23 @@ func TestParams_ExplicitCacheMode(t *testing.T) {
 			} else {
 				assert.Nil(t, got.Input[0].Content[0].PromptCacheBreakpoint)
 			}
+		})
+	}
+
+	for _, model := range []string{"gpt-6.2-sol", "openai/gpt-6.2-sol"} {
+		t.Run("unknown custom provider "+model, func(t *testing.T) {
+			o := NewWithOptions("custom", model, "fake-key", "")
+			assert.False(t, llm.SharesPrompts(o))
+
+			body, err := json.Marshal(o.params(sharedCtx, "system", "prompt"))
+			require.NoError(t, err)
+
+			var got payload
+			require.NoError(t, json.Unmarshal(body, &got))
+			require.Len(t, got.Input, 1)
+			require.Len(t, got.Input[0].Content, 1)
+			assert.Nil(t, got.PromptCacheOptions)
+			assert.Nil(t, got.Input[0].Content[0].PromptCacheBreakpoint)
 		})
 	}
 }

@@ -251,11 +251,261 @@ func TestBYOKCostExtraction(t *testing.T) {
 	}
 }
 
-func TestSharesPromptsIsFalseForOpenRouter(t *testing.T) {
+func TestSharesPrompts(t *testing.T) {
 	t.Parallel()
 
-	assert.False(t, llm.SharesPrompts(New("openai/gpt-6.2-sol", "k", "")))
-	assert.False(t, llm.SharesPrompts(New("gpt-6.2-sol", "k", "")))
+	for model, want := range map[string]bool{
+		"openai/gpt-6.2-sol":            true,
+		"openai/gpt-6.2":                true,
+		"openai/gpt-6.2-sol:nitro":      true,
+		"openai/gpt-6.2:floor":          true,
+		"openai/gpt-6.2-sol:free:nitro": true,
+		"OPENAI/GPT-6.2-SOL":            true,
+		"openai/gpt-6.1-sol":            false,
+		"openai/gpt-5.6":                false,
+		"openai/gpt-5.5":                false,
+		"openai/gpt-6.2-sol:":           false,
+		"openai/gpt-6.2::nitro":         false,
+		"openai/sub/gpt-6.2-sol":        false,
+		"openai/ft:gpt-6.2-sol:org::abc": false,
+		"gpt-6.2-sol":                   false,
+		"other/gpt-6.2-sol":             false,
+		"qwen/qwen3-coder":              false,
+		"anthropic/claude-sonnet-4.5":   false,
+	} {
+		assert.Equal(t, want, llm.SharesPrompts(New(model, "k", "")), model)
+	}
+}
+
+func TestExplicitCacheModeAndSharedPrompt(t *testing.T) {
+	t.Parallel()
+
+	type requestPayload struct {
+		Input []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type                  string          `json:"type"`
+				Text                  string          `json:"text"`
+				PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint"`
+			} `json:"content"`
+		} `json:"input"`
+		PromptCacheOptions json.RawMessage `json:"prompt_cache_options"`
+	}
+
+	captureClient := func(t *testing.T, model string) (llm.LLM, *[]requestPayload) {
+		t.Helper()
+
+		var payloads []requestPayload
+		c := newClient(model, "sk-or-v1-testkey", "", option.WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+
+				var got requestPayload
+				require.NoError(t, json.Unmarshal(raw, &got))
+				payloads = append(payloads, got)
+
+				respBody := `{"id":"r","object":"response","created_at":0,"model":"` + model + `","status":"completed",` +
+					`"incomplete_details":null,"output":[{"type":"message","id":"m","role":"assistant","status":"completed",` +
+					`"content":[{"type":"output_text","text":"ok","annotations":[]}]}],` +
+					`"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`
+
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(respBody)),
+					Request:    r,
+				}, nil
+			}),
+		}), option.WithMaxRetries(0))
+
+		return c, &payloads
+	}
+
+	t.Run("generate explicit cache mode", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name           string
+			model          string
+			willShare      bool
+			wantExplicit   bool
+			wantBreakpoint bool
+		}{
+			{
+				name:           "gpt-6.2 shared",
+				model:          "openai/gpt-6.2-sol",
+				willShare:      true,
+				wantExplicit:   true,
+				wantBreakpoint: true,
+			},
+			{
+				name:           "gpt-6.2 one-shot",
+				model:          "openai/gpt-6.2-sol",
+				willShare:      false,
+				wantExplicit:   true,
+				wantBreakpoint: false,
+			},
+			{
+				name:           "gpt-5.6 explicit only",
+				model:          "openai/gpt-5.6",
+				willShare:      true,
+				wantExplicit:   true,
+				wantBreakpoint: false,
+			},
+			{
+				name:           "gpt-6.1 explicit only",
+				model:          "openai/gpt-6.1-sol",
+				willShare:      true,
+				wantExplicit:   true,
+				wantBreakpoint: false,
+			},
+			{
+				name:           "gpt-6.2 nitro shared",
+				model:          "openai/gpt-6.2-sol:nitro",
+				willShare:      true,
+				wantExplicit:   true,
+				wantBreakpoint: true,
+			},
+			{
+				name:           "gpt-5.5 uncached",
+				model:          "openai/gpt-5.5",
+				willShare:      true,
+				wantExplicit:   false,
+				wantBreakpoint: false,
+			},
+			{
+				name:           "other vendor uncached",
+				model:          "other/gpt-6.2-sol",
+				willShare:      true,
+				wantExplicit:   false,
+				wantBreakpoint: false,
+			},
+			{
+				name:           "qwen uncached",
+				model:          "qwen/qwen3-coder",
+				willShare:      true,
+				wantExplicit:   false,
+				wantBreakpoint: false,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				c, payloads := captureClient(t, tt.model)
+				ctx := t.Context()
+				if tt.willShare {
+					ctx = llm.WithWillShare(ctx)
+				}
+
+				_, err := c.Generate(ctx, "sys", "prompt")
+				require.NoError(t, err)
+				require.Len(t, *payloads, 1)
+
+				got := (*payloads)[0]
+				require.Len(t, got.Input, 1)
+				require.Len(t, got.Input[0].Content, 1)
+
+				if tt.wantExplicit {
+					assert.JSONEq(t, `{"mode":"explicit"}`, string(got.PromptCacheOptions))
+				} else {
+					assert.Nil(t, got.PromptCacheOptions)
+				}
+
+				if tt.wantBreakpoint {
+					assert.JSONEq(t, `{"mode":"explicit"}`, string(got.Input[0].Content[0].PromptCacheBreakpoint))
+				} else {
+					assert.Nil(t, got.Input[0].Content[0].PromptCacheBreakpoint)
+				}
+			})
+		}
+	})
+
+	t.Run("generate shared matches review first message", func(t *testing.T) {
+		t.Parallel()
+
+		c, payloads := captureClient(t, "openai/gpt-6.2-sol")
+
+		_, err := c.Generate(llm.WithWillShare(t.Context()), "review system", "review prompt")
+		require.NoError(t, err)
+
+		_, err = llm.GenerateShared(t.Context(), c, "check system", "review prompt", "check prompt")
+		require.NoError(t, err)
+
+		require.Len(t, *payloads, 2)
+		reviewReq := (*payloads)[0]
+		checkReq := (*payloads)[1]
+
+		assert.JSONEq(t, `{"mode":"explicit"}`, string(checkReq.PromptCacheOptions))
+		require.Len(t, checkReq.Input, 2)
+
+		assert.Equal(t, "user", checkReq.Input[0].Role)
+		require.Len(t, checkReq.Input[0].Content, 1)
+		assert.Equal(t, "review prompt", checkReq.Input[0].Content[0].Text)
+		assert.JSONEq(t, `{"mode":"explicit"}`, string(checkReq.Input[0].Content[0].PromptCacheBreakpoint))
+
+		assert.Equal(t, "user", checkReq.Input[1].Role)
+		require.Len(t, checkReq.Input[1].Content, 1)
+		assert.Equal(t, "check prompt", checkReq.Input[1].Content[0].Text)
+		assert.Nil(t, checkReq.Input[1].Content[0].PromptCacheBreakpoint)
+
+		assert.Equal(t, reviewReq.Input[0], checkReq.Input[0])
+	})
+}
+
+func TestGenerateShared_PromptTooLong(t *testing.T) {
+	t.Parallel()
+
+	errorClient := func(body string) llm.LLM {
+		return newClient("openai/gpt-6.2-sol", "sk-or-v1-testkey", "", option.WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}),
+		}), option.WithMaxRetries(0))
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{
+			name:    "metadata raw as JSON string",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":"{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}"}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "metadata raw as JSON object",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long"}}}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "other upstream error code",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"model_not_found","message":"bad"}}}}}`,
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := llm.GenerateShared(t.Context(), errorClient(tt.body), "system", "shared", "prompt")
+			require.Error(t, err)
+			if tt.wantErr {
+				assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+			} else {
+				assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
+			}
+		})
+	}
 }
 
 func TestErrorsNameOpenRouter(t *testing.T) {
