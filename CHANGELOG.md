@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.46.0](https://github.com/ionut-t/bark/compare/v2.45.0...v2.46.0) (2026-12-18)
+
+
+### Features
+
+* **enclosing:** find Go related code with go/types ([#314](https://github.com/ionut-t/bark/issues/314)) ([45825b3](https://github.com/ionut-t/bark/commit/45825b333e1c390cb7a1925bfe720196be593977))
+* **llm:** add OpenRouter provider support ([#338](https://github.com/ionut-t/bark/issues/338)) ([86b065c](https://github.com/ionut-t/bark/commit/86b065c6ad8ffbc200f64b7f5ecf380cb5028f09))
+* **llm:** add support for reasoning tokens and summaries ([#341](https://github.com/ionut-t/bark/issues/341)) ([f745722](https://github.com/ionut-t/bark/commit/f745722e098673ff9957f24886417c5eb3099991))
+* **prices:** add prompt-cache usage tracking and reporting ([#330](https://github.com/ionut-t/bark/issues/330)) ([579a4d9](https://github.com/ionut-t/bark/commit/579a4d92abdcdcb6ddee2fb23b5596bbf1dfbc9b)), closes [#322](https://github.com/ionut-t/bark/issues/322)
+
+
+### Bug Fixes
+
+* **check:** judge repeats before escalating them, and two context fixes ([#320](https://github.com/ionut-t/bark/issues/320)) ([62a345a](https://github.com/ionut-t/bark/commit/62a345ad7571731760f97b788e3d01dcc9abb532))
+* **check:** keep findings about wrongly recorded metrics, analytics and logs ([#316](https://github.com/ionut-t/bark/issues/316)) ([01ec589](https://github.com/ionut-t/bark/commit/01ec589effcd55420070e134e0afc83149f86658))
+* **enclosing:** drop nested duplicates and prioritise production code ([#334](https://github.com/ionut-t/bark/issues/334)) ([47a9a70](https://github.com/ionut-t/bark/commit/47a9a7055092b181458871481ca0b188d4823520))
+* **enclosing:** include Python decorators in enclosing context ([#335](https://github.com/ionut-t/bark/issues/335)) ([a3677c4](https://github.com/ionut-t/bark/commit/a3677c43f95c56bc59d364a2cee44ab01eb6655c)), closes [#333](https://github.com/ionut-t/bark/issues/333)
+* **git:** pin review source and base commits to prevent shifting refs ([#336](https://github.com/ionut-t/bark/issues/336)) ([b203b69](https://github.com/ionut-t/bark/commit/b203b69de325e93226ab77dafdc3c242185a7001))
+* **git:** set WaitDelay on all git and gh CommandContext calls ([#325](https://github.com/ionut-t/bark/issues/325)) ([408de7c](https://github.com/ionut-t/bark/commit/408de7c774f7a971401807e9af55c1a0d321594b))
+* **llm:** send HTTP/2 pings on quiet model connections ([#318](https://github.com/ionut-t/bark/issues/318)) ([fecf04d](https://github.com/ionut-t/bark/commit/fecf04de983072f7ef337fe6b815e8db4063b94e))
+* **ollama:** retry failed context length lookups ([#315](https://github.com/ionut-t/bark/issues/315)) ([e4d59b4](https://github.com/ionut-t/bark/commit/e4d59b40708a0176cc46161000c4f154c74ae940))
+* **openai:** use explicit prompt cache breakpoints on GPT-5.6+ ([#317](https://github.com/ionut-t/bark/issues/317)) ([4e8001a](https://github.com/ionut-t/bark/commit/4e8001abeaa8805bb6af5d4d5a35f9fdcc0a5fbf))
+* **openrouter:** support prompt caching and error unwrapping for OpenAI models ([#342](https://github.com/ionut-t/bark/issues/342)) ([dc60491](https://github.com/ionut-t/bark/commit/dc60491a4901bc2e34813ce2ddc748be6b818d3b))
+* **redact:** update prompt note for masked secret placeholders ([#328](https://github.com/ionut-t/bark/issues/328)) ([b7227a4](https://github.com/ionut-t/bark/commit/b7227a46f29b80cd069b980a81b7be80a1bd3252))
+* **related:** let an override hide its supertypes past an ambiguous one ([#307](https://github.com/ionut-t/bark/issues/307)) ([74bbc7f](https://github.com/ionut-t/bark/commit/74bbc7fc4bff7123f6f59c549f2ab91e7289e2e4))
+* **review:** apply min_severity after the check, and rewrite the verdict to match ([#321](https://github.com/ionut-t/bark/issues/321)) ([4a2bc76](https://github.com/ionut-t/bark/commit/4a2bc76da8d1c3ec2f04b530d7d9e212d1b8fce2))
+* **review:** Go version note per module, covering relaxed rules ([#324](https://github.com/ionut-t/bark/issues/324)) ([f8957a2](https://github.com/ionut-t/bark/commit/f8957a28872af4deeb69f0ca704570c8aefc50ac))
+* **threads:** fetch missing commits from origin on demand ([#327](https://github.com/ionut-t/bark/issues/327)) ([d6294d5](https://github.com/ionut-t/bark/commit/d6294d5ae3edc087eccebc1c68b3500c123fd463))
+* **usage:** time check and rewrite calls in TUI and plain mode ([#343](https://github.com/ionut-t/bark/issues/343)) ([4256026](https://github.com/ionut-t/bark/commit/425602641cbb9477e75e61b79fa83c1f1076e45e))
+
 ## [2.45.0](https://github.com/ionut-t/bark/compare/v2.44.2...v2.45.0) (2026-12-15)
 
 
