@@ -105,6 +105,37 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 			}
 		}()
 
+		finishOnCancel := func() {
+			for drained := false; errs != nil && !drained; {
+				select {
+				case err, ok := <-errs:
+					if !ok {
+						errs = nil
+					} else if err != nil && streamErr == nil {
+						streamErr = err
+					}
+				default:
+					drained = true
+				}
+			}
+
+			if in != nil {
+				select {
+				case r, ok := <-in:
+					if !ok {
+						in = nil
+					} else if r.Usage != nil {
+						usage = r.Usage
+					}
+				default:
+				}
+			}
+
+			if streamErr == nil && (in != nil || errs != nil) {
+				streamErr = ctx.Err()
+			}
+		}
+
 		for in != nil || errs != nil {
 			select {
 			case r, ok := <-in:
@@ -121,6 +152,7 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 				select {
 				case out <- r:
 				case <-ctx.Done():
+					finishOnCancel()
 					if streamErr == nil {
 						streamErr = ctx.Err()
 					}
@@ -135,9 +167,7 @@ func (m *Meter) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 					streamErr = err
 				}
 			case <-ctx.Done():
-				if streamErr == nil {
-					streamErr = ctx.Err()
-				}
+				finishOnCancel()
 				return
 			}
 		}

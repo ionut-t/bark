@@ -795,16 +795,145 @@ func TestMeterTimeSummary(t *testing.T) {
 			boom := errors.New("boom")
 			client := &timedSeqLLM{calls: []timedCall{
 				{delay: 1200 * time.Millisecond, err: boom},
+				{delay: 2 * time.Second, usage: &llm.Usage{InputTokens: 100, OutputTokens: 10}},
 			}}
 			m := NewMeter(client, testPricing)
 
-			_, errc := m.Stream(context.Background(), "s", "p")
+			out, errc := m.Stream(context.Background(), "s", "p")
 			require.ErrorIs(t, <-errc, boom)
 			m.Mark("review")
+			for range out {
+			}
 
-			assert.Equal(t, "time 1.2s (failed)", m.TimeSummary())
+			_, err := m.Generate(context.Background(), "s", "p")
+			require.NoError(t, err)
+			m.Mark("check")
+
+			assert.Equal(t, "time 3.2s: review 1.2s (failed), check 2.0s", m.TimeSummary())
 		})
 	})
+
+	t.Run("pre-cancelled context still surfaces already-queued provider error", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("provider error")
+		for range 50 {
+			m := NewMeter(readyErrorStreamLLM{err: boom}, testPricing)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			out, errc := m.Stream(ctx, "s", "p")
+			for range out {
+			}
+			require.ErrorIs(t, <-errc, boom)
+		}
+	})
+
+	t.Run("cancellation after completed stream does not mark it failed", func(t *testing.T) {
+		t.Parallel()
+
+		for range 50 {
+			synctest.Test(t, func(t *testing.T) {
+				done := make(chan struct{})
+				client := &completedStreamLLM{
+					delay: time.Second,
+					usage: &llm.Usage{InputTokens: 100, OutputTokens: 10},
+					done:  done,
+				}
+				m := NewMeter(client, testPricing)
+
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				out, errc := m.Stream(ctx, "s", "p")
+				_, ok := <-out
+				require.True(t, ok)
+				<-done
+				cancel()
+				for range out {
+				}
+				require.NoError(t, <-errc)
+				m.Mark("review")
+
+				assert.Equal(t, "time 1.0s", m.TimeSummary())
+			})
+		}
+	})
+
+	t.Run("cancellation while forwarding a chunk reports failure even if upstream closed", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			done := make(chan struct{})
+			client := &completedStreamLLM{
+				delay: time.Second,
+				usage: &llm.Usage{InputTokens: 100, OutputTokens: 10},
+				done:  done,
+			}
+			m := NewMeter(client, testPricing)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			out, errc := m.Stream(ctx, "s", "p")
+			<-done
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			for range out {
+			}
+			require.ErrorIs(t, <-errc, context.Canceled)
+			m.Mark("review")
+
+			assert.Equal(t, "time 1.0s (failed)", m.TimeSummary())
+			_, calls := m.Total()
+			assert.Equal(t, 1, calls)
+		})
+	})
+}
+
+type readyErrorStreamLLM struct {
+	err error
+}
+
+func (readyErrorStreamLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	panic("not called")
+}
+
+func (r readyErrorStreamLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+	in := make(chan llm.Response)
+	close(in)
+
+	errc := make(chan error, 1)
+	errc <- r.err
+	close(errc)
+
+	return in, errc
+}
+
+type completedStreamLLM struct {
+	delay time.Duration
+	usage *llm.Usage
+	done  chan struct{}
+}
+
+func (completedStreamLLM) Generate(context.Context, string, string) (llm.Response, error) {
+	panic("not called")
+}
+
+func (c *completedStreamLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {
+	in := make(chan llm.Response, 1)
+	errc := make(chan error, 1)
+
+	go func() {
+		time.Sleep(c.delay)
+		in <- llm.Response{Content: "ok", Usage: c.usage}
+		close(errc)
+		close(in)
+		close(c.done)
+	}()
+
+	return in, errc
 }
 
 type stalledStreamLLM struct {
