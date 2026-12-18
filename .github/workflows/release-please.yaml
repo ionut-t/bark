@@ -219,9 +219,7 @@ jobs:
   # Points the Homebrew formula in ionut-t/homebrew-tap at the new release.
   # GITHUB_TOKEN can't push to another repository, so this uses the
   # HOMEBREW_TAP_TOKEN secret: a fine-grained token with "Contents: read and
-  # write" on the tap repository only. Once the tap has the release, the
-  # release notes get the Homebrew install command, so they never offer a
-  # formula the tap doesn't have yet.
+  # write" on the tap repository only.
   homebrew:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
@@ -229,8 +227,9 @@ jobs:
     # One file to download and one commit to push.
     timeout-minutes: 10
     permissions:
-      # For adding the Homebrew command to the release notes.
-      contents: write
+      contents: read
+    outputs:
+      at_version: ${{ steps.tap.outputs.at_version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -265,45 +264,91 @@ jobs:
           fi
           git clone --depth 1 "https://github.com/${TAP}.git" tap
           cd tap
-          mkdir -p Formula
-          # A rerun of an older release mustn't replace a newer formula.
-          current=$(grep -o -m 1 'download/v[0-9.]*/' Formula/bark.rb 2>/dev/null | sed 's|download/||; s|/||') || true
-          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
-            echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
-            exit 0
-          fi
-          cp "$RUNNER_TEMP/bark.rb" Formula/bark.rb
-          git add Formula/bark.rb
-          # A rerun after a successful push has nothing to commit.
-          if git diff --cached --quiet; then
-            echo "Formula/bark.rb is already at $VERSION"
-          else
+          branch=$(git rev-parse --abbrev-ref HEAD)
+
+          # Other releases, of Bark or of other projects in the tap, can push
+          # between the clone and the push. A rejected push starts again from
+          # the tap's new tip, so the version check sees what they wrote.
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              git fetch --depth 1 origin "$branch"
+              git reset --hard FETCH_HEAD
+            fi
+
+            # A rerun of an older release mustn't replace a newer formula. If
+            # the formula is there but its release can't be read, stop: the
+            # check can't tell older from newer.
+            if [ -f Formula/bark.rb ]; then
+              current=$(sed -n 's|.*/releases/download/\(v[0-9][0-9.]*\)/.*|\1|p' Formula/bark.rb | head -n 1)
+              if [ -z "$current" ]; then
+                echo "::error::can't read the release in $TAP's Formula/bark.rb, so it's left as it is"
+                exit 1
+              fi
+              if [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+                echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
+                exit 0
+              fi
+            fi
+
+            mkdir -p Formula
+            cp "$RUNNER_TEMP/bark.rb" Formula/bark.rb
+            git add Formula/bark.rb
+            # A rerun after a successful push has nothing to commit.
+            if git diff --cached --quiet; then
+              echo "Formula/bark.rb is already at $VERSION"
+              echo "at_version=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             git -c user.name="github-actions[bot]" \
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
                 commit -m "bark ${VERSION#v}"
-            git push origin HEAD
-          fi
-          echo "at_version=true" >> "$GITHUB_OUTPUT"
 
+            if git push origin "HEAD:$branch" 2> "$RUNNER_TEMP/push.err"; then
+              echo "at_version=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/push.err" >&2
+            # Only a push that lost a race is worth another go.
+            if ! grep -q -e 'fetch first' -e 'non-fast-forward' "$RUNNER_TEMP/push.err"; then
+              exit 1
+            fi
+            echo "$TAP moved during the update; trying again"
+          done
+          echo "::error::$TAP kept moving; rerun this job"
+          exit 1
+
+  # The Homebrew command goes into the release notes only once the tap has
+  # the release, so the notes never offer a formula the tap doesn't have yet.
+  # A job of its own, so that only this step can edit releases.
+  homebrew-notes:
+    needs: [release-please, homebrew]
+    if: ${{ needs.homebrew.outputs.at_version == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
       - name: Add Homebrew to the release notes
-        if: ${{ steps.tap.outputs.at_version == 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.release-please.outputs.tag_name }}
           REPO: ${{ github.repository }}
           FORMULA: ${{ github.repository_owner }}/tap/bark
+          # Marks the section this job writes, so a rerun finds it and a
+          # changelog line that mentions the command doesn't count.
+          MARKER: "<!-- homebrew-install -->"
         run: |
           gh release view "$VERSION" --repo "$REPO" --json body -q .body > "$RUNNER_TEMP/notes.md"
-          # A rerun finds the section already there.
-          if grep -qF "brew install $FORMULA" "$RUNNER_TEMP/notes.md"; then
-            echo "The release notes already have the Homebrew command"
+          if grep -qF "$MARKER" "$RUNNER_TEMP/notes.md"; then
+            echo "The release notes already have the Homebrew section"
             exit 0
           fi
           # First under "## Installation", or at the end if the notes lost
           # that heading.
-          awk -v formula="$FORMULA" '
+          awk -v formula="$FORMULA" -v marker="$MARKER" '
             function brew() {
               print ""
+              print marker
               print "### Homebrew (macOS and Linux)"
               print "```bash"
               print "brew install " formula
