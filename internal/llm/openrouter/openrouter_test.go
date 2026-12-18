@@ -261,6 +261,8 @@ func TestSharesPrompts(t *testing.T) {
 		"openai/gpt-6.2:floor":          true,
 		"openai/gpt-6.2-sol:free:nitro": true,
 		"OPENAI/GPT-6.2-SOL":            true,
+		"OPENAI/GPT-6.2-SOL:NITRO":      true,
+		"openai/gpt-6.2-sol:\u212a":     false,
 		"openai/gpt-6.1-sol":            false,
 		"openai/gpt-5.6":                false,
 		"openai/gpt-5.5":                false,
@@ -502,6 +504,11 @@ func TestPromptTooLong(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "metadata raw with array param",
+			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long","param":["input"]}}}}}`,
+			wantErr: true,
+		},
+		{
 			name:    "other upstream error code",
 			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"model_not_found","message":"bad"}}}}}`,
 			wantErr: false,
@@ -548,6 +555,7 @@ func TestPromptTooLong(t *testing.T) {
 		name    string
 		body    string
 		wantErr bool
+		wantMsg string
 	}{
 		{
 			name:    "SSE top-level error code",
@@ -563,6 +571,18 @@ func TestPromptTooLong(t *testing.T) {
 			name:    "SSE metadata raw as JSON object",
 			body:    `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long"}}}}}`,
 			wantErr: true,
+		},
+		{
+			name:    "SSE nested error with array param",
+			body:    `{"error":{"code":"context_length_exceeded","message":"too long","param":["input"]}}`,
+			wantErr: true,
+			wantMsg: "too long",
+		},
+		{
+			name:    "SSE other error with array param",
+			body:    `{"error":{"code":"model_not_found","message":"missing model","param":["model"]}}`,
+			wantErr: false,
+			wantMsg: "missing model",
 		},
 		{
 			name:    "SSE other upstream error code",
@@ -584,11 +604,42 @@ func TestPromptTooLong(t *testing.T) {
 			require.Error(t, err)
 			var se *ssestream.StreamError
 			assert.ErrorAs(t, err, &se)
+			if tt.wantMsg != "" {
+				assert.Contains(t, err.Error(), tt.wantMsg)
+			}
 			if tt.wantErr {
 				assert.ErrorIs(t, err, llm.ErrPromptTooLong)
 			} else {
 				assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
 			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "flat SSE error event metadata raw as JSON object",
+			body: `{"type":"error","code":"provider_error","message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long"}}}}`,
+		},
+		{
+			name: "flat SSE error event metadata raw as JSON string",
+			body: `{"type":"error","code":"provider_error","message":"Provider returned error","metadata":{"raw":"{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := responseClient(http.StatusOK, "text/event-stream", "event: error\ndata: "+tc.body+"\n\n")
+			out, errc := c.Stream(t.Context(), "system", "prompt")
+			for range out {
+			}
+
+			err := <-errc
+			require.Error(t, err)
+			assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+			assert.Contains(t, err.Error(), "too long")
 		})
 	}
 }

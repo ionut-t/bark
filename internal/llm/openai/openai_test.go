@@ -343,6 +343,28 @@ func TestPromptTooLong(t *testing.T) {
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, llm.ErrPromptTooLong)
 	})
+
+	t.Run("SSE error event metadata raw context_length_exceeded", func(t *testing.T) {
+		c := streamClient("event: error\ndata: " + `{"type":"error","code":"provider_error","message":"Provider returned error","metadata":{"raw":{"error":{"code":"context_length_exceeded","message":"too long"}}}}` + "\n\n")
+		out, errc := c.Stream(t.Context(), "system", "prompt")
+		for range out {
+		}
+		err := <-errc
+		require.Error(t, err)
+		assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+		assert.Contains(t, err.Error(), "too long")
+	})
+
+	t.Run("SSE error event context_length_exceeded with array param", func(t *testing.T) {
+		c := streamClient("event: error\ndata: " + `{"type":"error","code":"context_length_exceeded","message":"too long","param":["input"]}` + "\n\n")
+		out, errc := c.Stream(t.Context(), "system", "prompt")
+		for range out {
+		}
+		err := <-errc
+		require.Error(t, err)
+		assert.ErrorIs(t, err, llm.ErrPromptTooLong)
+		assert.Contains(t, err.Error(), "too long")
+	})
 }
 
 // reasoningServer answers with a two-part reasoning summary before the

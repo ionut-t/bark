@@ -282,11 +282,15 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			if !sent && params.Reasoning.Summary != "" && refusesSummary(0, errorFields{Message: e.Message, Param: e.Param, Code: e.Code}) {
 				return nonEmpty(msg), nil
 			}
+			parsedMsg, tooLong := parseStreamErrorPayload([]byte(event.RawJSON()))
+			if parsedMsg != "" {
+				msg = parsedMsg
+			}
 			if msg == "" {
 				msg = "stream error"
 			}
 			err := fmt.Errorf("%s stream error: %s", o.providerName(), msg)
-			if e.Code == "context_length_exceeded" {
+			if tooLong {
 				return "", fmt.Errorf("%w: %w", llm.ErrPromptTooLong, err)
 			}
 			return "", err
@@ -346,6 +350,10 @@ func (o *OpenAI) SharesPrompts() bool {
 // openaiModel returns the normalized OpenAI model name when the client targets
 // OpenAI directly or an openai/* model on OpenRouter, or "" otherwise.
 func (o *OpenAI) openaiModel() string {
+	if !isASCIIModel(o.model) {
+		return ""
+	}
+
 	m := strings.ToLower(o.model)
 
 	switch o.providerName() {
@@ -397,6 +405,16 @@ func isOpenRouterToken(s string, allowDot bool) bool {
 	}
 
 	return hasAlnum
+}
+
+func isASCIIModel(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (o *OpenAI) supportsExplicitCache() bool {
@@ -821,14 +839,15 @@ func (o *OpenAI) wrapError(err error) error {
 	}
 
 	if oe, ok := errors.AsType[*openai.Error](err); ok {
-		msg := appendDetail(sanitizeErrorMessage(oe.Message), metadataDetail(oe.JSON.ExtraFields["metadata"]))
+		metaRaw := metadataRaw(oe.JSON.ExtraFields["metadata"])
+		msg := appendDetail(sanitizeErrorMessage(oe.Message), extractRawMessage(metaRaw))
 		wrapped := error(&apiError{
 			provider: o.providerName(),
 			status:   oe.StatusCode,
 			message:  msg,
 			err:      err,
 		})
-		if isContextLengthExceeded(oe) {
+		if isContextLengthExceeded(oe.Code, metaRaw) {
 			return fmt.Errorf("%w: %w", llm.ErrPromptTooLong, wrapped)
 		}
 
@@ -842,15 +861,7 @@ func (o *OpenAI) wrapError(err error) error {
 		var msg string
 		var tooLong bool
 		if json.Unmarshal(se.Event.Data, &payload) == nil && len(payload.Error) > 0 {
-			var detail struct {
-				Metadata struct {
-					Raw json.RawMessage `json:"raw"`
-				} `json:"metadata"`
-			}
-			_ = json.Unmarshal(payload.Error, &detail)
-			outer := parseErrorFields(payload.Error)
-			msg = appendDetail(sanitizeErrorMessage(outer.Message), extractRawMessage(detail.Metadata.Raw))
-			tooLong = outer.Code == "context_length_exceeded" || upstreamError(detail.Metadata.Raw).Code == "context_length_exceeded"
+			msg, tooLong = parseStreamErrorPayload(payload.Error)
 		}
 		wrapped := error(&streamError{
 			provider: o.providerName(),
@@ -867,32 +878,84 @@ func (o *OpenAI) wrapError(err error) error {
 	return fmt.Errorf("%s request failed: %w", o.providerName(), err)
 }
 
-func isContextLengthExceeded(oe *openai.Error) bool {
-	if oe.Code == "context_length_exceeded" {
-		return true
+func parseStreamErrorPayload(data []byte) (msg string, tooLong bool) {
+	var fields struct {
+		Message  json.RawMessage `json:"message"`
+		Code     json.RawMessage `json:"code"`
+		Metadata json.RawMessage `json:"metadata"`
+	}
+	if json.Unmarshal(data, &fields) != nil {
+		return "", false
 	}
 
-	metadata := oe.JSON.ExtraFields["metadata"]
+	var outerMsg, outerCode string
+	_ = json.Unmarshal(fields.Message, &outerMsg)
+	_ = json.Unmarshal(fields.Code, &outerCode)
+
 	var meta struct {
 		Raw json.RawMessage `json:"raw"`
 	}
-	_ = json.Unmarshal([]byte(metadata.Raw()), &meta)
+	_ = json.Unmarshal(fields.Metadata, &meta)
 
-	return upstreamError(meta.Raw).Code == "context_length_exceeded"
+	msg = appendDetail(sanitizeErrorMessage(outerMsg), extractRawMessage(meta.Raw))
+	tooLong = isContextLengthExceeded(outerCode, meta.Raw)
+
+	return msg, tooLong
 }
 
-func metadataDetail(f respjson.Field) string {
+func isContextLengthExceeded(code string, metaRaw json.RawMessage) bool {
+	return code == "context_length_exceeded" || upstreamErrorCode(metaRaw) == "context_length_exceeded"
+}
+
+func upstreamErrorCode(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+
+	var encoded string
+	if json.Unmarshal([]byte(trimmed), &encoded) == nil {
+		trimmed = strings.TrimSpace(encoded)
+		if trimmed == "" || trimmed == "null" {
+			return ""
+		}
+	}
+
+	var wrapped struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(trimmed), &wrapped) == nil && len(wrapped.Error) > 0 && wrapped.Error[0] == '{' {
+		trimmed = string(wrapped.Error)
+	}
+
+	var fields struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal([]byte(trimmed), &fields) != nil {
+		return ""
+	}
+
+	var code string
+	_ = json.Unmarshal(fields.Code, &code)
+	return code
+}
+
+func metadataRaw(f respjson.Field) json.RawMessage {
 	raw := f.Raw()
 	if raw == "" || raw == "null" {
-		return ""
+		return nil
 	}
 	var meta struct {
 		Raw json.RawMessage `json:"raw"`
 	}
 	if json.Unmarshal([]byte(raw), &meta) != nil {
-		return ""
+		return nil
 	}
-	return extractRawMessage(meta.Raw)
+	return meta.Raw
+}
+
+func metadataDetail(f respjson.Field) string {
+	return extractRawMessage(metadataRaw(f))
 }
 
 func extractRawMessage(raw json.RawMessage) string {
