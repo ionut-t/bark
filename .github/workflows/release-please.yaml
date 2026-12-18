@@ -280,14 +280,32 @@ jobs:
             fi
             base=$(git rev-parse HEAD)
 
-            # A rerun of an older release mustn't replace a newer formula. The
-            # tap's formula is trusted only if it's exactly what
-            # scripts/homebrew-formula.sh writes for its own release and
-            # checksums, so regenerate it from those and compare. Anything
-            # else, a hand edit or a source line in any form, stops here
-            # without overwriting.
+            # The formula must be a regular file: through a symlink, the cp
+            # below would change the link's target while git add stages the
+            # unchanged link.
+            if [ -L Formula ] || [ -L Formula/bark.rb ] || { [ -e Formula/bark.rb ] && [ ! -f Formula/bark.rb ]; }; then
+              echo "::error::$TAP's Formula/bark.rb isn't a regular file, so it's left as it is"
+              exit 1
+            fi
+
             if [ -f Formula/bark.rb ]; then
+              # A rerun of an older release mustn't replace a newer formula.
+              # Leaving the tap alone is always safe, so this needs no more
+              # than the release in the formula's url lines.
               current=$(sed -n "s|$url_re|\\1|p" Formula/bark.rb | head -n 1)
+              if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+                echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
+                exit 0
+              fi
+
+              # Replacing it is safe only if it's exactly what
+              # scripts/homebrew-formula.sh writes for its own release and
+              # checksums, so regenerate it from those and compare. Anything
+              # else, a hand edit or a source line in any form, stops here.
+              if [ -z "$current" ]; then
+                echo "::error::can't read which release $TAP's Formula/bark.rb has, so it's left as it is; look at it before rerunning"
+                exit 1
+              fi
               # Each binary's url line is followed by its sha256 line; pair
               # them into a checksums.txt for the generator.
               awk '
@@ -301,15 +319,12 @@ jobs:
                   bin = ""
                 }
               ' Formula/bark.rb > "$RUNNER_TEMP/tap-checksums.txt"
-              if [ -z "$current" ] ||
-                ! "$GITHUB_WORKSPACE/scripts/homebrew-formula.sh" "$current" "$RUNNER_TEMP/tap-checksums.txt" "$REPO" > "$RUNNER_TEMP/tap-bark.rb" 2> /dev/null ||
+              if ! "$GITHUB_WORKSPACE/scripts/homebrew-formula.sh" "$current" "$RUNNER_TEMP/tap-checksums.txt" "$REPO" > "$RUNNER_TEMP/tap-bark.rb" 2> /dev/null ||
                 ! cmp -s "$RUNNER_TEMP/tap-bark.rb" Formula/bark.rb; then
-                echo "::error::$TAP's Formula/bark.rb isn't what scripts/homebrew-formula.sh writes for its release, so it's left as it is. If this release changed the formula's template, put the new formula in the tap by hand once."
+                # $VERSION isn't older than $current here, so the advice can't
+                # downgrade the tap.
+                echo "::error::$TAP's Formula/bark.rb ($current) isn't what scripts/homebrew-formula.sh writes for it, so it's left as it is. If $VERSION changed the formula's template, put its formula in the tap by hand once; otherwise look at the tap's file first."
                 exit 1
-              fi
-              if [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
-                echo "Formula/bark.rb is at $current, newer than $VERSION; leaving it"
-                exit 0
               fi
             fi
 
