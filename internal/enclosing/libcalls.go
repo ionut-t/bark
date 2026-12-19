@@ -31,6 +31,9 @@ type LibraryCall struct {
 	// Type is the name of that type in Package (Logger for a klog.Logger
 	// receiver), when the receiver has one type: "" otherwise.
 	Type string
+	// rustPath is the resolved module/item path inside Package (without
+	// the leading crate identifier), used by librsdocs.go.
+	rustPath string
 }
 
 // LibraryCalls returns the calls on the diff's added and modified lines
@@ -959,11 +962,12 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 	}
 
 	return LibraryCall{
-		Call:    written,
-		Lang:    "rust",
-		Package: pkg,
-		Method:  false,
-		Type:    typ,
+		Call:     written,
+		Lang:     "rust",
+		Package:  pkg,
+		Method:   false,
+		Type:     typ,
+		rustPath: strings.Join(resolved[1:], "::"),
 	}, true, true
 }
 
