@@ -3,7 +3,9 @@ package enclosing
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,7 +30,7 @@ var (
 // dependencyFiles are the files whose added lines name packages the change
 // adds or re-pins: lockfiles and manifests, and requirements files (see
 // isRequirements).
-var dependencyFiles = set(append(append([]string{"package.json", "pyproject.toml", "Pipfile", "setup.cfg", "setup.py"}, npmLockfiles...), pyLockfiles...)...)
+var dependencyFiles = set(append(append([]string{"package.json", "pyproject.toml", "Pipfile", "setup.cfg", "setup.py", "Cargo.toml", "Cargo.lock"}, npmLockfiles...), pyLockfiles...)...)
 
 // isDependencyFile reports whether p is a lockfile, a manifest or a
 // requirements file.
@@ -1481,8 +1483,10 @@ func entryChains(p string, lines []string) []*entry {
 	switch base := path.Base(p); {
 	case isRequirements(p):
 		return requirementChains(lines)
-	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock":
+	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock" || base == "Cargo.lock":
 		return tomlChains(lines)
+	case base == "Cargo.toml":
+		return cargoTomlChains(lines)
 	case jsonDependencyFiles[base]:
 		return jsonChains(lines)
 	default:
@@ -1509,22 +1513,108 @@ func requirementChains(lines []string) []*entry {
 	return out
 }
 
+// stripTOMLComment removes a TOML # comment outside basic/literal quotes
+// (TOML does not require whitespace before #).
+func stripTOMLComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '#':
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// unquoteTOMLKey decodes a TOML bare, double-quoted, or single-quoted key.
+func unquoteTOMLKey(s string) (string, bool) {
+	if strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) >= 2 {
+		u, err := strconv.Unquote(s)
+		return u, err == nil
+	}
+	if strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`) && len(s) >= 2 {
+		return s[1 : len(s)-1], true
+	}
+	return s, s != ""
+}
+
+// isTOMLPackageHeader reports whether line (already comment-stripped and
+// trimmed) is a Cargo.lock [[package]] array-of-tables header.
+func isTOMLPackageHeader(line string) bool {
+	if !strings.HasPrefix(line, "[[") || !strings.HasSuffix(line, "]]") {
+		return false
+	}
+	inner := strings.TrimSpace(line[2 : len(line)-2])
+	k, ok := unquoteTOMLKey(inner)
+	return ok && k == "package"
+}
+
 // tomlChains gives each line from a [[package]] table to the next the
-// table's name.
+// table's name, stopping at any other table header.
 func tomlChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var cur *entry
 	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "[[package]]" {
+		line = strings.TrimSpace(stripTOMLComment(line))
+		if isTOMLPackageHeader(line) {
 			cur = &entry{}
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			cur = nil
 			continue
 		}
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil && strings.TrimSpace(k) == "name" {
-			cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
+		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil {
+			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "name" {
+				cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
+			}
+		}
+		out[i] = cur
+	}
+	return out
+}
+
+// cargoTomlChains gives each line in a Cargo.toml table header's section
+// the package names from the header (e.g. [dependencies.alpha]) plus any
+// package = "..." rename declared inside that table.
+func cargoTomlChains(lines []string) []*entry {
+	out := make([]*entry, len(lines))
+	var cur *entry
+	for i, raw := range lines {
+		line := strings.TrimSpace(stripTOMLComment(raw))
+		if line == "" {
+			out[i] = cur
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			header := strings.Trim(line, "[]")
+			var names []string
+			for part := range strings.SplitSeq(header, ".") {
+				names = append(names, dependencyWord.FindAllString(part, -1)...)
+			}
+			cur = &entry{names: names}
+			out[i] = cur
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "package" {
+				if name := strings.Trim(strings.TrimSpace(v), "\"'"); name != "" {
+					cur.names = append(cur.names, name)
+				}
+			}
 		}
 		out[i] = cur
 	}
@@ -2317,4 +2407,254 @@ func (r *related) cargoCrate(from, ident string) (string, bool) {
 	}
 	name, ok := r.cargoCrates(from)[ident]
 	return name, ok
+}
+
+// Cargo.lock parsing and dependency-edge resolution.
+
+const (
+	cratesIOGitSource    = "registry+https://github.com/rust-lang/crates.io-index"
+	cratesIOSparseSource = "sparse+https://index.crates.io/"
+)
+
+// isCratesIOSource reports whether source names crates.io's git or sparse index.
+func isCratesIOSource(source string) bool {
+	return source == cratesIOGitSource || source == cratesIOSparseSource
+}
+
+// cargoLockPkg is one [[package]] entry from Cargo.lock.
+type cargoLockPkg struct {
+	Name         string   `toml:"name"`
+	Version      string   `toml:"version"`
+	Source       string   `toml:"source"`
+	Checksum     string   `toml:"checksum"`
+	Dependencies []string `toml:"dependencies"`
+}
+
+// cargoLock holds a parsed Cargo.lock indexed by package name.
+type cargoLock struct {
+	Packages []cargoLockPkg `toml:"package"`
+	byName   map[string][]*cargoLockPkg
+}
+
+var (
+	cargoCrateName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	cargoCrateVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+)
+
+// validCargoCrate reports whether name and version are plain crates.io
+// directory components with no path traversal.
+func validCargoCrate(name, version string) bool {
+	return cargoCrateName.MatchString(name) &&
+		cargoCrateVersion.MatchString(version) &&
+		!strings.Contains(name, "..") &&
+		!strings.Contains(version, "..")
+}
+
+// parseCargoLockDep parses a Cargo.lock dependencies entry:
+//   - "name"
+//   - "name version"
+//   - "name version (source)"
+func parseCargoLockDep(entry string) (name, version, source string) {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return "", "", ""
+	}
+	name = fields[0]
+	if len(fields) >= 2 {
+		version = fields[1]
+	}
+	if len(fields) >= 3 && strings.HasPrefix(fields[2], "(") && strings.HasSuffix(fields[2], ")") {
+		source = strings.TrimSuffix(strings.TrimPrefix(fields[2], "("), ")")
+	}
+	return name, version, source
+}
+
+// loadCargoLock reads, parses and caches the Cargo.lock at p.
+func (l *libraryLookup) loadCargoLock(p string) *cargoLock {
+	if l.cargoLocks == nil {
+		l.cargoLocks = map[string]*cargoLock{}
+	}
+	if cached, ok := l.cargoLocks[p]; ok {
+		return cached
+	}
+	l.cargoLocks[p] = nil
+
+	src, err := l.r.read(p)
+	if err != nil {
+		return nil
+	}
+
+	var lock cargoLock
+	if err := toml.Unmarshal(src, &lock); err != nil {
+		return nil
+	}
+	lock.byName = map[string][]*cargoLockPkg{}
+	for i := range lock.Packages {
+		pkg := &lock.Packages[i]
+		if pkg.Name != "" {
+			lock.byName[pkg.Name] = append(lock.byName[pkg.Name], pkg)
+		}
+	}
+
+	l.cargoLocks[p] = &lock
+	return &lock
+}
+
+// cargoConfigReplacesCratesIO reports whether a Cargo config TOML document is
+// malformed or replaces crates-io with another source.
+func cargoConfigReplacesCratesIO(src []byte) bool {
+	var parsed struct {
+		Source map[string]struct {
+			ReplaceWith string `toml:"replace-with"`
+		} `toml:"source"`
+	}
+	if toml.Unmarshal(src, &parsed) != nil {
+		return true
+	}
+	rw := strings.TrimSpace(parsed.Source["crates-io"].ReplaceWith)
+	return rw != "" && rw != "crates-io"
+}
+
+// cargoVendored reports whether any .cargo/config.toml or .cargo/config
+// between startDir and the repository root (or wsDir when outside), or
+// $CARGO_HOME/config.toml or $CARGO_HOME/config, replaces crates-io with
+// another source.
+func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
+	dirs := []string{}
+	for d := startDir; ; d = path.Dir(d) {
+		dirs = append(dirs, d)
+		if d == "." || d == "/" {
+			break
+		}
+	}
+	if wsDir != "" && !slices.Contains(dirs, wsDir) {
+		dirs = append(dirs, wsDir)
+	}
+
+	for _, d := range dirs {
+		for _, cfg := range []string{".cargo/config", ".cargo/config.toml"} {
+			src, err := l.r.read(path.Join(d, cfg))
+			if err != nil {
+				continue
+			}
+			if cargoConfigReplacesCratesIO(src) {
+				return true
+			}
+			break
+		}
+	}
+
+	if l.cargoHome != "" {
+		for _, cfg := range []string{"config", "config.toml"} {
+			p := filepath.Join(l.cargoHome, cfg)
+			if _, err := os.Lstat(p); err != nil {
+				continue
+			}
+			src, ok := readInside(l.cargoHome, p)
+			if !ok || cargoConfigReplacesCratesIO(src) {
+				return true
+			}
+			break
+		}
+	}
+
+	return false
+}
+
+// cargoLockFor returns the Cargo.lock governing from, the parsed lockfile,
+// and the unique local [[package]] entry for from's crate.
+func (l *libraryLookup) cargoLockFor(from string) (lockPath string, lock *cargoLock, rootPkg *cargoLockPkg) {
+	pkgDir, pkg := l.r.nearestCargoPackage(from)
+	if pkg == nil || pkg.Package == nil || pkg.Package.Name == "" {
+		return "", nil, nil
+	}
+
+	wsDir, _, hasWS := l.r.cargoWorkspaceRoot(pkgDir, pkg)
+	if l.cargoVendored(pkgDir, wsDir) {
+		return "", nil, nil
+	}
+
+	if hasWS {
+		p := path.Join(wsDir, "Cargo.lock")
+		if lk := l.loadCargoLock(p); lk != nil {
+			lockPath, lock = p, lk
+		}
+	} else {
+		p := path.Join(pkgDir, "Cargo.lock")
+		if lk := l.loadCargoLock(p); lk != nil {
+			lockPath, lock = p, lk
+		}
+	}
+	if lock == nil {
+		return "", nil, nil
+	}
+
+	var locals []*cargoLockPkg
+	for _, p := range lock.byName[pkg.Package.Name] {
+		if p.Source == "" {
+			locals = append(locals, p)
+		}
+	}
+	if len(locals) != 1 {
+		return "", nil, nil
+	}
+
+	return lockPath, lock, locals[0]
+}
+
+// resolveCargoLockDep resolves pkgName through parent's dependencies list
+// in lock. Returns nil if missing, ambiguous, non-crates.io, or invalid.
+func resolveCargoLockDep(lock *cargoLock, parent *cargoLockPkg, pkgName string) *cargoLockPkg {
+	if lock == nil || parent == nil || pkgName == "" {
+		return nil
+	}
+
+	var matched []*cargoLockPkg
+	seen := map[*cargoLockPkg]bool{}
+	cands := lock.byName[pkgName]
+	for _, entry := range parent.Dependencies {
+		name, ver, src := parseCargoLockDep(entry)
+		if name != pkgName {
+			continue
+		}
+		if ver == "" {
+			if len(cands) != 1 {
+				return nil
+			}
+			p := cands[0]
+			if !seen[p] {
+				seen[p] = true
+				matched = append(matched, p)
+			}
+			continue
+		}
+		var edgeMatches []*cargoLockPkg
+		for _, p := range cands {
+			if p.Version == ver && (src == "" || p.Source == src) {
+				edgeMatches = append(edgeMatches, p)
+			}
+		}
+		if len(edgeMatches) != 1 {
+			return nil
+		}
+		p := edgeMatches[0]
+		if !seen[p] {
+			seen[p] = true
+			matched = append(matched, p)
+		}
+	}
+
+	if len(matched) != 1 {
+		return nil
+	}
+	p := matched[0]
+	if !isCratesIOSource(p.Source) || !validCargoCrate(p.Name, p.Version) {
+		return nil
+	}
+	return p
+}
+
+// cargoPkgChanged reports whether the change adds or re-pins the Cargo crate name.
+func (l *libraryLookup) cargoPkgChanged(name string) bool {
+	return l.pkgChanged(name) || l.pkgChanged(pinName(name, true))
 }
