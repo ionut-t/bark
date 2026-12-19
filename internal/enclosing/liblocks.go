@@ -1513,14 +1513,57 @@ func requirementChains(lines []string) []*entry {
 	return out
 }
 
+// stripTOMLComment removes a TOML # comment outside basic/literal quotes
+// (TOML does not require whitespace before #).
+func stripTOMLComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '#':
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// unquoteTOMLKey decodes a TOML bare, double-quoted, or single-quoted key.
+func unquoteTOMLKey(s string) (string, bool) {
+	if strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) >= 2 {
+		u, err := strconv.Unquote(s)
+		return u, err == nil
+	}
+	if strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`) && len(s) >= 2 {
+		return s[1 : len(s)-1], true
+	}
+	return s, s != ""
+}
+
+// isTOMLPackageHeader reports whether line (already comment-stripped and
+// trimmed) is a Cargo.lock [[package]] array-of-tables header.
+func isTOMLPackageHeader(line string) bool {
+	if !strings.HasPrefix(line, "[[") || !strings.HasSuffix(line, "]]") {
+		return false
+	}
+	inner := strings.TrimSpace(line[2 : len(line)-2])
+	k, ok := unquoteTOMLKey(inner)
+	return ok && k == "package"
+}
+
 // tomlChains gives each line from a [[package]] table to the next the
 // table's name, stopping at any other table header.
 func tomlChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var cur *entry
 	for i, line := range lines {
-		line = strings.TrimSpace(stripUnquotedComment(line))
-		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") && strings.TrimSpace(line[2:len(line)-2]) == "package" {
+		line = strings.TrimSpace(stripTOMLComment(line))
+		if isTOMLPackageHeader(line) {
 			cur = &entry{}
 			continue
 		}
@@ -1531,8 +1574,10 @@ func tomlChains(lines []string) []*entry {
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil && strings.TrimSpace(k) == "name" {
-			cur.names = []string{strings.Trim(strings.TrimSpace(stripUnquotedComment(v)), "\"'")}
+		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil {
+			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "name" {
+				cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
+			}
 		}
 		out[i] = cur
 	}
@@ -1546,7 +1591,7 @@ func cargoTomlChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var cur *entry
 	for i, raw := range lines {
-		line := strings.TrimSpace(stripUnquotedComment(raw))
+		line := strings.TrimSpace(stripTOMLComment(raw))
 		if line == "" {
 			out[i] = cur
 			continue
@@ -1564,9 +1609,11 @@ func cargoTomlChains(lines []string) []*entry {
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "package" {
-			if name := strings.Trim(strings.TrimSpace(v), "\"'"); name != "" {
-				cur.names = append(cur.names, name)
+		if k, v, ok := strings.Cut(line, "="); ok {
+			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "package" {
+				if name := strings.Trim(strings.TrimSpace(v), "\"'"); name != "" {
+					cur.names = append(cur.names, name)
+				}
 			}
 		}
 		out[i] = cur
@@ -2485,7 +2532,7 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 	}
 
 	for _, d := range dirs {
-		for _, cfg := range []string{".cargo/config.toml", ".cargo/config"} {
+		for _, cfg := range []string{".cargo/config", ".cargo/config.toml"} {
 			src, err := l.r.read(path.Join(d, cfg))
 			if err != nil {
 				continue
@@ -2493,11 +2540,12 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 			if cargoConfigReplacesCratesIO(src) {
 				return true
 			}
+			break
 		}
 	}
 
 	if l.cargoHome != "" {
-		for _, cfg := range []string{"config.toml", "config"} {
+		for _, cfg := range []string{"config", "config.toml"} {
 			p := filepath.Join(l.cargoHome, cfg)
 			if _, err := os.Lstat(p); err != nil {
 				continue
@@ -2506,6 +2554,7 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 			if !ok || cargoConfigReplacesCratesIO(src) {
 				return true
 			}
+			break
 		}
 	}
 

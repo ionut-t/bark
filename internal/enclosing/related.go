@@ -2348,6 +2348,9 @@ type call struct {
 	// path reports a Rust path's call (Self::render, self::render), not
 	// a method call on a value (self.render).
 	path bool
+	// structLit reports a Rust struct_expression (Name { ... }), resolved
+	// in the type namespace rather than the value namespace.
+	structLit bool
 }
 
 type parsedFile struct {
@@ -2691,6 +2694,9 @@ func parse(p string, src []byte) *parsedFile {
 			}
 
 			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
+				if sp.family == famRust && t == "struct_expression" {
+					c.structLit = true
+				}
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
 

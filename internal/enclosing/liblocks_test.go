@@ -1319,6 +1319,87 @@ version = "0.5.0"
 			line: `version = "0.5.0"`,
 			want: []string{"beta"},
 		},
+		{
+			name: "Cargo.lock package header with comment without space",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[[package]]# note
+name = "alpha"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "Cargo.lock double-quoted package header",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[["package"]]
+name = "alpha"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "Cargo.lock single-quoted package header",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[['package']]
+name = "alpha"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "Cargo.lock name value with comment without space",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[[package]]
+name = "alpha"# note
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want:    []string{"alpha"},
+			notWant: []string{"note"},
+		},
+		{
+			name: "Cargo.toml table header with comment without space",
+			file: "Cargo.toml",
+			src: `[package]
+name = "app"
+edition = "2021"
+
+[dependencies.beta]# note
+version = "0.5.0"
+`,
+			line: `version = "0.5.0"`,
+			want: []string{"beta"},
+		},
+		{
+			name: "Cargo.toml package value with comment without space",
+			file: "Cargo.toml",
+			src: `[package]
+name = "app"
+edition = "2021"
+
+[dependencies.my_gamma]
+package = "real-gamma"# note
+version = "0.9.0"
+`,
+			line:    `version = "0.9.0"`,
+			want:    []string{"my_gamma", "real-gamma"},
+			notWant: []string{"note"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1527,6 +1608,19 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 		assert.Nil(t, lock)
 	})
 
+	t.Run("repo .cargo/config takes precedence over .cargo/config.toml", func(t *testing.T) {
+		repo := fakeRepo{
+			"Cargo.toml":         "[package]\nname = \"app\"\nedition = \"2021\"\n",
+			"Cargo.lock":         "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+			".cargo/config":      "[net]\noffline = true\n",
+			".cargo/config.toml": "[source.crates-io]\nreplace-with = \"vendor\"\n",
+		}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
+		require.NotNil(t, lock)
+		assert.Equal(t, "Cargo.lock", lockPath)
+	})
+
 	t.Run("missing or malformed Cargo.lock or duplicate local package returns nil", func(t *testing.T) {
 		cases := []fakeRepo{
 			{"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n"},
@@ -1575,6 +1669,26 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("config.toml without replacement allows lookup", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[net]\noffline = true\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
+		require.NotNil(t, lock)
+		assert.Equal(t, "Cargo.lock", lockPath)
+	})
+
+	t.Run("CARGO_HOME config takes precedence over config.toml replacement", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
+		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendor\"\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
+		require.NotNil(t, lock)
+		assert.Equal(t, "Cargo.lock", lockPath)
+	})
+
+	t.Run("CARGO_HOME config takes precedence over malformed config.toml", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
+		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
 		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)

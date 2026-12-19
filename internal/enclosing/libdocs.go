@@ -508,6 +508,7 @@ type libraryLookup struct {
 	rsCrates    map[string]*rsCrate
 	rsFiles     map[string]*rsParsedFile
 	rsFilesRead int
+	rsModsBuilt int
 }
 
 // libraryWant is a package looked up from the file from and not found
