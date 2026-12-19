@@ -1935,36 +1935,58 @@ func (l *libraryLookup) resolveRsPath(m *rsMod, segs []string, pubOnly bool, wan
 	}
 	var nextMods []modStep
 	seenMod := map[string]bool{}
+	seenBinding := map[string]bool{}
+	var out []rsTarget
+	outIdx := map[string]int{}
+	addOut := func(rt rsTarget) {
+		k := rt.key()
+		if i, ok := outIdx[k]; ok {
+			out[i].ns |= rt.ns
+			return
+		}
+		outIdx[k] = len(out)
+		out = append(out, rt)
+	}
 	for _, ft := range firstTargets {
 		sub, nextPubOnly, unk := l.targetSubmod(ft, pubOnly)
 		if unk {
 			return nil, true
 		}
-		if sub == nil {
+		if sub != nil {
+			mk := rsModKey(sub)
+			seenBinding["mod:"+mk] = true
+			if !seenMod[mk] {
+				seenMod[mk] = true
+				nextMods = append(nextMods, modStep{mod: sub, pubOnly: nextPubOnly})
+			}
 			continue
 		}
-		mk := rsModKey(sub)
-		if !seenMod[mk] {
-			seenMod[mk] = true
-			nextMods = append(nextMods, modStep{mod: sub, pubOnly: nextPubOnly})
+		seenBinding["item:"+ft.key()] = true
+		if len(segs) == 2 && ft.resolvedMod == nil && ft.decl.kind == "enum_item" {
+			if pubOnly && !ft.decl.isPub {
+				continue
+			}
+			vns := rsEnumVariantNS(ft.decl.node, ft.decl.src, segs[1])
+			if ns := vns & wantNS; ns != 0 {
+				addOut(rsTarget{
+					decl:         ft.decl,
+					fromEnumGlob: true,
+					ns:           ns,
+				})
+			}
 		}
 	}
-	if len(nextMods) > 1 {
+	if len(seenBinding) > 1 || len(nextMods) > 1 {
 		return nil, true
 	}
 
-	var out []rsTarget
-	seen := map[string]bool{}
 	for _, nm := range nextMods {
 		res, unk := l.resolveRsPath(nm.mod, segs[1:], nm.pubOnly, wantNS, depth+1, visiting)
 		if unk {
 			return nil, true
 		}
 		for _, rt := range res {
-			if !seen[rt.key()] {
-				seen[rt.key()] = true
-				out = append(out, rt)
-			}
+			addOut(rt)
 		}
 	}
 
@@ -2027,14 +2049,16 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 	defer delete(visiting, vk)
 
 	var out []rsTarget
-	seen := map[string]bool{}
+	outIdx := map[string]int{}
 	var explicitNS rsNS
 	add := func(t rsTarget) {
 		k := t.key()
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, t)
+		if i, ok := outIdx[k]; ok {
+			out[i].ns |= t.ns
+			return
 		}
+		outIdx[k] = len(out)
+		out = append(out, t)
 	}
 
 	for _, d := range m.decls[name] {
@@ -2119,17 +2143,18 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 				return nil, true
 			}
 			for _, rt := range res {
-				if rt.ns&needNS != 0 {
+				if ns := rt.ns & needNS; ns != 0 {
+					rt.ns = ns
 					add(rt)
 				}
 			}
 		} else if len(enums) == 1 {
 			vns := rsEnumVariantNS(enums[0].decl.node, enums[0].decl.src, name)
-			if vns&needNS != 0 {
+			if ns := vns & needNS; ns != 0 {
 				add(rsTarget{
 					decl:         enums[0].decl,
 					fromEnumGlob: true,
-					ns:           vns,
+					ns:           ns,
 				})
 			}
 		}
@@ -2198,27 +2223,59 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 		pubOnly bool
 	}
 	cur := []modStep{{mod: rootMod, pubOnly: false}}
+	var out []rsTarget
+	outIdx := map[string]int{}
+	addOut := func(rt rsTarget) {
+		k := rt.key()
+		if i, ok := outIdx[k]; ok {
+			out[i].ns |= rt.ns
+			return
+		}
+		outIdx[k] = len(out)
+		out = append(out, rt)
+	}
+	last := rest[len(rest)-1]
 	for i := range len(rest) - 1 {
 		var next []modStep
 		seenMod := map[string]bool{}
+		isBeforeLast := i == len(rest)-2
 		for _, step := range cur {
 			targets, unk := l.resolveInMod(step.mod, rest[i], step.pubOnly, rsNSType, depth+1+i, visiting)
 			if unk {
 				return nil, true
 			}
+			seenBinding := map[string]bool{}
 			for _, t := range targets {
 				sub, nextPub, unk := l.targetSubmod(t, step.pubOnly)
 				if unk {
 					return nil, true
 				}
-				if sub == nil {
+				if sub != nil {
+					mk := rsModKey(sub)
+					seenBinding["mod:"+mk] = true
+					if !seenMod[mk] {
+						seenMod[mk] = true
+						next = append(next, modStep{mod: sub, pubOnly: nextPub})
+					}
 					continue
 				}
-				mk := rsModKey(sub)
-				if !seenMod[mk] {
-					seenMod[mk] = true
-					next = append(next, modStep{mod: sub, pubOnly: nextPub})
+				seenBinding["item:"+t.key()] = true
+				if isBeforeLast && t.resolvedMod == nil && t.decl.kind == "enum_item" {
+					if (fromPubUse || step.pubOnly) && !t.decl.isPub {
+						continue
+					}
+					vns := rsEnumVariantNS(t.decl.node, t.decl.src, last)
+					if ns := vns & wantNS; ns != 0 {
+						addOut(rsTarget{
+							decl:         t.decl,
+							fromEnumGlob: true,
+							ns:           ns,
+						})
+					}
 				}
+			}
+			if len(seenBinding) > 1 {
+				return nil, true
 			}
 		}
 		if len(next) > 1 {
@@ -2226,23 +2283,17 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 		}
 		cur = next
 		if len(cur) == 0 {
-			return nil, false
+			return out, false
 		}
 	}
 
-	last := rest[len(rest)-1]
-	var out []rsTarget
-	seen := map[string]bool{}
 	for _, step := range cur {
 		res, unk := l.resolveInMod(step.mod, last, fromPubUse || step.pubOnly, wantNS, depth+len(rest), visiting)
 		if unk {
 			return nil, true
 		}
 		for _, rt := range res {
-			if !seen[rt.key()] {
-				seen[rt.key()] = true
-				out = append(out, rt)
-			}
+			addOut(rt)
 		}
 	}
 
@@ -3045,12 +3096,13 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	var (
 		prefixLines []string
 		isAttr      []bool
+		attrGroup   []int
 		docGroup    []int
 		declLines   []string
 	)
 	if withDoc && from < decl.node.StartByte() {
 		var mergedTail string
-		prefixLines, isAttr, docGroup, mergedTail = renderRsPrefixWithAttrMask(src, from, decl.node.StartByte(), repls, decl.docs, lang)
+		prefixLines, isAttr, attrGroup, docGroup, mergedTail = renderRsPrefixWithAttrMask(src, from, decl.node.StartByte(), repls, decl.docs, lang)
 		declRaw := mergedTail + applyRsEdits(src, decl.node.StartByte(), to, repls)
 		for line := range strings.SplitSeq(declRaw, "\n") {
 			declLines = append(declLines, strings.TrimRight(line, " \t\r"))
@@ -3106,11 +3158,18 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	docStopped := false
 	for i := 0; i < len(prefixLines); {
 		if isAttr[i] {
-			if attrsAdded < attrKept {
-				lines = append(lines, prefixLines[i])
-				attrsAdded++
+			end := i + 1
+			if attrGroup[i] > 0 {
+				for end < len(prefixLines) && isAttr[end] && attrGroup[end] == attrGroup[i] {
+					end++
+				}
 			}
-			i++
+			spanLen := end - i
+			if attrsAdded+spanLen <= attrKept {
+				lines = append(lines, prefixLines[i:end]...)
+				attrsAdded += spanLen
+			}
+			i = end
 			continue
 		}
 		end := i + 1
@@ -3315,11 +3374,12 @@ func splitRsMacroToksComma(toks []rsMacroTok) [][]rsMacroTok {
 
 // renderRsPrefixWithAttrMask renders src[from:split] with repls applied,
 // splitting completed lines and flagging non-doc outer attributes in isAttr
-// and doc-attribute spans with a positive group ID in docGroup (so multi-line
-// doc attributes are kept or dropped atomically). Any trailing partial line
-// (no ending '\n') is returned in mergedTail so the caller can prepend it to
-// the declaration line.
-func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEdit, docs []*node, lang *gotreesitter.Language) (lines []string, isAttr []bool, docGroup []int, mergedTail string) {
+// (with a positive group ID in attrGroup so multi-line attributes are kept or
+// dropped atomically) and doc-attribute spans with a positive group ID in
+// docGroup (so multi-line doc attributes are kept or dropped atomically). Any
+// trailing partial line (no ending '\n') is returned in mergedTail so the
+// caller can prepend it to the declaration line.
+func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEdit, docs []*node, lang *gotreesitter.Language) (lines []string, isAttr []bool, attrGroup, docGroup []int, mergedTail string) {
 	type byteRange struct{ start, end uint32 }
 	sortRanges := func(rs []byteRange) {
 		slices.SortFunc(rs, func(a, b byteRange) int {
@@ -3354,6 +3414,7 @@ func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEd
 
 	var cur strings.Builder
 	curAttr := false
+	curAttrGroup := 0
 	curDocGroup := 0
 	ai := 0
 	di := 0
@@ -3361,12 +3422,15 @@ func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEd
 		lines = append(lines, strings.TrimRight(cur.String(), " \t\r"))
 		isAttr = append(isAttr, curAttr)
 		if curAttr {
+			attrGroup = append(attrGroup, curAttrGroup)
 			docGroup = append(docGroup, 0)
 		} else {
+			attrGroup = append(attrGroup, 0)
 			docGroup = append(docGroup, curDocGroup)
 		}
 		cur.Reset()
 		curAttr = false
+		curAttrGroup = 0
 		curDocGroup = 0
 	}
 	emitSpan := func(lo, hi uint32) {
@@ -3376,6 +3440,7 @@ func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEd
 			}
 			if ai < len(keepAttrs) && pos >= keepAttrs[ai].start {
 				curAttr = true
+				curAttrGroup = ai + 1
 			}
 			for di < len(docAttrs) && docAttrs[di].end <= pos {
 				di++
@@ -3415,9 +3480,10 @@ func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEd
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
 		lines = lines[1:]
 		isAttr = isAttr[1:]
+		attrGroup = attrGroup[1:]
 		docGroup = docGroup[1:]
 	}
-	return lines, isAttr, docGroup, mergedTail
+	return lines, isAttr, attrGroup, docGroup, mergedTail
 }
 
 // rsCommentCutRange returns the byte span to remove for a plain comment inside

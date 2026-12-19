@@ -1324,7 +1324,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 	}
 
 	for p, lines := range addedLines(diff) {
-		if !isDependencyFile(p) {
+		if !isDependencyFile(p) || isCargoDependencyFile(p) {
 			continue
 		}
 
@@ -1334,10 +1334,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			continue
 		}
 		all := strings.Split(string(src), "\n")
-		entries, ok := entryChains(p, all)
-		if !ok {
-			known = false
-		}
+		entries := entryChains(p, all)
 		for n := range lines {
 			if n < 1 || n > len(all) {
 				known = false
@@ -1353,16 +1350,65 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 	}
 
 	for p, lines := range deletedLines(diff) {
-		if !isDependencyFile(p) {
+		if !isDependencyFile(p) || isCargoDependencyFile(p) {
 			continue
 		}
-		base := path.Base(p)
-		isCargo := base == "Cargo.toml" || base == "Cargo.lock"
+
 		for _, line := range lines {
-			if isCargo && cargoLineHasEscapedName(line, base == "Cargo.toml") {
-				known = false
-			}
 			markWords(line)
+		}
+	}
+
+	for _, sec := range cargoDiffSections(diff) {
+		if sec.isCopy || sec.isRename {
+			continue
+		}
+
+		var oldSrc, newSrc []byte
+		var ok bool
+		filePath := sec.newPath
+		if filePath == "" {
+			filePath = sec.oldPath
+		}
+
+		switch {
+		case sec.isDeleted:
+			oldSrc = sec.deletedContent()
+			ok = true
+		case sec.isNew:
+			src, err := l.r.read(sec.newPath)
+			if err != nil {
+				known = false
+				continue
+			}
+			newSrc = src
+			ok = true
+		default:
+			src, err := l.r.read(sec.newPath)
+			if err != nil {
+				known = false
+				continue
+			}
+			newSrc = src
+			oldSrc, ok = reverseApplyHunks(newSrc, sec.hunks)
+		}
+		if !ok {
+			known = false
+			continue
+		}
+
+		var names []string
+		if path.Base(filePath) == "Cargo.lock" {
+			names, ok = cargoLockChanged(oldSrc, newSrc)
+		} else {
+			names, ok = cargoTomlChanged(oldSrc, newSrc)
+		}
+		if !ok {
+			known = false
+			continue
+		}
+		for _, name := range names {
+			mark(name)
 		}
 	}
 
@@ -1486,21 +1532,490 @@ type entry struct {
 // continued line is part of; a JSON file's enclosing keys, by its
 // brackets (a Pipfile.lock hash is in "hashes", in its package's key);
 // else the lines a line is nested in by indentation, each above and
-// indented less than the one before. The bool is false when a Cargo TOML
-// file uses backslash escapes in names, package values, or header keys.
-func entryChains(p string, lines []string) ([]*entry, bool) {
+// indented less than the one before. Cargo.toml and Cargo.lock are
+// handled by decode-and-compare in changedPackages.
+func entryChains(p string, lines []string) []*entry {
 	switch base := path.Base(p); {
 	case isRequirements(p):
-		return requirementChains(lines), true
-	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock" || base == "Cargo.lock":
-		return tomlChains(lines)
-	case base == "Cargo.toml":
-		return cargoTomlChains(lines)
+		return requirementChains(lines)
+	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock":
+		return pyLockChains(lines)
 	case jsonDependencyFiles[base]:
-		return jsonChains(lines), true
+		return jsonChains(lines)
 	default:
-		return indentChains(lines, base == "yarn.lock"), true
+		return indentChains(lines, base == "yarn.lock")
 	}
+}
+
+func isCargoDependencyFile(p string) bool {
+	base := path.Base(p)
+	return base == "Cargo.toml" || base == "Cargo.lock"
+}
+
+type cargoDiffSection struct {
+	oldPath   string
+	newPath   string
+	isNew     bool
+	isDeleted bool
+	isCopy    bool
+	isRename  bool
+	hunks     []diffHunk
+}
+
+type diffHunk struct {
+	oldStart int
+	oldCount int
+	newStart int
+	newCount int
+	lines    []hunkLine
+}
+
+type hunkLine struct {
+	op   byte
+	text string
+}
+
+func (s cargoDiffSection) deletedContent() []byte {
+	var b strings.Builder
+	for _, h := range s.hunks {
+		for _, l := range h.lines {
+			if l.op == '-' {
+				b.WriteString(l.text)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return []byte(b.String())
+}
+
+func parseHunkHeader(line string) (diffHunk, bool) {
+	rest, ok := strings.CutPrefix(line, "@@ -")
+	if !ok {
+		return diffHunk{}, false
+	}
+	oldPart, rest, ok := strings.Cut(rest, " +")
+	if !ok {
+		return diffHunk{}, false
+	}
+	newPart, _, ok := strings.Cut(rest, " @@")
+	if !ok {
+		return diffHunk{}, false
+	}
+
+	parseRange := func(s string) (start, count int, ok bool) {
+		a, b, hasComma := strings.Cut(s, ",")
+		start, err := strconv.Atoi(a)
+		if err != nil || start < 0 {
+			return 0, 0, false
+		}
+		if !hasComma {
+			return start, 1, true
+		}
+		count, err = strconv.Atoi(b)
+		if err != nil || count < 0 {
+			return 0, 0, false
+		}
+		return start, count, true
+	}
+
+	os, oc, ok := parseRange(oldPart)
+	if !ok {
+		return diffHunk{}, false
+	}
+	ns, nc, ok := parseRange(newPart)
+	if !ok {
+		return diffHunk{}, false
+	}
+	return diffHunk{
+		oldStart: os,
+		oldCount: oc,
+		newStart: ns,
+		newCount: nc,
+	}, true
+}
+
+func cargoDiffSections(diff string) []cargoDiffSection {
+	var sections []cargoDiffSection
+	var cur *cargoDiffSection
+	var curHunk *diffHunk
+	inHunk := false
+
+	flushHunk := func() {
+		if cur != nil && curHunk != nil {
+			cur.hunks = append(cur.hunks, *curHunk)
+			curHunk = nil
+		}
+	}
+	flushSection := func() {
+		flushHunk()
+		if cur != nil && (isCargoDependencyFile(cur.newPath) || isCargoDependencyFile(cur.oldPath)) {
+			sections = append(sections, *cur)
+		}
+		cur = nil
+		inHunk = false
+	}
+
+	for l := range strings.SplitSeq(diff, "\n") {
+		if strings.HasPrefix(l, "diff --git ") {
+			flushSection()
+			cur = &cargoDiffSection{}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if !inHunk {
+			switch {
+			case strings.HasPrefix(l, "new file mode "):
+				cur.isNew = true
+			case strings.HasPrefix(l, "deleted file mode "):
+				cur.isDeleted = true
+			case strings.HasPrefix(l, "copy from "):
+				cur.isCopy = true
+			case strings.HasPrefix(l, "rename from "):
+				cur.isRename = true
+			case strings.HasPrefix(l, "--- "):
+				raw := strings.TrimPrefix(l, "--- ")
+				if raw == "/dev/null" {
+					cur.isNew = true
+				} else {
+					cur.oldPath = strings.TrimPrefix(NewFilePath("+++ "+raw), "a/")
+				}
+			case strings.HasPrefix(l, "+++ "):
+				raw := strings.TrimPrefix(l, "+++ ")
+				if raw == "/dev/null" {
+					cur.isDeleted = true
+				} else {
+					cur.newPath = NewFilePath(l)
+				}
+			case strings.HasPrefix(l, "@@ "):
+				inHunk = true
+				if h, ok := parseHunkHeader(l); ok {
+					curHunk = &h
+				} else {
+					curHunk = &diffHunk{oldCount: -1, newCount: -1}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(l, "@@ ") {
+			flushHunk()
+			if h, ok := parseHunkHeader(l); ok {
+				curHunk = &h
+			} else {
+				curHunk = &diffHunk{oldCount: -1, newCount: -1}
+			}
+			continue
+		}
+		if curHunk == nil || l == "" || strings.HasPrefix(l, `\`) {
+			continue
+		}
+		if op := l[0]; op == ' ' || op == '+' || op == '-' {
+			curHunk.lines = append(curHunk.lines, hunkLine{op: op, text: l[1:]})
+		}
+	}
+	flushSection()
+	return sections
+}
+
+func reverseApplyHunks(newSrc []byte, hunks []diffHunk) ([]byte, bool) {
+	text := string(newSrc)
+	trailingNL := strings.HasSuffix(text, "\n")
+	if trailingNL {
+		text = strings.TrimSuffix(text, "\n")
+	}
+	var newLines []string
+	if text != "" {
+		newLines = strings.Split(text, "\n")
+	}
+
+	var oldLines []string
+	cursor := 0
+	for _, h := range hunks {
+		if h.oldCount < 0 || h.newCount < 0 {
+			return nil, false
+		}
+		target := h.newStart - 1
+		if h.newCount == 0 {
+			target = h.newStart
+		}
+		if target < cursor || target > len(newLines) {
+			return nil, false
+		}
+		oldLines = append(oldLines, newLines[cursor:target]...)
+		newIdx := target
+		seenOld := 0
+		seenNew := 0
+		for _, hl := range h.lines {
+			switch hl.op {
+			case ' ':
+				if newIdx >= len(newLines) || newLines[newIdx] != hl.text {
+					return nil, false
+				}
+				oldLines = append(oldLines, hl.text)
+				newIdx++
+				seenOld++
+				seenNew++
+			case '+':
+				if newIdx >= len(newLines) || newLines[newIdx] != hl.text {
+					return nil, false
+				}
+				newIdx++
+				seenNew++
+			case '-':
+				oldLines = append(oldLines, hl.text)
+				seenOld++
+			default:
+				return nil, false
+			}
+		}
+		if seenOld != h.oldCount || seenNew != h.newCount {
+			return nil, false
+		}
+		cursor = newIdx
+	}
+	oldLines = append(oldLines, newLines[cursor:]...)
+
+	out := strings.Join(oldLines, "\n")
+	if trailingNL && out != "" {
+		out += "\n"
+	}
+	return []byte(out), true
+}
+
+func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
+	oldPkgs, ok := cargoLockPackageSets(oldSrc)
+	if !ok {
+		return nil, false
+	}
+	newPkgs, ok := cargoLockPackageSets(newSrc)
+	if !ok {
+		return nil, false
+	}
+
+	var out []string
+	for name, newSet := range newPkgs {
+		if !maps.Equal(oldPkgs[name], newSet) {
+			out = append(out, name)
+		}
+	}
+	for name := range oldPkgs {
+		if _, exists := newPkgs[name]; !exists {
+			out = append(out, name)
+		}
+	}
+	return out, true
+}
+
+func cargoLockPackageSets(src []byte) (map[string]map[string]bool, bool) {
+	out := map[string]map[string]bool{}
+	if len(strings.TrimSpace(string(src))) == 0 {
+		return out, true
+	}
+
+	var doc map[string]any
+	if err := toml.Unmarshal(src, &doc); err != nil {
+		return nil, false
+	}
+	rawPkgs, exists := doc["package"]
+	if !exists {
+		return out, true
+	}
+	pkgSlice, ok := rawPkgs.([]any)
+	if !ok {
+		return nil, false
+	}
+
+	for _, item := range pkgSlice {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		name, ok := m["name"].(string)
+		if !ok || name == "" {
+			return nil, false
+		}
+		sig, ok := cargoLockEntrySig(m)
+		if !ok {
+			return nil, false
+		}
+		if out[name] == nil {
+			out[name] = map[string]bool{}
+		}
+		out[name][sig] = true
+	}
+	return out, true
+}
+
+func cargoLockEntrySig(m map[string]any) (string, bool) {
+	strField := func(k string) (string, bool) {
+		v, ok := m[k]
+		if !ok {
+			return "", true
+		}
+		s, ok := v.(string)
+		return s, ok
+	}
+	ver, ok := strField("version")
+	if !ok {
+		return "", false
+	}
+	src, ok := strField("source")
+	if !ok {
+		return "", false
+	}
+	sum, ok := strField("checksum")
+	if !ok {
+		return "", false
+	}
+
+	var deps []string
+	if rawDeps, exists := m["dependencies"]; exists {
+		ds, ok := rawDeps.([]any)
+		if !ok {
+			return "", false
+		}
+		deps = make([]string, 0, len(ds))
+		for _, d := range ds {
+			s, ok := d.(string)
+			if !ok {
+				return "", false
+			}
+			deps = append(deps, s)
+		}
+		slices.Sort(deps)
+	}
+
+	b, err := json.Marshal(struct {
+		Version      string   `json:"version"`
+		Source       string   `json:"source"`
+		Checksum     string   `json:"checksum"`
+		Dependencies []string `json:"dependencies"`
+	}{
+		Version:      ver,
+		Source:       src,
+		Checksum:     sum,
+		Dependencies: deps,
+	})
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+type cargoDepEntry struct {
+	key  string
+	pkg  string
+	json string
+}
+
+func cargoTomlChanged(oldSrc, newSrc []byte) ([]string, bool) {
+	oldEntries, ok := cargoTomlDepEntries(oldSrc)
+	if !ok {
+		return nil, false
+	}
+	newEntries, ok := cargoTomlDepEntries(newSrc)
+	if !ok {
+		return nil, false
+	}
+
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+
+	for id, ne := range newEntries {
+		oe, exists := oldEntries[id]
+		if !exists || oe.json != ne.json {
+			add(ne.key)
+			add(ne.pkg)
+			if exists {
+				add(oe.pkg)
+			}
+		}
+	}
+	for id, oe := range oldEntries {
+		if _, exists := newEntries[id]; !exists {
+			add(oe.key)
+			add(oe.pkg)
+		}
+	}
+	return out, true
+}
+
+func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
+	out := map[string]cargoDepEntry{}
+	if len(strings.TrimSpace(string(src))) == 0 {
+		return out, true
+	}
+
+	var doc map[string]any
+	if err := toml.Unmarshal(src, &doc); err != nil {
+		return nil, false
+	}
+
+	addTable := func(prefix string, raw any) {
+		tbl, ok := raw.(map[string]any)
+		if !ok {
+			return
+		}
+		for k, v := range tbl {
+			b, err := json.Marshal(v)
+			if err != nil {
+				continue
+			}
+			pkg := ""
+			if vm, ok := v.(map[string]any); ok {
+				if p, ok := vm["package"].(string); ok {
+					pkg = p
+				}
+			}
+			id := prefix + "\x00" + k
+			out[id] = cargoDepEntry{
+				key:  k,
+				pkg:  pkg,
+				json: string(b),
+			}
+		}
+	}
+
+	depTables := []string{"dependencies", "dev-dependencies", "build-dependencies"}
+	for _, dt := range depTables {
+		if raw, ok := doc[dt]; ok {
+			addTable(dt, raw)
+		}
+	}
+	if ws, ok := doc["workspace"].(map[string]any); ok {
+		if raw, ok := ws["dependencies"]; ok {
+			addTable("workspace.dependencies", raw)
+		}
+	}
+	if target, ok := doc["target"].(map[string]any); ok {
+		for tgtName, rawTgt := range target {
+			tgtTbl, ok := rawTgt.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, dt := range depTables {
+				if raw, ok := tgtTbl[dt]; ok {
+					addTable("target."+tgtName+"."+dt, raw)
+				}
+			}
+		}
+	}
+	if patch, ok := doc["patch"].(map[string]any); ok {
+		for regName, rawReg := range patch {
+			addTable("patch."+regName, rawReg)
+		}
+	}
+	if raw, ok := doc["replace"]; ok {
+		addTable("replace", raw)
+	}
+	return out, true
 }
 
 // jsonDependencyFiles are the dependency files that are JSON (bun.lock's
@@ -1522,292 +2037,26 @@ func requirementChains(lines []string) []*entry {
 	return out
 }
 
-// stripTOMLComment removes a TOML # comment outside basic/literal quotes
-// (TOML does not require whitespace before #).
-func stripTOMLComment(s string) string {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '"' && c == '\\':
-			i++
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '#':
-			return s[:i]
-		}
-	}
-	return s
-}
-
-// unquoteTOMLPlain strips surrounding quotes from a TOML key or string value
-// without decoding backslash escapes. hasEscape is true when a quoted token
-// contains a backslash.
-func unquoteTOMLPlain(s string) (val string, ok, hasEscape bool) {
-	if (strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) >= 2) ||
-		(strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`) && len(s) >= 2) {
-		if strings.ContainsRune(s, '\\') {
-			return "", false, true
-		}
-		return s[1 : len(s)-1], true, false
-	}
-	return s, s != "", false
-}
-
-// isTOMLQuotedWithEscape reports whether s starts with a quote and contains a backslash.
-func isTOMLQuotedWithEscape(s string) bool {
-	return (strings.HasPrefix(s, `"`) || strings.HasPrefix(s, `'`)) && strings.ContainsRune(s, '\\')
-}
-
-// splitTOMLDottedKeys splits a TOML dotted key or table header on '.' outside quotes.
-func splitTOMLDottedKeys(s string) []string {
-	var parts []string
-	var quote byte
-	start := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '"' && c == '\\':
-			i++
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '.':
-			parts = append(parts, s[start:i])
-			start = i + 1
-		}
-	}
-	parts = append(parts, s[start:])
-	return parts
-}
-
-// cutTOMLKeyValue splits s on the first '=' outside single or double quotes.
-func cutTOMLKeyValue(s string) (k, v string, ok bool) {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '"' && c == '\\':
-			i++
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '=':
-			return s[:i], s[i+1:], true
-		}
-	}
-	return s, "", false
-}
-
-func isCargoDepTableKey(k string) bool {
-	return k == "dependencies" || k == "dev-dependencies" || k == "build-dependencies"
-}
-
-func isTOMLTargetCfgPart(i int, prev, part string) bool {
-	return i == 1 && prev == "target" && strings.HasPrefix(part, `"cfg(`)
-}
-
-func cargoLineHasEscapedName(raw string, isManifest bool) bool {
-	line := strings.TrimSpace(stripTOMLComment(raw))
-	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-		parts := splitTOMLDottedKeys(strings.Trim(line, "[]"))
-		prev := ""
-		for i, rawPart := range parts {
-			p := strings.TrimSpace(rawPart)
-			if (!isManifest || !isTOMLTargetCfgPart(i, prev, p)) && isTOMLQuotedWithEscape(p) {
-				return true
-			}
-			prev = p
-		}
-		return false
-	}
-	if k, v, ok := cutTOMLKeyValue(line); ok {
-		keyParts := splitTOMLDottedKeys(k)
-		for _, part := range keyParts {
-			if isTOMLQuotedWithEscape(strings.TrimSpace(part)) {
-				return true
-			}
-		}
-		vt := strings.TrimSpace(v)
-		if len(keyParts) == 1 {
-			key, keyOK, keyEsc := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
-			if keyEsc {
-				return true
-			}
-			if keyOK && (key == "name" || (isManifest && key == "package")) && isTOMLQuotedWithEscape(vt) {
-				return true
-			}
-		} else if isManifest && len(keyParts) == 2 {
-			subKey, subOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[1]))
-			if subOK && subKey == "package" && isTOMLQuotedWithEscape(vt) {
-				return true
-			}
-		}
-		if isManifest && strings.Contains(vt, "package") && strings.ContainsRune(vt, '\\') {
-			return true
-		}
-	}
-	return false
-}
-
-// tomlChains gives each line from a [[package]] table to the next the
-// table's name, stopping at any other table header. It returns known=false
-// if any quoted header key, name key, or name value contains a backslash escape.
-func tomlChains(lines []string) ([]*entry, bool) {
+// pyLockChains gives each line from a [[package]] table to the next the
+// table's name.
+func pyLockChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var cur *entry
-	known := true
 	for i, line := range lines {
-		line = strings.TrimSpace(stripTOMLComment(line))
-		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") {
-			inner := strings.TrimSpace(line[2 : len(line)-2])
-			k, ok, esc := unquoteTOMLPlain(inner)
-			if esc {
-				known = false
-			}
-			if ok && k == "package" {
-				cur = &entry{}
-				continue
-			}
-			cur = nil
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			if strings.HasSuffix(line, "]") {
-				for _, rawPart := range splitTOMLDottedKeys(strings.Trim(line, "[]")) {
-					if _, _, esc := unquoteTOMLPlain(strings.TrimSpace(rawPart)); esc {
-						known = false
-					}
-				}
-			}
-			cur = nil
+		line = strings.TrimSpace(line)
+		if line == "[[package]]" {
+			cur = &entry{}
 			continue
 		}
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			key, keyOK, keyEsc := unquoteTOMLPlain(strings.TrimSpace(k))
-			if keyEsc {
-				known = false
-			}
-			if keyOK && key == "name" && cur.names == nil {
-				vTrim := strings.TrimSpace(v)
-				if isTOMLQuotedWithEscape(vTrim) {
-					known = false
-				} else if val, valOK, _ := unquoteTOMLPlain(vTrim); valOK {
-					cur.names = []string{val}
-				}
-			}
+		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil && strings.TrimSpace(k) == "name" {
+			cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
 		}
 		out[i] = cur
 	}
-	return out, known
-}
-
-// cargoTomlChains gives each line in a Cargo.toml table header's section
-// the package names from the header (e.g. [dependencies.alpha]) plus any
-// package = "..." rename declared inside that table. In a dependency table,
-// dotted keys (<name>.<rest...>) are attributed to <name> (and any
-// <name>.package value is added to its entry). It returns known=false if any
-// quoted header key (outside target."cfg(...)"), key segment, or package value
-// contains a backslash escape.
-func cargoTomlChains(lines []string) ([]*entry, bool) {
-	out := make([]*entry, len(lines))
-	var cur *entry
-	known := true
-	inDepsTable := false
-	isDirectDepsTable := false
-	var depEntries map[string]*entry
-	for i, raw := range lines {
-		line := strings.TrimSpace(stripTOMLComment(raw))
-		if line == "" {
-			out[i] = cur
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			parts := splitTOMLDottedKeys(strings.Trim(line, "[]"))
-			var names []string
-			inDepsTable = false
-			isDirectDepsTable = false
-			depEntries = nil
-			prev := ""
-			for idx, rawPart := range parts {
-				p := strings.TrimSpace(rawPart)
-				val, valOK, esc := unquoteTOMLPlain(p)
-				if !isTOMLTargetCfgPart(idx, prev, p) && (esc || isTOMLQuotedWithEscape(p)) {
-					known = false
-				}
-				if valOK && isCargoDepTableKey(val) {
-					inDepsTable = true
-				}
-				if idx == len(parts)-1 {
-					isDirectDepsTable = valOK && isCargoDepTableKey(val)
-				}
-				names = append(names, dependencyWord.FindAllString(rawPart, -1)...)
-				prev = p
-			}
-			cur = &entry{names: names}
-			out[i] = cur
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		if k, v, ok := cutTOMLKeyValue(line); ok {
-			keyParts := splitTOMLDottedKeys(k)
-			for _, part := range keyParts {
-				p := strings.TrimSpace(part)
-				if _, _, esc := unquoteTOMLPlain(p); esc || isTOMLQuotedWithEscape(p) {
-					known = false
-				}
-			}
-			vTrim := strings.TrimSpace(v)
-			if isDirectDepsTable && len(keyParts) >= 2 {
-				depName, depOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
-				if depOK {
-					if depEntries == nil {
-						depEntries = map[string]*entry{}
-					}
-					de := depEntries[depName]
-					if de == nil {
-						de = &entry{names: []string{depName}, parent: cur}
-						depEntries[depName] = de
-					}
-					if len(keyParts) == 2 {
-						subKey, subOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[1]))
-						if subOK && subKey == "package" {
-							if isTOMLQuotedWithEscape(vTrim) {
-								known = false
-							} else if pkgName, pkgOK, _ := unquoteTOMLPlain(vTrim); pkgOK && pkgName != "" && !slices.Contains(de.names, pkgName) {
-								de.names = append(de.names, pkgName)
-							}
-						}
-					}
-					out[i] = de
-					continue
-				}
-			} else if !isDirectDepsTable && len(keyParts) == 1 {
-				key, keyOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
-				if keyOK && key == "package" {
-					if isTOMLQuotedWithEscape(vTrim) {
-						known = false
-					} else if name, nameOK, _ := unquoteTOMLPlain(vTrim); nameOK && name != "" {
-						cur.names = append(cur.names, name)
-					}
-				}
-			}
-			if inDepsTable && strings.Contains(vTrim, "package") && strings.ContainsRune(vTrim, '\\') {
-				known = false
-			}
-		}
-		out[i] = cur
-	}
-	return out, known
+	return out
 }
 
 // jsonChains gives each line the objects and arrays open at its start,

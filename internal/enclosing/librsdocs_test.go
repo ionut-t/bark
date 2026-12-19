@@ -3230,3 +3230,141 @@ func TestLibraryPieces_RustPieceBudget(t *testing.T) {
 		}, got[0].Lines[len(got[0].Lines)-4:])
 	})
 }
+
+func TestLibraryPieces_RustGlobShadowedNamespaceMask(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `mod types {
+    pub struct Item(pub u8);
+}
+
+pub mod inner {
+    pub use crate::types::*;
+    pub fn Item() -> u8 { 1 }
+}
+
+pub use inner::Item;
+`,
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Item();\n}\n", "alpha::Item", "")
+	require.Len(t, got, 1)
+	assert.Contains(t, strings.Join(got[0].Lines, "\n"), "pub fn Item() -> u8")
+}
+
+func TestLibraryPieces_RustAmbiguousModuleAndStruct(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `pub mod a {
+    pub mod api {
+        pub fn run() {}
+    }
+}
+
+pub mod b {
+    #[allow(non_camel_case_types)]
+    pub struct api;
+}
+
+pub use a::*;
+pub use b::*;
+
+pub mod reexp {
+    pub use crate::a::*;
+    pub use crate::b::*;
+    pub use api::run;
+}
+`,
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	t.Run("qualified path through ambiguous glob mod and struct", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    alpha::api::run();\n}\n", "alpha::api::run", "")
+		assert.Empty(t, got)
+	})
+
+	t.Run("use path through ambiguous glob mod and struct", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    alpha::reexp::run();\n}\n", "alpha::reexp::run", "")
+		assert.Empty(t, got)
+	})
+}
+
+func TestLibraryPieces_RustExplicitEnumVariantReexport(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `/// Event enum docs.
+pub enum Event {
+    Data(i32),
+    Named { x: i32 },
+}
+
+pub use Event::Data;
+pub use Event::Data as EvData;
+pub use Event::Named;
+`,
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	t.Run("call tuple variant", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    let _ = alpha::Data(1);\n}\n", "alpha::Data", "")
+		require.Len(t, got, 1)
+		assert.Contains(t, strings.Join(got[0].Lines, "\n"), "pub enum Event")
+	})
+
+	t.Run("brace expression struct variant", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    let _ = alpha::Named { x: 1 };\n}\n", "alpha::Named", "")
+		require.Len(t, got, 1)
+		assert.Contains(t, strings.Join(got[0].Lines, "\n"), "pub enum Event")
+	})
+
+	t.Run("aliased variant", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    let _ = alpha::EvData(1);\n}\n", "alpha::EvData", "")
+		require.Len(t, got, 1)
+		assert.Contains(t, strings.Join(got[0].Lines, "\n"), "pub enum Event")
+	})
+}
+
+func TestLibraryPieces_RustMultilineAttributeWholeBudget(t *testing.T) {
+	home := fakeCargoHome(t)
+	var sig strings.Builder
+	sig.WriteString("#[cfg_attr(\n")
+	sig.WriteString("    feature = \"std\",\n")
+	sig.WriteString("    must_use\n")
+	sig.WriteString(")]\n")
+	sig.WriteString("pub fn multi_attr(\n")
+	// Leave exactly 1 line of budget before maxLibraryPieceLines for attributes.
+	for i := range maxLibraryPieceLines - 3 {
+		fmt.Fprintf(&sig, "    p%d: i32,\n", i)
+	}
+	sig.WriteString(") {}\n")
+
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": sig.String(),
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    alpha::multi_attr();\n}\n", "alpha::multi_attr", "")
+	require.Len(t, got, 1)
+	assert.LessOrEqual(t, len(got[0].Lines), maxLibraryPieceLines)
+	joined := strings.Join(got[0].Lines, "\n")
+	assert.NotContains(t, joined, "#[cfg_attr(")
+	assert.NotContains(t, joined, "must_use")
+	assert.Equal(t, "pub fn multi_attr(", got[0].Lines[0])
+}

@@ -1245,8 +1245,7 @@ version = "2.0.0"
 			file:    "Cargo.lock",
 			src:     cargoLock,
 			line:    `"ccc"`,
-			want:    []string{"alpha"},
-			notWant: []string{"beta"},
+			notWant: []string{"alpha", "beta"},
 		},
 		{
 			name:    "Cargo.toml inline dependency",
@@ -1421,78 +1420,79 @@ version = "0.9.0"
 }
 
 func TestChangedPackages_CargoEscapedTOMLUnknown(t *testing.T) {
-	unknownCases := []struct {
+	decodedCases := []struct {
 		name, file, src, line string
+		want                  []string
 	}{
 		{
 			name: "Cargo.lock escaped name value",
 			file: "Cargo.lock",
 			src:  "version = 3\n\n[[package]]\nname = \"\\u0061lpha\"\nversion = \"1.2.3\"\n",
 			line: `version = "1.2.3"`,
+			want: []string{"alpha"},
 		},
 		{
 			name: "Cargo.lock escaped package header key",
 			file: "Cargo.lock",
 			src:  "version = 3\n\n[[\"\\u0070ackage\"]]\nname = \"alpha\"\nversion = \"1.2.3\"\n",
 			line: `version = "1.2.3"`,
+			want: []string{"alpha"},
 		},
 		{
 			name: "Cargo.toml escaped package value",
 			file: "Cargo.toml",
 			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies.a]\npackage = \"\\u0061lpha\"\nversion = \"1.2.3\"\n",
 			line: `version = "1.2.3"`,
+			want: []string{"a", "alpha"},
 		},
 		{
 			name: "Cargo.toml escaped table header key",
 			file: "Cargo.toml",
 			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies.\"\\u0061lpha\"]\nversion = \"1.2.3\"\n",
 			line: `version = "1.2.3"`,
+			want: []string{"alpha"},
 		},
 		{
 			name: "Cargo.toml inline table escaped package value",
 			file: "Cargo.toml",
 			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { package = \"\\u0061lpha\", version = \"1.2.3\" }\n",
 			line: `version = "1.2.3"`,
+			want: []string{"a", "alpha"},
+		},
+		{
+			name: "escaped dotted dependency key",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\n\"\\u0061lpha\".version = \"1.2\"\n",
+			line: `version = "1.2"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "escaped dotted package value",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.package = \"\\u0061lpha\"\nx.version = \"1.2\"\n",
+			line: `x.version = "1.2"`,
+			want: []string{"x", "alpha"},
+		},
+		{
+			name: "escaped dotted package key",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.\"\\u0070ackage\" = \"alpha\"\nx.version = \"1.2\"\n",
+			line: `x.version = "1.2"`,
+			want: []string{"x", "alpha"},
 		},
 	}
 
-	for _, tc := range unknownCases {
+	for _, tc := range decodedCases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := fakeRepo{tc.file: tc.src}
 			n := lineOf(t, tc.src, tc.line)
 			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
 
-			_, ok := l.changedPackages(addDiff(repo, tc.file, n, n))
-			assert.False(t, ok)
-		})
-	}
-
-	for _, tc := range []struct {
-		name, src, line string
-	}{
-		{
-			name: "escaped dotted dependency key",
-			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\n\"\\u0061lpha\".version = \"1.2\"\n",
-			line: `version = "1.2"`,
-		},
-		{
-			name: "escaped dotted package value",
-			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.package = \"\\u0061lpha\"\nx.version = \"1.2\"\n",
-			line: `x.version = "1.2"`,
-		},
-		{
-			name: "escaped dotted package key",
-			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.\"\\u0070ackage\" = \"alpha\"\nx.version = \"1.2\"\n",
-			line: `x.version = "1.2"`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := fakeRepo{"Cargo.toml": tc.src}
-			n := lineOf(t, tc.src, tc.line)
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
-
-			_, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
-			assert.False(t, ok)
+			got, ok := l.changedPackages(addDiff(repo, tc.file, n, n))
+			assert.True(t, ok)
+			for _, w := range tc.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
 		})
 	}
 
@@ -1587,6 +1587,100 @@ func TestChangedPackages_CargoDottedKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
+	t.Run("inline table escaped package key and value", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.3\" }\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,1 +6,1 @@\n-a = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.2\" }\n+a = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.3\" }\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["a"], "expected alias a in %v", got)
+		assert.True(t, got["alpha"], "expected package alpha in %v", got)
+	})
+
+	t.Run("root-level dotted dependencies", func(t *testing.T) {
+		newSrc := "dependencies.a.package = \"alpha\"\ndependencies.a.version = \"1.2.3\"\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,2 +1,2 @@\n dependencies.a.package = \"alpha\"\n-dependencies.a.version = \"1.2.2\"\n+dependencies.a.version = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["a"], "expected alias a in %v", got)
+		assert.True(t, got["alpha"], "expected package alpha in %v", got)
+	})
+
+	t.Run("workspace table dotted dependencies", func(t *testing.T) {
+		newSrc := "[workspace]\nmembers = []\ndependencies.a.package = \"alpha\"\ndependencies.a.version = \"1.2.3\"\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -3,2 +3,2 @@\n dependencies.a.package = \"alpha\"\n-dependencies.a.version = \"1.2.2\"\n+dependencies.a.version = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["a"], "expected alias a in %v", got)
+		assert.True(t, got["alpha"], "expected package alpha in %v", got)
+	})
+
+	t.Run("Cargo.lock triple-quoted package name", func(t *testing.T) {
+		newSrc := "version = 3\n\n[[package]]\nname = \"\"\"alpha\"\"\"\nversion = \"1.2.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+		repo := fakeRepo{"Cargo.lock": newSrc}
+		diff := "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -4,2 +4,2 @@\n name = \"\"\"alpha\"\"\"\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["alpha"], "expected alpha in %v", got)
+	})
+
+	t.Run("multi-line dotted features continuation line", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na.package = \"alpha\"\na.version = \"1.2.3\"\na.features = [\n    \"one\",\n    \"two\",\n]\nbeta = \"0.5.0\"\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -9,3 +9,3 @@\n     \"one\",\n-    \"old\",\n+    \"two\",\n ]\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["a"], "expected alias a in %v", got)
+		assert.True(t, got["alpha"], "expected package alpha in %v", got)
+		assert.False(t, got["beta"], "beta should not be marked changed")
+	})
+
+	t.Run("new Cargo.toml has empty old side", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { package = \"alpha\", version = \"1.2.3\" }\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\nnew file mode 100644\n--- /dev/null\n+++ b/Cargo.toml\n@@ -0,0 +1,6 @@\n+[package]\n+name = \"app\"\n+edition = \"2021\"\n+\n+[dependencies]\n+a = { package = \"alpha\", version = \"1.2.3\" }\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["a"])
+		assert.True(t, got["alpha"])
+	})
+
+	t.Run("hunk context mismatch returns unknown", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -5,2 +5,2 @@\n [wrong-context]\n-alpha = \"1.2.2\"\n+alpha = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
+
+	t.Run("old side decode error returns unknown", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,1 +6,1 @@\n-alpha = [\n+alpha = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
 }
 
 func TestCargoLock_SourcesAndDeps(t *testing.T) {
