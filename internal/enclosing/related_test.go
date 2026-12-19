@@ -3593,6 +3593,7 @@ func TestChangedFiles(t *testing.T) {
 func TestRelated_RustLeavesOutLibraryCalls(t *testing.T) {
 	const cargo = `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 serde_json = "1.0"
@@ -3618,6 +3619,43 @@ pub fn builder() -> Client {
 			name: "crate path call does not match repo function",
 			code: "fn run() {\n    serde_json::from_str(\"a\");\n}\n",
 			line: "serde_json::from_str",
+		},
+		{
+			name: "top-level use super glob still leaves out crate path call",
+			code: "use super::*;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "crate glob still leaves out crate path call",
+			code: "use proptest::prelude::*;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "crate glob still leaves out crate associated function and type",
+			code: "use proptest::prelude::*;\n\nfn run() {\n    reqwest::Client::builder();\n}\n",
+			line: "reqwest::Client::builder()",
+		},
+		{
+			name: "inline mod use super glob leaves out crate path call",
+			code: "mod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super glob with parent mod of crate name still leaves out path call",
+			code: "mod serde_json;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "top-level use super glob still matches unqualified repo call",
+			code: "use super::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{"src/helper.rs:3-5 definition of from_str"},
+		},
+		{
+			name: "explicit local mod shadow still matches repo function",
+			code: "mod serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{"src/helper.rs:3-5 definition of from_str"},
 		},
 		{
 			name: "used crate function does not match repo function",
@@ -3672,6 +3710,7 @@ pub fn builder() -> Client {
 func TestRelated_RustCallersLeaveOutLibraryCalls(t *testing.T) {
 	const cargo = `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 serde_json = "1.0"
@@ -3690,6 +3729,19 @@ fn call_used_crate() {
     from_str("a");
 }
 `
+	const globCaller = `use super::*;
+
+fn call_glob_crate() {
+    serde_json::from_str("a");
+}
+`
+	const modGlobCaller = `mod tests {
+    use super::*;
+    fn call_mod_glob_crate() {
+        serde_json::from_str("a");
+    }
+}
+`
 	const repoCaller = `fn call_repo() {
     from_str("a");
 }
@@ -3699,6 +3751,8 @@ fn call_used_crate() {
 		"src/helper.rs":         helper,
 		"src/lib_caller.rs":     libCaller,
 		"src/used_caller.rs":    usedLibCaller,
+		"src/glob_caller.rs":    globCaller,
+		"src/mod_glob_caller.rs": modGlobCaller,
 		"src/repo_caller.rs":    repoCaller,
 	}
 	line := lineOf(t, helper, "s")

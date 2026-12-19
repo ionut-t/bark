@@ -154,6 +154,7 @@ ws-util = { package = "real-ws-util", version = "1.0" }
 
 [package]
 name = "root-app"
+edition = "2021"
 
 [dependencies]
 serde_json = "1.0"
@@ -170,9 +171,11 @@ member = "0.1"
 `
 	const memberCargo = `[package]
 name = "member"
+edition = "2021"
 `
 	const appCargo = `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 ws-util = { workspace = true }
@@ -330,17 +333,170 @@ ws-util = { workspace = true }
 			code: "#[cfg(unix)]\nuse a::f;\n#[cfg(windows)]\nuse b::f;\n\nfn run() {\n    f();\n}\n",
 			line: "f()",
 		},
+		{
+			name: "chained use aliases resolve to crate",
+			code: "use serde_json as json;\nuse json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "chained use alias to local crate is excluded",
+			code: "use crate::local as serde_json;\nuse serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "cyclic use aliases are unknown",
+			code: "use a::b as a;\nuse a::f;\n\nfn run() {\n    f();\n}\n",
+			line: "f()",
+		},
+		{
+			name: "use in static initializer block applies inside block",
+			code: "static RUN: fn() = {\n    use serde_json::from_str;\n    || {\n        from_str(\"a\");\n    }\n};\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "use in const block shadows top level use",
+			code: "use serde_json::from_str;\n\nconst _: () = {\n    use crate::local::from_str;\n    from_str(\"a\");\n};\n",
+			line: "from_str(\"a\")",
+		},
 
 		// 4. Inline mod x { ... }
 		{
-			name: "path call inside inline mod is unknown",
+			name: "path call inside inline mod resolves in modern edition",
 			code: "mod inner {\n    fn run() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:3 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "parent use is not inherited into inline mod",
+			code: "use serde_json::from_str;\n\nmod inner {\n    fn run() {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "inline mod own use resolves inside inline mod",
+			code: "mod tests {\n    use serde_json::from_str;\n    fn t() {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob resolves crate path when parent lacks name",
+			code: "mod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob list resolves crate path",
+			code: "mod tests {\n    use super::{*, helper};\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob blocked when parent declares mod of crate name",
+			code: "mod serde_json;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
 			line: "serde_json::from_str",
 		},
 		{
-			name: "used call inside inline mod is unknown",
-			code: "use serde_json::from_str;\n\nmod inner {\n    fn run() {\n        from_str(\"a\");\n    }\n}\n",
+			name: "inline mod use super glob blocked when parent defines inline mod of crate name",
+			code: "mod serde_json {\n    pub fn from_str(_: &str) {}\n}\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super glob blocked when parent imports crate name",
+			code: "use crate::local as serde_json;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super glob blocked when parent has opaque glob",
+			code: "use proptest::prelude::*;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super glob blocked when parent has top-level use super glob",
+			code: "use super::*;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super glob ignores sibling inline mod before it",
+			code: "mod first {\n    mod serde_json;\n}\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:8 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob ignores parent value fn of crate name",
+			code: "fn serde_json() {}\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:6 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob still resolves when parent imports item from crate",
+			code: "use serde_json::from_str;\n\nmod tests {\n    use super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str(\"a\")",
+			want: []string{`src/run.rs:6 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super glob keeps unqualified call unknown",
+			code: "use serde_json::from_str;\n\nmod tests {\n    use super::*;\n    fn t() {\n        from_str(\"a\");\n    }\n}\n",
 			line: "from_str(\"a\")",
+		},
+		{
+			name: "nested inline mod use super glob resolves against enclosing inline mod",
+			code: "mod outer {\n    mod inner {\n        use super::*;\n        fn t() {\n            serde_json::from_str(\"a\");\n        }\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:5 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "nested inline mod use super glob blocked by enclosing inline mod shadow",
+			code: "mod outer {\n    mod serde_json;\n    mod inner {\n        use super::*;\n        fn t() {\n            serde_json::from_str(\"a\");\n        }\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "nested inline mod use super::super glob resolves to file root",
+			code: "mod outer {\n    mod inner {\n        use super::super::*;\n        fn t() {\n            serde_json::from_str(\"a\");\n        }\n    }\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:5 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod use super::super glob escaping file stays unknown",
+			code: "mod tests {\n    use super::super::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "top-level use super glob stays unknown",
+			code: "use super::*;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod crate glob stays unknown",
+			code: "mod tests {\n    use proptest::prelude::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod use super::sub glob stays unknown",
+			code: "mod tests {\n    use super::sub::*;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "inline mod leading colon bypasses glob in modern edition",
+			code: "mod tests {\n    use super::*;\n    fn t() {\n        ::serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "::serde_json::from_str",
+			want: []string{`src/run.rs:4 rust ::serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inline mod own mod shadow hides crate path",
+			code: "mod tests {\n    mod serde_json;\n    fn t() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "nested inline mod use resolves inside and does not leak out",
+			code: "mod tests {\n    mod inner {\n        use serde_json::from_str;\n        fn t() {\n            from_str(\"a\");\n        }\n    }\n    fn outer() {\n        from_str(\"b\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "nested inline mod use does not leak to enclosing inline mod",
+			code: "mod tests {\n    mod inner {\n        use serde_json::from_str;\n        fn t() {\n            from_str(\"a\");\n        }\n    }\n    fn outer() {\n        from_str(\"b\");\n    }\n}\n",
+			line: "from_str(\"b\")",
 		},
 		{
 			name: "use inside inline mod does not leak outside",
@@ -393,10 +549,39 @@ ws-util = { workspace = true }
 			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
 		},
 		{
-			name: "path call alongside top level glob still works",
+			name: "path call alongside top level glob is unknown",
 			code: "use other::*;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
 			line: "serde_json::from_str",
-			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "leading colon path call alongside top level glob still works",
+			code: "use other::*;\n\nfn run() {\n    ::serde_json::from_str(\"a\");\n}\n",
+			line: "::serde_json::from_str",
+			want: []string{`src/run.rs:4 rust ::serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "edition 2015 package calls are unknown including leading colon",
+			extra: fakeRepo{
+				"Cargo.toml": "[package]\nname = \"old\"\nedition = \"2015\"\n\n[dependencies]\nserde_json = \"1.0\"\n",
+			},
+			code: "fn run() {\n    ::serde_json::from_str(\"a\");\n}\n",
+			line: "::serde_json::from_str",
+		},
+		{
+			name: "let chain binding shadows later operand in condition",
+			code: "use serde_json::from_str;\n\nfn run(opt: Option<fn(&str) -> bool>) {\n    if let Some(from_str) = opt && from_str(\"a\") {\n        from_str(\"b\");\n    } else {\n        from_str(\"c\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "let chain binding shadows consequence body",
+			code: "use serde_json::from_str;\n\nfn run(opt: Option<fn(&str) -> bool>) {\n    if let Some(from_str) = opt && from_str(\"a\") {\n        from_str(\"b\");\n    } else {\n        from_str(\"c\");\n    }\n}\n",
+			line: "from_str(\"b\")",
+		},
+		{
+			name: "let chain binding does not shadow else branch",
+			code: "use serde_json::from_str;\n\nfn run(opt: Option<fn(&str) -> bool>) {\n    if let Some(from_str) = opt && from_str(\"a\") {\n        from_str(\"b\");\n    } else {\n        from_str(\"c\");\n    }\n}\n",
+			line: "from_str(\"c\")",
+			want: []string{`src/run.rs:7 rust from_str "serde_json" method=false`},
 		},
 
 		// 6. Shadowing

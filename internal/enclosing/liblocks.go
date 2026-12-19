@@ -1667,12 +1667,16 @@ type cargoManifest struct {
 	BuildDependencies map[string]any             `toml:"build-dependencies"`
 	Target            map[string]cargoTargetDeps `toml:"target"`
 	Patch             map[string]map[string]any  `toml:"patch"`
+	Replace           map[string]any             `toml:"replace"`
 	invalid           bool
 }
 
-// cargoPackage holds a package's name and optional explicit workspace path.
+// cargoPackage holds a package's name, edition, build script, and
+// optional explicit workspace path.
 type cargoPackage struct {
 	Name      string `toml:"name"`
+	Edition   any    `toml:"edition"`
+	Build     any    `toml:"build"`
 	Workspace string `toml:"workspace"`
 }
 
@@ -1681,12 +1685,19 @@ type cargoLib struct {
 	Name string `toml:"name"`
 }
 
-// cargoWorkspace holds workspace members, excludes, and shared
-// dependencies.
+// cargoWorkspace holds workspace members, excludes, shared package
+// fields, and shared dependencies.
 type cargoWorkspace struct {
-	Members      []string       `toml:"members"`
-	Exclude      []string       `toml:"exclude"`
-	Dependencies map[string]any `toml:"dependencies"`
+	Members      []string               `toml:"members"`
+	Exclude      []string               `toml:"exclude"`
+	Package      *cargoWorkspacePackage `toml:"package"`
+	Dependencies map[string]any         `toml:"dependencies"`
+}
+
+// cargoWorkspacePackage holds the inherited [workspace.package] fields
+// Bark reads.
+type cargoWorkspacePackage struct {
+	Edition string `toml:"edition"`
 }
 
 // cargoTargetDeps holds the dependency tables under [target.<cfg>].
@@ -1699,6 +1710,7 @@ type cargoTargetDeps struct {
 // cargoDep is a parsed Cargo.toml dependency entry.
 type cargoDep struct {
 	pkg         string
+	hasVersion  bool
 	workspace   bool
 	nonCratesIO bool
 	ok          bool
@@ -2003,7 +2015,10 @@ func cargoMatchSegment(pat, seg string) bool {
 func parseCargoDep(raw any) cargoDep {
 	switch v := raw.(type) {
 	case string:
-		return cargoDep{ok: true}
+		return cargoDep{
+			hasVersion: strings.TrimSpace(v) != "",
+			ok:         true,
+		}
 	case map[string]any:
 		d := cargoDep{ok: true}
 		if pkg, exists := v["package"]; exists {
@@ -2012,6 +2027,13 @@ func parseCargoDep(raw any) cargoDep {
 				return cargoDep{}
 			}
 			d.pkg = s
+		}
+		if ver, exists := v["version"]; exists {
+			s, ok := ver.(string)
+			if !ok {
+				return cargoDep{}
+			}
+			d.hasVersion = strings.TrimSpace(s) != ""
 		}
 		if ws, exists := v["workspace"]; exists {
 			b, ok := ws.(bool)
@@ -2032,31 +2054,109 @@ func parseCargoDep(raw any) cargoDep {
 	}
 }
 
+// cargoPackageEdition returns pkg's effective Rust edition, resolving
+// edition = { workspace = true } through ws when present.
+func cargoPackageEdition(pkg, ws *cargoManifest) string {
+	if pkg.Package == nil {
+		return ""
+	}
+	switch v := pkg.Package.Edition.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]any:
+		wsFlag, ok := v["workspace"].(bool)
+		if !ok || !wsFlag || ws == nil || ws.Workspace == nil || ws.Workspace.Package == nil {
+			return ""
+		}
+		return strings.TrimSpace(ws.Workspace.Package.Edition)
+	default:
+		return ""
+	}
+}
+
+// isModernRustEdition reports whether ed is Rust edition 2018 or newer;
+// edition 2015 and missing/invalid editions are treated as unknown.
+func isModernRustEdition(ed string) bool {
+	y, err := strconv.Atoi(ed)
+	return err == nil && y >= 2018
+}
+
+// isCargoBuildScript reports whether from is the build script of pkg at
+// pkgDir (build.rs by default, [package] build when set, or never when
+// build = false).
+func isCargoBuildScript(pkgDir string, pkg *cargoManifest, from string) bool {
+	rel, ok := relUnder(pkgDir, from)
+	if !ok {
+		return false
+	}
+	if pkg.Package == nil || pkg.Package.Build == nil {
+		return rel == "build.rs"
+	}
+	switch b := pkg.Package.Build.(type) {
+	case bool:
+		return b && rel == "build.rs"
+	case string:
+		return rel == cleanCargoGlob(b)
+	default:
+		return false
+	}
+}
+
+// cargoReplaceCrate returns the Cargo crate name referenced by a [replace]
+// spec key such as "foo:1.0.0" or "https://...#foo:1.0.0".
+func cargoReplaceCrate(spec string) string {
+	if _, after, ok := strings.Cut(spec, "#"); ok {
+		spec = after
+	}
+	name, _, _ := strings.Cut(spec, ":")
+	return strings.TrimSpace(name)
+}
+
 // cargoCrates returns the crates.io dependencies visible to from, mapping
 // the Rust crate identifier (hyphens replaced by underscores) to the
 // Cargo.toml crate name (after package = renames). Path, git, alternate
-// registry, patched, workspace-member, self and standard crates are
-// excluded, as is any identifier with conflicting declarations.
+// registry, patched, replaced, workspace-member, self and standard crates
+// are excluded, as are edition 2015 packages, invalid unversioned table
+// entries, and any identifier with conflicting declarations.
+// Build scripts see only build-dependencies; other files see only
+// dependencies and dev-dependencies.
 func (r *related) cargoCrates(from string) map[string]string {
 	pkgDir, pkg := r.nearestCargoPackage(from)
 	if pkg == nil {
 		return map[string]string{}
 	}
 
+	buildScript := isCargoBuildScript(pkgDir, pkg, from)
+	cacheKey := pkgDir
+	if buildScript {
+		cacheKey += "\x00build"
+	}
+
 	if r.cargoDeps == nil {
 		r.cargoDeps = map[string]map[string]string{}
 	}
-	if cached, ok := r.cargoDeps[pkgDir]; ok {
+	if cached, ok := r.cargoDeps[cacheKey]; ok {
 		return cached
 	}
 
 	wsDir, ws, hasWS := r.cargoWorkspaceRoot(pkgDir, pkg)
+	if !isModernRustEdition(cargoPackageEdition(pkg, ws)) {
+		empty := map[string]string{}
+		r.cargoDeps[cacheKey] = empty
+		return empty
+	}
+
+	ownNames := map[string]bool{}
 	excluded := map[string]bool{}
 	if pkg.Package != nil && pkg.Package.Name != "" {
-		excluded[rustCrateIdent(pkg.Package.Name)] = true
+		n := rustCrateIdent(pkg.Package.Name)
+		ownNames[n] = true
+		excluded[n] = true
 	}
 	if pkg.Lib != nil && pkg.Lib.Name != "" {
-		excluded[rustCrateIdent(pkg.Lib.Name)] = true
+		n := rustCrateIdent(pkg.Lib.Name)
+		ownNames[n] = true
+		excluded[n] = true
 	}
 	if hasWS {
 		for m := range r.cargoWorkspaceMembers(wsDir, ws) {
@@ -2073,6 +2173,17 @@ func (r *related) cargoCrates(from string) map[string]string {
 			d := parseCargoDep(raw)
 			if !d.ok || d.nonCratesIO {
 				patched[rustCrateIdent(key)] = true
+				if d.pkg != "" {
+					patched[rustCrateIdent(d.pkg)] = true
+				}
+			}
+		}
+		for spec, raw := range m.Replace {
+			d := parseCargoDep(raw)
+			if !d.ok || d.nonCratesIO {
+				if name := cargoReplaceCrate(spec); name != "" {
+					patched[rustCrateIdent(name)] = true
+				}
 				if d.pkg != "" {
 					patched[rustCrateIdent(d.pkg)] = true
 				}
@@ -2117,6 +2228,7 @@ func (r *related) cargoCrates(from string) map[string]string {
 				crateName = d.pkg
 			}
 			nonCratesIO := d.nonCratesIO
+			hasVersion := d.hasVersion
 
 			if d.workspace {
 				if !hasWS || ws.Workspace == nil {
@@ -2138,6 +2250,7 @@ func (r *related) cargoCrates(from string) map[string]string {
 					continue
 				}
 				nonCratesIO = nonCratesIO || wd.nonCratesIO
+				hasVersion = wd.hasVersion
 				if wd.pkg != "" {
 					crateName = wd.pkg
 				} else {
@@ -2147,24 +2260,31 @@ func (r *related) cargoCrates(from string) map[string]string {
 
 			normCrate := rustCrateIdent(crateName)
 			exclude := nonCratesIO ||
+				!hasVersion ||
 				rustStdCrates[ident] || rustStdCrates[normCrate] ||
 				excluded[normCrate] ||
+				(!buildScript && ownNames[ident]) ||
 				patched[normCrate]
 			record(ident, crateName, exclude)
 		}
 	}
 
-	addSection(pkg.Dependencies)
-	addSection(pkg.DevDependencies)
-	addSection(pkg.BuildDependencies)
-	for _, target := range slices.Sorted(maps.Keys(pkg.Target)) {
-		t := pkg.Target[target]
-		addSection(t.Dependencies)
-		addSection(t.DevDependencies)
-		addSection(t.BuildDependencies)
+	if buildScript {
+		addSection(pkg.BuildDependencies)
+		for _, target := range slices.Sorted(maps.Keys(pkg.Target)) {
+			addSection(pkg.Target[target].BuildDependencies)
+		}
+	} else {
+		addSection(pkg.Dependencies)
+		addSection(pkg.DevDependencies)
+		for _, target := range slices.Sorted(maps.Keys(pkg.Target)) {
+			t := pkg.Target[target]
+			addSection(t.Dependencies)
+			addSection(t.DevDependencies)
+		}
 	}
 
-	r.cargoDeps[pkgDir] = out
+	r.cargoDeps[cacheKey] = out
 	return out
 }
 

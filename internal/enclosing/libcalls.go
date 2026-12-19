@@ -222,20 +222,27 @@ func langOf(f *parsedFile) string {
 
 // rustUse is a binding created by a Rust use declaration in scope.
 type rustUse struct {
-	scope        scope // zero scope means file top level
+	modScope     scope // zero scope means file root module
+	scope        scope // equals modScope at the module's root
 	segments     []string
 	leadingColon bool
 }
 
-// rustGlob is a wildcard use declaration (use a::*) in scope.
+// rustGlob is a wildcard use declaration (use a::*) in scope. When
+// superDepth > 0, the glob is a relative super::...::* chain of that
+// depth (e.g. 1 for use super::*); 0 means an opaque glob from a crate
+// or another module path.
 type rustGlob struct {
-	scope scope // zero scope means file top level
+	modScope   scope // zero scope means file root module
+	scope      scope // equals modScope at the module's root
+	superDepth int
 }
 
 // rustShadow is an item or local binding that shadows a Rust name in scope
 // starting at from (zero means the whole scope).
 type rustShadow struct {
-	scope     scope // zero scope means file top level
+	modScope  scope // zero scope means file root module
+	scope     scope // equals modScope at the module's root
 	from      pos   // zero means whole scope
 	isTypeMod bool
 	isValue   bool
@@ -258,38 +265,93 @@ func newRustModule() *rustModule {
 	}
 }
 
-// inInlineMod reports whether p falls inside an inline mod { ... } item.
-func (m *rustModule) inInlineMod(p pos) bool {
+// enclosingInlineMod returns the innermost inline mod { ... } scope
+// containing p, or the zero scope for the file root module.
+func (m *rustModule) enclosingInlineMod(p pos) scope {
+	var best scope
 	if p.line == 0 {
-		return false
+		return best
 	}
 	for _, s := range m.inlineMods {
-		if s.contains(p) {
-			return true
+		if s.contains(p) && (best == (scope{}) || s.inside(best)) {
+			best = s
 		}
 	}
-	return false
+	return best
 }
 
-// addUse records that local is bound to segs by a use declaration in sc.
-func (m *rustModule) addUse(sc scope, local string, segs []string, leadingColon bool) {
+// parentInlineMod returns the enclosing module scope of inline module ms
+// within the same file, or false when ms is the file root (whose parent
+// lives in another file).
+func (m *rustModule) parentInlineMod(ms scope) (scope, bool) {
+	if ms == (scope{}) {
+		return scope{}, false
+	}
+	var best scope
+	for _, s := range m.inlineMods {
+		if s == ms || !s.contains(ms.start) || !s.contains(ms.end) {
+			continue
+		}
+		if best == (scope{}) || s.inside(best) {
+			best = s
+		}
+	}
+	return best, true
+}
+
+// superTarget walks depth parentInlineMod hops from ms, returning false if
+// the chain escapes the current file.
+func (m *rustModule) superTarget(ms scope, depth int) (scope, bool) {
+	if depth <= 0 {
+		return scope{}, false
+	}
+	var ok bool
+	for range depth {
+		ms, ok = m.parentInlineMod(ms)
+		if !ok {
+			return scope{}, false
+		}
+	}
+	return ms, true
+}
+
+// rustSuperGlobDepth returns the number of segments in a relative
+// super::...::* wildcard path, or 0 for any other glob.
+func rustSuperGlobDepth(segs []string, leading bool) int {
+	if leading || len(segs) == 0 {
+		return 0
+	}
+	for _, seg := range segs {
+		if seg != "super" {
+			return 0
+		}
+	}
+	return len(segs)
+}
+
+// addUse records that local is bound to segs by a use declaration in sc
+// within module ms.
+func (m *rustModule) addUse(ms, sc scope, local string, segs []string, leadingColon bool) {
 	if local == "" || local == "_" || len(segs) == 0 {
 		return
 	}
 	m.uses[local] = append(m.uses[local], rustUse{
+		modScope:     ms,
 		scope:        sc,
 		segments:     slices.Clone(segs),
 		leadingColon: leadingColon,
 	})
 }
 
-// addShadow records that name is shadowed in sc starting at from, in the
-// type/module namespace (isTypeMod) and/or value namespace (isValue).
-func (m *rustModule) addShadow(sc scope, from pos, name string, isTypeMod, isValue bool) {
+// addShadow records that name is shadowed in sc within module ms starting
+// at from, in the type/module namespace (isTypeMod) and/or value
+// namespace (isValue).
+func (m *rustModule) addShadow(ms, sc scope, from pos, name string, isTypeMod, isValue bool) {
 	if name == "" || name == "_" {
 		return
 	}
 	m.shadows[name] = append(m.shadows[name], rustShadow{
+		modScope:  ms,
 		scope:     sc,
 		from:      from,
 		isTypeMod: isTypeMod,
@@ -349,12 +411,10 @@ func rustPathSegments(n *node, lang *gotreesitter.Language, src []byte) (segs []
 }
 
 // readRustNode records inline mod ranges, use declarations, and shadowing
-// items or bindings from n into f.rs.
+// items or bindings from n into f.rs, scoped to its enclosing module.
 func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
 	rs := f.rs
-	if rs.inInlineMod(startPos(n)) {
-		return
-	}
+	ms := rs.enclosingInlineMod(startPos(n))
 	if t == "mod_item" && n.ChildByFieldName("body", lang) != nil {
 		rs.inlineMods = append(rs.inlineMods, scopeOf(n))
 	}
@@ -367,6 +427,11 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		switch p.Type(lang) {
 		case "source_file":
 			return scope{}, true
+		case "declaration_list":
+			if mod := f.parent(p); mod != nil && mod.Type(lang) == "mod_item" {
+				return scopeOf(mod), true
+			}
+			return scope{}, false
 		case "block":
 			return scopeOf(p), true
 		default:
@@ -376,22 +441,22 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 
 	switch t {
 	case "use_declaration":
-		sc, ok := rustUseScope(f, n, lang)
+		sc, ok := itemScope()
 		if !ok {
 			return
 		}
 		if arg := n.ChildByFieldName("argument", lang); arg != nil {
-			readRustUse(rs, sc, arg, nil, false, lang, src)
+			readRustUse(rs, ms, sc, arg, nil, false, lang, src)
 		}
 
 	case "mod_item", "enum_item", "union_item", "trait_item", "type_item", "extern_crate_declaration":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(sc, pos{}, name.Text(src), true, false)
+				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
 			}
 			if t == "extern_crate_declaration" {
 				if alias := n.ChildByFieldName("alias", lang); alias != nil {
-					rs.addShadow(sc, pos{}, alias.Text(src), true, false)
+					rs.addShadow(ms, sc, pos{}, alias.Text(src), true, false)
 				}
 			}
 		}
@@ -399,28 +464,28 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	case "struct_item":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(sc, pos{}, name.Text(src), true, true)
+				rs.addShadow(ms, sc, pos{}, name.Text(src), true, true)
 			}
 		}
 
 	case "function_item", "const_item", "static_item":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(sc, pos{}, name.Text(src), false, true)
+				rs.addShadow(ms, sc, pos{}, name.Text(src), false, true)
 			}
 		}
 
 	case "type_parameter":
 		if sc, ok := rustEnclosingItemScope(f, n, lang); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(sc, pos{}, name.Text(src), true, false)
+				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
 			}
 		}
 
 	case "const_parameter":
 		if sc, ok := rustEnclosingItemScope(f, n, lang); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(sc, pos{}, name.Text(src), false, true)
+				rs.addShadow(ms, sc, pos{}, name.Text(src), false, true)
 			}
 		}
 
@@ -432,7 +497,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 					if body := fn.ChildByFieldName("body", lang); body != nil {
 						sc := scopeOf(body)
 						for _, name := range rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src) {
-							rs.addShadow(sc, pos{}, name, false, true)
+							rs.addShadow(ms, sc, pos{}, name, false, true)
 						}
 					}
 				}
@@ -441,7 +506,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 					if body := cl.ChildByFieldName("body", lang); body != nil {
 						sc := scopeOf(body)
 						for _, name := range rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src) {
-							rs.addShadow(sc, pos{}, name, false, true)
+							rs.addShadow(ms, sc, pos{}, name, false, true)
 						}
 					}
 				}
@@ -464,7 +529,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				continue
 			}
 			for _, name := range rustPatternNames(c, lang, src) {
-				rs.addShadow(sc, pos{}, name, false, true)
+				rs.addShadow(ms, sc, pos{}, name, false, true)
 			}
 		}
 
@@ -473,7 +538,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			sc := scopeOf(p)
 			from := endPos(n)
 			for _, name := range rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src) {
-				rs.addShadow(sc, from, name, false, true)
+				rs.addShadow(ms, sc, from, name, false, true)
 			}
 		}
 
@@ -481,7 +546,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if body := n.ChildByFieldName("body", lang); body != nil {
 			sc := scopeOf(body)
 			for _, name := range rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src) {
-				rs.addShadow(sc, pos{}, name, false, true)
+				rs.addShadow(ms, sc, pos{}, name, false, true)
 			}
 		}
 
@@ -499,10 +564,12 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				body = p.ChildByFieldName("body", lang)
 			}
 			if body != nil {
-				sc := scopeOf(body)
-				from := endPos(n)
+				// Start after the let_condition so later && operands in a
+				// let_chain and the body are shadowed, but not its own
+				// initializer or the else branch.
+				sc := scope{start: endPos(n), end: endPos(body)}
 				for _, name := range rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src) {
-					rs.addShadow(sc, from, name, false, true)
+					rs.addShadow(ms, sc, pos{}, name, false, true)
 				}
 			}
 		}
@@ -512,35 +579,10 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			sc := scopeOf(n)
 			from := endPos(pat)
 			for _, name := range rustPatternNames(pat, lang, src) {
-				rs.addShadow(sc, from, name, false, true)
+				rs.addShadow(ms, sc, from, name, false, true)
 			}
 		}
 	}
-}
-
-// rustUseScope returns the scope a use declaration n applies to: zero for
-// the file's top level, the block's scope when inside a function body, or
-// false elsewhere (such as inside an inline mod).
-func rustUseScope(f *parsedFile, n *node, lang *gotreesitter.Language) (scope, bool) {
-	p := f.parent(n)
-	if p == nil {
-		return scope{}, false
-	}
-	if p.Type(lang) == "source_file" {
-		return scope{}, true
-	}
-	if p.Type(lang) != "block" {
-		return scope{}, false
-	}
-	for a := f.parent(p); a != nil; a = f.parent(a) {
-		switch a.Type(lang) {
-		case "function_item":
-			return scopeOf(p), true
-		case "mod_item", "source_file":
-			return scope{}, false
-		}
-	}
-	return scope{}, false
 }
 
 // rustEnclosingItemScope returns the scope of the innermost item around n
@@ -556,8 +598,8 @@ func rustEnclosingItemScope(f *parsedFile, n *node, lang *gotreesitter.Language)
 }
 
 // readRustUse expands a Rust use tree n under prefix and leading into
-// rs.uses and rs.globs for scope sc.
-func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading bool, lang *gotreesitter.Language, src []byte) {
+// rs.uses and rs.globs for scope sc within module ms.
+func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading bool, lang *gotreesitter.Language, src []byte) {
 	if n == nil {
 		return
 	}
@@ -565,16 +607,16 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 	case "identifier":
 		name := n.Text(src)
 		segs := append(slices.Clone(prefix), name)
-		rs.addUse(sc, name, segs, leading)
+		rs.addUse(ms, sc, name, segs, leading)
 
 	case "self":
 		if len(prefix) > 0 {
-			rs.addUse(sc, prefix[len(prefix)-1], prefix, leading)
+			rs.addUse(ms, sc, prefix[len(prefix)-1], prefix, leading)
 		}
 
 	case "crate", "super":
 		segs := append(slices.Clone(prefix), n.Text(src))
-		rs.addUse(sc, n.Text(src), segs, leading)
+		rs.addUse(ms, sc, n.Text(src), segs, leading)
 
 	case "scoped_identifier":
 		ps, lead, ok := rustPathSegments(n, lang, src)
@@ -585,7 +627,7 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 		if len(segs) > 1 && segs[len(segs)-1] == "self" {
 			segs = segs[:len(segs)-1]
 		}
-		rs.addUse(sc, segs[len(segs)-1], segs, leading || lead)
+		rs.addUse(ms, sc, segs[len(segs)-1], segs, leading || lead)
 
 	case "use_as_clause":
 		aliasNode := n.ChildByFieldName("alias", lang)
@@ -599,7 +641,7 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 		}
 		if pathNode.Type(lang) == "self" {
 			if len(prefix) > 0 {
-				rs.addUse(sc, alias, prefix, leading)
+				rs.addUse(ms, sc, alias, prefix, leading)
 			}
 			return
 		}
@@ -608,7 +650,7 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 			return
 		}
 		segs := append(slices.Clone(prefix), ps...)
-		rs.addUse(sc, alias, segs, leading || lead)
+		rs.addUse(ms, sc, alias, segs, leading || lead)
 
 	case "use_list":
 		for i := 0; i < n.NamedChildCount(); i++ {
@@ -616,7 +658,7 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 			if c.IsExtra() {
 				continue
 			}
-			readRustUse(rs, sc, c, prefix, leading, lang, src)
+			readRustUse(rs, ms, sc, c, prefix, leading, lang, src)
 		}
 
 	case "scoped_use_list":
@@ -627,7 +669,7 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 		p := n.ChildByFieldName("path", lang)
 		if p == nil {
 			// Leading "::" use list: use ::{a::b, c::*};
-			readRustUse(rs, sc, list, prefix, true, lang, src)
+			readRustUse(rs, ms, sc, list, prefix, true, lang, src)
 			return
 		}
 		ps, lead, ok := rustPathSegments(p, lang, src)
@@ -635,10 +677,35 @@ func readRustUse(rs *rustModule, sc scope, n *node, prefix []string, leading boo
 			return
 		}
 		segs := append(slices.Clone(prefix), ps...)
-		readRustUse(rs, sc, list, segs, leading || lead, lang, src)
+		readRustUse(rs, ms, sc, list, segs, leading || lead, lang, src)
 
 	case "use_wildcard":
-		rs.globs = append(rs.globs, rustGlob{scope: sc})
+		segs := slices.Clone(prefix)
+		lead := leading
+		okPath := true
+		for i := 0; i < n.NamedChildCount(); i++ {
+			c := n.NamedChild(i)
+			if c.IsExtra() {
+				continue
+			}
+			ps, pLead, ok := rustPathSegments(c, lang, src)
+			if !ok {
+				okPath = false
+			} else {
+				segs = append(segs, ps...)
+				lead = lead || pLead
+			}
+			break
+		}
+		depth := 0
+		if okPath {
+			depth = rustSuperGlobDepth(segs, lead)
+		}
+		rs.globs = append(rs.globs, rustGlob{
+			modScope:   ms,
+			scope:      sc,
+			superDepth: depth,
+		})
 	}
 }
 
@@ -706,19 +773,38 @@ var rustPreludeTraitMethods = set(
 // crate or module, never an external dependency.
 var rustRepoPrefixes = set("crate", "self", "super", "Self")
 
+// maxRustAliasHops caps how many chained use aliases are followed.
+const maxRustAliasHops = 8
+
 // rustLibraryCall reports whether c, a Rust call in f, calls a function
 // or associated function of a crates.io crate.
 func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
+	lc, exact, _ := r.resolveRustCall(f, c)
+	return lc, exact
+}
+
+// rustExcludedFromRelated reports whether Related must leave out Rust call
+// c: either it is a confirmed crates.io library call, or it is an
+// unprefixed path call starting with a crates.io dependency name that an
+// in-scope glob made unknown.
+func (r *related) rustExcludedFromRelated(f *parsedFile, c call) bool {
+	_, exact, globBlockedCrate := r.resolveRustCall(f, c)
+	return exact || globBlockedCrate
+}
+
+// resolveRustCall classifies Rust call c in f. exact is true when c is a
+// confirmed crates.io library call. globBlockedCrate is true when c is an
+// unprefixed path call whose leading segment names a crates.io dependency
+// of f's package, but an in-scope glob prevented exact resolution.
+func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact, globBlockedCrate bool) {
 	if f.rs == nil {
-		return LibraryCall{}, false
+		return LibraryCall{}, false, false
 	}
 	p := pos{c.line, c.col}
-	if f.rs.inInlineMod(p) {
-		return LibraryCall{}, false
-	}
+	ms := f.rs.enclosingInlineMod(p)
 	// Method calls (x.f()) are unknown: Rust values aren't typed.
 	if c.qualifier != "" && !c.path {
-		return LibraryCall{}, false
+		return LibraryCall{}, false, false
 	}
 
 	written := c.name
@@ -738,7 +824,7 @@ func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 
 	for _, s := range segments {
 		if !isIdent(s) {
-			return LibraryCall{}, false
+			return LibraryCall{}, false, false
 		}
 	}
 
@@ -746,52 +832,84 @@ func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 	usedLeading := leadingColon
 	if leadingColon {
 		if len(segments) < 2 {
-			return LibraryCall{}, false
+			return LibraryCall{}, false, false
 		}
 		resolved = segments
 	} else {
 		first := segments[0]
 		if rustRepoPrefixes[first] {
-			return LibraryCall{}, false
+			return LibraryCall{}, false, false
 		}
 		wantValue := len(segments) == 1
 
-		res, lead, fromUse, ok := f.rs.resolveFirst(first, p, wantValue)
+		res, lead, useScope, fromUse, globBlocked, ok := f.rs.resolveFirst(ms, first, p, wantValue)
 		if !ok {
-			return LibraryCall{}, false
+			if globBlocked && !wantValue {
+				if _, isCrate := r.cargoCrate(f.path, first); isCrate {
+					return LibraryCall{}, false, true
+				}
+			}
+			return LibraryCall{}, false, false
 		}
 		if fromUse {
 			usedLeading = lead
 			resolved = append(slices.Clone(res), segments[1:]...)
+			seen := map[string]bool{first: true}
+			hops := 0
+			for !usedLeading && len(resolved) > 0 {
+				cur := resolved[0]
+				if rustRepoPrefixes[cur] || rustStdCrates[cur] {
+					break
+				}
+				nextSegs, nextLead, nextScope, nextFromUse, ok := f.rs.resolveUseAlias(ms, useScope, cur)
+				if !ok {
+					return LibraryCall{}, false, false
+				}
+				if !nextFromUse {
+					break
+				}
+				if len(nextSegs) == 1 && nextSegs[0] == cur {
+					usedLeading = usedLeading || nextLead
+					break
+				}
+				if seen[cur] || hops >= maxRustAliasHops {
+					return LibraryCall{}, false, false
+				}
+				seen[cur] = true
+				hops++
+				resolved = append(slices.Clone(nextSegs), resolved[1:]...)
+				usedLeading = nextLead
+				useScope = nextScope
+			}
 		} else {
 			resolved = segments
 		}
 	}
 
 	if len(resolved) < 2 {
-		return LibraryCall{}, false
+		return LibraryCall{}, false, false
 	}
 	crateIdent := resolved[0]
 	if rustRepoPrefixes[crateIdent] || rustStdCrates[crateIdent] {
-		return LibraryCall{}, false
+		return LibraryCall{}, false, false
 	}
 
-	// A top-level module/type item of the same name shadows a crate path
-	// unless written with a leading "::".
-	if !usedLeading && f.rs.hasTopLevelTypeMod(crateIdent) {
-		return LibraryCall{}, false
+	// A module/type item of the same name at the enclosing module's root
+	// shadows a crate path unless written with a leading "::".
+	if !usedLeading && f.rs.hasModRootTypeMod(ms, crateIdent) {
+		return LibraryCall{}, false, false
 	}
 
 	pkg, ok := r.cargoCrate(f.path, crateIdent)
 	if !ok {
-		return LibraryCall{}, false
+		return LibraryCall{}, false, false
 	}
 
 	typ := ""
 	if len(resolved) >= 3 && capitalized(resolved[len(resolved)-2]) && !capitalized(resolved[len(resolved)-1]) {
 		typ = resolved[len(resolved)-2]
 		if rustPreludeTraitMethods[resolved[len(resolved)-1]] {
-			return LibraryCall{}, false
+			return LibraryCall{}, false, false
 		}
 	}
 
@@ -801,7 +919,7 @@ func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 		Package: pkg,
 		Method:  false,
 		Type:    typ,
-	}, true
+	}, true, false
 }
 
 // rustScopeContains reports whether p lies within sc (a zero scope
@@ -828,25 +946,78 @@ func rustScopeStrictlyInside(inner, outer scope) bool {
 	return inner.inside(outer)
 }
 
-// hasTopLevelTypeMod reports whether name is declared as a type or module
-// at the file's top level, shadowing a crate of the same name.
-func (m *rustModule) hasTopLevelTypeMod(name string) bool {
+// rustScopeEncloses reports whether outer equals or encloses inner.
+func rustScopeEncloses(outer, inner scope) bool {
+	return outer == inner || rustScopeStrictlyInside(inner, outer)
+}
+
+// hasModRootTypeMod reports whether name is declared as a type or module
+// at the root of module ms, shadowing a crate of the same name.
+func (m *rustModule) hasModRootTypeMod(ms scope, name string) bool {
 	for _, s := range m.shadows[name] {
-		if s.scope == (scope{}) && s.isTypeMod {
+		if s.modScope == ms && s.scope == ms && s.isTypeMod {
 			return true
 		}
 	}
 	return false
 }
 
-// resolveFirst resolves the leading identifier of a Rust path at p.
-// It returns (useSegments, leadingColon, fromUse, ok). ok is false when
-// shadowed, ambiguous, or possibly introduced by a glob use.
-func (m *rustModule) resolveFirst(name string, p pos, wantValue bool) (segs []string, leading, fromUse, ok bool) {
-	// Innermost matching shadow.
+// globMayProvide reports whether wildcard use g could introduce name in
+// the requested namespace. Opaque globs (crate globs or super::* chains
+// that escape the file) always return true; same-file super::...::*
+// globs return true only when the target parent module declares, imports,
+// or transitively glob-imports something that could provide name.
+func (m *rustModule) globMayProvide(g rustGlob, name string, wantValue bool, visited map[scope]bool) bool {
+	if g.superDepth <= 0 {
+		return true
+	}
+	target, ok := m.superTarget(g.modScope, g.superDepth)
+	if !ok {
+		return true
+	}
+	if visited[target] {
+		return true
+	}
+	visited[target] = true
+	defer delete(visited, target)
+
+	for _, s := range m.shadows[name] {
+		if s.modScope != target || s.scope != target {
+			continue
+		}
+		if (wantValue && s.isValue) || (!wantValue && s.isTypeMod) {
+			return true
+		}
+	}
+
+	for _, u := range m.uses[name] {
+		if u.modScope == target && u.scope == target {
+			return true
+		}
+	}
+
+	for _, pg := range m.globs {
+		if pg.modScope == target && pg.scope == target && m.globMayProvide(pg, name, wantValue, visited) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// resolveFirst resolves the leading identifier of a Rust path at p within
+// module ms. It returns (useSegments, leadingColon, useScope, fromUse,
+// globBlocked, ok). ok is false when shadowed, ambiguous, or possibly
+// introduced by an in-scope glob use; globBlocked is true only in the
+// glob case.
+func (m *rustModule) resolveFirst(ms scope, name string, p pos, wantValue bool) (segs []string, leading bool, useScope scope, fromUse, globBlocked, ok bool) {
+	// Innermost matching shadow in ms.
 	hasShadow := false
 	var shadowScope scope
 	for _, s := range m.shadows[name] {
+		if s.modScope != ms {
+			continue
+		}
 		matchNS := (wantValue && s.isValue) || (!wantValue && s.isTypeMod)
 		if !matchNS || !rustScopeContains(s.scope, p) {
 			continue
@@ -860,11 +1031,10 @@ func (m *rustModule) resolveFirst(name string, p pos, wantValue bool) (segs []st
 		}
 	}
 
-	// Innermost matching explicit use(s).
+	// Innermost matching explicit use(s) in ms.
 	var bestUses []rustUse
-	var useScope scope
 	for _, u := range m.uses[name] {
-		if !rustScopeContains(u.scope, p) {
+		if u.modScope != ms || !rustScopeContains(u.scope, p) {
 			continue
 		}
 		if len(bestUses) == 0 || rustScopeStrictlyInside(u.scope, useScope) {
@@ -877,31 +1047,77 @@ func (m *rustModule) resolveFirst(name string, p pos, wantValue bool) (segs []st
 
 	// Shadow at same or inner scope beats explicit use.
 	if hasShadow && (len(bestUses) == 0 || !rustScopeStrictlyInside(useScope, shadowScope)) {
-		return nil, false, false, false
+		return nil, false, scope{}, false, false, false
 	}
 
-	// Check globs: an inner glob strictly inside useScope makes the name
-	// unknown; with no explicit use, any glob in scope makes an
-	// unqualified call unknown (a qualified crate path like serde_json::f
-	// still resolves unless shadowed by an explicit item or use).
+	// Any in-scope glob that could supply name without an explicit use (or
+	// strictly inside the explicit use's scope) makes both unqualified and
+	// unprefixed path calls unknown.
 	for _, g := range m.globs {
-		if !rustScopeContains(g.scope, p) {
+		if g.modScope != ms || !rustScopeContains(g.scope, p) {
 			continue
 		}
-		if (len(bestUses) == 0 && wantValue) || (len(bestUses) > 0 && rustScopeStrictlyInside(g.scope, useScope)) {
-			return nil, false, false, false
+		if len(bestUses) == 0 || rustScopeStrictlyInside(g.scope, useScope) {
+			if m.globMayProvide(g, name, wantValue, map[scope]bool{ms: true}) {
+				return nil, false, scope{}, false, true, false
+			}
 		}
 	}
 
 	if len(bestUses) == 0 {
-		return nil, false, false, true
+		return nil, false, scope{}, false, false, true
 	}
 
 	first := bestUses[0]
 	for _, u := range bestUses[1:] {
 		if u.leadingColon != first.leadingColon || !slices.Equal(u.segments, first.segments) {
-			return nil, false, false, false
+			return nil, false, scope{}, false, false, false
 		}
 	}
-	return first.segments, first.leadingColon, true, true
+	return first.segments, first.leadingColon, useScope, true, false, true
+}
+
+// resolveUseAlias resolves the leading segment of a use target in the
+// type/module namespace at or enclosing sc within module ms.
+func (m *rustModule) resolveUseAlias(ms, sc scope, name string) (segs []string, leading bool, useScope scope, fromUse, ok bool) {
+	hasShadow := false
+	var shadowScope scope
+	for _, s := range m.shadows[name] {
+		if s.modScope != ms || !s.isTypeMod || !rustScopeEncloses(s.scope, sc) {
+			continue
+		}
+		if !hasShadow || rustScopeStrictlyInside(s.scope, shadowScope) {
+			shadowScope = s.scope
+			hasShadow = true
+		}
+	}
+
+	var bestUses []rustUse
+	for _, u := range m.uses[name] {
+		if u.modScope != ms || !rustScopeEncloses(u.scope, sc) {
+			continue
+		}
+		if len(bestUses) == 0 || rustScopeStrictlyInside(u.scope, useScope) {
+			useScope = u.scope
+			bestUses = []rustUse{u}
+		} else if u.scope == useScope {
+			bestUses = append(bestUses, u)
+		}
+	}
+
+	if hasShadow && (len(bestUses) == 0 || !rustScopeStrictlyInside(useScope, shadowScope)) {
+		return nil, false, scope{}, false, false
+	}
+
+	if len(bestUses) == 0 {
+		return nil, false, scope{}, false, true
+	}
+
+	first := bestUses[0]
+	for _, u := range bestUses[1:] {
+		if u.leadingColon != first.leadingColon || !slices.Equal(u.segments, first.segments) {
+			return nil, false, scope{}, false, false
+		}
+	}
+	return first.segments, first.leadingColon, useScope, true, true
 }

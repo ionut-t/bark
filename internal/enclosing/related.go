@@ -281,10 +281,8 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			types = append(types, r.importedClasses(f, l)...)
 			calls = append(calls, r.importedFunctions(f, l)...)
 			for _, c := range f.uses[l] {
-				if f.rs != nil {
-					if _, ok := r.rustLibraryCall(f, c); ok {
-						continue
-					}
+				if f.rs != nil && r.rustExcludedFromRelated(f, c) {
+					continue
 				}
 				if r.methodCall(f, c, c.line) {
 					c.at = c.line // lookupAll types its receiver
@@ -668,10 +666,8 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			return true
 		}
 
-		if rf.from.rs != nil && rf.c.kind == refCall {
-			if _, ok := r.rustLibraryCall(rf.from, rf.c); ok {
-				return true
-			}
+		if rf.from.rs != nil && rf.c.kind == refCall && r.rustExcludedFromRelated(rf.from, rf.c) {
+			return true
 		}
 
 		if !isName(rf.from.unalias(rf.c).name) && rf.from.localFunction(rf.c) == nil {
@@ -1756,7 +1752,7 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
 				continue
 			}
 			seen = true
-			if _, ok := r.rustLibraryCall(f, c); !ok {
+			if !r.rustExcludedFromRelated(f, c) {
 				return false
 			}
 		}

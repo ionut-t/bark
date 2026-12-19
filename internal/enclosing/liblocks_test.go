@@ -399,11 +399,12 @@ func TestCargoCrates(t *testing.T) {
 		want map[string]string
 	}{
 		{
-			name: "dependency sections and target deps",
+			name: "dependency sections and target deps exclude build deps from app code",
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "app"
 version = "0.1.0"
+edition = "2021"
 
 [dependencies]
 serde-yaml = "0.9"
@@ -428,21 +429,151 @@ pkg-config = "0.3"
 			want: map[string]string{
 				"serde_yaml": "serde-yaml",
 				"insta":      "insta",
-				"cc":         "cc",
 				"nix":        "nix",
 				"temp_dir":   "temp-dir",
+			},
+		},
+		{
+			name: "build script sees only build dependencies",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde-yaml = "0.9"
+
+[dev-dependencies]
+insta = "1.0"
+
+[build-dependencies]
+cc = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+nix = "0.29"
+
+[target.'cfg(unix)'.build-dependencies]
+pkg-config = "0.3"
+`,
+			},
+			from: "build.rs",
+			want: map[string]string{
+				"cc":         "cc",
 				"pkg_config": "pkg-config",
 			},
 		},
 		{
-			name: "renamed dependencies with and without version",
+			name: "build dependency alias does not shadow own lib name in app code",
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "app"
+edition = "2021"
+
+[lib]
+name = "helper"
+
+[dev-dependencies]
+helper = { package = "cc", version = "1.0" }
+
+[build-dependencies]
+helper = { package = "cc", version = "1.0" }
+`,
+			},
+			from: "src/main.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "build dependency alias is visible in build script",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[lib]
+name = "helper"
+
+[build-dependencies]
+helper = { package = "cc", version = "1.0" }
+`,
+			},
+			from: "build.rs",
+			want: map[string]string{
+				"helper": "cc",
+			},
+		},
+		{
+			name: "custom build script path",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+build = "scripts/gen.rs"
+
+[dependencies]
+serde_json = "1.0"
+
+[build-dependencies]
+cc = "1.0"
+`,
+			},
+			from: "scripts/gen.rs",
+			want: map[string]string{
+				"cc": "cc",
+			},
+		},
+		{
+			name: "custom build script path treats build.rs as app code",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+build = "scripts/gen.rs"
+
+[dependencies]
+serde_json = "1.0"
+
+[build-dependencies]
+cc = "1.0"
+`,
+			},
+			from: "build.rs",
+			want: map[string]string{
+				"serde_json": "serde_json",
+			},
+		},
+		{
+			name: "build false treats build.rs as app code",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+build = false
+
+[dependencies]
+serde_json = "1.0"
+
+[build-dependencies]
+cc = "1.0"
+`,
+			},
+			from: "build.rs",
+			want: map[string]string{
+				"serde_json": "serde_json",
+			},
+		},
+		{
+			name: "renamed dependencies require version or source",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
 
 [dependencies]
 foo = { package = "bar", version = "1" }
-my-foo = { package = "bar-baz" }
+my-foo = { package = "bar-baz", version = "1.0" }
+no-version = { package = "missing-ver" }
+empty = {}
 `,
 			},
 			from: "src/lib.rs",
@@ -450,6 +581,75 @@ my-foo = { package = "bar-baz" }
 				"foo":    "bar",
 				"my_foo": "bar-baz",
 			},
+		},
+		{
+			name: "omitted edition defaults to 2015 and is unknown",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+serde_json = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "explicit edition 2015 is unknown",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2015"
+
+[dependencies]
+serde_json = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "workspace inherited edition 2021 is supported",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+
+[workspace.package]
+edition = "2021"
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = { workspace = true }
+
+[dependencies]
+serde_json = "1.0"
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"serde_json": "serde_json",
+			},
+		},
+		{
+			name: "workspace inherited edition 2015 or missing is unknown",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+
+[workspace.package]
+edition = "2015"
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = { workspace = true }
+
+[dependencies]
+serde_json = "1.0"
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{},
 		},
 		{
 			name: "workspace inheritance and root package",
@@ -461,6 +661,7 @@ exclude = ["crates/excluded"]
 [workspace.dependencies]
 alpha = "1.0"
 beta-alias = { package = "beta-real", version = "2.0" }
+no-ver-ws = { package = "bad-ws" }
 local-ws = { path = "crates/local" }
 git-ws = { git = "https://example.com/repo.git" }
 priv-ws = { version = "1.0", registry = "private" }
@@ -468,17 +669,20 @@ idx-ws = { version = "1.0", registry-index = "https://registry.example.com" }
 
 [package]
 name = "root-app"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
 `,
 				"crates/app/Cargo.toml": `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
 beta-alias = { workspace = true }
 my-beta = { package = "beta-alias", workspace = true }
+no-ver-ws = { workspace = true }
 local-ws = { workspace = true }
 git-ws = { workspace = true }
 priv-ws = { workspace = true }
@@ -489,9 +693,11 @@ root-app = "0.1"
 `,
 				"crates/local/Cargo.toml": `[package]
 name = "local"
+edition = "2021"
 `,
 				"crates/excluded/Cargo.toml": `[package]
 name = "excluded-crate"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
@@ -516,6 +722,7 @@ util = { package = "real-util", version = "1.0" }
 `,
 				"sub/app/Cargo.toml": `[package]
 name = "app"
+edition = "2021"
 workspace = "../.."
 
 [dependencies]
@@ -532,6 +739,7 @@ util = { workspace = true }
 			repo: fakeRepo{
 				"sub/app/Cargo.toml": `[package]
 name = "app"
+edition = "2021"
 workspace = "../../../outside"
 
 [dependencies]
@@ -549,6 +757,7 @@ util = { workspace = true }
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "my-app"
+edition = "2021"
 
 [lib]
 name = "my_lib"
@@ -574,7 +783,7 @@ test = "1.0"
 			},
 		},
 		{
-			name: "patch crates-io overrides",
+			name: "patch crates-io and replace overrides",
 			repo: fakeRepo{
 				"Cargo.toml": `[workspace]
 members = ["crates/app"]
@@ -584,9 +793,14 @@ patched-path = { path = "vendor/patched-path" }
 patched-git = { git = "https://example.com/patched.git" }
 patched-reg = { version = "1.0", registry = "private" }
 patched-idx = { version = "1.0", registry-index = "https://priv.example/index" }
+
+[replace]
+"replaced-path:1.0.0" = { path = "vendor/replaced-path" }
+"https://github.com/rust-lang/crates.io-index#replaced-git:1.0.0" = { git = "https://example.com/replaced.git" }
 `,
 				"crates/app/Cargo.toml": `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 ok = "1.0"
@@ -594,6 +808,8 @@ patched-path = "1.0"
 patched-git = "1.0"
 patched-reg = "1.0"
 patched-idx = "1.0"
+replaced-path = "=1.0.0"
+replaced-git = "=1.0.0"
 `,
 			},
 			from: "crates/app/src/lib.rs",
@@ -606,12 +822,14 @@ patched-idx = "1.0"
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "parent"
+edition = "2021"
 
 [dependencies]
 parent-only = "1.0"
 `,
 				"sub/Cargo.toml": `[package]
 name = "child"
+edition = "2021"
 
 [dependencies]
 child-only = "1.0"
@@ -640,6 +858,7 @@ alpha = "1.0"
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "parent"
+edition = "2021"
 
 [dependencies]
 parent-only = "1.0"
@@ -656,6 +875,7 @@ name = broken
 			repo: fakeRepo{
 				"Cargo.toml": `[package]
 name = "app"
+edition = "2021"
 
 [dependencies]
 same = "1.0"
@@ -689,6 +909,7 @@ alpha = "1.0"
 `,
 				"crates/excluded/Cargo.toml": `[package]
 name = "excluded"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
@@ -712,6 +933,7 @@ alpha = "1.0"
 `,
 				"crates/vendor1/Cargo.toml": `[package]
 name = "vendor1"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
@@ -735,6 +957,7 @@ alpha = "1.0"
 `,
 				"crates/vendor1/sub/Cargo.toml": `[package]
 name = "vendor1-sub"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
@@ -757,6 +980,7 @@ alpha = "1.0"
 
 [package]
 name = "root"
+edition = "2021"
 
 [dependencies]
 alpha = { workspace = true }
@@ -765,9 +989,11 @@ nested-app = "0.1"
 `,
 				"crates/pkg1/Cargo.toml": `[package]
 name = "pkg1"
+edition = "2021"
 `,
 				"crates/app/Cargo.toml": `[package]
 name = "nested-app"
+edition = "2021"
 `,
 			},
 			from: "src/lib.rs",
