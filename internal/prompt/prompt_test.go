@@ -48,6 +48,9 @@ func TestStructuredReviewSystemReporting(t *testing.T) {
 	assert.Contains(t, loose, "Report every problem you can point to in the diff, including ones you are unsure about: "+
 		"a second reviewer checks each finding against the code and drops the ones that don't hold up")
 	assert.NotContains(t, loose, "leave it out")
+	assert.Contains(t, loose, "Check every changed file in the diff, including code moved or split into new files: "+
+		"a real defect in newly added lines is still a finding even if it came from deleted code.",
+		"a refactor's moved code is reviewed, not skipped as old")
 
 	for _, system := range []string{strict, loose} {
 		assert.Contains(t, system, "Don't report praise, or style issues a formatter or linter would catch.")

@@ -33,11 +33,15 @@ const (
 		"Don't report praise, or style issues a formatter or linter would catch. " +
 		"If you are unsure whether something is a problem, leave it out."
 	// reportLoose asks for the unsure problems too, for the check to judge:
-	// told to leave them out, models dropped real bugs they had seen.
+	// told to leave them out, models dropped real bugs they had seen. On a
+	// refactor that moves code into new files, models also skipped the moved
+	// code as old, missing the bugs it brought along.
 	reportLoose = "Report every problem you can point to in the diff, including ones you are unsure about: " +
 		"a second reviewer checks each finding against the code and drops the ones that don't hold up, " +
 		"so missing a real problem is worse than reporting one that turns out to be fine. " +
 		"For each, point at the specific code and explain the failure you suspect. " +
+		"Check every changed file in the diff, including code moved or split into new files: " +
+		"a real defect in newly added lines is still a finding even if it came from deleted code. " +
 		"Don't report praise, or style issues a formatter or linter would catch."
 )
 
