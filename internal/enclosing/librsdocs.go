@@ -61,6 +61,7 @@ func cargoHomeDir() string {
 
 // rsCrate is an installed crates.io crate verified by .cargo-ok.
 type rsCrate struct {
+	key       string
 	name      string
 	version   string
 	dir       string
@@ -72,6 +73,8 @@ type rsCrate struct {
 	// deps maps rustCrateIdent(key) -> Cargo package name; "" marks a
 	// conflicting or non-crates.io dependency.
 	deps              map[string]string
+	rootModLoaded     bool
+	rootMod           *rsMod
 	passMacrosLoaded  bool
 	passMacrosUnknown bool
 	passMacros        map[string]rsPassMacro
@@ -82,20 +85,22 @@ type rsPassMacro struct {
 	defKey string
 }
 
-// rsFile is a parsed .rs source file inside an installed crate.
-type rsFile struct {
-	crate *rsCrate
-	rel   string
-	src   []byte
-	root  *node
-	mod   *rsMod
+// rsParsedFile caches only the immutable parsed syntax of a crate .rs file;
+// logical rsMod instances are created per mount so parent links never collide.
+type rsParsedFile struct {
+	rel  string
+	src  []byte
+	root *node
 }
 
 // rsMod holds the indexed items, use declarations, inherent impls and
 // cached child modules of a Rust module block (file root or inline mod).
 type rsMod struct {
-	file   *rsFile
-	parent *rsMod
+	crate   *rsCrate
+	rel     string
+	fileSrc []byte
+	modKey  string
+	parent  *rsMod
 	// dir is the crate-relative directory against which child mod files
 	// resolve; pathBase is the directory against which #[path] attributes
 	// resolve (file's directory for non-mod files, dir for inline mods).
@@ -136,7 +141,7 @@ type rsMacroDef struct {
 }
 
 func rsMacroDefKey(m *rsMod, d rsMacroDef) string {
-	return m.file.crate.dir + "\x00" + m.file.rel + "\x00" + strconv.FormatUint(uint64(d.baseByte+d.node.StartByte()), 10)
+	return rsModKey(m) + "\x00" + strconv.FormatUint(uint64(d.baseByte+d.node.StartByte()), 10)
 }
 
 type rsMacroInvoc struct {
@@ -157,6 +162,7 @@ type rsDecl struct {
 	name         string
 	kind         string
 	node         *node
+	implNode     *node // enclosing inherent impl_item for associated methods
 	src          []byte
 	baseByte     uint32
 	isPub        bool
@@ -183,27 +189,26 @@ type rsUseEntry struct {
 
 // rsTarget is a resolved Rust item (declaration or direct module) in a crate.
 type rsTarget struct {
-	decl        rsDecl
-	resolvedMod *rsMod
-	crossCrate  bool
+	decl         rsDecl
+	resolvedMod  *rsMod
+	crossCrate   bool
+	fromEnumGlob bool
 }
 
 func rsModKey(m *rsMod) string {
-	return m.file.crate.dir + "\x00" + m.file.rel + "\x00" + strconv.FormatUint(uint64(m.baseByte+m.block.StartByte()), 10)
+	return m.modKey
 }
 
 func (t rsTarget) key() string {
 	if t.resolvedMod != nil {
 		return rsModKey(t.resolvedMod)
 	}
-	return t.decl.mod.file.crate.dir + "\x00" + t.decl.mod.file.rel + "\x00" + strconv.FormatUint(uint64(t.decl.baseByte+t.decl.node.StartByte()), 10)
+	return rsModKey(t.decl.mod) + "\x00" + strconv.FormatUint(uint64(t.decl.baseByte+t.decl.node.StartByte()), 10)
 }
 
 // rsVisitKey guards recursive resolution against re-export cycles.
 type rsVisitKey struct {
-	dir     string
-	rel     string
-	block   uint32
+	modKey  string
 	name    string
 	pubOnly bool
 	wantMod bool
@@ -238,13 +243,13 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 		return Piece{}, false, false
 	}
 
-	rootFile, _, _ := l.loadRsFile(cr, cr.root)
-	if rootFile == nil {
+	rootMod, _ := l.loadCrateRootMod(cr)
+	if rootMod == nil {
 		return Piece{}, false, false
 	}
 
 	visiting := map[rsVisitKey]bool{}
-	targets, unknown := l.resolveRsPath(rootFile.mod, segs, true, false, 0, visiting)
+	targets, unknown := l.resolveRsPath(rootMod, segs, true, false, 0, visiting)
 	if unknown {
 		return Piece{}, false, false
 	}
@@ -252,7 +257,11 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 	if len(targets) == 1 {
 		t := targets[0]
 		if t.resolvedMod == nil && t.decl.kind != "mod_item" && t.decl.kind != "extern_crate_declaration" {
-			return l.renderRsDecl(t.decl, segs[len(segs)-1], c.Package, t.decl.kind != "function_item" && t.decl.kind != "const_item" && t.decl.kind != "static_item")
+			display := segs[len(segs)-1]
+			if t.fromEnumGlob {
+				display = t.decl.name
+			}
+			return l.renderRsDecl(t.decl, display, c.Package, t.decl.kind != "function_item" && t.decl.kind != "const_item" && t.decl.kind != "static_item")
 		}
 		return Piece{}, false, false
 	}
@@ -266,7 +275,7 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 
 	typeSegs := segs[:len(segs)-1]
 	memberName := segs[len(segs)-1]
-	typeTargets, unknown := l.resolveRsPath(rootFile.mod, typeSegs, true, false, 0, map[rsVisitKey]bool{})
+	typeTargets, unknown := l.resolveRsPath(rootMod, typeSegs, true, false, 0, map[rsVisitKey]bool{})
 	if unknown || len(typeTargets) != 1 {
 		return Piece{}, false, false
 	}
@@ -349,7 +358,7 @@ func (l *libraryLookup) resolveRsTypeAlias(alias rsDecl) (rsDecl, bool, bool) {
 	if !ok || len(segs) == 0 {
 		return rsDecl{}, false, false
 	}
-	targets, unk := l.resolveUsePath(alias.mod, segs, leading, false, false, 0, map[rsVisitKey]bool{})
+	targets, unk := l.resolveUsePath(alias.mod, segs, leading, false, false, 0, map[rsVisitKey]bool{}, nil)
 	if unk {
 		return rsDecl{}, false, true
 	}
@@ -399,6 +408,7 @@ func matchingImplMethods(m *rsMod, imp rsImpl, method string, lang *gotreesitter
 			name:         method,
 			kind:         ct,
 			node:         child,
+			implNode:     imp.node,
 			src:          imp.src,
 			baseByte:     imp.baseByte,
 			isPub:        true,
@@ -444,7 +454,7 @@ func (l *libraryLookup) tryInherentShortcut(target rsDecl, method string) (decl 
 		if !ok || len(segs) == 0 {
 			continue
 		}
-		resolved, resUnk := l.resolveUsePath(target.mod, segs, leading, false, false, 0, map[rsVisitKey]bool{})
+		resolved, resUnk := l.resolveUsePath(target.mod, segs, leading, false, false, 0, map[rsVisitKey]bool{}, nil)
 		if resUnk {
 			return rsDecl{}, false, false, true
 		}
@@ -486,12 +496,12 @@ func (l *libraryLookup) tryInherentShortcut(target rsDecl, method string) (decl 
 // crate looking for inherent `impl` blocks whose type resolves to target
 // and that declare a `pub fn` named method.
 func (l *libraryLookup) findInherentMethods(target rsDecl, method string) ([]rsDecl, bool) {
-	cr := target.mod.file.crate
-	rootFile, _, capHit := l.loadRsFile(cr, cr.root)
+	cr := target.mod.crate
+	rootMod, capHit := l.loadCrateRootMod(cr)
 	if capHit {
 		return nil, true
 	}
-	if rootFile == nil {
+	if rootMod == nil {
 		return nil, false
 	}
 
@@ -524,7 +534,7 @@ func (l *libraryLookup) findInherentMethods(target rsDecl, method string) ([]rsD
 			if !ok || len(segs) == 0 {
 				continue
 			}
-			resolved, unk := l.resolveUsePath(m, segs, leading, false, false, 0, map[rsVisitKey]bool{})
+			resolved, unk := l.resolveUsePath(m, segs, leading, false, false, 0, map[rsVisitKey]bool{}, nil)
 			if unk {
 				return true
 			}
@@ -563,7 +573,7 @@ func (l *libraryLookup) findInherentMethods(target rsDecl, method string) ([]rsD
 		return false
 	}
 
-	if walk(rootFile.mod) {
+	if walk(rootMod) {
 		return nil, true
 	}
 	return found, false
@@ -591,7 +601,7 @@ func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsC
 	crateDirName := lockPkg.Name + "-" + lockPkg.Version
 	var realDir string
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "index.crates.io-") {
+		if !strings.HasPrefix(e.Name(), "index.crates.io-") && !strings.HasPrefix(e.Name(), "github.com-") {
 			continue
 		}
 		idxDir, ok := insideDir(regSrc, filepath.Join(regSrc, e.Name()))
@@ -613,6 +623,7 @@ func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsC
 	}
 
 	cr := &rsCrate{
+		key:       key,
 		name:      lockPkg.Name,
 		version:   lockPkg.Version,
 		dir:       realDir,
@@ -737,10 +748,11 @@ func readInsideRs(dir, p string) ([]byte, bool) {
 	return src, true
 }
 
-// loadRsFile reads and parses crate-relative rel, counting both hits and
-// misses toward maxRsFiles. exists reports whether the path existed on
-// disk (so an unreadable or escaping symlink does not fall back to mod.rs).
-func (l *libraryLookup) loadRsFile(cr *rsCrate, rel string) (f *rsFile, exists, capHit bool) {
+// loadRsParsedFile reads and caches the parsed syntax of crate-relative rel,
+// counting both hits and misses toward maxRsFiles. exists reports whether
+// the path existed on disk (so an unreadable or escaping symlink does not
+// fall back to mod.rs).
+func (l *libraryLookup) loadRsParsedFile(cr *rsCrate, rel string) (pf *rsParsedFile, exists, capHit bool) {
 	clean := cleanCrateRelPath(rel)
 	if clean == "" {
 		return nil, false, false
@@ -778,29 +790,48 @@ func (l *libraryLookup) loadRsFile(cr *rsCrate, rel string) (f *rsFile, exists, 
 		return nil, true, false
 	}
 
-	rf := &rsFile{
-		crate: cr,
-		rel:   clean,
-		src:   src,
-		root:  tree.RootNode(),
+	pf = &rsParsedFile{
+		rel:  clean,
+		src:  src,
+		root: tree.RootNode(),
 	}
-	pathBase := path.Dir(clean)
-	dir := pathBase
-	if clean != cr.root && path.Base(clean) != "mod.rs" {
-		dir = strings.TrimSuffix(clean, ".rs")
-	}
-	rf.mod = buildRsMod(rf, nil, dir, pathBase, rf.root, rf.src, 0)
+	l.rsFiles[key] = pf
+	return pf, true, false
+}
 
-	l.rsFiles[key] = rf
-	return rf, true, false
+// loadCrateRootMod loads and caches the root rsMod for cr (unique per cr so
+// two Cargo projects sharing a crate directory never share resolution state).
+func (l *libraryLookup) loadCrateRootMod(cr *rsCrate) (*rsMod, bool) {
+	if cr.rootModLoaded {
+		return cr.rootMod, false
+	}
+	pf, _, capHit := l.loadRsParsedFile(cr, cr.root)
+	if capHit {
+		return nil, true
+	}
+	cr.rootModLoaded = true
+	if pf == nil {
+		return nil, false
+	}
+	pathBase := path.Dir(pf.rel)
+	cr.rootMod = buildRsMod(cr, pf.rel, pf.src, nil, pathBase, pathBase, pf.root, pf.src, 0)
+	return cr.rootMod, false
 }
 
 // buildRsMod indexes the direct items, use declarations, macro definitions,
 // item-level macro invocations, and inherent impls of a Rust source_file or
 // inline mod declaration_list.
-func buildRsMod(file *rsFile, parent *rsMod, dir, pathBase string, block *node, src []byte, baseByte uint32) *rsMod {
+func buildRsMod(cr *rsCrate, rel string, fileSrc []byte, parent *rsMod, dir, pathBase string, block *node, src []byte, baseByte uint32) *rsMod {
+	prefix := cr.key
+	if parent != nil {
+		prefix = parent.modKey
+	}
+	modKey := prefix + "\x00" + rel + "\x00" + strconv.FormatUint(uint64(baseByte+block.StartByte()), 10)
 	m := &rsMod{
-		file:     file,
+		crate:    cr,
+		rel:      rel,
+		fileSrc:  fileSrc,
+		modKey:   modKey,
 		parent:   parent,
 		dir:      dir,
 		pathBase: pathBase,
@@ -984,12 +1015,12 @@ func (l *libraryLookup) loadPassMacros(cr *rsCrate) (map[string]rsPassMacro, boo
 	}
 	cr.passMacrosLoaded = true
 
-	rootFile, _, capHit := l.loadRsFile(cr, cr.root)
+	rootMod, capHit := l.loadCrateRootMod(cr)
 	if capHit {
 		cr.passMacrosUnknown = true
 		return nil, true
 	}
-	if rootFile == nil {
+	if rootMod == nil {
 		return nil, false
 	}
 
@@ -1033,7 +1064,7 @@ func (l *libraryLookup) loadPassMacros(cr *rsCrate) (map[string]rsPassMacro, boo
 		return false
 	}
 
-	if walk(rootFile.mod) {
+	if walk(rootMod) {
 		cr.passMacrosUnknown = true
 		return nil, true
 	}
@@ -1262,6 +1293,9 @@ func matchPassMacroTranscriber(toks []rsMacroTok, itemVar string) bool {
 	body := toks[1].children
 	i := 0
 	for i+1 < len(body) && body[i].kind == rsTokPunct && body[i].text == "#" && body[i+1].kind == rsTokGroup && body[i+1].delim == '[' {
+		if !isPassMacroAllowedAttrTokens(body[i+1].children) {
+			return false
+		}
 		i += 2
 	}
 	if len(body)-i != 2 {
@@ -1269,6 +1303,27 @@ func matchPassMacroTranscriber(toks []rsMacroTok, itemVar string) bool {
 	}
 	return body[i].kind == rsTokPunct && body[i].text == "$" &&
 		body[i+1].kind == rsTokIdent && body[i+1].text == itemVar
+}
+
+// isPassMacroAllowedAttrTokens reports whether the tokens inside a `#[...]`
+// attribute emitted by a pass-through macro are only `cfg(...)`, doc
+// attributes (`doc = ...`, `doc(...)`), or doc-only `cfg_attr(...)`.
+func isPassMacroAllowedAttrTokens(toks []rsMacroTok) bool {
+	if isRustDocAttrTokens(toks) {
+		return true
+	}
+	if len(toks) >= 2 && toks[0].kind == rsTokPunct && toks[0].text == ":" && toks[1].kind == rsTokPunct && toks[1].text == ":" {
+		toks = toks[2:]
+	}
+	if len(toks) >= 3 &&
+		toks[0].kind == rsTokIdent && (toks[0].text == "core" || toks[0].text == "std") &&
+		toks[1].kind == rsTokPunct && toks[1].text == ":" &&
+		toks[2].kind == rsTokPunct && toks[2].text == ":" {
+		toks = toks[3:]
+	}
+	return len(toks) == 2 &&
+		toks[0].kind == rsTokIdent && toks[0].text == "cfg" &&
+		toks[1].kind == rsTokGroup && toks[1].delim == '('
 }
 
 func stripOuterDelim(s string) (string, bool) {
@@ -1632,7 +1687,7 @@ func (l *libraryLookup) ensureModMacrosExpanded(m *rsMod) bool {
 		return false
 	}
 
-	pass, unk := l.loadPassMacros(m.file.crate)
+	pass, unk := l.loadPassMacros(m.crate)
 	if unk {
 		m.macrosUnknown = true
 		return true
@@ -1710,7 +1765,9 @@ func (l *libraryLookup) ensureModMacrosExpanded(m *rsMod) bool {
 	return false
 }
 
-// loadSubmod resolves and caches the child module declared by decl in m.
+// loadSubmod resolves and caches the child module declared by decl in m,
+// creating a fresh rsMod instance over the cached parsed syntax so each
+// mount keeps its own parent chain.
 func (l *libraryLookup) loadSubmod(m *rsMod, decl rsDecl) (*rsMod, bool) {
 	key := strconv.FormatUint(uint64(decl.baseByte+decl.node.StartByte()), 10)
 	if cached, ok := m.loaded[key]; ok {
@@ -1724,16 +1781,29 @@ func (l *libraryLookup) loadSubmod(m *rsMod, decl rsDecl) (*rsMod, bool) {
 	}
 
 	if body := decl.node.ChildByFieldName("body", lang); body != nil {
-		dir := path.Join(m.dir, decl.name)
 		if decl.hasPath {
-			clean := cleanCrateRelPath(path.Join(m.pathBase, decl.pathAttr))
-			if clean == "" {
+			m.loaded[key] = rsSubmodResult{unknown: true}
+			return nil, true
+		}
+		dir := path.Join(m.dir, decl.name)
+		sub := buildRsMod(m.crate, m.rel, m.fileSrc, m, dir, dir, body, decl.src, decl.baseByte)
+		m.loaded[key] = rsSubmodResult{mod: sub}
+		return sub, false
+	}
+
+	mountFile := func(pf *rsParsedFile) (*rsMod, bool) {
+		for anc := m; anc != nil; anc = anc.parent {
+			if anc.rel == pf.rel {
 				m.loaded[key] = rsSubmodResult{unknown: true}
 				return nil, true
 			}
-			dir = path.Dir(clean)
 		}
-		sub := buildRsMod(m.file, m, dir, dir, body, decl.src, decl.baseByte)
+		pathBase := path.Dir(pf.rel)
+		dir := pathBase
+		if pf.rel != m.crate.root && path.Base(pf.rel) != "mod.rs" {
+			dir = strings.TrimSuffix(pf.rel, ".rs")
+		}
+		sub := buildRsMod(m.crate, pf.rel, pf.src, m, dir, pathBase, pf.root, pf.src, 0)
 		m.loaded[key] = rsSubmodResult{mod: sub}
 		return sub, false
 	}
@@ -1744,31 +1814,27 @@ func (l *libraryLookup) loadSubmod(m *rsMod, decl rsDecl) (*rsMod, bool) {
 			m.loaded[key] = rsSubmodResult{unknown: true}
 			return nil, true
 		}
-		f, exists, capHit := l.loadRsFile(m.file.crate, rel)
+		pf, exists, capHit := l.loadRsParsedFile(m.crate, rel)
 		if capHit {
 			return nil, true
 		}
-		if f == nil {
+		if pf == nil {
 			m.loaded[key] = rsSubmodResult{unknown: exists}
 			return nil, exists
 		}
-		f.mod.parent = m
-		m.loaded[key] = rsSubmodResult{mod: f.mod}
-		return f.mod, false
+		return mountFile(pf)
 	}
 
 	for _, cand := range []string{
 		path.Join(m.dir, decl.name+".rs"),
 		path.Join(m.dir, decl.name, "mod.rs"),
 	} {
-		f, exists, capHit := l.loadRsFile(m.file.crate, cand)
+		pf, exists, capHit := l.loadRsParsedFile(m.crate, cand)
 		if capHit {
 			return nil, true
 		}
-		if f != nil {
-			f.mod.parent = m
-			m.loaded[key] = rsSubmodResult{mod: f.mod}
-			return f.mod, false
+		if pf != nil {
+			return mountFile(pf)
 		}
 		if exists {
 			m.loaded[key] = rsSubmodResult{unknown: true}
@@ -1850,21 +1916,21 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 		sub, unk := l.loadSubmod(t.decl.mod, t.decl)
 		return sub, pubOnly, unk
 	case "extern_crate_declaration":
-		cr, unk := l.resolveCrossCrate(t.decl.mod.file.crate, t.decl.externCrate)
+		cr, unk := l.resolveCrossCrate(t.decl.mod.crate, t.decl.externCrate)
 		if unk {
 			return nil, true, true
 		}
 		if cr == nil {
 			return nil, true, false
 		}
-		rootFile, _, capHit := l.loadRsFile(cr, cr.root)
+		rootMod, capHit := l.loadCrateRootMod(cr)
 		if capHit {
 			return nil, true, true
 		}
-		if rootFile == nil {
+		if rootMod == nil {
 			return nil, true, false
 		}
-		return rootFile.mod, true, false
+		return rootMod, true, false
 	default:
 		return nil, pubOnly, false
 	}
@@ -1880,9 +1946,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly, wantMod boo
 		return nil, true
 	}
 	vk := rsVisitKey{
-		dir:     m.file.crate.dir,
-		rel:     m.file.rel,
-		block:   m.baseByte + m.block.StartByte(),
+		modKey:  rsModKey(m),
 		name:    name,
 		pubOnly: pubOnly,
 		wantMod: wantMod,
@@ -1895,6 +1959,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly, wantMod boo
 
 	var out []rsTarget
 	seen := map[string]bool{}
+	explicitFound := false
 	add := func(t rsTarget) {
 		k := t.key()
 		if !seen[k] {
@@ -1909,6 +1974,11 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly, wantMod boo
 		}
 		isModKind := d.kind == "mod_item" || d.kind == "extern_crate_declaration"
 		if wantMod && !isModKind {
+			if d.kind != "function_item" && d.kind != "const_item" && d.kind != "static_item" {
+				// Type-namespace items shadow glob-imported modules of the same name
+				// (and stop enum globs from recursing through sibling globs).
+				explicitFound = true
+			}
 			continue
 		}
 		if !wantMod && isModKind {
@@ -1917,13 +1987,14 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly, wantMod boo
 		add(rsTarget{decl: d})
 	}
 
-	explicitFound := len(out) > 0
-	for _, u := range m.uses[name] {
+	explicitFound = explicitFound || len(out) > 0
+	for i := range m.uses[name] {
+		u := &m.uses[name][i]
 		if pubOnly && !u.isPub {
 			continue
 		}
 		explicitFound = true
-		res, unk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, wantMod, depth+1, visiting)
+		res, unk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, wantMod, depth+1, visiting, u)
 		if unk {
 			return nil, true
 		}
@@ -1945,6 +2016,19 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly, wantMod boo
 			return nil, true
 		}
 		if globMod == nil {
+			if wantMod {
+				continue
+			}
+			enumTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, g.isPub, false, depth+1, visiting, nil)
+			if unk || len(enumTargets) > 1 {
+				return nil, true
+			}
+			if len(enumTargets) == 1 && enumTargets[0].decl.kind == "enum_item" && hasEnumVariant(enumTargets[0].decl.node, enumTargets[0].decl.src, name) {
+				add(rsTarget{
+					decl:         enumTargets[0].decl,
+					fromEnumGlob: true,
+				})
+			}
 			continue
 		}
 		res, unk := l.resolveInMod(globMod, name, true, wantMod, depth+1, visiting)
@@ -1968,7 +2052,7 @@ func (l *libraryLookup) resolveUseMod(m *rsMod, segs []string, leading, fromPubU
 		return nil, depth > maxRsHops
 	}
 
-	targets, unk := l.resolveUsePath(m, segs, leading, false, true, depth, visiting)
+	targets, unk := l.resolveUsePath(m, segs, leading, false, true, depth, visiting, nil)
 	if unk {
 		return nil, true
 	}
@@ -1997,7 +2081,7 @@ func (l *libraryLookup) resolveUseMod(m *rsMod, segs []string, leading, fromPubU
 
 // resolveUsePath resolves a path appearing inside a use declaration or
 // inherent impl type in module m.
-func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPubUse, wantMod bool, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
+func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPubUse, wantMod bool, depth int, visiting map[rsVisitKey]bool, excludeUse *rsUseEntry) ([]rsTarget, bool) {
 	if len(segs) == 0 || depth > maxRsHops {
 		return nil, depth > maxRsHops
 	}
@@ -2012,32 +2096,32 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 		return nil, true
 	}
 
-	rootMod, rest, startCross, ok := l.useStart(m, segs, leading)
+	rootMod, rest, startCross, ok := l.useStart(m, segs, leading, excludeUse)
 	if !ok {
 		return nil, false
 	}
 	if startCross {
-		cr, unk := l.resolveCrossCrate(m.file.crate, segs[0])
+		cr, unk := l.resolveCrossCrate(m.crate, segs[0])
 		if unk {
 			return nil, true
 		}
 		if cr == nil {
 			return nil, false
 		}
-		rootFile, _, capHit := l.loadRsFile(cr, cr.root)
+		crRootMod, capHit := l.loadCrateRootMod(cr)
 		if capHit {
 			return nil, true
 		}
-		if rootFile == nil {
+		if crRootMod == nil {
 			return nil, false
 		}
 		if len(rest) == 0 {
 			if !wantMod {
 				return nil, false
 			}
-			return []rsTarget{{resolvedMod: rootFile.mod, crossCrate: true}}, false
+			return []rsTarget{{resolvedMod: crRootMod, crossCrate: true}}, false
 		}
-		return l.resolveRsPath(rootFile.mod, rest, true, wantMod, depth+1, visiting)
+		return l.resolveRsPath(crRootMod, rest, true, wantMod, depth+1, visiting)
 	}
 
 	if len(rest) == 0 {
@@ -2106,8 +2190,18 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 	return out, false
 }
 
+func hasOtherUse(m *rsMod, name string, exclude *rsUseEntry) bool {
+	entries := m.uses[name]
+	for i := range entries {
+		if &entries[i] != exclude {
+			return true
+		}
+	}
+	return false
+}
+
 // useStart determines the starting module or cross-crate root for a use path.
-func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool) (rootMod *rsMod, rest []string, crossCrate, ok bool) {
+func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool, excludeUse *rsUseEntry) (rootMod *rsMod, rest []string, crossCrate, ok bool) {
 	first := segs[0]
 	switch {
 	case first == "self" && !leading:
@@ -2133,7 +2227,7 @@ func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool) (rootMod
 		return root, segs[1:], false, true
 
 	case leading:
-		if m.file.crate.selfNames[first] {
+		if m.crate.selfNames[first] {
 			root := m
 			for root.parent != nil {
 				root = root.parent
@@ -2143,9 +2237,9 @@ func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool) (rootMod
 		return nil, segs[1:], true, true
 
 	default:
-		if m.parent == nil || m.file.crate.edition == "2015" {
+		if m.parent == nil || m.crate.edition == "2015" {
 			// In crate root (or edition 2015), unprefixed use paths may name a local item or crate.
-			if len(m.decls[first]) > 0 || len(m.uses[first]) > 0 {
+			if len(m.decls[first]) > 0 || hasOtherUse(m, first, excludeUse) {
 				return m, segs, false, true
 			}
 			root := m
@@ -2156,10 +2250,10 @@ func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool) (rootMod
 				return root, segs, false, true
 			}
 		}
-		if len(m.decls[first]) > 0 || len(m.uses[first]) > 0 {
+		if len(m.decls[first]) > 0 || hasOtherUse(m, first, excludeUse) {
 			return m, segs, false, true
 		}
-		if isModernRustEdition(m.file.crate.edition) && l.hasCrossCrate(m.file.crate, first) {
+		if isModernRustEdition(m.crate.edition) && l.hasCrossCrate(m.crate, first) {
 			return nil, segs[1:], true, true
 		}
 		return m, segs, false, true
@@ -2513,12 +2607,14 @@ const (
 )
 
 type rsGenericParam struct {
-	kind rsParamKind
-	name string
+	kind      rsParamKind
+	name      string
+	hasBounds bool
 }
 
 // parseRsTypeParams extracts the ordered list of generic parameters from a
 // type_parameters node, returning ok=false for unrecognized parameter kinds.
+// hasBounds is true when a parameter has any bound other than `?Sized`.
 func parseRsTypeParams(tp *node, lang *gotreesitter.Language, src []byte) ([]rsGenericParam, bool) {
 	if tp == nil {
 		return nil, true
@@ -2534,19 +2630,45 @@ func parseRsTypeParams(tp *node, lang *gotreesitter.Language, src []byte) ([]rsG
 			if nameNode == nil {
 				return nil, false
 			}
-			out = append(out, rsGenericParam{kind: rsParamLifetime, name: nameNode.Text(src)})
+			out = append(out, rsGenericParam{
+				kind:      rsParamLifetime,
+				name:      nameNode.Text(src),
+				hasBounds: c.ChildByFieldName("bounds", lang) != nil,
+			})
 		case "type_parameter":
 			nameNode := c.ChildByFieldName("name", lang)
 			if nameNode == nil {
 				return nil, false
 			}
-			out = append(out, rsGenericParam{kind: rsParamType, name: nameNode.Text(src)})
+			hasBounds := false
+			if bounds := c.ChildByFieldName("bounds", lang); bounds != nil {
+				for j := 0; j < bounds.NamedChildCount(); j++ {
+					bc := bounds.NamedChild(j)
+					bt := bc.Type(lang)
+					if bt == "line_comment" || bt == "block_comment" {
+						continue
+					}
+					if bt == "removed_trait_bound" && strings.Join(strings.Fields(bc.Text(src)), "") == "?Sized" {
+						continue
+					}
+					hasBounds = true
+					break
+				}
+			}
+			out = append(out, rsGenericParam{
+				kind:      rsParamType,
+				name:      nameNode.Text(src),
+				hasBounds: hasBounds,
+			})
 		case "const_parameter":
 			nameNode := c.ChildByFieldName("name", lang)
 			if nameNode == nil {
 				return nil, false
 			}
-			out = append(out, rsGenericParam{kind: rsParamConst, name: nameNode.Text(src)})
+			out = append(out, rsGenericParam{
+				kind: rsParamConst,
+				name: nameNode.Text(src),
+			})
 		default:
 			return nil, false
 		}
@@ -2556,8 +2678,13 @@ func parseRsTypeParams(tp *node, lang *gotreesitter.Language, src []byte) ([]rsG
 
 // implCoversAllInstances reports whether imp applies to every instance of
 // target: no generics, or `impl<A, B> Type<A, B>` using the impl's own
-// distinct parameters in order (bounds allowed).
+// distinct parameters in order with no bounds (only `?Sized`) and no where clause.
 func implCoversAllInstances(target rsDecl, imp rsImpl, lang *gotreesitter.Language) bool {
+	for i := 0; i < imp.node.NamedChildCount(); i++ {
+		if imp.node.NamedChild(i).Type(lang) == "where_clause" {
+			return false
+		}
+	}
 	targetParams, ok := parseRsTypeParams(target.node.ChildByFieldName("type_parameters", lang), lang, target.src)
 	if !ok {
 		return false
@@ -2581,7 +2708,7 @@ func implCoversAllInstances(target rsDecl, imp rsImpl, lang *gotreesitter.Langua
 
 	seenParams := map[string]bool{}
 	for _, p := range implParams {
-		if p.name == "'static" || p.name == "'_" || seenParams[p.name] {
+		if p.hasBounds || p.name == "'static" || p.name == "'_" || seenParams[p.name] {
 			return false
 		}
 		seenParams[p.name] = true
@@ -2733,8 +2860,41 @@ func hasTraitMethod(traitNode *node, src []byte, name string) bool {
 func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, isType bool) (Piece, bool, bool) {
 	lang := rsLanguage()
 	src := decl.src
-	cr := decl.mod.file.crate
+	cr := decl.mod.crate
 	withDoc := !l.cargoPkgChanged(callPkg) && !l.cargoPkgChanged(cr.name)
+
+	var implLines []string
+	if decl.implNode != nil {
+		implFrom := lineIndent(src, decl.implNode.StartByte())
+		implTo := decl.implNode.EndByte()
+		if ib := decl.implNode.ChildByFieldName("body", lang); ib != nil {
+			implTo = ib.StartByte()
+			for implTo > implFrom && (src[implTo-1] == ' ' || src[implTo-1] == '\t' || src[implTo-1] == '\n' || src[implTo-1] == '\r') {
+				implTo--
+			}
+		}
+		if longRsIdent(decl.implNode, src, implTo, nil) {
+			return Piece{}, false, false
+		}
+		var implRepls []rsByteEdit
+		if !withDoc {
+			implRepls = rsCommentCutEdits(src, implFrom, implTo, descendants(decl.implNode, lang, "line_comment", "block_comment", "attribute_item"))
+		}
+		implRendered := applyRsEdits(src, implFrom, implTo, implRepls)
+		for line := range strings.SplitSeq(implRendered, "\n") {
+			trimmed := strings.TrimRight(line, " \t\r")
+			if !withDoc && strings.TrimSpace(trimmed) == "" {
+				continue
+			}
+			implLines = append(implLines, trimmed)
+		}
+		for len(implLines) > 0 && strings.TrimSpace(implLines[0]) == "" {
+			implLines = implLines[1:]
+		}
+		for len(implLines) > 0 && strings.TrimSpace(implLines[len(implLines)-1]) == "" {
+			implLines = implLines[:len(implLines)-1]
+		}
+	}
 
 	from := decl.node.StartByte()
 	if withDoc && len(decl.docs) > 0 {
@@ -2743,7 +2903,6 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	from = lineIndent(src, from)
 
 	to := decl.node.EndByte()
-	var cuts [][2]uint32
 	var repls []rsByteEdit
 
 	switch decl.kind {
@@ -2776,21 +2935,14 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	}
 
 	if !withDoc {
-		for _, c := range descendants(decl.node, lang, "line_comment", "block_comment", "attribute_item") {
-			if c.StartByte() >= from && c.EndByte() <= to {
-				cuts = append(cuts, [2]uint32{c.StartByte(), c.EndByte()})
-			}
-		}
+		repls = append(repls, rsCommentCutEdits(src, from, to, descendants(decl.node, lang, "line_comment", "block_comment", "attribute_item"))...)
 	} else if len(decl.skipComments) > 0 {
 		for _, c := range decl.skipComments {
 			if c.StartByte() >= from && c.EndByte() <= decl.node.StartByte() {
 				cs, ce := rsCommentCutRange(src, c.StartByte(), c.EndByte(), from, decl.node.StartByte())
-				cuts = append(cuts, [2]uint32{cs, ce})
+				repls = append(repls, rsByteEdit{start: cs, end: ce, text: ""})
 			}
 		}
-	}
-	for _, cut := range cuts {
-		repls = append(repls, rsByteEdit{start: cut[0], end: cut[1], text: ""})
 	}
 	slices.SortFunc(repls, func(a, b rsByteEdit) int {
 		if a.start != b.start {
@@ -2799,10 +2951,11 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		return int(b.end - a.end)
 	})
 
-	limit := maxLibraryPieceLines
+	limit := maxLibraryPieceLines - len(implLines)
 	if isType {
-		limit = maxLibraryTypeLines
+		limit = maxLibraryTypeLines - len(implLines)
 	}
+	limit = max(limit, 0)
 	var lines []string
 	if withDoc && from < decl.node.StartByte() {
 		prefixLines, isAttr, docGroup, mergedTail := renderRsPrefixWithAttrMask(src, from, decl.node.StartByte(), repls, decl.docs, lang)
@@ -2902,12 +3055,15 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 			lines = lines[:limit]
 		}
 	}
+	if len(implLines) > 0 {
+		lines = append(implLines, lines...)
+	}
 	if tooLong(lines) {
 		return Piece{}, false, false
 	}
 
 	absFrom := decl.baseByte + from
-	startLine := strings.Count(string(decl.mod.file.src[:absFrom]), "\n") + 1
+	startLine := strings.Count(string(decl.mod.fileSrc[:absFrom]), "\n") + 1
 	endLine := startLine + strings.Count(string(src[from:to]), "\n")
 
 	label := "declaration of " + displayName + " in " + cr.name + " " + cr.version
@@ -2916,12 +3072,74 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	}
 
 	return Piece{
-		Path:  cr.name + "@" + cr.version + "/" + decl.mod.file.rel,
+		Path:  cr.name + "@" + cr.version + "/" + decl.mod.rel,
 		Start: startLine,
 		End:   max(endLine, startLine),
 		Label: label,
 		Lines: lines,
 	}, isType, true
+}
+
+// rsCommentCutEdits builds merged replacement edits for comment/attribute nodes
+// within src[from:to], emitting a single space when removing a span would
+// otherwise merge two adjacent tokens.
+func rsCommentCutEdits(src []byte, from, to uint32, nodes []*node) []rsByteEdit {
+	type byteRange struct{ start, end uint32 }
+	var spans []byteRange
+	for _, c := range nodes {
+		if c.StartByte() >= from && c.EndByte() <= to {
+			spans = append(spans, byteRange{start: c.StartByte(), end: c.EndByte()})
+		}
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	slices.SortFunc(spans, func(a, b byteRange) int {
+		if a.start != b.start {
+			return int(a.start - b.start)
+		}
+		return int(a.end - b.end)
+	})
+
+	merged := spans[:1]
+	for _, sp := range spans[1:] {
+		last := &merged[len(merged)-1]
+		if sp.start <= last.end {
+			if sp.end > last.end {
+				last.end = sp.end
+			}
+			continue
+		}
+		merged = append(merged, sp)
+	}
+
+	edits := make([]rsByteEdit, 0, len(merged))
+	for _, sp := range merged {
+		text := ""
+		if needsRsTokenSpace(src, sp.start, sp.end, from, to) {
+			text = " "
+		}
+		edits = append(edits, rsByteEdit{start: sp.start, end: sp.end, text: text})
+	}
+	return edits
+}
+
+func needsRsTokenSpace(src []byte, start, end, from, to uint32) bool {
+	if start <= from || end >= to {
+		return false
+	}
+	prev := src[start-1]
+	next := src[end]
+	isWS := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+	}
+	if isWS(prev) || isWS(next) {
+		return false
+	}
+	if prev == '(' || prev == '[' || prev == '{' || next == ')' || next == ']' || next == '}' || next == ',' || next == ';' {
+		return false
+	}
+	return true
 }
 
 type rsByteEdit struct {
@@ -3042,14 +3260,21 @@ func renderRsPrefixWithAttrMask(src []byte, from, split uint32, repls []rsByteEd
 	var keepAttrs []byteRange
 	var docAttrs []byteRange
 	for _, d := range docs {
-		if d.Type(lang) != "attribute_item" || d.EndByte() <= from || d.StartByte() >= split {
+		if d.EndByte() <= from || d.StartByte() >= split {
 			continue
 		}
 		br := byteRange{start: d.StartByte(), end: d.EndByte()}
-		if isRustDocAttr(d, lang, src) {
-			docAttrs = append(docAttrs, br)
-		} else {
-			keepAttrs = append(keepAttrs, br)
+		switch d.Type(lang) {
+		case "attribute_item":
+			if isRustDocAttr(d, lang, src) {
+				docAttrs = append(docAttrs, br)
+			} else {
+				keepAttrs = append(keepAttrs, br)
+			}
+		case "block_comment":
+			if isOuterDocComment(d, lang, src) {
+				docAttrs = append(docAttrs, br)
+			}
 		}
 	}
 	sortRanges(keepAttrs)

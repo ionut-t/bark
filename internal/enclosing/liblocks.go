@@ -3,7 +3,9 @@ package enclosing
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1517,8 +1519,8 @@ func tomlChains(lines []string) []*entry {
 	out := make([]*entry, len(lines))
 	var cur *entry
 	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "[[package]]" {
+		line = strings.TrimSpace(stripUnquotedComment(line))
+		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") && strings.TrimSpace(line[2:len(line)-2]) == "package" {
 			cur = &entry{}
 			continue
 		}
@@ -2451,9 +2453,25 @@ func (l *libraryLookup) loadCargoLock(p string) *cargoLock {
 	return &lock
 }
 
+// cargoConfigReplacesCratesIO reports whether a Cargo config TOML document is
+// malformed or replaces crates-io with another source.
+func cargoConfigReplacesCratesIO(src []byte) bool {
+	var parsed struct {
+		Source map[string]struct {
+			ReplaceWith string `toml:"replace-with"`
+		} `toml:"source"`
+	}
+	if toml.Unmarshal(src, &parsed) != nil {
+		return true
+	}
+	rw := strings.TrimSpace(parsed.Source["crates-io"].ReplaceWith)
+	return rw != "" && rw != "crates-io"
+}
+
 // cargoVendored reports whether any .cargo/config.toml or .cargo/config
-// between startDir and the repository root (or wsDir when outside) replaces
-// crates-io with another source.
+// between startDir and the repository root (or wsDir when outside), or
+// $CARGO_HOME/config.toml or $CARGO_HOME/config, replaces crates-io with
+// another source.
 func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 	dirs := []string{}
 	for d := startDir; ; d = path.Dir(d) {
@@ -2472,15 +2490,20 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 			if err != nil {
 				continue
 			}
-			var parsed struct {
-				Source map[string]struct {
-					ReplaceWith string `toml:"replace-with"`
-				} `toml:"source"`
-			}
-			if toml.Unmarshal(src, &parsed) != nil {
+			if cargoConfigReplacesCratesIO(src) {
 				return true
 			}
-			if rw := strings.TrimSpace(parsed.Source["crates-io"].ReplaceWith); rw != "" && rw != "crates-io" {
+		}
+	}
+
+	if l.cargoHome != "" {
+		for _, cfg := range []string{"config.toml", "config"} {
+			p := filepath.Join(l.cargoHome, cfg)
+			if _, err := os.Lstat(p); err != nil {
+				continue
+			}
+			src, ok := readInside(l.cargoHome, p)
+			if !ok || cargoConfigReplacesCratesIO(src) {
 				return true
 			}
 		}
@@ -2489,8 +2512,8 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 	return false
 }
 
-// cargoLockFor returns the nearest Cargo.lock governing from, the parsed
-// lockfile, and the unique local [[package]] entry for from's crate.
+// cargoLockFor returns the Cargo.lock governing from, the parsed lockfile,
+// and the unique local [[package]] entry for from's crate.
 func (l *libraryLookup) cargoLockFor(from string) (lockPath string, lock *cargoLock, rootPkg *cargoLockPkg) {
 	pkgDir, pkg := l.r.nearestCargoPackage(from)
 	if pkg == nil || pkg.Package == nil || pkg.Package.Name == "" {
@@ -2508,15 +2531,9 @@ func (l *libraryLookup) cargoLockFor(from string) (lockPath string, lock *cargoL
 			lockPath, lock = p, lk
 		}
 	} else {
-		for d := pkgDir; ; d = path.Dir(d) {
-			p := path.Join(d, "Cargo.lock")
-			if lk := l.loadCargoLock(p); lk != nil {
-				lockPath, lock = p, lk
-				break
-			}
-			if d == "." || d == "/" {
-				break
-			}
+		p := path.Join(pkgDir, "Cargo.lock")
+		if lk := l.loadCargoLock(p); lk != nil {
+			lockPath, lock = p, lk
 		}
 	}
 	if lock == nil {

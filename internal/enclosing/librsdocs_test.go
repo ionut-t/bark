@@ -291,6 +291,7 @@ impl Widget {
 		require.Len(t, got, 1)
 		assert.Equal(t, []string{
 			"alpha@1.0.0/src/a.rs (declaration of Client::new in alpha 1.0.0)",
+			"impl<T> Client<T>",
 			"    /// Creates a new client.",
 			"    pub fn new(inner: T) -> Self",
 		}, pieceDump(got[0]))
@@ -307,6 +308,7 @@ impl Widget {
 		require.Len(t, got, 1)
 		assert.Equal(t, []string{
 			"alpha@1.0.0/src/a.rs (declaration of Widget::make in alpha 1.0.0)",
+			"impl Widget",
 			"    /// Widget A constructor.",
 			"    pub fn make() -> Self",
 		}, pieceDump(got[0]))
@@ -732,7 +734,8 @@ pub fn run(x: i32 /* inline */) -> i32 // trailing
 		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\nwrap = \"1.0.0\"\n",
 		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\", \"wrap\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.2.3\"\nsource = \"" + testCratesIO + "\"\n\n[[package]]\nname = \"wrap\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\ndependencies = [\"alpha\"]\n",
 	}
-	lockDiff := "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -9,1 +9,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n"
+	verLine := lineOf(t, baseRepo["Cargo.lock"], `version = "1.2.3"`)
+	lockDiff := fmt.Sprintf("diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n", verLine, verLine)
 
 	t.Run("Cargo.lock change via PathsDiff strips docs and attributes", func(t *testing.T) {
 		repo := fakeRepo{}
@@ -757,6 +760,27 @@ pub fn run(x: i32 /* inline */) -> i32 // trailing
 		assert.Equal(t, "declaration of run in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
 		assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "Untrusted")
 	})
+
+	for _, header := range []string{"[[package]] # note", "[[ package ]]"} {
+		t.Run("Cargo.lock "+header+" re-pin strips docs", func(t *testing.T) {
+			repo := fakeRepo{}
+			maps.Copy(repo, baseRepo)
+			repo["Cargo.lock"] = strings.Replace(baseRepo["Cargo.lock"], "[[package]]\nname = \"alpha\"", header+"\nname = \"alpha\"", 1)
+			code := "fn f() {\n    let _ = alpha::run(1);\n}\n"
+			repo["src/main.rs"] = code
+			n := lineOf(t, code, "alpha::run")
+			vl := lineOf(t, repo["Cargo.lock"], `version = "1.2.3"`)
+			diff := fmt.Sprintf("diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n", vl, vl)
+			got := LibraryPieces(t.Context(), addDiff(repo, "src/main.rs", n, n), rsPathsDiffRepo{repo, diff})
+			require.Len(t, got, 1)
+			assert.Equal(t, "declaration of run in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
+			joined := strings.Join(got[0].Lines, "\n")
+			assert.NotContains(t, joined, "Untrusted")
+			assert.NotContains(t, joined, "inline")
+			assert.NotContains(t, joined, "trailing")
+			assert.Contains(t, joined, "pub fn run(x: i32")
+		})
+	}
 }
 
 func TestLibraryPieces_RustLongIdentAndLongDoc(t *testing.T) {
@@ -1012,6 +1036,7 @@ impl Builder {
 		require.Len(t, gotType, 1)
 		assert.Equal(t, []string{
 			"alpha@1.0.0/src/m.rs (declaration of Builder::new in alpha 1.0.0)",
+			"impl Builder",
 			"    /// Creates a new builder.",
 			"    pub fn new() -> Self",
 		}, pieceDump(gotType[0]))
@@ -1723,6 +1748,7 @@ pub fn after_inner() {}
 		require.Len(t, got, 1)
 		assert.Equal(t, []string{
 			"alpha@1.0.0/src/lib.rs (declaration of S::make in alpha 1.0.0)",
+			"impl S",
 			"    /// Method docs.",
 			"    #[inline]",
 			"    pub fn make() -> Self",
@@ -1981,7 +2007,8 @@ func TestLibraryPieces_RustDocTruncationKeepsAttrs(t *testing.T) {
 		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run(s: &alpha::S) {\n    alpha::S::old_method(s);\n}\n", "old_method", "")
 		require.Len(t, got, 1)
 		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
-		assert.Equal(t, "    /// Line 1 of documentation.", got[0].Lines[0])
+		assert.Equal(t, "impl S", got[0].Lines[0])
+		assert.Equal(t, "    /// Line 1 of documentation.", got[0].Lines[1])
 		assert.Equal(t, []string{
 			`    #[deprecated(note = "use new_method")]`,
 			"    #[track_caller]",
@@ -2004,7 +2031,8 @@ func TestLibraryPieces_RustDocTruncationKeepsAttrs(t *testing.T) {
 	})
 
 	t.Run("re-pinned crate still strips docs and attributes", func(t *testing.T) {
-		lockDiff := "\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -9,1 +9,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n"
+		verLine := lineOf(t, repo["Cargo.lock"], `version = "1.2.3"`)
+		lockDiff := fmt.Sprintf("\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n", verLine, verLine)
 		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::old(1);\n}\n", "alpha::old", lockDiff)
 		require.Len(t, got, 1)
 		assert.Equal(t, "declaration of old in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
@@ -2014,4 +2042,605 @@ func TestLibraryPieces_RustDocTruncationKeepsAttrs(t *testing.T) {
 			"    T: Clone,",
 		}, got[0].Lines)
 	})
+}
+
+func TestLibraryPieces_RustPathMountParentAndCycles(t *testing.T) {
+	baseRepo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	t.Run("path mount of lib.rs from submodule returns promptly with nothing", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs": `pub mod a;
+pub struct Thing;
+`,
+			"src/a.rs": `#[path = "lib.rs"]
+pub mod loop_root;
+pub fn ok() {}
+`,
+		})
+
+		assert.Empty(t, rsLibraryPieces(t, baseRepo, "src/main.rs", "fn run() {\n    alpha::a::loop_root::a::ok();\n}\n", "loop_root", ""))
+		assert.Empty(t, rsLibraryPieces(t, baseRepo, "src/main.rs", "fn run() {\n    let _ = alpha::Thing::missing();\n}\n", "Thing::missing", ""))
+	})
+
+	t.Run("path mount of parent file returns promptly with nothing", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs": "pub mod a;\n",
+			"src/a.rs": `pub mod b;
+pub fn top() {}
+`,
+			"src/a/b.rs": `#[path = "../a.rs"]
+pub mod back;
+`,
+		})
+
+		assert.Empty(t, rsLibraryPieces(t, baseRepo, "src/main.rs", "fn run() {\n    alpha::a::b::back::top();\n}\n", "back::top", ""))
+	})
+
+	t.Run("same file mounted at two paths resolves super to its own parent", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs": "pub mod a;\npub mod b;\n",
+			"src/a.rs": `pub fn helper() -> u8 { 1 }
+#[path = "shared.rs"]
+pub mod s;
+`,
+			"src/b.rs": `pub fn helper() -> u16 { 2 }
+#[path = "shared.rs"]
+pub mod s;
+`,
+			"src/shared.rs": "pub use super::helper;\n",
+		})
+
+		for _, code := range []string{
+			"fn run() {\n    let _ = alpha::a::s::helper();\n    let _ = alpha::b::s::helper();\n}\n",
+			"fn run() {\n    let _ = alpha::b::s::helper();\n    let _ = alpha::a::s::helper();\n}\n",
+		} {
+			repo := fakeRepo{}
+			maps.Copy(repo, baseRepo)
+			repo["src/main.rs"] = code
+			got := LibraryPieces(t.Context(), addDiff(repo, "src/main.rs", 2, 3), repo)
+			require.Len(t, got, 2, code)
+			byPath := map[string]string{}
+			for _, p := range got {
+				byPath[p.Path] = strings.Join(p.Lines, "\n")
+			}
+			assert.Contains(t, byPath["alpha@1.0.0/src/a.rs"], "-> u8")
+			assert.Contains(t, byPath["alpha@1.0.0/src/b.rs"], "-> u16")
+		}
+	})
+}
+
+func TestLibraryPieces_RustTwoProjectsSharedCrate(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "wrap", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"wrap\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nleaf = \"1\"\n",
+		"src/lib.rs": "pub use leaf::val;\n",
+	})
+	writeCrate(t, home, testIndexDir, "leaf", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "pub fn val() -> u8 { 1 }\n",
+	})
+	writeCrate(t, home, testIndexDir, "leaf", "2.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"leaf\"\nversion = \"2.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "pub fn val() -> u16 { 2 }\n",
+	})
+
+	repo := fakeRepo{
+		"proj_a/Cargo.toml":  "[package]\nname = \"app-a\"\nedition = \"2021\"\n\n[dependencies]\nwrap = \"1.0.0\"\n",
+		"proj_a/Cargo.lock":  "version = 3\n\n[[package]]\nname = \"app-a\"\nversion = \"0.1.0\"\ndependencies = [\"wrap\"]\n\n[[package]]\nname = \"wrap\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\ndependencies = [\"leaf 1.0.0\"]\n\n[[package]]\nname = \"leaf\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+		"proj_a/src/main.rs": "fn run() {\n    let _ = wrap::val();\n}\n",
+		"proj_b/Cargo.toml":  "[package]\nname = \"app-b\"\nedition = \"2021\"\n\n[dependencies]\nwrap = \"1.0.0\"\n",
+		"proj_b/Cargo.lock":  "version = 3\n\n[[package]]\nname = \"app-b\"\nversion = \"0.1.0\"\ndependencies = [\"wrap\"]\n\n[[package]]\nname = \"wrap\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\ndependencies = [\"leaf 2.0.0\"]\n\n[[package]]\nname = \"leaf\"\nversion = \"2.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+		"proj_b/src/main.rs": "fn run() {\n    let _ = wrap::val();\n}\n",
+	}
+
+	diffAB := addDiff(repo, "proj_a/src/main.rs", 2, 2) + "\n" + addDiff(repo, "proj_b/src/main.rs", 2, 2)
+	diffBA := addDiff(repo, "proj_b/src/main.rs", 2, 2) + "\n" + addDiff(repo, "proj_a/src/main.rs", 2, 2)
+
+	for _, tc := range []struct {
+		name, diff string
+	}{
+		{"proj_a then proj_b", diffAB},
+		{"proj_b then proj_a", diffBA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := LibraryPieces(t.Context(), tc.diff, repo)
+			require.Len(t, got, 2)
+			byPath := map[string]string{}
+			for _, p := range got {
+				byPath[p.Path] = strings.Join(p.Lines, "\n")
+			}
+			assert.Contains(t, byPath["leaf@1.0.0/src/lib.rs"], "-> u8")
+			assert.Contains(t, byPath["leaf@2.0.0/src/lib.rs"], "-> u16")
+		})
+	}
+}
+
+func TestLibraryPieces_RustRegistryDirLayouts(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, "github.com-1ecc6299db9ec823", "gitcrate", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"gitcrate\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "/// From git index cache.\npub fn git_fn() {}\n",
+	})
+	writeCrate(t, home, testIndexDir, "sparsecrate", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"sparsecrate\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "/// From sparse index cache.\npub fn sparse_fn() {}\n",
+	})
+
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\ngitcrate = \"1.0.0\"\nsparsecrate = \"1.0.0\"\n",
+		"Cargo.lock": `version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["gitcrate", "sparsecrate"]
+
+[[package]]
+name = "gitcrate"
+version = "1.0.0"
+source = "` + testCratesIO + `"
+
+[[package]]
+name = "sparsecrate"
+version = "1.0.0"
+source = "` + testSparseIO + `"
+`,
+	}
+
+	gotGit := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    gitcrate::git_fn();\n}\n", "gitcrate::git_fn", "")
+	require.Len(t, gotGit, 1)
+	assert.Equal(t, "gitcrate@1.0.0/src/lib.rs", gotGit[0].Path)
+
+	gotSparse := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    sparsecrate::sparse_fn();\n}\n", "sparsecrate::sparse_fn", "")
+	require.Len(t, gotSparse, 1)
+	assert.Equal(t, "sparsecrate@1.0.0/src/lib.rs", gotSparse[0].Path)
+}
+
+func TestLibraryPieces_RustUnaliasedCrateReexport(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nbeta = \"2.0.0\"\n",
+		"src/lib.rs": "pub use beta;\npub use beta as b;\n",
+	})
+	writeCrate(t, home, testIndexDir, "beta", "2.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"beta\"\nversion = \"2.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "/// From beta.\npub fn beta_fn() {}\n",
+	})
+
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": `version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["alpha"]
+
+[[package]]
+name = "alpha"
+version = "1.0.0"
+source = "` + testCratesIO + `"
+dependencies = ["beta"]
+
+[[package]]
+name = "beta"
+version = "2.0.0"
+source = "` + testCratesIO + `"
+`,
+	}
+
+	gotUnaliased := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::beta::beta_fn();\n}\n", "alpha::beta::beta_fn", "")
+	require.Len(t, gotUnaliased, 1)
+	assert.Equal(t, "beta@2.0.0/src/lib.rs", gotUnaliased[0].Path)
+
+	gotAliased := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::b::beta_fn();\n}\n", "alpha::b::beta_fn", "")
+	require.Len(t, gotAliased, 1)
+	assert.Equal(t, "beta@2.0.0/src/lib.rs", gotAliased[0].Path)
+}
+
+func TestLibraryPieces_RustInlineModPathUnknown(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `#[path = "platform"]
+pub mod inl_dir {
+    pub mod child;
+    pub fn direct() {}
+}
+
+#[path = "rel/placed.rs"]
+pub mod inl_file {
+    pub fn f() {}
+}
+`,
+		"src/platform/child.rs": "pub fn child_fn() {}\n",
+		"src/rel/child.rs":      "pub fn child_fn() {}\n",
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	for _, call := range []string{
+		"alpha::inl_dir::child::child_fn()",
+		"alpha::inl_dir::direct()",
+		"alpha::inl_file::f()",
+	} {
+		assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    "+call+";\n}\n", call, ""), call)
+	}
+}
+
+func TestLibraryPieces_RustPassThroughMacroAllowedAttrs(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `macro_rules! ok_attrs {
+    ($($i:item)*) => {
+        $(
+            #[cfg(feature = "x")]
+            #[doc = "added doc"]
+            #[doc(alias = "ok")]
+            #[cfg_attr(docsrs, doc(cfg(feature = "x")))]
+            $i
+        )*
+    }
+}
+
+macro_rules! adds_path {
+    ($($i:item)*) => {
+        $(
+            #[path = "actual.rs"]
+            $i
+        )*
+    }
+}
+
+macro_rules! adds_macro_use {
+    ($($i:item)*) => {
+        $(
+            #[macro_use]
+            $i
+        )*
+    }
+}
+
+macro_rules! adds_cfg_path {
+    ($($i:item)*) => {
+        $(
+            #[cfg_attr(unix, path = "actual.rs")]
+            $i
+        )*
+    }
+}
+
+macro_rules! adds_inline {
+    ($($i:item)*) => {
+        $(
+            #[inline]
+            $i
+        )*
+    }
+}
+
+ok_attrs! {
+    /// Allowed macro item.
+    pub fn allowed_fn() {}
+}
+
+adds_path! { pub mod api; }
+adds_macro_use! { pub mod mu; }
+adds_cfg_path! { pub mod cfg_api; }
+adds_inline! { pub fn inlined_fn() {} }
+`,
+		"src/api.rs":    "pub fn f() {}\n",
+		"src/actual.rs": "pub fn f() {}\n",
+		"src/mu.rs":     "pub fn f() {}\n",
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::allowed_fn();\n}\n", "alpha::allowed_fn", "")
+	require.Len(t, got, 1)
+	assert.Equal(t, "declaration of allowed_fn in alpha 1.0.0", got[0].Label)
+
+	for _, call := range []string{
+		"alpha::api::f()",
+		"alpha::mu::f()",
+		"alpha::cfg_api::f()",
+		"alpha::inlined_fn()",
+	} {
+		assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    "+call+";\n}\n", call, ""), call)
+	}
+}
+
+func TestLibraryPieces_RustTypeShortcutRejectsBounds(t *testing.T) {
+	manyMods := func(prefix, body string) map[string]string {
+		var lib strings.Builder
+		lib.WriteString(body)
+		files := map[string]string{
+			"Cargo.toml": "[package]\nname = \"" + prefix + "\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		}
+		for i := range maxRsFiles + 5 {
+			name := fmt.Sprintf("m%03d", i)
+			fmt.Fprintf(&lib, "pub mod %s;\n", name)
+			files["src/"+name+".rs"] = ""
+		}
+		files["src/lib.rs"] = lib.String()
+		return files
+	}
+	makeRepo := func(name string) fakeRepo {
+		return fakeRepo{
+			"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\n" + name + " = \"1.0.0\"\n",
+			"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"" + name + "\"]\n\n[[package]]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+		}
+	}
+
+	t.Run("bounded impl plus specialized impl in another module is ambiguous", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs": `pub mod other;
+pub trait Marker {}
+pub struct Special;
+pub struct W<T>(T);
+
+impl<T: Marker> W<T> {
+    pub fn m() -> u8 { 1 }
+}
+`,
+			"src/other.rs": `impl crate::W<crate::Special> {
+    pub fn m() -> u16 { 2 }
+}
+`,
+		})
+		assert.Empty(t, rsLibraryPieces(t, makeRepo("alpha"), "src/main.rs", "fn run() {\n    let _ = alpha::W::<alpha::Special>::m();\n}\n", "::m()", ""))
+	})
+
+	t.Run("inline bound, where clause, and lifetime bound skip shortcut over maxRsFiles", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "bigb", "1.0.0", manyMods("bigb", `pub trait Marker {}
+pub struct W<T>(T);
+impl<T: Marker> W<T> {
+    pub fn m1() {}
+}
+impl<T> W<T> where T: Marker {
+    pub fn m2() {}
+}
+pub struct Ref<'a, 'b>(&'a (), &'b ());
+impl<'a, 'b: 'a> Ref<'a, 'b> {
+    pub fn m3() {}
+}
+pub struct Boxed<T: ?Sized>(T);
+impl<T: ?Sized> Boxed<T> {
+    pub fn ok() {}
+}
+`))
+		repo := makeRepo("bigb")
+		for _, call := range []string{
+			"bigb::W::m1()",
+			"bigb::W::m2()",
+			"bigb::Ref::m3()",
+		} {
+			assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    "+call+";\n}\n", call, ""), call)
+		}
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    bigb::Boxed::ok();\n}\n", "Boxed::ok", "")
+		require.Len(t, got, 1)
+		assert.Equal(t, "declaration of Boxed::ok in bigb 1.0.0", got[0].Label)
+	})
+
+	t.Run("small crate with only bounded impl still resolves via walk", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, testIndexDir, "smallb", "1.0.0", map[string]string{
+			"Cargo.toml": "[package]\nname = \"smallb\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs": `pub trait Marker {}
+pub struct W<T>(T);
+impl<T: Marker> W<T> {
+    pub fn m() {}
+}
+`,
+		})
+		got := rsLibraryPieces(t, makeRepo("smallb"), "src/main.rs", "fn run() {\n    smallb::W::m();\n}\n", "W::m", "")
+		require.Len(t, got, 1)
+	})
+}
+
+func TestLibraryPieces_RustMethodShowsImplHeader(t *testing.T) {
+	var longDocs strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&longDocs, "    /// Doc line %d.\n", i+1)
+	}
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "pub struct Wrapper<T>(T);\n\n" +
+			"impl<T: /* note */ Clone> Wrapper<T>\nwhere\n    T: Send,\n{\n" +
+			"    /// Creates a wrapper.\n" +
+			"    pub fn new(v: T) -> Self { Self(v) }\n\n" +
+			"    /// Second method in same impl.\n" +
+			"    pub fn other() {}\n\n" +
+			longDocs.String() +
+			"    #[inline]\n" +
+			"    pub fn long_method(&self) {}\n" +
+			"}\n",
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	t.Run("method shows impl header and where clause", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Wrapper::new(1);\n}\n", "Wrapper::new", "")
+		require.Len(t, got, 1)
+		assert.Equal(t, []string{
+			"impl<T: /* note */ Clone> Wrapper<T>",
+			"where",
+			"    T: Send,",
+			"    /// Creates a wrapper.",
+			"    pub fn new(v: T) -> Self",
+		}, got[0].Lines)
+	})
+
+	t.Run("re-pinned crate strips inline comment in impl header", func(t *testing.T) {
+		verLine := lineOf(t, repo["Cargo.lock"], `version = "1.0.0"`)
+		lockDiff := fmt.Sprintf("\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"0.9.0\"\n+version = \"1.0.0\"\n", verLine, verLine)
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Wrapper::new(1);\n}\n", "Wrapper::new", lockDiff)
+		require.Len(t, got, 1)
+		assert.Equal(t, []string{
+			"impl<T:  Clone> Wrapper<T>",
+			"where",
+			"    T: Send,",
+			"    pub fn new(v: T) -> Self",
+		}, got[0].Lines)
+	})
+
+	t.Run("impl header counts toward line budget when truncating docs", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run(w: &alpha::Wrapper<i32>) {\n    alpha::Wrapper::long_method(w);\n}\n", "long_method", "")
+		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
+		assert.Equal(t, "impl<T: /* note */ Clone> Wrapper<T>", got[0].Lines[0])
+		assert.Equal(t, "    T: Send,", got[0].Lines[2])
+		assert.Equal(t, []string{
+			"    #[inline]",
+			"    pub fn long_method(&self)",
+		}, got[0].Lines[len(got[0].Lines)-2:])
+	})
+
+	t.Run("two methods in the same impl block both appear", func(t *testing.T) {
+		r := fakeRepo{}
+		maps.Copy(r, repo)
+		r["src/main.rs"] = "fn run() {\n    let _ = alpha::Wrapper::new(1);\n    alpha::Wrapper::other();\n}\n"
+		got := LibraryPieces(t.Context(), addDiff(r, "src/main.rs", 2, 3), r)
+		require.Len(t, got, 2)
+	})
+}
+
+func TestLibraryPieces_RustStrippedCommentTokenBoundary(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `pub/* note */fn joined() {}
+pub/* a *//* b */const fn twice() -> i32 { 1 }
+`,
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+	verLine := lineOf(t, repo["Cargo.lock"], `version = "1.0.0"`)
+	lockDiff := fmt.Sprintf("\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"0.9.0\"\n+version = \"1.0.0\"\n", verLine, verLine)
+
+	gotJoined := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::joined();\n}\n", "alpha::joined", lockDiff)
+	require.Len(t, gotJoined, 1)
+	assert.Equal(t, []string{"pub fn joined()"}, gotJoined[0].Lines)
+
+	gotTwice := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::twice();\n}\n", "alpha::twice", lockDiff)
+	require.Len(t, gotTwice, 1)
+	assert.Equal(t, []string{"pub const fn twice() -> i32"}, gotTwice[0].Lines)
+}
+
+func TestLibraryPieces_RustEnumGlobReexport(t *testing.T) {
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": `mod inner;
+
+/// Re-exported event enum.
+pub enum Event {
+    Started(u32),
+    Stopped { code: i32 },
+}
+
+pub use Event::*;
+pub use inner::Hidden::*;
+
+pub enum E1 { Clash(u8) }
+pub enum E2 { Clash(u8) }
+pub use E1::*;
+pub use E2::*;
+`,
+		"src/inner.rs": `/// Hidden enum re-exported by glob.
+pub enum Hidden {
+    Go(u8),
+}
+`,
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	gotStarted := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Started(1);\n}\n", "alpha::Started", "")
+	require.Len(t, gotStarted, 1)
+	assert.Equal(t, "declaration of Event in alpha 1.0.0", gotStarted[0].Label)
+	assert.Contains(t, gotStarted[0].Lines, "pub enum Event {")
+
+	gotStopped := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Stopped { code: 0 };\n}\n", "alpha::Stopped", "")
+	require.Len(t, gotStopped, 1)
+	assert.Equal(t, "declaration of Event in alpha 1.0.0", gotStopped[0].Label)
+
+	gotHidden := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Go(1);\n}\n", "alpha::Go", "")
+	require.Len(t, gotHidden, 1)
+	assert.Equal(t, "declaration of Hidden in alpha 1.0.0", gotHidden[0].Label)
+
+	assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Clash(1);\n}\n", "alpha::Clash", ""))
+}
+
+func TestLibraryPieces_RustBlockDocTruncationAtomic(t *testing.T) {
+	docLines := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "/// Line %d.\n", i+1)
+		}
+		return b.String()
+	}
+
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": docLines(maxLibraryPieceLines-4) +
+			"/**\n * block 1\n * block 2\n * block 3\n */\n" +
+			"#[inline]\n" +
+			"pub fn block_cut() {}\n\n" +
+			"/// Lead.\n" +
+			"/**\n * fit 1\n * fit 2\n */\n" +
+			docLines(50) +
+			"#[inline]\n" +
+			"pub fn block_fits() {}\n",
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+
+	gotCut := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::block_cut();\n}\n", "alpha::block_cut", "")
+	require.Len(t, gotCut, 1)
+	assert.Len(t, gotCut[0].Lines, maxLibraryPieceLines-2)
+	assert.NotContains(t, strings.Join(gotCut[0].Lines, "\n"), "/**")
+	assert.Equal(t, []string{
+		fmt.Sprintf("/// Line %d.", maxLibraryPieceLines-4),
+		"#[inline]",
+		"pub fn block_cut()",
+	}, gotCut[0].Lines[len(gotCut[0].Lines)-3:])
+
+	gotFits := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::block_fits();\n}\n", "alpha::block_fits", "")
+	require.Len(t, gotFits, 1)
+	assert.Len(t, gotFits[0].Lines, maxLibraryPieceLines)
+	assert.Equal(t, []string{
+		"/// Lead.",
+		"/**",
+		" * fit 1",
+		" * fit 2",
+		" */",
+	}, gotFits[0].Lines[:5])
 }

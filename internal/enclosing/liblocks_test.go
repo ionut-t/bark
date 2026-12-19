@@ -1,6 +1,7 @@
 package enclosing
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -1279,6 +1280,45 @@ version = "2.0.0"
 			want:    []string{"delta"},
 			notWant: []string{"alpha", "beta"},
 		},
+		{
+			name: "Cargo.lock package header with trailing comment",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[[package]] # note
+name = "alpha"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "Cargo.lock package header with spaces inside brackets",
+			file: "Cargo.lock",
+			src: `version = 3
+
+[[ package ]]
+name = "alpha"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`,
+			line: `"1.2.3"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "Cargo.toml table header with spaces and trailing comment",
+			file: "Cargo.toml",
+			src: `[package]
+name = "app"
+edition = "2021"
+
+[ dependencies.beta ] # note
+version = "0.5.0"
+`,
+			line: `version = "0.5.0"`,
+			want: []string{"beta"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1499,5 +1539,85 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			_, lock, root := l.cargoLockFor("src/lib.rs")
 			assert.True(t, lock == nil || root == nil)
 		}
+	})
+}
+
+func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
+	baseRepo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+	}
+
+	t.Run("config.toml replaces crates-io", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendored-sources\"\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		_, lock, _ := l.cargoLockFor("src/lib.rs")
+		assert.Nil(t, lock)
+	})
+
+	t.Run("legacy config replaces crates-io", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config"), "[source.crates-io]\nreplace-with = \"mirror\"\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		_, lock, _ := l.cargoLockFor("src/lib.rs")
+		assert.Nil(t, lock)
+	})
+
+	t.Run("malformed config.toml disables lookup", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		_, lock, _ := l.cargoLockFor("src/lib.rs")
+		assert.Nil(t, lock)
+	})
+
+	t.Run("config.toml without replacement allows lookup", func(t *testing.T) {
+		home := t.TempDir()
+		writeCacheFile(t, filepath.Join(home, "config.toml"), "[net]\noffline = true\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
+		require.NotNil(t, lock)
+		assert.Equal(t, "Cargo.lock", lockPath)
+	})
+}
+
+func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
+	t.Run("missing own Cargo.lock returns nil", func(t *testing.T) {
+		repo := fakeRepo{
+			"Cargo.toml":     "[package]\nname = \"root\"\nedition = \"2021\"\n",
+			"Cargo.lock":     "version = 3\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sub\"\nversion = \"0.1.0\"\n",
+			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
+		}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
+		assert.Nil(t, lock)
+	})
+
+	t.Run("malformed own Cargo.lock does not fall back to ancestor", func(t *testing.T) {
+		repo := fakeRepo{
+			"Cargo.toml":     "[package]\nname = \"root\"\nedition = \"2021\"\n",
+			"Cargo.lock":     "version = 3\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sub\"\nversion = \"0.1.0\"\n",
+			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
+			"sub/Cargo.lock": "[[[broken",
+		}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
+		assert.Nil(t, lock)
+	})
+
+	t.Run("own valid Cargo.lock is used", func(t *testing.T) {
+		repo := fakeRepo{
+			"Cargo.toml":     "[package]\nname = \"root\"\nedition = \"2021\"\n",
+			"Cargo.lock":     "version = 3\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sub\"\nversion = \"0.1.0\"\n",
+			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
+			"sub/Cargo.lock": "version = 3\n\n[[package]]\nname = \"sub\"\nversion = \"0.2.0\"\n",
+		}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		lockPath, lock, root := l.cargoLockFor("sub/src/lib.rs")
+		require.NotNil(t, lock)
+		require.NotNil(t, root)
+		assert.Equal(t, "sub/Cargo.lock", lockPath)
+		assert.Equal(t, "0.2.0", root.Version)
 	})
 }

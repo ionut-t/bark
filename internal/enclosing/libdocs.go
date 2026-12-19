@@ -367,7 +367,7 @@ func newLibrary(r *related, diff, root string) *libraryLookup {
 	l := &libraryLookup{
 		r: r, cache: goModCache(), changed: goModChangedPaths(diff), private: goPrivatePatterns(), pkgs: map[string]*libraryPackage{},
 		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, lockPaths: map[string]lockPathPins{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
-		cargoHome: cargoHomeDir(), cargoLocks: map[string]*cargoLock{}, rsCrates: map[string]*rsCrate{}, rsFiles: map[string]*rsFile{},
+		cargoHome: cargoHomeDir(), cargoLocks: map[string]*cargoLock{}, rsCrates: map[string]*rsCrate{}, rsFiles: map[string]*rsParsedFile{},
 	}
 
 	var known bool
@@ -506,7 +506,7 @@ type libraryLookup struct {
 	cargoHome   string
 	cargoLocks  map[string]*cargoLock
 	rsCrates    map[string]*rsCrate
-	rsFiles     map[string]*rsFile
+	rsFiles     map[string]*rsParsedFile
 	rsFilesRead int
 }
 
