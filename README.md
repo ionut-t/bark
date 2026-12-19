@@ -129,7 +129,7 @@ TypeScript, Python and Rust get the same, from what is installed:
 
 - **TypeScript:** `.d.ts` declarations and their JSDoc, from `node_modules` (or the package's `@types`). Yarn's Plug'n'Play installs have no `node_modules`, so they get nothing.
 - **Python:** signatures and docstrings, from `VIRTUAL_ENV`, else `.venv`, else Conda's `CONDA_PREFIX`. A stub package's `.pyi` files come first.
-- **Rust:** declarations and doc comments of crates.io crates, from `$CARGO_HOME/registry/src/index.crates.io-*/` (`CARGO_HOME` defaults to `~/.cargo`), at the version `Cargo.lock` pins. Crates not there yet are left out (`cargo fetch` fills it), and so are git, path, vendored and other-registry crates.
+- **Rust:** declarations and doc comments of crates.io crates, from `$CARGO_HOME/registry/src/index.crates.io-*/` (`CARGO_HOME` defaults to `~/.cargo`), at the version `Cargo.lock` pins. Crates not there yet are left out (`cargo fetch` fills it), and so are git, path and other-registry crates. Bark doesn't read `vendor/` directories, but for a vendored crate whose `Cargo.lock` entry is crates.io it uses the crates.io copy.
 - **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `==` pins in `requirements*.txt` and `requirements/*.txt`, or `Cargo.lock`.
 - **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
 
@@ -402,7 +402,7 @@ Also left out:
 
 - **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded (`.crate` size for Rust), and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
 - **Private packages**, since no registry credentials are used.
-- **Git, path, vendored and other-registry Rust crates.**
+- **Git, path and other-registry Rust crates.** Bark doesn't read `vendor/` directories, but for a vendored crate whose `Cargo.lock` entry is crates.io the action fetches the crates.io copy.
 - **Packages your lockfile pins at more than one version.**
 - **npm, Python and Rust packages for pull requests from forks**, whose lockfile could name any public package.
 

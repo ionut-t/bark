@@ -768,8 +768,8 @@ sha256_file() {
 # crate_size prints the Content-Length of url from a HEAD request; nothing
 # when it can't tell or curl doesn't answer within 30 seconds.
 crate_size() {
-  clean curl -fsSIL --proto '=https' --proto-redir '=https' --max-time 30 "$1" 2>/dev/null |
-    awk '{ sub(/\r$/, "") } tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }'
+  clean curl -q -fsSIL --proto '=https' --proto-redir '=https' --max-time 30 "$1" 2>/dev/null |
+    awk '{ sub(/\r$/, "") } /^HTTP\// { n = "" } tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }'
 }
 
 # tar_paths_safe reports whether every member name in the gzipped tarball
@@ -800,10 +800,18 @@ crate_target_ok() {
 # crate_install fetches name@version from static.crates.io with curl,
 # verifies its size cap, sha256 checksum and archive paths, removes links,
 # and places it in $cargo_home/registry/src/index.crates.io-bark/ with
-# .cargo-ok.
+# .cargo-ok. Always removes its own staging dir on return.
 crate_install() {
-  local name=$1 version=$2 hash=$3 spec="$1@$2"
-  local url="https://static.crates.io/crates/$1/$1-$2.crate"
+  local dir
+  dir=$(mktemp -d "$workdir/crate.XXXXXX")
+  _crate_install "$dir" "$@"
+  chmod -R u+rwX "$dir" 2>/dev/null
+  rm -rf "$dir" "$dir.err"
+}
+
+_crate_install() {
+  local dir=$1 name=$2 version=$3 hash=$4 spec="$2@$3"
+  local url="https://static.crates.io/crates/$name/$name-$version.crate"
   local want=${hash#sha256:}
   case "$name$version" in
   *..*) return 0 ;;
@@ -815,18 +823,21 @@ crate_install() {
     within_cap "$spec" "$(crate_size "$url")" || return 0
   fi
 
-  local dir crate
-  dir=$(mktemp -d "$workdir/crate.XXXXXX")
-  crate="$dir/$name-$version.crate"
-  local curl_flags=(-fsSL --proto '=https' --proto-redir '=https' --max-time 60)
+  local crate="$dir/$name-$version.crate"
+  local curl_flags=(-q -fsSL --proto '=https' --proto-redir '=https' --max-time 60)
+  local rc=0
   if [ "$max_bytes" -gt 0 ]; then
     curl_flags+=(--max-filesize "$max_bytes")
+    clean curl "${curl_flags[@]}" "$url" 2>"$dir.err" | head -c $((max_bytes + 1)) >"$crate" || rc=$?
+  else
+    clean curl "${curl_flags[@]}" -o "$crate" "$url" >/dev/null 2>"$dir.err" || rc=$?
   fi
-  local rc=0
-  clean curl "${curl_flags[@]}" -o "$crate" "$url" >/dev/null 2>"$dir.err" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if [ "$max_bytes" -gt 0 ] && [ "$rc" -eq 63 ]; then
       echo "bark: library code: $spec left out: over library-code-max-size ($max_mb MB)" >&2
+    elif [ "$max_bytes" -gt 0 ] && { [ "$rc" -eq 23 ] || [ "$rc" -eq 141 ]; } && [ -f "$crate" ] &&
+      ! within_cap "$spec" "$(wc -c <"$crate" | tr -d ' ')"; then
+      return 0
     else
       echo "bark: library code: couldn't fetch $spec; the review goes on without it" >&2
     fi
@@ -862,12 +873,21 @@ crate_install() {
     echo "bark: library code: $spec: couldn't remove its links; left out" >&2
     return 0
   fi
+  if [ -n "$(find "$top" ! -type f ! -type d -print 2>/dev/null | head -n 1)" ]; then
+    echo "bark: library code: $spec: special file in archive; left out" >&2
+    return 0
+  fi
 
   crate_target_ok "$name" "$version" || return 0
   local crate_reg="$cargo_home/registry/src/index.crates.io-bark"
   local target="$crate_reg/$name-$version"
-  if ! { printf '{"v":1}\n' >"$top/.cargo-ok" && mkdir -p "$crate_reg" && mv "$top" "$target"; }; then
+  local stage=""
+  if ! { mkdir -p "$crate_reg" && stage=$(mktemp -d "$crate_reg/.bark-stage.XXXXXX") && mv "$top" "$stage/pkg" && printf '{"v":1}\n' >"$stage/pkg/.cargo-ok" && crate_target_ok "$name" "$version" && mv "$stage/pkg" "$target"; }; then
     echo "bark: library code: $spec: couldn't install it; left out" >&2
+  fi
+  if [ -n "$stage" ]; then
+    chmod -R u+rwX "$stage" 2>/dev/null
+    rm -rf "$stage"
   fi
   return 0
 }
