@@ -1223,6 +1223,7 @@ version = "2.0.0"
 	tests := []struct {
 		name, file, src, line string
 		want, notWant         []string
+		wantUnknown           bool
 	}{
 		{
 			name:    "Cargo.lock version line marks its package",
@@ -1241,11 +1242,12 @@ version = "2.0.0"
 			notWant: []string{"alpha"},
 		},
 		{
-			name:    "Cargo.lock metadata does not bleed from last package",
-			file:    "Cargo.lock",
-			src:     cargoLock,
-			line:    `"ccc"`,
-			notWant: []string{"alpha", "beta"},
+			name:        "Cargo.lock metadata does not bleed from last package",
+			file:        "Cargo.lock",
+			src:         cargoLock,
+			line:        `"ccc"`,
+			notWant:     []string{"alpha", "beta"},
+			wantUnknown: true,
 		},
 		{
 			name:    "Cargo.toml inline dependency",
@@ -1408,6 +1410,10 @@ version = "0.9.0"
 
 			got, ok := l.changedPackages(addDiff(repo, tt.file, n, n))
 
+			if tt.wantUnknown {
+				assert.False(t, ok)
+				return
+			}
 			assert.True(t, ok)
 			for _, w := range tt.want {
 				assert.True(t, got[w], "%s not changed: %v", w, got)
@@ -1676,6 +1682,140 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,1 +6,1 @@\n-alpha = [\n+alpha = \"1.2.3\"\n"
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
+
+	t.Run("lockfile edge switch marks dependency when both versions stay locked", func(t *testing.T) {
+		newSrc := strings.Join([]string{
+			"version = 3",
+			"",
+			"[[package]]",
+			`name = "app"`,
+			`version = "0.1.0"`,
+			`dependencies = ["foo 2.0.0"]`,
+			"",
+			"[[package]]",
+			`name = "other"`,
+			`version = "0.1.0"`,
+			`dependencies = ["foo 1.0.0"]`,
+			"",
+			"[[package]]",
+			`name = "foo"`,
+			`version = "1.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			"",
+			"[[package]]",
+			`name = "foo"`,
+			`version = "2.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			"",
+		}, "\n")
+		repo := fakeRepo{"Cargo.lock": newSrc}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"--- a/Cargo.lock",
+			"+++ b/Cargo.lock",
+			"@@ -4,3 +4,3 @@",
+			` name = "app"`,
+			` version = "0.1.0"`,
+			`-dependencies = ["foo 1.0.0"]`,
+			`+dependencies = ["foo 2.0.0"]`,
+			"",
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["app"], "expected owner app in %v", got)
+		assert.True(t, got["foo"], "expected dependency foo in %v", got)
+		assert.False(t, got["other"], "other should not be marked changed")
+	})
+
+	t.Run("legacy underscore dependency tables", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, table string
+		}{
+			{name: "dev_dependencies", table: "[dev_dependencies]"},
+			{name: "build_dependencies", table: "[build_dependencies]"},
+			{name: "target dev_dependencies", table: "[target.'cfg(unix)'.dev_dependencies]"},
+			{name: "target build_dependencies", table: "[target.'cfg(unix)'.build_dependencies]"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				newSrc := "[package]\nname = \"app\"\nedition = \"2018\"\n\n" + tc.table + "\nalpha = \"2.0.0\"\n"
+				repo := fakeRepo{"Cargo.toml": newSrc}
+				diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -5,2 +5,2 @@\n " + tc.table + "\n-alpha = \"1.0.0\"\n+alpha = \"2.0.0\"\n"
+				l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+				got, ok := l.changedPackages(diff)
+				assert.True(t, ok)
+				assert.True(t, got["alpha"], "expected alpha in %v", got)
+			})
+		}
+	})
+
+	t.Run("incomplete deletion hunk returns unknown", func(t *testing.T) {
+		repo := fakeRepo{}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"deleted file mode 100644",
+			"--- a/Cargo.lock",
+			"+++ /dev/null",
+			"@@ -1,6 +0,0 @@",
+			"-[[package]]",
+			`-name = "alpha"`,
+			`-version = "1.0.0"`,
+			"",
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
+
+	t.Run("replace table change returns unknown", func(t *testing.T) {
+		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[replace]\n\"foo:1.2.3\" = { git = \"https://example.com/foo.git\", rev = \"bbb\" }\n"
+		repo := fakeRepo{"Cargo.toml": newSrc}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.toml b/Cargo.toml",
+			"--- a/Cargo.toml",
+			"+++ b/Cargo.toml",
+			"@@ -5,2 +5,2 @@",
+			" [replace]",
+			`-"foo:1.2.3" = { git = "https://example.com/foo.git", rev = "aaa" }`,
+			`+"foo:1.2.3" = { git = "https://example.com/foo.git", rev = "bbb" }`,
+			"",
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
+
+	t.Run("Cargo.lock metadata change returns unknown", func(t *testing.T) {
+		newSrc := strings.Join([]string{
+			"[[package]]",
+			`name = "foo"`,
+			`version = "1.2.3"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			"",
+			"[metadata]",
+			`"checksum foo 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)" = "newsum"`,
+			"",
+		}, "\n")
+		repo := fakeRepo{"Cargo.lock": newSrc}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"--- a/Cargo.lock",
+			"+++ b/Cargo.lock",
+			"@@ -6,2 +6,2 @@",
+			" [metadata]",
+			`-"checksum foo 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)" = "oldsum"`,
+			`+"checksum foo 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)" = "newsum"`,
+			"",
+		}, "\n")
 		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
 
 		_, ok := l.changedPackages(diff)

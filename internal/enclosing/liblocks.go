@@ -1373,8 +1373,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 
 		switch {
 		case sec.isDeleted:
-			oldSrc = sec.deletedContent()
-			ok = true
+			oldSrc, ok = reverseApplyHunks(nil, sec.hunks)
 		case sec.isNew:
 			src, err := l.r.read(sec.newPath)
 			if err != nil {
@@ -1575,19 +1574,6 @@ type hunkLine struct {
 	text string
 }
 
-func (s cargoDiffSection) deletedContent() []byte {
-	var b strings.Builder
-	for _, h := range s.hunks {
-		for _, l := range h.lines {
-			if l.op == '-' {
-				b.WriteString(l.text)
-				b.WriteByte('\n')
-			}
-		}
-	}
-	return []byte(b.String())
-}
-
 func parseHunkHeader(line string) (diffHunk, bool) {
 	rest, ok := strings.CutPrefix(line, "@@ -")
 	if !ok {
@@ -1784,70 +1770,115 @@ func reverseApplyHunks(newSrc []byte, hunks []diffHunk) ([]byte, bool) {
 }
 
 func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
-	oldPkgs, ok := cargoLockPackageSets(oldSrc)
+	oldPkgs, oldDeps, oldMeta, ok := cargoLockPackageSets(oldSrc)
 	if !ok {
 		return nil, false
 	}
-	newPkgs, ok := cargoLockPackageSets(newSrc)
+	newPkgs, newDeps, newMeta, ok := cargoLockPackageSets(newSrc)
 	if !ok {
+		return nil, false
+	}
+	if oldMeta != newMeta {
 		return nil, false
 	}
 
+	seen := map[string]bool{}
 	var out []string
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	markEdgeDiff := func(name string) {
+		od := oldDeps[name]
+		nd := newDeps[name]
+		for edge := range od {
+			if !nd[edge] {
+				depName, _, _ := parseCargoLockDep(edge)
+				add(depName)
+			}
+		}
+		for edge := range nd {
+			if !od[edge] {
+				depName, _, _ := parseCargoLockDep(edge)
+				add(depName)
+			}
+		}
+	}
+
 	for name, newSet := range newPkgs {
 		if !maps.Equal(oldPkgs[name], newSet) {
-			out = append(out, name)
+			add(name)
+			markEdgeDiff(name)
 		}
 	}
 	for name := range oldPkgs {
 		if _, exists := newPkgs[name]; !exists {
-			out = append(out, name)
+			add(name)
+			markEdgeDiff(name)
 		}
 	}
 	return out, true
 }
 
-func cargoLockPackageSets(src []byte) (map[string]map[string]bool, bool) {
-	out := map[string]map[string]bool{}
+func cargoLockPackageSets(src []byte) (pkgs, edges map[string]map[string]bool, meta string, ok bool) {
+	pkgs = map[string]map[string]bool{}
+	edges = map[string]map[string]bool{}
 	if len(strings.TrimSpace(string(src))) == 0 {
-		return out, true
+		return pkgs, edges, "", true
 	}
 
 	var doc map[string]any
 	if err := toml.Unmarshal(src, &doc); err != nil {
-		return nil, false
+		return nil, nil, "", false
+	}
+	if rawMeta, exists := doc["metadata"]; exists {
+		b, err := json.Marshal(rawMeta)
+		if err != nil {
+			return nil, nil, "", false
+		}
+		meta = string(b)
 	}
 	rawPkgs, exists := doc["package"]
 	if !exists {
-		return out, true
+		return pkgs, edges, meta, true
 	}
 	pkgSlice, ok := rawPkgs.([]any)
 	if !ok {
-		return nil, false
+		return nil, nil, "", false
 	}
 
 	for _, item := range pkgSlice {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return nil, false
+			return nil, nil, "", false
 		}
 		name, ok := m["name"].(string)
 		if !ok || name == "" {
-			return nil, false
+			return nil, nil, "", false
 		}
-		sig, ok := cargoLockEntrySig(m)
+		sig, deps, ok := cargoLockEntrySig(m)
 		if !ok {
-			return nil, false
+			return nil, nil, "", false
 		}
-		if out[name] == nil {
-			out[name] = map[string]bool{}
+		if pkgs[name] == nil {
+			pkgs[name] = map[string]bool{}
 		}
-		out[name][sig] = true
+		pkgs[name][sig] = true
+		if len(deps) > 0 {
+			if edges[name] == nil {
+				edges[name] = map[string]bool{}
+			}
+			for _, d := range deps {
+				edges[name][d] = true
+			}
+		}
 	}
-	return out, true
+	return pkgs, edges, meta, true
 }
 
-func cargoLockEntrySig(m map[string]any) (string, bool) {
+func cargoLockEntrySig(m map[string]any) (sig string, deps []string, ok bool) {
 	strField := func(k string) (string, bool) {
 		v, ok := m[k]
 		if !ok {
@@ -1858,28 +1889,27 @@ func cargoLockEntrySig(m map[string]any) (string, bool) {
 	}
 	ver, ok := strField("version")
 	if !ok {
-		return "", false
+		return "", nil, false
 	}
 	src, ok := strField("source")
 	if !ok {
-		return "", false
+		return "", nil, false
 	}
 	sum, ok := strField("checksum")
 	if !ok {
-		return "", false
+		return "", nil, false
 	}
 
-	var deps []string
 	if rawDeps, exists := m["dependencies"]; exists {
 		ds, ok := rawDeps.([]any)
 		if !ok {
-			return "", false
+			return "", nil, false
 		}
 		deps = make([]string, 0, len(ds))
 		for _, d := range ds {
 			s, ok := d.(string)
 			if !ok {
-				return "", false
+				return "", nil, false
 			}
 			deps = append(deps, s)
 		}
@@ -1898,9 +1928,9 @@ func cargoLockEntrySig(m map[string]any) (string, bool) {
 		Dependencies: deps,
 	})
 	if err != nil {
-		return "", false
+		return "", nil, false
 	}
-	return string(b), true
+	return string(b), deps, true
 }
 
 type cargoDepEntry struct {
@@ -1910,12 +1940,15 @@ type cargoDepEntry struct {
 }
 
 func cargoTomlChanged(oldSrc, newSrc []byte) ([]string, bool) {
-	oldEntries, ok := cargoTomlDepEntries(oldSrc)
+	oldEntries, oldReplace, ok := cargoTomlDepEntries(oldSrc)
 	if !ok {
 		return nil, false
 	}
-	newEntries, ok := cargoTomlDepEntries(newSrc)
+	newEntries, newReplace, ok := cargoTomlDepEntries(newSrc)
 	if !ok {
+		return nil, false
+	}
+	if oldReplace != newReplace {
 		return nil, false
 	}
 
@@ -1947,15 +1980,15 @@ func cargoTomlChanged(oldSrc, newSrc []byte) ([]string, bool) {
 	return out, true
 }
 
-func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
-	out := map[string]cargoDepEntry{}
+func cargoTomlDepEntries(src []byte) (entries map[string]cargoDepEntry, replace string, ok bool) {
+	entries = map[string]cargoDepEntry{}
 	if len(strings.TrimSpace(string(src))) == 0 {
-		return out, true
+		return entries, "", true
 	}
 
 	var doc map[string]any
 	if err := toml.Unmarshal(src, &doc); err != nil {
-		return nil, false
+		return nil, "", false
 	}
 
 	addTable := func(prefix string, raw any) {
@@ -1975,7 +2008,7 @@ func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
 				}
 			}
 			id := prefix + "\x00" + k
-			out[id] = cargoDepEntry{
+			entries[id] = cargoDepEntry{
 				key:  k,
 				pkg:  pkg,
 				json: string(b),
@@ -1983,10 +2016,19 @@ func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
 		}
 	}
 
-	depTables := []string{"dependencies", "dev-dependencies", "build-dependencies"}
+	depTables := []struct {
+		raw   string
+		canon string
+	}{
+		{raw: "dependencies", canon: "dependencies"},
+		{raw: "dev-dependencies", canon: "dev-dependencies"},
+		{raw: "dev_dependencies", canon: "dev-dependencies"},
+		{raw: "build-dependencies", canon: "build-dependencies"},
+		{raw: "build_dependencies", canon: "build-dependencies"},
+	}
 	for _, dt := range depTables {
-		if raw, ok := doc[dt]; ok {
-			addTable(dt, raw)
+		if raw, ok := doc[dt.raw]; ok {
+			addTable(dt.canon, raw)
 		}
 	}
 	if ws, ok := doc["workspace"].(map[string]any); ok {
@@ -2001,8 +2043,8 @@ func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
 				continue
 			}
 			for _, dt := range depTables {
-				if raw, ok := tgtTbl[dt]; ok {
-					addTable("target."+tgtName+"."+dt, raw)
+				if raw, ok := tgtTbl[dt.raw]; ok {
+					addTable("target."+tgtName+"."+dt.canon, raw)
 				}
 			}
 		}
@@ -2013,9 +2055,13 @@ func cargoTomlDepEntries(src []byte) (map[string]cargoDepEntry, bool) {
 		}
 	}
 	if raw, ok := doc["replace"]; ok {
-		addTable("replace", raw)
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, "", false
+		}
+		replace = string(b)
 	}
-	return out, true
+	return entries, replace, true
 }
 
 // jsonDependencyFiles are the dependency files that are JSON (bun.lock's
