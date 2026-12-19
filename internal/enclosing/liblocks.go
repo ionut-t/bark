@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Lockfiles: which versions of npm and Python packages the head of the
@@ -1647,4 +1649,462 @@ func indentChains(lines []string, yarn bool) []*entry {
 		stack = append(stack, open{in, &entry{names: names, parent: parent}})
 	}
 	return out
+}
+
+// Cargo.toml dependency resolution: which crates.io crates a Rust file's
+// nearest package declares, with hyphen-to-underscore normalization,
+// package renames, workspace inheritance, and exclusion of path, git,
+// alternate-registry, workspace-member and standard crates.
+
+// cargoManifest holds the subset of Cargo.toml read for dependency
+// resolution.
+type cargoManifest struct {
+	Package           *cargoPackage              `toml:"package"`
+	Lib               *cargoLib                  `toml:"lib"`
+	Workspace         *cargoWorkspace            `toml:"workspace"`
+	Dependencies      map[string]any             `toml:"dependencies"`
+	DevDependencies   map[string]any             `toml:"dev-dependencies"`
+	BuildDependencies map[string]any             `toml:"build-dependencies"`
+	Target            map[string]cargoTargetDeps `toml:"target"`
+	Patch             map[string]map[string]any  `toml:"patch"`
+	invalid           bool
+}
+
+// cargoPackage holds a package's name and optional explicit workspace path.
+type cargoPackage struct {
+	Name      string `toml:"name"`
+	Workspace string `toml:"workspace"`
+}
+
+// cargoLib holds a package's custom [lib] name, if declared.
+type cargoLib struct {
+	Name string `toml:"name"`
+}
+
+// cargoWorkspace holds workspace members, excludes, and shared
+// dependencies.
+type cargoWorkspace struct {
+	Members      []string       `toml:"members"`
+	Exclude      []string       `toml:"exclude"`
+	Dependencies map[string]any `toml:"dependencies"`
+}
+
+// cargoTargetDeps holds the dependency tables under [target.<cfg>].
+type cargoTargetDeps struct {
+	Dependencies      map[string]any `toml:"dependencies"`
+	DevDependencies   map[string]any `toml:"dev-dependencies"`
+	BuildDependencies map[string]any `toml:"build-dependencies"`
+}
+
+// cargoDep is a parsed Cargo.toml dependency entry.
+type cargoDep struct {
+	pkg         string
+	workspace   bool
+	nonCratesIO bool
+	ok          bool
+}
+
+// rustStdCrates are Rust's standard library crates, left out like Go's
+// standard library.
+var rustStdCrates = set("std", "core", "alloc", "proc_macro", "test")
+
+// rustCrateIdent returns the identifier Rust code uses for a Cargo crate
+// name: hyphens become underscores.
+func rustCrateIdent(name string) string {
+	return strings.ReplaceAll(name, "-", "_")
+}
+
+// cargoManifest reads and caches dir's Cargo.toml, or returns nil if
+// there is none.
+func (r *related) cargoManifest(dir string) *cargoManifest {
+	if r.cargoManifests == nil {
+		r.cargoManifests = map[string]*cargoManifest{}
+	}
+	if m, ok := r.cargoManifests[dir]; ok {
+		return m
+	}
+
+	var m *cargoManifest
+	if src, err := r.read(path.Join(dir, "Cargo.toml")); err == nil {
+		m = &cargoManifest{}
+		if err := toml.Unmarshal(src, m); err != nil {
+			m = &cargoManifest{invalid: true}
+		}
+	}
+
+	r.cargoManifests[dir] = m
+	return m
+}
+
+// nearestCargoPackage walks up from from's directory to the repository
+// root and returns the nearest Cargo.toml with a [package]. An invalid
+// Cargo.toml, or a virtual workspace root without [package], stops the
+// walk.
+func (r *related) nearestCargoPackage(from string) (string, *cargoManifest) {
+	for d := path.Dir(from); ; d = path.Dir(d) {
+		m := r.cargoManifest(d)
+		switch {
+		case m == nil:
+		case m.invalid:
+			return "", nil
+		case m.Package != nil:
+			return d, m
+		case m.Workspace != nil:
+			return "", nil
+		}
+
+		if d == "." || d == "/" {
+			return "", nil
+		}
+	}
+}
+
+// cargoWorkspaceRoot returns the workspace root governing pkg at pkgDir,
+// if any.
+func (r *related) cargoWorkspaceRoot(pkgDir string, pkg *cargoManifest) (string, *cargoManifest, bool) {
+	if pkg.Workspace != nil {
+		return pkgDir, pkg, true
+	}
+
+	if pkg.Package != nil && pkg.Package.Workspace != "" {
+		wsDir := path.Clean(path.Join(pkgDir, pkg.Package.Workspace))
+		if strings.HasPrefix(wsDir, "..") || strings.HasPrefix(wsDir, "/") {
+			return "", nil, false
+		}
+		ws := r.cargoManifest(wsDir)
+		if ws == nil || ws.invalid || ws.Workspace == nil {
+			return "", nil, false
+		}
+		return wsDir, ws, true
+	}
+
+	for d := path.Dir(pkgDir); ; d = path.Dir(d) {
+		if d == pkgDir {
+			break
+		}
+		cm := r.cargoManifest(d)
+		switch {
+		case cm == nil:
+		case cm.invalid:
+			return "", nil, false
+		case cm.Workspace != nil:
+			if rel, ok := relUnder(d, pkgDir); ok && cargoExcluded(rel, cm.Workspace.Exclude) {
+				return "", nil, false
+			}
+			return d, cm, true
+		}
+
+		if d == "." || d == "/" {
+			break
+		}
+	}
+
+	return "", nil, false
+}
+
+// cargoWorkspaceMembers returns the normalized Rust crate identifiers of
+// every package belonging to the workspace at wsDir.
+func (r *related) cargoWorkspaceMembers(wsDir string, ws *cargoManifest) map[string]bool {
+	if r.cargoMembers == nil {
+		r.cargoMembers = map[string]map[string]bool{}
+	}
+	if cached, ok := r.cargoMembers[wsDir]; ok {
+		return cached
+	}
+
+	members := map[string]bool{}
+	addNames := func(m *cargoManifest) {
+		if m == nil || m.invalid {
+			return
+		}
+		if m.Package != nil && m.Package.Name != "" {
+			members[rustCrateIdent(m.Package.Name)] = true
+		}
+		if m.Lib != nil && m.Lib.Name != "" {
+			members[rustCrateIdent(m.Lib.Name)] = true
+		}
+	}
+
+	if ws.Package != nil {
+		addNames(ws)
+	}
+
+	var candidates []string
+	if found, err := r.repo.Grep(r.ctx, "package", "*Cargo.toml"); err == nil {
+		candidates = append(candidates, found...)
+	}
+	for _, pat := range ws.Workspace.Members {
+		if !strings.ContainsAny(pat, "*?[") {
+			candidates = append(candidates, path.Clean(path.Join(wsDir, pat, "Cargo.toml")))
+		}
+	}
+	for p := range r.diffFiles {
+		if path.Base(p) == "Cargo.toml" {
+			candidates = append(candidates, p)
+		}
+	}
+
+	slices.Sort(candidates)
+	for _, p := range slices.Compact(candidates) {
+		if path.Base(p) != "Cargo.toml" {
+			continue
+		}
+		dir := path.Dir(p)
+		rel, ok := relUnder(wsDir, dir)
+		if !ok || rel == "." {
+			continue
+		}
+		if !cargoMatchesAny(rel, ws.Workspace.Members) || cargoExcluded(rel, ws.Workspace.Exclude) {
+			continue
+		}
+		addNames(r.cargoManifest(dir))
+	}
+
+	r.cargoMembers[wsDir] = members
+	return members
+}
+
+// cargoMatchesAny reports whether rel matches any Cargo workspace glob in
+// patterns.
+func cargoMatchesAny(rel string, patterns []string) bool {
+	for _, pat := range patterns {
+		if cargoGlobMatch(pat, rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// cargoExcluded reports whether rel matches any exclude pattern or sits
+// inside an excluded directory.
+func cargoExcluded(rel string, patterns []string) bool {
+	for _, pat := range patterns {
+		if cargoGlobMatch(pat, rel) {
+			return true
+		}
+		clean := cleanCargoGlob(pat)
+		if !strings.ContainsAny(clean, "*?[") && strings.HasPrefix(rel, clean+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanCargoGlob strips leading "./" and trailing "/" and cleans pattern
+// for matching workspace-relative paths.
+func cleanCargoGlob(pattern string) string {
+	p := strings.TrimPrefix(pattern, "./")
+	p = strings.TrimSuffix(p, "/")
+	return path.Clean(p)
+}
+
+// cargoGlobMatch matches a Cargo workspace member/exclude glob pattern
+// against a workspace-relative directory path.
+func cargoGlobMatch(pattern, rel string) bool {
+	p := cleanCargoGlob(pattern)
+	rel = cleanCargoGlob(rel)
+	var b strings.Builder
+	b.WriteByte('^')
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '*':
+			if i+1 < len(p) && p[i+1] == '*' {
+				b.WriteString(".*")
+				i++
+			} else {
+				b.WriteString("[^/]*")
+			}
+		case '?':
+			b.WriteString("[^/]")
+		default:
+			b.WriteString(regexp.QuoteMeta(p[i : i+1]))
+		}
+	}
+	b.WriteByte('$')
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return false
+	}
+	return re.MatchString(rel)
+}
+
+// parseCargoDep parses a single Cargo.toml dependency entry (a version
+// string or an inline/standard table).
+func parseCargoDep(raw any) cargoDep {
+	switch v := raw.(type) {
+	case string:
+		return cargoDep{ok: true}
+	case map[string]any:
+		d := cargoDep{ok: true}
+		if pkg, exists := v["package"]; exists {
+			s, ok := pkg.(string)
+			if !ok {
+				return cargoDep{}
+			}
+			d.pkg = s
+		}
+		if ws, exists := v["workspace"]; exists {
+			b, ok := ws.(bool)
+			if !ok {
+				return cargoDep{}
+			}
+			d.workspace = b
+		}
+		for _, k := range []string{"path", "git", "registry", "registry-index"} {
+			if _, exists := v[k]; exists {
+				d.nonCratesIO = true
+				break
+			}
+		}
+		return d
+	default:
+		return cargoDep{}
+	}
+}
+
+// cargoCrates returns the crates.io dependencies visible to from, mapping
+// the Rust crate identifier (hyphens replaced by underscores) to the
+// Cargo.toml crate name (after package = renames). Path, git, alternate
+// registry, patched, workspace-member, self and standard crates are
+// excluded, as is any identifier with conflicting declarations.
+func (r *related) cargoCrates(from string) map[string]string {
+	pkgDir, pkg := r.nearestCargoPackage(from)
+	if pkg == nil {
+		return map[string]string{}
+	}
+
+	if r.cargoDeps == nil {
+		r.cargoDeps = map[string]map[string]string{}
+	}
+	if cached, ok := r.cargoDeps[pkgDir]; ok {
+		return cached
+	}
+
+	wsDir, ws, hasWS := r.cargoWorkspaceRoot(pkgDir, pkg)
+	excluded := map[string]bool{}
+	if pkg.Package != nil && pkg.Package.Name != "" {
+		excluded[rustCrateIdent(pkg.Package.Name)] = true
+	}
+	if pkg.Lib != nil && pkg.Lib.Name != "" {
+		excluded[rustCrateIdent(pkg.Lib.Name)] = true
+	}
+	if hasWS {
+		for m := range r.cargoWorkspaceMembers(wsDir, ws) {
+			excluded[m] = true
+		}
+	}
+
+	patched := map[string]bool{}
+	markPatches := func(m *cargoManifest) {
+		if m == nil || m.invalid {
+			return
+		}
+		for key, raw := range m.Patch["crates-io"] {
+			d := parseCargoDep(raw)
+			if !d.ok || d.nonCratesIO {
+				patched[rustCrateIdent(key)] = true
+				if d.pkg != "" {
+					patched[rustCrateIdent(d.pkg)] = true
+				}
+			}
+		}
+	}
+	markPatches(pkg)
+	if hasWS {
+		markPatches(ws)
+	}
+
+	out := map[string]string{}
+	conflict := map[string]bool{}
+	record := func(ident, crateName string, exclude bool) {
+		if ident == "" || conflict[ident] {
+			return
+		}
+		if exclude || crateName == "" {
+			delete(out, ident)
+			conflict[ident] = true
+			return
+		}
+		if prev, seen := out[ident]; seen && prev != crateName {
+			delete(out, ident)
+			conflict[ident] = true
+			return
+		}
+		out[ident] = crateName
+	}
+
+	addSection := func(deps map[string]any) {
+		for _, key := range slices.Sorted(maps.Keys(deps)) {
+			ident := rustCrateIdent(key)
+			d := parseCargoDep(deps[key])
+			if !d.ok {
+				record(ident, "", true)
+				continue
+			}
+
+			crateName := key
+			if d.pkg != "" {
+				crateName = d.pkg
+			}
+			nonCratesIO := d.nonCratesIO
+
+			if d.workspace {
+				if !hasWS || ws.Workspace == nil {
+					record(ident, "", true)
+					continue
+				}
+				wsKey := key
+				if d.pkg != "" {
+					wsKey = d.pkg
+				}
+				rawWS, ok := ws.Workspace.Dependencies[wsKey]
+				if !ok {
+					record(ident, "", true)
+					continue
+				}
+				wd := parseCargoDep(rawWS)
+				if !wd.ok || wd.workspace {
+					record(ident, "", true)
+					continue
+				}
+				nonCratesIO = nonCratesIO || wd.nonCratesIO
+				if wd.pkg != "" {
+					crateName = wd.pkg
+				} else {
+					crateName = wsKey
+				}
+			}
+
+			normCrate := rustCrateIdent(crateName)
+			exclude := nonCratesIO ||
+				rustStdCrates[ident] || rustStdCrates[normCrate] ||
+				excluded[normCrate] ||
+				patched[normCrate]
+			record(ident, crateName, exclude)
+		}
+	}
+
+	addSection(pkg.Dependencies)
+	addSection(pkg.DevDependencies)
+	addSection(pkg.BuildDependencies)
+	for _, target := range slices.Sorted(maps.Keys(pkg.Target)) {
+		t := pkg.Target[target]
+		addSection(t.Dependencies)
+		addSection(t.DevDependencies)
+		addSection(t.BuildDependencies)
+	}
+
+	r.cargoDeps[pkgDir] = out
+	return out
+}
+
+// cargoCrate returns the Cargo.toml crate name for the Rust crate
+// identifier ident visible from file from, if it is a crates.io
+// dependency.
+func (r *related) cargoCrate(from, ident string) (string, bool) {
+	if rustStdCrates[ident] {
+		return "", false
+	}
+	name, ok := r.cargoCrates(from)[ident]
+	return name, ok
 }

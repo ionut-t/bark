@@ -3589,3 +3589,121 @@ func TestChangedFiles(t *testing.T) {
 
 	assert.Equal(t, map[string]bool{"real.go": true}, changedFiles(diff))
 }
+
+func TestRelated_RustLeavesOutLibraryCalls(t *testing.T) {
+	const cargo = `[package]
+name = "app"
+
+[dependencies]
+serde_json = "1.0"
+reqwest = "0.12"
+`
+	const helper = `pub struct Client;
+
+pub fn from_str(s: &str) -> &str {
+    s
+}
+
+pub fn builder() -> Client {
+    Client
+}
+`
+	tests := []struct {
+		name string
+		code string
+		line string
+		want []string
+	}{
+		{
+			name: "crate path call does not match repo function",
+			code: "fn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "used crate function does not match repo function",
+			code: "use serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "aliased crate function does not match repo function",
+			code: "use serde_json::from_str as parse;\n\nfn run() {\n    parse(\"a\");\n}\n",
+			line: "parse(\"a\")",
+		},
+		{
+			name: "used crate type associated function does not match repo type or function",
+			code: "use reqwest::Client;\n\nfn run() {\n    Client::builder();\n}\n",
+			line: "Client::builder()",
+		},
+		{
+			name: "crate path associated function does not match repo type or function",
+			code: "fn run() {\n    reqwest::Client::builder();\n}\n",
+			line: "reqwest::Client::builder()",
+		},
+		{
+			name: "repository path call still matches repo function",
+			code: "fn run() {\n    crate::helper::from_str(\"a\");\n}\n",
+			line: "crate::helper::from_str",
+			want: []string{"src/helper.rs:3-5 definition of from_str"},
+		},
+		{
+			name: "local call without crates.io use still matches repo function",
+			code: "fn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{"src/helper.rs:3-5 definition of from_str"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml":    cargo,
+				"src/helper.rs": helper,
+				"src/run.rs":    tt.code,
+			}
+			line := lineOf(t, tt.code, tt.line)
+
+			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+func TestRelated_RustCallersLeaveOutLibraryCalls(t *testing.T) {
+	const cargo = `[package]
+name = "app"
+
+[dependencies]
+serde_json = "1.0"
+`
+	const helper = `pub fn from_str(s: &str) -> &str {
+    s
+}
+`
+	const libCaller = `fn call_crate() {
+    serde_json::from_str("a");
+}
+`
+	const usedLibCaller = `use serde_json::from_str;
+
+fn call_used_crate() {
+    from_str("a");
+}
+`
+	const repoCaller = `fn call_repo() {
+    from_str("a");
+}
+`
+	repo := fakeRepo{
+		"Cargo.toml":            cargo,
+		"src/helper.rs":         helper,
+		"src/lib_caller.rs":     libCaller,
+		"src/used_caller.rs":    usedLibCaller,
+		"src/repo_caller.rs":    repoCaller,
+	}
+	line := lineOf(t, helper, "s")
+
+	got := findRelated(t, repo, addDiff(repo, "src/helper.rs", line, line), RelatedOptions{})
+
+	assert.Equal(t, []string{"src/repo_caller.rs:1-3 call_repo calls from_str"}, labels(got))
+}

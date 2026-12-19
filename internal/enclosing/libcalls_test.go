@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,6 +139,488 @@ func TestLibraryCalls_Python(t *testing.T) {
 			repo := fakeRepo{"app/__init__.py": "", "app/store.py": store, "app/run.py": tt.code}
 
 			got := libraryCalls(t, repo, "app/run.py", tt.line)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestLibraryCalls_Rust(t *testing.T) {
+	const baseCargo = `[workspace]
+members = ["crates/app", "crates/member"]
+
+[workspace.dependencies]
+ws-util = { package = "real-ws-util", version = "1.0" }
+
+[package]
+name = "root-app"
+
+[dependencies]
+serde_json = "1.0"
+serde-yaml = "0.9"
+my-yaml = { package = "serde-yaml", version = "0.9" }
+tokio = "1.0"
+other = "1.0"
+a = "1.0"
+b = "1.0"
+local-dep = { path = "crates/member" }
+git-dep = { git = "https://example.com/repo.git" }
+reg-dep = { version = "1.0", registry = "corp" }
+member = "0.1"
+`
+	const memberCargo = `[package]
+name = "member"
+`
+	const appCargo = `[package]
+name = "app"
+
+[dependencies]
+ws-util = { workspace = true }
+`
+	tests := []struct {
+		name  string
+		extra fakeRepo
+		path  string
+		code  string
+		line  string
+		want  []string
+	}{
+		// 1. Path calls
+		{
+			name: "path call",
+			code: "fn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:2 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "leading colon path call",
+			code: "fn run() {\n    ::serde_json::from_str(\"a\");\n}\n",
+			line: "::serde_json::from_str",
+			want: []string{`src/run.rs:2 rust ::serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "associated function path call",
+			code: "fn run() {\n    tokio::sync::Mutex::new(1);\n}\n",
+			line: "tokio::sync::Mutex::new",
+			want: []string{`src/run.rs:2 rust tokio::sync::Mutex::new "tokio" method=false type=Mutex`},
+		},
+		{
+			name: "turbofish path call",
+			code: "fn run() {\n    serde_json::from_str::<serde_json::Value>(\"a\");\n}\n",
+			line: "from_str::<",
+			want: []string{`src/run.rs:2 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "turbofish associated function path call",
+			code: "fn run() {\n    tokio::sync::Mutex::<i32>::new(1);\n}\n",
+			line: "Mutex::<i32>::new",
+			want: []string{`src/run.rs:2 rust tokio::sync::Mutex::new "tokio" method=false type=Mutex`},
+		},
+		{
+			name: "turbofish associated function via use",
+			code: "use tokio::sync::Mutex;\n\nfn run() {\n    Mutex::<i32>::new(1);\n}\n",
+			line: "Mutex::<i32>::new",
+			want: []string{`src/run.rs:4 rust Mutex::new "tokio" method=false type=Mutex`},
+		},
+
+		// 2. use declarations
+		{
+			name: "simple use import",
+			code: "use serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "aliased item use",
+			code: "use serde_json::from_str as parse;\n\nfn run() {\n    parse(\"a\");\n}\n",
+			line: "parse(\"a\")",
+			want: []string{`src/run.rs:4 rust parse "serde_json" method=false`},
+		},
+		{
+			name: "aliased crate use",
+			code: "use serde_json as sj;\n\nfn run() {\n    sj::from_str(\"a\");\n}\n",
+			line: "sj::from_str",
+			want: []string{`src/run.rs:4 rust sj::from_str "serde_json" method=false`},
+		},
+		{
+			name: "underscore alias binds nothing",
+			code: "use serde_json::from_str as _;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "grouped use self",
+			code: "use tokio::{self, sync::{self as s, Mutex, RwLock as Lock}, task::spawn};\n\nfn run() {\n    tokio::spawn(1);\n}\n",
+			line: "tokio::spawn",
+			want: []string{`src/run.rs:4 rust tokio::spawn "tokio" method=false`},
+		},
+		{
+			name: "grouped use type",
+			code: "use tokio::{self, sync::{self as s, Mutex, RwLock as Lock}, task::spawn};\n\nfn run() {\n    Mutex::new(1);\n}\n",
+			line: "Mutex::new",
+			want: []string{`src/run.rs:4 rust Mutex::new "tokio" method=false type=Mutex`},
+		},
+		{
+			name: "grouped use aliased type",
+			code: "use tokio::{self, sync::{self as s, Mutex, RwLock as Lock}, task::spawn};\n\nfn run() {\n    Lock::new(1);\n}\n",
+			line: "Lock::new",
+			want: []string{`src/run.rs:4 rust Lock::new "tokio" method=false type=RwLock`},
+		},
+		{
+			name: "grouped use self as module alias",
+			code: "use tokio::{self, sync::{self as s, Mutex, RwLock as Lock}, task::spawn};\n\nfn run() {\n    s::Mutex::new(1);\n}\n",
+			line: "s::Mutex::new",
+			want: []string{`src/run.rs:4 rust s::Mutex::new "tokio" method=false type=Mutex`},
+		},
+		{
+			name: "grouped use nested function",
+			code: "use tokio::{self, sync::{self as s, Mutex, RwLock as Lock}, task::spawn};\n\nfn run() {\n    spawn(1);\n}\n",
+			line: "spawn(1)",
+			want: []string{`src/run.rs:4 rust spawn "tokio" method=false`},
+		},
+		{
+			name: "leading colon in use",
+			code: "use ::serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "leading colon in use list",
+			code: "use ::{serde_json::from_str};\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "scoped self import",
+			code: "use serde_json::self;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+
+		// 3. Scoping of use
+		{
+			name: "use inside function body applies there",
+			code: "fn run() {\n    use serde_json::from_str;\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:3 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "use inside function body does not leak to sibling",
+			code: "fn first() {\n    use serde_json::from_str;\n    from_str(\"a\");\n}\n\nfn second() {\n    from_str(\"b\");\n}\n",
+			line: "from_str(\"b\")",
+		},
+		{
+			name: "use inside inner block applies inside block",
+			code: "fn run() {\n    {\n        use serde_json::from_str;\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "use inside inner block does not leak after block",
+			code: "fn run() {\n    {\n        use serde_json::from_str;\n        from_str(\"a\");\n    }\n    from_str(\"b\");\n}\n",
+			line: "from_str(\"b\")",
+		},
+		{
+			name: "top level use applies inside impl method",
+			code: "use serde_json::from_str;\n\nstruct S;\n\nimpl S {\n    fn run(&self) {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:7 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "conflicting duplicate use in same scope is unknown",
+			code: "#[cfg(unix)]\nuse a::f;\n#[cfg(windows)]\nuse b::f;\n\nfn run() {\n    f();\n}\n",
+			line: "f()",
+		},
+
+		// 4. Inline mod x { ... }
+		{
+			name: "path call inside inline mod is unknown",
+			code: "mod inner {\n    fn run() {\n        serde_json::from_str(\"a\");\n    }\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "used call inside inline mod is unknown",
+			code: "use serde_json::from_str;\n\nmod inner {\n    fn run() {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "use inside inline mod does not leak outside",
+			code: "mod inner {\n    use serde_json::from_str;\n}\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "call outside inline mod still works",
+			code: "mod inner {\n    use other::from_str;\n}\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:6 rust serde_json::from_str "serde_json" method=false`},
+		},
+
+		// 5. Glob use
+		{
+			name: "glob use makes unqualified call unknown",
+			code: "use serde_json::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "glob use makes associated function call unknown",
+			code: "use tokio::sync::*;\n\nfn run() {\n    Mutex::new(1);\n}\n",
+			line: "Mutex::new",
+		},
+		{
+			name: "inner glob shadows top level explicit use",
+			code: "use serde_json::from_str;\n\nfn run() {\n    use other::*;\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "explicit use in same scope wins over glob",
+			code: "use serde_json::from_str;\nuse other::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "path call alongside top level glob still works",
+			code: "use other::*;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+
+		// 6. Shadowing
+		{
+			name: "let binding shadows use",
+			code: "use serde_json::from_str;\n\nfn run() {\n    let from_str = get_fn();\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "let rhs is not shadowed by its own binding",
+			code: "use serde_json::from_str;\n\nfn run() {\n    let from_str = from_str(\"a\");\n    from_str(\"b\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:4 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "subsequent call after let shadowing is excluded",
+			code: "use serde_json::from_str;\n\nfn run() {\n    let from_str = from_str(\"a\");\n    from_str(\"b\");\n}\n",
+			line: "from_str(\"b\")",
+		},
+		{
+			name: "function parameter shadows use",
+			code: "use serde_json::from_str;\n\nfn run(from_str: fn(&str)) {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "closure parameter shadows use",
+			code: "use serde_json::from_str;\n\nfn run() {\n    let f = |from_str| from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "for pattern shadows use",
+			code: "use serde_json::from_str;\n\nfn run(xs: Vec<fn(&str)>) {\n    for from_str in xs {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "if let pattern shadows use",
+			code: "use serde_json::from_str;\n\nfn run(opt: Option<fn(&str)>) {\n    if let Some(from_str) = opt {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "match arm pattern shadows use",
+			code: "use serde_json::from_str;\n\nfn run(opt: Option<fn(&str)>) {\n    match opt {\n        Some(from_str) => from_str(\"a\"),\n        None => {},\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "local fn shadows use",
+			code: "use serde_json::from_str;\n\nfn run() {\n    fn from_str(_: &str) {}\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "top level fn shadows use",
+			code: "use serde_json::from_str;\nfn from_str(_: &str) {}\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "local struct shadows use for associated fn",
+			code: "use tokio::sync::Mutex;\n\nfn run() {\n    struct Mutex;\n    Mutex::new(1);\n}\n",
+			line: "Mutex::new",
+		},
+		{
+			name: "top level mod shadows crate path",
+			code: "mod serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "leading colon bypasses top level mod shadow",
+			code: "mod serde_json;\n\nfn run() {\n    ::serde_json::from_str(\"a\");\n}\n",
+			line: "::serde_json::from_str",
+			want: []string{`src/run.rs:4 rust ::serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "inner repo use shadows top level crate use",
+			code: "use serde_json::from_str;\n\nfn run() {\n    use crate::local::from_str;\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "value parameter named like crate does not shadow path prefix",
+			code: "fn run(serde_json: &str) {\n    serde_json::from_str(serde_json);\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:2 rust serde_json::from_str "serde_json" method=false`},
+		},
+
+		// 7. Exclusions
+		{
+			name: "std crate path excluded",
+			code: "fn run() {\n    std::fs::read(\"a\");\n}\n",
+			line: "std::fs::read",
+		},
+		{
+			name: "core crate path excluded",
+			code: "fn run(x: &mut i32) {\n    core::mem::take(x);\n}\n",
+			line: "core::mem::take",
+		},
+		{
+			name: "alloc crate path excluded",
+			code: "fn run() {\n    alloc::vec::Vec::new();\n}\n",
+			line: "alloc::vec::Vec::new",
+		},
+		{
+			name: "proc_macro crate path excluded",
+			code: "fn run() {\n    proc_macro::TokenStream::new();\n}\n",
+			line: "proc_macro::TokenStream::new",
+		},
+		{
+			name: "test crate path excluded",
+			code: "fn run() {\n    test::black_box(1);\n}\n",
+			line: "test::black_box",
+		},
+		{
+			name: "std use excluded",
+			code: "use std::collections::HashMap;\n\nfn run() {\n    HashMap::new();\n}\n",
+			line: "HashMap::new",
+		},
+		{
+			name: "crate path excluded",
+			code: "fn run() {\n    crate::foo::bar();\n}\n",
+			line: "crate::foo::bar",
+		},
+		{
+			name: "self path excluded",
+			code: "fn run() {\n    self::bar();\n}\n",
+			line: "self::bar",
+		},
+		{
+			name: "super path excluded",
+			code: "fn run() {\n    super::bar();\n}\n",
+			line: "super::bar",
+		},
+		{
+			name: "use crate path excluded",
+			code: "use crate::foo::bar;\n\nfn run() {\n    bar();\n}\n",
+			line: "bar()",
+		},
+		{
+			name: "macro invocation excluded",
+			code: "use tokio::info;\n\nfn run() {\n    info!(\"hi\");\n}\n",
+			line: "info!",
+		},
+		{
+			name: "qualified macro invocation excluded",
+			code: "fn run() {\n    tokio::info!(\"hi\");\n}\n",
+			line: "tokio::info!",
+		},
+		{
+			name: "method call excluded",
+			code: "use serde_json::from_str;\n\nfn run(x: S) {\n    x.from_str();\n}\n",
+			line: "x.from_str",
+		},
+		{
+			name: "generic method call excluded",
+			code: "fn run(x: S) {\n    x.collect::<Vec<_>>();\n}\n",
+			line: "x.collect",
+		},
+		{
+			name: "chained method on associated fn returns only associated fn",
+			code: "use tokio::sync::Mutex;\n\nfn run() {\n    Mutex::new(1).lock();\n}\n",
+			line: "Mutex::new(1).lock()",
+			want: []string{`src/run.rs:4 rust Mutex::new "tokio" method=false type=Mutex`},
+		},
+		{
+			name: "prelude trait method Default::default excluded",
+			code: "fn run() {\n    Default::default();\n}\n",
+			line: "Default::default",
+		},
+		{
+			name: "qualified trait call excluded",
+			code: "use tokio::sync::Mutex;\n\nfn run() {\n    <Mutex as Default>::default();\n}\n",
+			line: "default()",
+		},
+		{
+			name: "trait method via type path Value::from excluded",
+			code: "use serde_json::Value;\n\nfn run() {\n    Value::from(1);\n}\n",
+			line: "Value::from",
+		},
+		{
+			name: "trait method via type path Value::default excluded",
+			code: "use serde_json::Value;\n\nfn run() {\n    Value::default();\n}\n",
+			line: "Value::default",
+		},
+		{
+			name: "extern crate excluded",
+			code: "extern crate serde_json as sj;\n\nfn run() {\n    sj::from_str(\"a\");\n}\n",
+			line: "sj::from_str",
+		},
+		{
+			name: "path dependency excluded",
+			code: "fn run() {\n    local_dep::run();\n}\n",
+			line: "local_dep::run",
+		},
+		{
+			name: "git dependency excluded",
+			code: "fn run() {\n    git_dep::run();\n}\n",
+			line: "git_dep::run",
+		},
+		{
+			name: "registry dependency excluded",
+			code: "fn run() {\n    reg_dep::run();\n}\n",
+			line: "reg_dep::run",
+		},
+		{
+			name: "workspace member dependency excluded",
+			code: "fn run() {\n    member::run();\n}\n",
+			line: "member::run",
+		},
+		{
+			name: "renamed dependency reports Cargo.toml package name",
+			code: "fn run() {\n    my_yaml::from_str(\"a\");\n}\n",
+			line: "my_yaml::from_str",
+			want: []string{`src/run.rs:2 rust my_yaml::from_str "serde-yaml" method=false`},
+		},
+		{
+			name: "hyphenated dependency reports Cargo.toml crate name",
+			code: "fn run() {\n    serde_yaml::from_str(\"a\");\n}\n",
+			line: "serde_yaml::from_str",
+			want: []string{`src/run.rs:2 rust serde_yaml::from_str "serde-yaml" method=false`},
+		},
+		{
+			name: "workspace inherited dependency in member crate",
+			path: "crates/app/src/main.rs",
+			code: "fn run() {\n    ws_util::do_work();\n}\n",
+			line: "ws_util::do_work",
+			want: []string{`crates/app/src/main.rs:2 rust ws_util::do_work "real-ws-util" method=false`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := tt.path
+			if p == "" {
+				p = "src/run.rs"
+			}
+			repo := fakeRepo{
+				"Cargo.toml":               baseCargo,
+				"crates/member/Cargo.toml": memberCargo,
+				"crates/app/Cargo.toml":    appCargo,
+				p:                          tt.code,
+			}
+			maps.Copy(repo, tt.extra)
+
+			got := libraryCalls(t, repo, p, tt.line)
 
 			assert.Equal(t, tt.want, got)
 		})

@@ -281,6 +281,11 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			types = append(types, r.importedClasses(f, l)...)
 			calls = append(calls, r.importedFunctions(f, l)...)
 			for _, c := range f.uses[l] {
+				if f.rs != nil {
+					if _, ok := r.rustLibraryCall(f, c); ok {
+						continue
+					}
+				}
 				if r.methodCall(f, c, c.line) {
 					c.at = c.line // lookupAll types its receiver
 				}
@@ -663,6 +668,12 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 			return true
 		}
 
+		if rf.from.rs != nil && rf.c.kind == refCall {
+			if _, ok := r.rustLibraryCall(rf.from, rf.c); ok {
+				return true
+			}
+		}
+
 		if !isName(rf.from.unalias(rf.c).name) && rf.from.localFunction(rf.c) == nil {
 			if _, ok := r.resolveImport(rf.c, rf.from); !ok {
 				return true
@@ -782,6 +793,13 @@ type related struct {
 	packageJSONs map[string]*packageJSON
 	workspace    map[string][]string
 	registryDeps map[string]bool
+	// cargoManifests caches parsed Cargo.toml files by directory (nil:
+	// none); cargoDeps caches resolved crates.io dependencies (Rust ident
+	// -> Cargo.toml crate name) by package directory; cargoMembers caches
+	// workspace member crate idents by workspace root directory.
+	cargoManifests map[string]*cargoManifest
+	cargoDeps      map[string]map[string]string
+	cargoMembers   map[string]map[string]bool
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
@@ -1731,6 +1749,19 @@ func closeness(d, p string) int {
 // of the name is followed (resolveImport), and any other binding there (a
 // parameter, a local, the name bound twice) is another value.
 func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
+	if f.rs != nil && d.callable && d.owner == "" && d.topLevel {
+		seen := false
+		for _, c := range f.uses[n] {
+			if c.name != d.name {
+				continue
+			}
+			seen = true
+			if _, ok := r.rustLibraryCall(f, c); !ok {
+				return false
+			}
+		}
+		return seen
+	}
 	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
 		return false
 	}
@@ -2350,6 +2381,8 @@ type parsedFile struct {
 	ts *tsModule
 	// py is what a Python file imports.
 	py *pyModule
+	// rs is what a Rust file imports and shadows.
+	rs *rustModule
 	// signatures are the lines that start a method signature without a
 	// body.
 	signatures map[int]bool
@@ -2542,6 +2575,9 @@ func parse(p string, src []byte) *parsedFile {
 	if sp.family == famPython {
 		f.py = newPyModule()
 	}
+	if sp.family == famRust {
+		f.rs = newRustModule()
+	}
 	var visit func(n *gotreesitter.Node)
 	visit = func(n *gotreesitter.Node) {
 		t := n.Type(lang)
@@ -2596,6 +2632,9 @@ func parse(p string, src []byte) *parsedFile {
 		if sp.family == famJS || sp.family == famPython {
 			readBindings(f, n, t, lang, src)
 		}
+		if f.rs != nil {
+			readRustNode(f, n, t, lang, src)
+		}
 		switch t {
 		case "shorthand_property_identifier": // { f }: f's value
 			if f.ts != nil {
@@ -2646,6 +2685,13 @@ func parse(p string, src []byte) *parsedFile {
 			if fn != nil && fn.Type(lang) == "await_expression" && n.ChildByFieldName("type_arguments", lang) != nil && fn.NamedChildCount() == 1 {
 				// await f<T>(x) parses as a call of await f: it is f's.
 				fn = fn.NamedChild(0)
+			}
+			if sp.family == famRust && fn != nil {
+				if t == "call_expression" && fn.Type(lang) == "generic_function" {
+					fn = fn.ChildByFieldName("function", lang)
+				} else if t == "struct_expression" && fn.Type(lang) == "generic_type" {
+					fn = fn.ChildByFieldName("type", lang)
+				}
 			}
 
 			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
@@ -2862,6 +2908,11 @@ func isTopLevel(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
 func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (call, bool) {
 	if n == nil {
 		return call{}, false
+	}
+	if t := n.Type(lang); t == "scoped_identifier" || t == "scoped_type_identifier" {
+		if c, ok := readRustPath(n, lang, src); ok {
+			return c, true
+		}
 	}
 	name := nameOf(n, lang)
 	if name == nil {

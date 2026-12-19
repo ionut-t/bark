@@ -390,3 +390,325 @@ func TestLockHashes(t *testing.T) {
 		})
 	}
 }
+
+func TestCargoCrates(t *testing.T) {
+	tests := []struct {
+		name string
+		repo fakeRepo
+		from string
+		want map[string]string
+	}{
+		{
+			name: "dependency sections and target deps",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+serde-yaml = "0.9"
+
+[dev-dependencies]
+insta = "1.0"
+
+[build-dependencies]
+cc = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+nix = "0.29"
+
+[target.'cfg(unix)'.dev-dependencies]
+temp-dir = "0.1"
+
+[target.'cfg(unix)'.build-dependencies]
+pkg-config = "0.3"
+`,
+			},
+			from: "src/main.rs",
+			want: map[string]string{
+				"serde_yaml": "serde-yaml",
+				"insta":      "insta",
+				"cc":         "cc",
+				"nix":        "nix",
+				"temp_dir":   "temp-dir",
+				"pkg_config": "pkg-config",
+			},
+		},
+		{
+			name: "renamed dependencies with and without version",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+foo = { package = "bar", version = "1" }
+my-foo = { package = "bar-baz" }
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{
+				"foo":    "bar",
+				"my_foo": "bar-baz",
+			},
+		},
+		{
+			name: "workspace inheritance and root package",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/*"]
+exclude = ["crates/excluded"]
+
+[workspace.dependencies]
+alpha = "1.0"
+beta-alias = { package = "beta-real", version = "2.0" }
+local-ws = { path = "crates/local" }
+git-ws = { git = "https://example.com/repo.git" }
+priv-ws = { version = "1.0", registry = "private" }
+idx-ws = { version = "1.0", registry-index = "https://registry.example.com" }
+
+[package]
+name = "root-app"
+
+[dependencies]
+alpha = { workspace = true }
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+alpha = { workspace = true }
+beta-alias = { workspace = true }
+my-beta = { package = "beta-alias", workspace = true }
+local-ws = { workspace = true }
+git-ws = { workspace = true }
+priv-ws = { workspace = true }
+idx-ws = { workspace = true }
+missing = { workspace = true }
+local = "0.1"
+root-app = "0.1"
+`,
+				"crates/local/Cargo.toml": `[package]
+name = "local"
+`,
+				"crates/excluded/Cargo.toml": `[package]
+name = "excluded-crate"
+
+[dependencies]
+alpha = { workspace = true }
+direct = "1.0"
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"alpha":      "alpha",
+				"beta_alias": "beta-real",
+				"my_beta":    "beta-real",
+			},
+		},
+		{
+			name: "explicit package workspace path",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["sub/app"]
+
+[workspace.dependencies]
+util = { package = "real-util", version = "1.0" }
+`,
+				"sub/app/Cargo.toml": `[package]
+name = "app"
+workspace = "../.."
+
+[dependencies]
+util = { workspace = true }
+`,
+			},
+			from: "sub/app/src/main.rs",
+			want: map[string]string{
+				"util": "real-util",
+			},
+		},
+		{
+			name: "explicit package workspace path escaping repo",
+			repo: fakeRepo{
+				"sub/app/Cargo.toml": `[package]
+name = "app"
+workspace = "../../../outside"
+
+[dependencies]
+alpha = "1.0"
+util = { workspace = true }
+`,
+			},
+			from: "sub/app/src/main.rs",
+			want: map[string]string{
+				"alpha": "alpha",
+			},
+		},
+		{
+			name: "excluded path git registry self and std crates",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "my-app"
+
+[lib]
+name = "my_lib"
+
+[dependencies]
+ok-crate = "1.0"
+local-dep = { path = "../local" }
+git-dep = { git = "https://example.com/x.git" }
+reg-dep = { version = "1.0", registry = "corp" }
+idx-dep = { version = "1.0", registry-index = "https://corp.example/index" }
+my-app = "1.0"
+my-lib = "1.0"
+std = "1.0"
+core = "1.0"
+alloc = "1.0"
+proc_macro = "1.0"
+test = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{
+				"ok_crate": "ok-crate",
+			},
+		},
+		{
+			name: "patch crates-io overrides",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+
+[patch.crates-io]
+patched-path = { path = "vendor/patched-path" }
+patched-git = { git = "https://example.com/patched.git" }
+patched-reg = { version = "1.0", registry = "private" }
+patched-idx = { version = "1.0", registry-index = "https://priv.example/index" }
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+ok = "1.0"
+patched-path = "1.0"
+patched-git = "1.0"
+patched-reg = "1.0"
+patched-idx = "1.0"
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"ok": "ok",
+			},
+		},
+		{
+			name: "nearest package wins and does not inherit parent deps",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "parent"
+
+[dependencies]
+parent-only = "1.0"
+`,
+				"sub/Cargo.toml": `[package]
+name = "child"
+
+[dependencies]
+child-only = "1.0"
+`,
+			},
+			from: "sub/src/lib.rs",
+			want: map[string]string{
+				"child_only": "child-only",
+			},
+		},
+		{
+			name: "virtual workspace root has no deps for root files",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/a"]
+
+[workspace.dependencies]
+alpha = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "invalid Cargo.toml returns no deps without falling through",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "parent"
+
+[dependencies]
+parent-only = "1.0"
+`,
+				"sub/Cargo.toml": `[package
+name = broken
+`,
+			},
+			from: "sub/src/lib.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "conflicting entries for same ident are excluded while consistent duplicates remain",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+same = "1.0"
+conflict-pkg = "1.0"
+conflict-path = "1.0"
+conflict-norm = "1.0"
+
+[dev-dependencies]
+same = "1.0"
+conflict-pkg = { package = "other", version = "1.0" }
+conflict_norm = { package = "different", version = "1.0" }
+
+[target.'cfg(unix)'.dependencies]
+conflict-path = { path = "../local" }
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{
+				"same": "same",
+			},
+		},
+		{
+			name: "excluded workspace member does not inherit workspace deps",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/*"]
+exclude = ["crates/excluded"]
+
+[workspace.dependencies]
+alpha = "1.0"
+`,
+				"crates/excluded/Cargo.toml": `[package]
+name = "excluded"
+
+[dependencies]
+alpha = { workspace = true }
+direct = "1.0"
+`,
+			},
+			from: "crates/excluded/src/lib.rs",
+			want: map[string]string{
+				"direct": "direct",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newLibraryLookup(t.Context(), "", tt.repo)
+
+			got := r.cargoCrates(tt.from)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
