@@ -1875,16 +1875,14 @@ func cargoMatchesAny(rel string, patterns []string) bool {
 	return false
 }
 
-// cargoExcluded reports whether rel matches any exclude pattern or sits
-// inside an excluded directory.
+// cargoExcluded reports whether rel or any of its ancestor directories
+// matches an exclude pattern.
 func cargoExcluded(rel string, patterns []string) bool {
-	for _, pat := range patterns {
-		if cargoGlobMatch(pat, rel) {
-			return true
-		}
-		clean := cleanCargoGlob(pat)
-		if !strings.ContainsAny(clean, "*?[") && strings.HasPrefix(rel, clean+"/") {
-			return true
+	for d := cleanCargoGlob(rel); d != "." && d != "/"; d = path.Dir(d) {
+		for _, pat := range patterns {
+			if cargoGlobMatch(pat, d) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1899,33 +1897,105 @@ func cleanCargoGlob(pattern string) string {
 }
 
 // cargoGlobMatch matches a Cargo workspace member/exclude glob pattern
-// against a workspace-relative directory path.
+// against a workspace-relative directory path. A "**" segment matches
+// zero or more path segments, except a trailing "/**", which requires
+// at least one segment (matching Cargo's glob crate). Other segments
+// support "*", "?", and "[...]"/"[!...]" character classes.
 func cargoGlobMatch(pattern, rel string) bool {
-	p := cleanCargoGlob(pattern)
-	rel = cleanCargoGlob(rel)
-	var b strings.Builder
-	b.WriteByte('^')
-	for i := 0; i < len(p); i++ {
-		switch p[i] {
-		case '*':
-			if i+1 < len(p) && p[i+1] == '*' {
-				b.WriteString(".*")
-				i++
-			} else {
-				b.WriteString("[^/]*")
-			}
-		case '?':
-			b.WriteString("[^/]")
-		default:
-			b.WriteString(regexp.QuoteMeta(p[i : i+1]))
+	pats := strings.Split(cleanCargoGlob(pattern), "/")
+	segs := strings.Split(cleanCargoGlob(rel), "/")
+
+	m, n := len(pats), len(segs)
+	dp := make([][]bool, m+1)
+	for i := range dp {
+		dp[i] = make([]bool, n+1)
+	}
+	dp[0][0] = true
+	for i := 1; i <= m; i++ {
+		if pats[i-1] == "**" && (i != m || m == 1) {
+			dp[i][0] = dp[i-1][0]
 		}
 	}
-	b.WriteByte('$')
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return false
+
+	for i := 1; i <= m; i++ {
+		for j := 1; j <= n; j++ {
+			if pats[i-1] == "**" {
+				if i == m && m > 1 {
+					dp[i][j] = dp[i-1][j-1] || dp[i][j-1]
+				} else {
+					dp[i][j] = dp[i-1][j] || dp[i][j-1]
+				}
+			} else if dp[i-1][j-1] && cargoMatchSegment(pats[i-1], segs[j-1]) {
+				dp[i][j] = true
+			}
+		}
 	}
-	return re.MatchString(rel)
+
+	return dp[m][n]
+}
+
+// cargoMatchSegment matches a single Cargo glob segment against seg using
+// path.Match. It supports "*", "?", "[...]"/"[!...]" character classes
+// (including ranges and literal "]", "^", and "-"), and literal "\";
+// unclosed or otherwise invalid patterns return false.
+func cargoMatchSegment(pat, seg string) bool {
+	var b strings.Builder
+	for i := 0; i < len(pat); i++ {
+		switch c := pat[i]; c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '[':
+			j := i + 1
+			negated := false
+			if j < len(pat) && pat[j] == '!' {
+				negated = true
+				j++
+			}
+			// A leading ']' right after '[' or '[!' is a literal member
+			// of the class in Cargo's glob crate.
+			firstLiteral := false
+			if j < len(pat) && pat[j] == ']' {
+				firstLiteral = true
+				j++
+			}
+			end := strings.IndexByte(pat[j:], ']')
+			if end < 0 {
+				return false
+			}
+			body := pat[j : j+end]
+			b.WriteByte('[')
+			if negated {
+				b.WriteByte('^')
+			}
+			if firstLiteral {
+				b.WriteString(`\]`)
+			}
+			startsWithCaret := strings.HasPrefix(body, "^")
+			if startsWithCaret {
+				b.WriteString(`\^`)
+				body = body[1:]
+			}
+			if !firstLiteral && !startsWithCaret && strings.HasPrefix(body, "-") {
+				b.WriteString(`\-`)
+				body = body[1:]
+			}
+			trailingDash := strings.HasSuffix(body, "-")
+			if trailingDash {
+				body = body[:len(body)-1]
+			}
+			b.WriteString(strings.ReplaceAll(body, `\`, `\\`))
+			if trailingDash {
+				b.WriteString(`\-`)
+			}
+			b.WriteByte(']')
+			i = j + end
+		default:
+			b.WriteByte(c)
+		}
+	}
+
+	ok, err := path.Match(b.String(), seg)
+	return err == nil && ok
 }
 
 // parseCargoDep parses a single Cargo.toml dependency entry (a version

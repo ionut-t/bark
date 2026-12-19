@@ -353,6 +353,22 @@ ws-util = { workspace = true }
 			line: "serde_json::from_str",
 			want: []string{`src/run.rs:6 rust serde_json::from_str "serde_json" method=false`},
 		},
+		{
+			name: "top level use after inline mod at start of file still works",
+			code: "mod inner {\n    fn helper() {}\n}\nuse serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:7 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "top level fn shadow after inline mod at start of file still shadows",
+			code: "mod inner {\n    fn helper() {}\n}\nuse serde_json::from_str;\nfn from_str(_: &str) {}\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "top level mod shadow after inline mod at start of file still shadows",
+			code: "mod inner {\n    fn helper() {}\n}\nmod serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
 
 		// 5. Glob use
 		{

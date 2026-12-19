@@ -700,6 +700,81 @@ direct = "1.0"
 				"direct": "direct",
 			},
 		},
+		{
+			name: "character class exclude skips matching member",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/**"]
+exclude = ["crates/vendor[0-9]"]
+
+[workspace.dependencies]
+alpha = "1.0"
+`,
+				"crates/vendor1/Cargo.toml": `[package]
+name = "vendor1"
+
+[dependencies]
+alpha = { workspace = true }
+direct = "1.0"
+`,
+			},
+			from: "crates/vendor1/src/lib.rs",
+			want: map[string]string{
+				"direct": "direct",
+			},
+		},
+		{
+			name: "character class exclude skips nested package inside matched dir",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/**"]
+exclude = ["crates/vendor[0-9]"]
+
+[workspace.dependencies]
+alpha = "1.0"
+`,
+				"crates/vendor1/sub/Cargo.toml": `[package]
+name = "vendor1-sub"
+
+[dependencies]
+alpha = { workspace = true }
+direct = "1.0"
+`,
+			},
+			from: "crates/vendor1/sub/src/lib.rs",
+			want: map[string]string{
+				"direct": "direct",
+			},
+		},
+		{
+			name: "character class and double star members exclude local crates from deps",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/pkg[0-9]", "crates/**/app"]
+
+[workspace.dependencies]
+alpha = "1.0"
+
+[package]
+name = "root"
+
+[dependencies]
+alpha = { workspace = true }
+pkg1 = "0.1"
+nested-app = "0.1"
+`,
+				"crates/pkg1/Cargo.toml": `[package]
+name = "pkg1"
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "nested-app"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{
+				"alpha": "alpha",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -711,4 +786,66 @@ direct = "1.0"
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestCargoGlobMatch(t *testing.T) {
+	tests := []struct {
+		pattern, rel string
+		want         bool
+	}{
+		{"crates/vendor[0-9]", "crates/vendor1", true},
+		{"crates/vendor[0-9]", "crates/vendora", false},
+		{"crates/vendor[!0-9]", "crates/vendora", true},
+		{"crates/vendor[!0-9]", "crates/vendor1", false},
+		{"crates/pkg[]a]", "crates/pkg]", true},
+		{"crates/pkg[!]]", "crates/pkga", true},
+		{"crates/pkg[!]]", "crates/pkg]", false},
+		{"crates/vendor[^0-9]", "crates/vendor^", true},
+		{"crates/vendor[^0-9]", "crates/vendor1", true},
+		{"crates/vendor[^0-9]", "crates/vendorx", false},
+		{"crates/vendor[!^0-9]", "crates/vendor^", false},
+		{"crates/vendor[!^0-9]", "crates/vendor1", false},
+		{"crates/vendor[!^0-9]", "crates/vendorx", true},
+		{"crates/pkg[-a]", "crates/pkg-", true},
+		{"crates/pkg[-a]", "crates/pkga", true},
+		{"crates/pkg[-a]", "crates/pkgb", false},
+		{"crates/pkg[a-]", "crates/pkg-", true},
+		{"crates/pkg[a-]", "crates/pkga", true},
+		{"crates/pkg[!-a]", "crates/pkg-", false},
+		{"crates/pkg[!-a]", "crates/pkgb", true},
+		{"crates/pkg[]-]", "crates/pkg]", true},
+		{"crates/pkg[]-]", "crates/pkg-", true},
+		{"crates/pkg[^-]", "crates/pkg^", true},
+		{"crates/pkg[^-]", "crates/pkg-", true},
+		{"crates/pkg[!-]", "crates/pkg-", false},
+		{"crates/pkg[!-]", "crates/pkga", true},
+		{"crates/pkg[-]", "crates/pkg-", true},
+		{"crates/pkg[^-a]", "crates/pkg_", true},
+		{"crates/pkg[^-a]", "crates/pkg-", false},
+		{"crates/pkg[unclosed", "crates/pkg[unclosed", false},
+		{"crates/**/app", "crates/app", true},
+		{"crates/**/app", "crates/a/app", true},
+		{"crates/**/app", "crates/a/b/app", true},
+		{"crates/**/app", "other/app", false},
+		{"**/app", "app", true},
+		{"**/app", "a/b/app", true},
+		{"crates/**", "crates/a", true},
+		{"crates/**", "crates/a/b", true},
+		{"crates/**", "crates", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pattern+"_"+tt.rel, func(t *testing.T) {
+			assert.Equal(t, tt.want, cargoGlobMatch(tt.pattern, tt.rel))
+		})
+	}
+}
+
+func TestCargoExcluded_GlobAncestor(t *testing.T) {
+	assert.True(t, cargoExcluded("crates/vendor1/sub", []string{"crates/vendor[0-9]"}))
+	assert.False(t, cargoExcluded("crates/vendora/sub", []string{"crates/vendor[0-9]"}))
+	assert.False(t, cargoExcluded("crates/app", []string{""}))
+	assert.False(t, cargoExcluded("crates/app", []string{"./"}))
+	assert.False(t, cargoExcluded("crates/app", []string{"."}))
+	assert.False(t, cargoExcluded("crates/app", []string{"?"}))
+	assert.True(t, cargoExcluded("a/app", []string{"?"}))
 }

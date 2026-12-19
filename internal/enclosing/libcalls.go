@@ -352,11 +352,11 @@ func rustPathSegments(n *node, lang *gotreesitter.Language, src []byte) (segs []
 // items or bindings from n into f.rs.
 func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
 	rs := f.rs
+	if rs.inInlineMod(startPos(n)) {
+		return
+	}
 	if t == "mod_item" && n.ChildByFieldName("body", lang) != nil {
 		rs.inlineMods = append(rs.inlineMods, scopeOf(n))
-	}
-	if p := f.parent(n); p != nil && rs.inInlineMod(startPos(p)) {
-		return
 	}
 
 	itemScope := func() (scope, bool) {
