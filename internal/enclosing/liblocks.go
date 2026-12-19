@@ -1373,6 +1373,10 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 
 		switch {
 		case sec.isDeleted:
+			if len(sec.hunks) != 1 || sec.hunks[0].oldStart != 1 || sec.hunks[0].newStart != 0 || sec.hunks[0].newCount != 0 {
+				known = false
+				continue
+			}
 			oldSrc, ok = reverseApplyHunks(nil, sec.hunks)
 		case sec.isNew:
 			src, err := l.r.read(sec.newPath)
@@ -1769,12 +1773,18 @@ func reverseApplyHunks(newSrc []byte, hunks []diffHunk) ([]byte, bool) {
 	return []byte(out), true
 }
 
+type cargoLockOwner struct {
+	name    string
+	version string
+	source  string
+}
+
 func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
-	oldPkgs, oldDeps, oldMeta, ok := cargoLockPackageSets(oldSrc)
+	oldPkgs, oldEdges, oldMeta, ok := cargoLockPackageSets(oldSrc)
 	if !ok {
 		return nil, false
 	}
-	newPkgs, newDeps, newMeta, ok := cargoLockPackageSets(newSrc)
+	newPkgs, newEdges, newMeta, ok := cargoLockPackageSets(newSrc)
 	if !ok {
 		return nil, false
 	}
@@ -1790,9 +1800,9 @@ func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 			out = append(out, name)
 		}
 	}
-	markEdgeDiff := func(name string) {
-		od := oldDeps[name]
-		nd := newDeps[name]
+	markEdgeDiff := func(owner cargoLockOwner) {
+		od := oldEdges[owner]
+		nd := newEdges[owner]
 		for edge := range od {
 			if !nd[edge] {
 				depName, _, _ := parseCargoLockDep(edge)
@@ -1810,21 +1820,29 @@ func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 	for name, newSet := range newPkgs {
 		if !maps.Equal(oldPkgs[name], newSet) {
 			add(name)
-			markEdgeDiff(name)
 		}
 	}
 	for name := range oldPkgs {
 		if _, exists := newPkgs[name]; !exists {
 			add(name)
-			markEdgeDiff(name)
+		}
+	}
+	for owner := range newEdges {
+		if !maps.Equal(oldEdges[owner], newEdges[owner]) {
+			markEdgeDiff(owner)
+		}
+	}
+	for owner := range oldEdges {
+		if _, exists := newEdges[owner]; !exists {
+			markEdgeDiff(owner)
 		}
 	}
 	return out, true
 }
 
-func cargoLockPackageSets(src []byte) (pkgs, edges map[string]map[string]bool, meta string, ok bool) {
+func cargoLockPackageSets(src []byte) (pkgs map[string]map[string]bool, edges map[cargoLockOwner]map[string]bool, meta string, ok bool) {
 	pkgs = map[string]map[string]bool{}
-	edges = map[string]map[string]bool{}
+	edges = map[cargoLockOwner]map[string]bool{}
 	if len(strings.TrimSpace(string(src))) == 0 {
 		return pkgs, edges, "", true
 	}
@@ -1858,7 +1876,7 @@ func cargoLockPackageSets(src []byte) (pkgs, edges map[string]map[string]bool, m
 		if !ok || name == "" {
 			return nil, nil, "", false
 		}
-		sig, deps, ok := cargoLockEntrySig(m)
+		sig, ver, pkgSrc, deps, ok := cargoLockEntrySig(m)
 		if !ok {
 			return nil, nil, "", false
 		}
@@ -1867,18 +1885,23 @@ func cargoLockPackageSets(src []byte) (pkgs, edges map[string]map[string]bool, m
 		}
 		pkgs[name][sig] = true
 		if len(deps) > 0 {
-			if edges[name] == nil {
-				edges[name] = map[string]bool{}
+			owner := cargoLockOwner{
+				name:    name,
+				version: ver,
+				source:  pkgSrc,
+			}
+			if edges[owner] == nil {
+				edges[owner] = map[string]bool{}
 			}
 			for _, d := range deps {
-				edges[name][d] = true
+				edges[owner][d] = true
 			}
 		}
 	}
 	return pkgs, edges, meta, true
 }
 
-func cargoLockEntrySig(m map[string]any) (sig string, deps []string, ok bool) {
+func cargoLockEntrySig(m map[string]any) (sig, ver, src string, deps []string, ok bool) {
 	strField := func(k string) (string, bool) {
 		v, ok := m[k]
 		if !ok {
@@ -1887,29 +1910,29 @@ func cargoLockEntrySig(m map[string]any) (sig string, deps []string, ok bool) {
 		s, ok := v.(string)
 		return s, ok
 	}
-	ver, ok := strField("version")
+	ver, ok = strField("version")
 	if !ok {
-		return "", nil, false
+		return "", "", "", nil, false
 	}
-	src, ok := strField("source")
+	src, ok = strField("source")
 	if !ok {
-		return "", nil, false
+		return "", "", "", nil, false
 	}
 	sum, ok := strField("checksum")
 	if !ok {
-		return "", nil, false
+		return "", "", "", nil, false
 	}
 
 	if rawDeps, exists := m["dependencies"]; exists {
 		ds, ok := rawDeps.([]any)
 		if !ok {
-			return "", nil, false
+			return "", "", "", nil, false
 		}
 		deps = make([]string, 0, len(ds))
 		for _, d := range ds {
 			s, ok := d.(string)
 			if !ok {
-				return "", nil, false
+				return "", "", "", nil, false
 			}
 			deps = append(deps, s)
 		}
@@ -1928,9 +1951,9 @@ func cargoLockEntrySig(m map[string]any) (sig string, deps []string, ok bool) {
 		Dependencies: deps,
 	})
 	if err != nil {
-		return "", nil, false
+		return "", "", "", nil, false
 	}
-	return string(b), deps, true
+	return string(b), ver, src, deps, true
 }
 
 type cargoDepEntry struct {
@@ -2016,6 +2039,20 @@ func cargoTomlDepEntries(src []byte) (entries map[string]cargoDepEntry, replace 
 		}
 	}
 
+	hasMixedAliases := func(tbl map[string]any) bool {
+		_, hasDevHyphen := tbl["dev-dependencies"]
+		_, hasDevUnder := tbl["dev_dependencies"]
+		if hasDevHyphen && hasDevUnder {
+			return true
+		}
+		_, hasBuildHyphen := tbl["build-dependencies"]
+		_, hasBuildUnder := tbl["build_dependencies"]
+		return hasBuildHyphen && hasBuildUnder
+	}
+	if hasMixedAliases(doc) {
+		return nil, "", false
+	}
+
 	depTables := []struct {
 		raw   string
 		canon string
@@ -2041,6 +2078,9 @@ func cargoTomlDepEntries(src []byte) (entries map[string]cargoDepEntry, replace 
 			tgtTbl, ok := rawTgt.(map[string]any)
 			if !ok {
 				continue
+			}
+			if hasMixedAliases(tgtTbl) {
+				return nil, "", false
 			}
 			for _, dt := range depTables {
 				if raw, ok := tgtTbl[dt.raw]; ok {

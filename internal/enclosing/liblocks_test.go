@@ -1821,6 +1821,187 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
 	})
+
+	t.Run("lockfile edge swap across two owner versions marks both dependencies", func(t *testing.T) {
+		newSrc := strings.Join([]string{
+			"version = 3",
+			"",
+			"[[package]]",
+			`name = "parent"`,
+			`version = "1.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			`dependencies = ["bar"]`,
+			"",
+			"[[package]]",
+			`name = "parent"`,
+			`version = "2.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			`dependencies = ["foo"]`,
+			"",
+			"[[package]]",
+			`name = "foo"`,
+			`version = "1.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			"",
+			"[[package]]",
+			`name = "bar"`,
+			`version = "1.0.0"`,
+			`source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			"",
+		}, "\n")
+		repo := fakeRepo{"Cargo.lock": newSrc}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"--- a/Cargo.lock",
+			"+++ b/Cargo.lock",
+			"@@ -4,10 +4,10 @@",
+			` name = "parent"`,
+			` version = "1.0.0"`,
+			` source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			`-dependencies = ["foo"]`,
+			`+dependencies = ["bar"]`,
+			" ",
+			" [[package]]",
+			` name = "parent"`,
+			` version = "2.0.0"`,
+			` source = "registry+https://github.com/rust-lang/crates.io-index"`,
+			`-dependencies = ["bar"]`,
+			`+dependencies = ["foo"]`,
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(diff)
+		assert.True(t, ok)
+		assert.True(t, got["parent"], "expected parent in %v", got)
+		assert.True(t, got["foo"], "expected foo in %v", got)
+		assert.True(t, got["bar"], "expected bar in %v", got)
+	})
+
+	t.Run("both legacy and hyphenated dependency tables in same scope return unknown", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, newSrc, diff string
+		}{
+			{
+				name: "root dev tables",
+				newSrc: strings.Join([]string{
+					"[package]",
+					`name = "app"`,
+					`edition = "2018"`,
+					"",
+					"[dev-dependencies]",
+					`alpha = "1.0.0"`,
+					"",
+					"[dev_dependencies]",
+					`beta = "1.0.0"`,
+					"",
+				}, "\n"),
+				diff: "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -7,0 +8,2 @@\n+[dev_dependencies]\n+beta = \"1.0.0\"\n",
+			},
+			{
+				name: "root build tables",
+				newSrc: strings.Join([]string{
+					"[package]",
+					`name = "app"`,
+					`edition = "2018"`,
+					"",
+					"[build-dependencies]",
+					`alpha = "1.0.0"`,
+					"",
+					"[build_dependencies]",
+					`beta = "1.0.0"`,
+					"",
+				}, "\n"),
+				diff: "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -7,0 +8,2 @@\n+[build_dependencies]\n+beta = \"1.0.0\"\n",
+			},
+			{
+				name: "target dev tables",
+				newSrc: strings.Join([]string{
+					"[package]",
+					`name = "app"`,
+					`edition = "2018"`,
+					"",
+					"[target.'cfg(unix)'.dev-dependencies]",
+					`alpha = "1.0.0"`,
+					"",
+					"[target.'cfg(unix)'.dev_dependencies]",
+					`beta = "1.0.0"`,
+					"",
+				}, "\n"),
+				diff: "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -7,0 +8,2 @@\n+[target.'cfg(unix)'.dev_dependencies]\n+beta = \"1.0.0\"\n",
+			},
+			{
+				name: "target build tables",
+				newSrc: strings.Join([]string{
+					"[package]",
+					`name = "app"`,
+					`edition = "2018"`,
+					"",
+					"[target.'cfg(unix)'.build-dependencies]",
+					`alpha = "1.0.0"`,
+					"",
+					"[target.'cfg(unix)'.build_dependencies]",
+					`beta = "1.0.0"`,
+					"",
+				}, "\n"),
+				diff: "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -7,0 +8,2 @@\n+[target.'cfg(unix)'.build_dependencies]\n+beta = \"1.0.0\"\n",
+			},
+			{
+				name: "both tables only on old side",
+				newSrc: strings.Join([]string{
+					"[package]",
+					`name = "app"`,
+					`edition = "2018"`,
+					"",
+					"[dev-dependencies]",
+					`alpha = "1.0.0"`,
+					"",
+				}, "\n"),
+				diff: "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,3 +6,1 @@\n alpha = \"1.0.0\"\n-[dev_dependencies]\n-beta = \"1.0.0\"\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := fakeRepo{"Cargo.toml": tc.newSrc}
+				l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+				_, ok := l.changedPackages(tc.diff)
+				assert.False(t, ok)
+			})
+		}
+	})
+
+	t.Run("deleted file starting at old line 5 returns unknown", func(t *testing.T) {
+		repo := fakeRepo{}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"deleted file mode 100644",
+			"--- a/Cargo.lock",
+			"+++ /dev/null",
+			"@@ -5,3 +0,0 @@",
+			"-[[package]]",
+			`-name = "alpha"`,
+			`-version = "1.0.0"`,
+			"",
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
+
+	t.Run("deleted file with no hunk returns unknown", func(t *testing.T) {
+		repo := fakeRepo{}
+		diff := strings.Join([]string{
+			"diff --git a/Cargo.lock b/Cargo.lock",
+			"deleted file mode 100644",
+			"--- a/Cargo.lock",
+			"+++ /dev/null",
+			"",
+		}, "\n")
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		_, ok := l.changedPackages(diff)
+		assert.False(t, ok)
+	})
 }
 
 func TestCargoLock_SourcesAndDeps(t *testing.T) {
