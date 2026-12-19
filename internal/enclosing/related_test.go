@@ -3612,6 +3612,14 @@ pub fn builder() -> Client {
 pub fn bind(addr: &str) -> &str {
     addr
 }
+
+pub fn take(x: &mut i32) -> i32 {
+    *x
+}
+
+pub fn new() -> Client {
+    Client
+}
 `
 	tests := []struct {
 		name string
@@ -3678,13 +3686,34 @@ pub fn bind(addr: &str) -> &str {
 		},
 		{
 			name: "core path call does not match repo function",
-			code: "fn run() {\n    core::net::bind(\"127.0.0.1:0\");\n}\n",
-			line: "core::net::bind",
+			code: "fn run(mut x: i32) {\n    core::mem::take(&mut x);\n}\n",
+			line: "core::mem::take",
 		},
 		{
-			name: "used alloc function does not match repo function",
-			code: "use alloc::net::bind;\n\nfn run() {\n    bind(\"127.0.0.1:0\");\n}\n",
-			line: "bind(\"127.0.0.1:0\")",
+			name: "alloc path call with extern crate alloc does not match repo function",
+			code: "extern crate alloc;\n\nfn run() {\n    alloc::vec::Vec::new();\n}\n",
+			line: "alloc::vec::Vec::new",
+		},
+		{
+			name: "used alloc type with extern crate alloc does not match repo function",
+			code: "extern crate alloc;\nuse alloc::vec::Vec;\n\nfn run() {\n    Vec::new();\n}\n",
+			line: "Vec::new",
+		},
+		{
+			name: "extern crate path call does not match repo function",
+			code: "#[macro_use]\nextern crate serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "extern crate alias path call does not match repo function",
+			code: "extern crate serde_json as sj;\n\nfn run() {\n    sj::from_str(\"a\");\n}\n",
+			line: "sj::from_str",
+		},
+		{
+			name: "extern crate self alias still matches repo function",
+			code: "extern crate self as serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{"src/helper.rs:3-5 definition of from_str"},
 		},
 		{
 			name: "std path call alongside opaque glob does not match repo function",
@@ -3814,19 +3843,27 @@ fn call_glob_crate() {
     std::fs::from_str("a");
 }
 `
+	const externCrateCaller = `#[macro_use]
+extern crate serde_json;
+
+fn call_extern_crate() {
+    serde_json::from_str("a");
+}
+`
 	const repoCaller = `fn call_repo() {
     from_str("a");
 }
 `
 	repo := fakeRepo{
-		"Cargo.toml":            cargo,
-		"src/helper.rs":         helper,
-		"src/lib_caller.rs":     libCaller,
-		"src/used_caller.rs":    usedLibCaller,
-		"src/glob_caller.rs":    globCaller,
-		"src/mod_glob_caller.rs": modGlobCaller,
-		"src/std_caller.rs":     stdCaller,
-		"src/repo_caller.rs":    repoCaller,
+		"Cargo.toml":                cargo,
+		"src/helper.rs":             helper,
+		"src/lib_caller.rs":         libCaller,
+		"src/used_caller.rs":        usedLibCaller,
+		"src/glob_caller.rs":        globCaller,
+		"src/mod_glob_caller.rs":    modGlobCaller,
+		"src/std_caller.rs":         stdCaller,
+		"src/extern_crate_caller.rs": externCrateCaller,
+		"src/repo_caller.rs":        repoCaller,
 	}
 	line := lineOf(t, helper, "s")
 

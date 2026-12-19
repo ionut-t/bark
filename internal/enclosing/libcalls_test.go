@@ -791,7 +791,39 @@ ws-util = { workspace = true }
 			line: "Value::default",
 		},
 		{
-			name: "extern crate excluded",
+			name: "extern crate alias resolves to crates.io crate",
+			code: "extern crate serde_json as sj;\n\nfn run() {\n    sj::from_str(\"a\");\n}\n",
+			line: "sj::from_str",
+			want: []string{`src/run.rs:4 rust sj::from_str "serde_json" method=false`},
+		},
+		{
+			name: "extern crate without alias resolves to crates.io crate",
+			code: "#[macro_use]\nextern crate serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:5 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "use through extern crate alias resolves to crates.io crate",
+			code: "extern crate serde_json as sj;\nuse sj::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "extern crate underscore alias does not shadow crate",
+			code: "extern crate serde_json as _;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+			want: []string{`src/run.rs:4 rust serde_json::from_str "serde_json" method=false`},
+		},
+		{
+			name: "extern crate self alias shadows crate name",
+			code: "extern crate self as serde_json;\n\nfn run() {\n    serde_json::from_str(\"a\");\n}\n",
+			line: "serde_json::from_str",
+		},
+		{
+			name: "extern crate in edition 2015 stays unknown",
+			extra: fakeRepo{
+				"Cargo.toml": "[package]\nname = \"old\"\nedition = \"2015\"\n\n[dependencies]\nserde_json = \"1.0\"\n",
+			},
 			code: "extern crate serde_json as sj;\n\nfn run() {\n    sj::from_str(\"a\");\n}\n",
 			line: "sj::from_str",
 		},
@@ -857,7 +889,7 @@ ws-util = { workspace = true }
 	}
 }
 
-func TestRustGlobMayProvide_LinearInRepeatedSuperGlobs(t *testing.T) {
+func TestRustGlobMayProvide_NotExponentialInRepeatedSuperGlobs(t *testing.T) {
 	const cargo = `[package]
 name = "app"
 edition = "2021"

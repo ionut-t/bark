@@ -449,17 +449,38 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			readRustUse(rs, ms, sc, arg, nil, false, lang, src)
 		}
 
-	case "mod_item", "enum_item", "union_item", "trait_item", "type_item", "extern_crate_declaration":
+	case "mod_item", "enum_item", "union_item", "trait_item", "type_item":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
 				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
 			}
-			if t == "extern_crate_declaration" {
-				if alias := n.ChildByFieldName("alias", lang); alias != nil {
-					rs.addShadow(ms, sc, pos{}, alias.Text(src), true, false)
-				}
-			}
 		}
+
+	case "extern_crate_declaration":
+		sc, ok := itemScope()
+		if !ok {
+			return
+		}
+		nameNode := n.ChildByFieldName("name", lang)
+		if nameNode == nil {
+			return
+		}
+		crateName := nameNode.Text(src)
+		local := crateName
+		if aliasNode := n.ChildByFieldName("alias", lang); aliasNode != nil {
+			local = aliasNode.Text(src)
+		}
+		if local == "" || local == "_" {
+			return
+		}
+		if crateName == "self" {
+			rs.addShadow(ms, sc, pos{}, local, true, false)
+			return
+		}
+		if !isIdent(crateName) {
+			return
+		}
+		rs.addUse(ms, sc, local, []string{crateName}, true)
 
 	case "struct_item":
 		if sc, ok := itemScope(); ok {
