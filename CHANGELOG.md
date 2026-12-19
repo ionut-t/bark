@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.47.0](https://github.com/ionut-t/bark/compare/v2.46.0...v2.47.0) (2026-12-19)
+
+
+### Features
+
+* **enclosing:** improve Rust inline module handling and Cargo glob matching ([#348](https://github.com/ionut-t/bark/issues/348)) ([75eaf80](https://github.com/ionut-t/bark/commit/75eaf80ba0c13fe3ca569689e8735acea74b8a8d))
+
+
+### Bug Fixes
+
+* **prompt:** instruct models to review code moved in refactors ([#345](https://github.com/ionut-t/bark/issues/345)) ([62253d7](https://github.com/ionut-t/bark/commit/62253d7a5eac00715735189730524b2abfa4c11f))
+
 ## [2.46.0](https://github.com/ionut-t/bark/compare/v2.45.0...v2.46.0) (2026-12-18)
 
 
