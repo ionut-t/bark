@@ -129,23 +129,27 @@ func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
 	return out
 }
 
-// LibraryPackages returns the npm and Python packages LibraryPieces
+// LibraryPackages returns the npm, Python and Rust packages LibraryPieces
 // looked for, for the diff, and didn't find installed: "npm name@version
-// [dir=<dir>] hash…" and "pypi name==version hash…". An npm package is
-// at the version, and with the hashes, of the entry the nearest
-// lockfile's install path or dependency edge resolves it to (see
-// npmInstallDir; without either, the one version it pins, none when
-// several); a Python distribution at the one version the nearest lockfile
-// pins, with the hashes it records for it. The package fetched should
-// match one of the hashes, or a public package by a private one's name
-// could be fetched: npm's sha512 integrity, yarn:<checksum> from yarn 2 on (of
-// yarn's zip of it), a Python file's sha256. Without one (requirements
-// without --hash, or only a weak sha1) the line ends at the version. A Python module
-// is matched to the distributions whose names it may be installed by
-// (see pyDistributions). A package reached through another (a re-export,
-// a stub) is only known once that one is installed, so a caller
-// installing them asks again until nothing new comes back. Names and
-// versions are checked to be plain ones: safe to hand to npm pack and pip.
+// [dir=<dir>] hash…", "pypi name==version hash…" and "crate name@version
+// sha256:<checksum>". An npm package is at the version, and with the
+// hashes, of the entry the nearest lockfile's install path or dependency
+// edge resolves it to (see npmInstallDir; without either, the one version
+// it pins, none when several); a Python distribution at the one version
+// the nearest lockfile pins, with the hashes it records for it; a
+// crates.io crate at the version the nearest Cargo.lock pins with its
+// dependency edges, always with its sha256 checksum (none without). The
+// package fetched should match one of the hashes, or a public package by
+// a private one's name could be fetched: npm's sha512 integrity,
+// yarn:<checksum> from yarn 2 on (of yarn's zip of it), a Python file's
+// sha256, or a crate's sha256 checksum. Without one (requirements without
+// --hash, or only a weak sha1) the npm or Python line ends at the
+// version. A Python module is matched to the distributions whose names it
+// may be installed by (see pyDistributions). A package reached through
+// another (a re-export, a stub) is only known once that one is installed,
+// so a caller installing them asks again until nothing new comes back.
+// Names and versions are checked to be plain ones: safe to hand to npm
+// pack, pip and curl.
 func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 	r, l := newPackageLookup(ctx, diff, repo)
 	for _, c := range r.libraryCalls(diff) {
@@ -154,6 +158,8 @@ func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 			l.tsPiece(c)
 		case "python":
 			l.pyPiece(c)
+		case "rust":
+			l.rsPiece(c)
 		}
 	}
 
@@ -182,6 +188,13 @@ func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 		for _, d := range l.pyDistributions(w.from, w.name) {
 			add("pypi " + d)
 		}
+	}
+	for _, cw := range l.crateWants {
+		h := "sha256:" + cw.checksum
+		if !validCargoCrate(cw.name, cw.version) || !pyHash.MatchString(h) {
+			continue
+		}
+		add("crate " + cw.name + "@" + cw.version + " " + h)
 	}
 
 	slices.Sort(out)
@@ -509,6 +522,27 @@ type libraryLookup struct {
 	rsFiles     map[string]*rsParsedFile
 	rsFilesRead int
 	rsModsBuilt int
+	crateWants  []crateWant
+}
+
+// crateWant is a crates.io crate looked up and not found installed, with
+// the checksum from Cargo.lock.
+type crateWant struct {
+	name     string
+	version  string
+	checksum string
+}
+
+// wantCrate records a crates.io crate as missing from $CARGO_HOME.
+func (l *libraryLookup) wantCrate(name, version, checksum string) {
+	w := crateWant{
+		name:     name,
+		version:  version,
+		checksum: checksum,
+	}
+	if !slices.Contains(l.crateWants, w) {
+		l.crateWants = append(l.crateWants, w)
+	}
 }
 
 // libraryWant is a package looked up from the file from and not found

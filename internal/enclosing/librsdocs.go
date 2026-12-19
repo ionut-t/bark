@@ -642,32 +642,30 @@ func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsC
 	}
 
 	regSrc := filepath.Join(l.cargoHome, "registry", "src")
-	entries, err := os.ReadDir(regSrc)
-	if err != nil {
-		return nil
-	}
-
 	crateDirName := lockPkg.Name + "-" + lockPkg.Version
 	var realDir string
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexLegacyDir && e.Name() != cratesIOGitIndexModernDir {
-			continue
+	if entries, err := os.ReadDir(regSrc); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexLegacyDir && e.Name() != cratesIOGitIndexModernDir {
+				continue
+			}
+			idxDir, ok := insideDir(regSrc, filepath.Join(regSrc, e.Name()))
+			if !ok {
+				continue
+			}
+			candDir, ok := insideDir(idxDir, filepath.Join(idxDir, crateDirName))
+			if !ok {
+				continue
+			}
+			if _, ok := readInside(candDir, filepath.Join(candDir, ".cargo-ok")); !ok {
+				continue
+			}
+			realDir = candDir
+			break
 		}
-		idxDir, ok := insideDir(regSrc, filepath.Join(regSrc, e.Name()))
-		if !ok {
-			continue
-		}
-		candDir, ok := insideDir(idxDir, filepath.Join(idxDir, crateDirName))
-		if !ok {
-			continue
-		}
-		if _, ok := readInside(candDir, filepath.Join(candDir, ".cargo-ok")); !ok {
-			continue
-		}
-		realDir = candDir
-		break
 	}
 	if realDir == "" {
+		l.wantCrate(lockPkg.Name, lockPkg.Version, lockPkg.Checksum)
 		return nil
 	}
 

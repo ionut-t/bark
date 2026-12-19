@@ -82,10 +82,11 @@ type ReviewOptions struct {
 	JSON bool
 	// LibraryModules prints, one per line, the Go modules the review would
 	// read library code from, as module@version (see
-	// enclosing.LibraryModules), then the npm and Python packages it looked
-	// for and didn't find installed, as "npm name@version" and "pypi
-	// name==version" (see enclosing.LibraryPackages), and returns before
-	// calling the model or posting. The review action fetches them.
+	// enclosing.LibraryModules), then the npm, Python and Rust packages it
+	// looked for and didn't find installed, as "npm name@version", "pypi
+	// name==version" and "crate name@version sha256:…" (see
+	// enclosing.LibraryPackages), and returns before calling the model or
+	// posting. The review action fetches them.
 	LibraryModules bool
 
 	// Diff source flags (used when Diff is empty)

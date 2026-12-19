@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Installs, for the bark-review action's library-code input, the npm and
-# Python packages the review looked for and didn't find installed: Bark
-# lists them as "npm name@version hash…" and "pypi name==version hash…",
+# Installs, for the bark-review action's library-code input, the npm,
+# Python and Rust packages the review looked for and didn't find
+# installed: Bark lists them as "npm name@version hash…",
+# "pypi name==version hash…" and "crate name@version sha256:<checksum>",
 # at the version the change's lockfile pins, with the hashes it records,
 # and this fetches each one alone, from the public registries, into the
-# checkout's node_modules and .venv, where the review reads them.
+# checkout's node_modules and .venv, and into
+# $CARGO_HOME/registry/src/index.crates.io-bark, where the review reads
+# them.
 #
 # What's fetched must match a hash from the lockfile: a public package by
 # the name of a private one isn't the one locked.
@@ -15,7 +18,8 @@
 #     them alone, with those checksums and no dependencies: yarn fetches
 #     nothing else, and refuses a zip that doesn't match. A zip whose
 #     sha512 is the checksum is unpacked.
-#   - sha256:…: a Python file's, which pip checks (--require-hashes).
+#   - sha256:…: a Python file's, which pip checks (--require-hashes), or
+#     a Rust crate's, checked before unpacking (never fetched without one).
 # A package without one is installed only with BARK_LIBRARY_WITHOUT_HASHES
 # set to true: the project says its packages all come from the public
 # registries.
@@ -66,6 +70,7 @@ fi
 max_bytes=$((max_mb * 1048576))
 unpack_bytes=$((max_bytes * 10))
 venv="$root/.venv"
+cargo_home=${CARGO_HOME:-${HOME:+$HOME/.cargo}}
 # A .venv already there is left alone: its python could be the change's.
 made_venv=false
 made_pip=false
@@ -751,10 +756,127 @@ pypi_install() {
   return 0
 }
 
+# sha256_file prints the lowercase hex sha256 digest of file.
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    clean sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    clean shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
+  fi
+}
+
+# crate_size prints the Content-Length of url from a HEAD request; nothing
+# when it can't tell or curl doesn't answer within 30 seconds.
+crate_size() {
+  clean curl -fsSIL --proto '=https' --proto-redir '=https' --max-time 30 "$1" 2>/dev/null |
+    awk '{ sub(/\r$/, "") } tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }'
+}
+
+# tar_paths_safe reports whether every member name in the gzipped tarball
+# is relative with no ".." segment.
+tar_paths_safe() {
+  local list
+  list=$(tar -tzf "$1" 2>/dev/null) || return 1
+  [ -n "$list" ] || return 1
+  ! awk '/^\/|(^|\/)\.\.(\/|$)/ { found = 1; exit } END { exit !found }' <<<"$list"
+}
+
+# crate_target_ok reports whether $name-$version can be placed under
+# $cargo_home/registry/src/index.crates.io-bark with no symlinks along
+# the Bark-managed path segments and nothing already at the target.
+crate_target_ok() {
+  local name=$1 version=$2 base="$cargo_home" seg
+  [ -n "$cargo_home" ] && [[ $cargo_home == /* ]] || return 1
+  for seg in registry src index.crates.io-bark; do
+    base="$base/$seg"
+    [ -L "$base" ] && return 1
+    if [ -e "$base" ] && [ ! -d "$base" ]; then
+      return 1
+    fi
+  done
+  [ ! -e "$base/$name-$version" ] && [ ! -L "$base/$name-$version" ]
+}
+
+# crate_install fetches name@version from static.crates.io with curl,
+# verifies its size cap, sha256 checksum and archive paths, removes links,
+# and places it in $cargo_home/registry/src/index.crates.io-bark/ with
+# .cargo-ok.
+crate_install() {
+  local name=$1 version=$2 hash=$3 spec="$1@$2"
+  local url="https://static.crates.io/crates/$1/$1-$2.crate"
+  local want=${hash#sha256:}
+  case "$name$version" in
+  *..*) return 0 ;;
+  esac
+  if ! crate_target_ok "$name" "$version"; then
+    return 0
+  fi
+  if [ "$max_bytes" -gt 0 ]; then
+    within_cap "$spec" "$(crate_size "$url")" || return 0
+  fi
+
+  local dir crate
+  dir=$(mktemp -d "$workdir/crate.XXXXXX")
+  crate="$dir/$name-$version.crate"
+  local curl_flags=(-fsSL --proto '=https' --proto-redir '=https' --max-time 60)
+  if [ "$max_bytes" -gt 0 ]; then
+    curl_flags+=(--max-filesize "$max_bytes")
+  fi
+  local rc=0
+  clean curl "${curl_flags[@]}" -o "$crate" "$url" >/dev/null 2>"$dir.err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$max_bytes" -gt 0 ] && [ "$rc" -eq 63 ]; then
+      echo "bark: library code: $spec left out: over library-code-max-size ($max_mb MB)" >&2
+    else
+      echo "bark: library code: couldn't fetch $spec; the review goes on without it" >&2
+    fi
+    return 0
+  fi
+  within_cap "$spec" "$(wc -c <"$crate" | tr -d ' ')" || return 0
+
+  local got
+  got=$(sha256_file "$crate")
+  if [ -z "$got" ] || [ "$got" != "$want" ]; then
+    echo "bark: library code: $spec doesn't match Cargo.lock's checksum; left out" >&2
+    return 0
+  fi
+
+  unpacks_within "$spec" gzip -dc "$crate" || return 0
+  if ! tar_paths_safe "$crate"; then
+    echo "bark: library code: $spec: unsafe path in archive; left out" >&2
+    return 0
+  fi
+  mkdir "$dir/x"
+  if ! tar -xzf "$crate" -C "$dir/x" --no-same-owner --no-same-permissions 2>/dev/null; then
+    echo "bark: library code: $spec: couldn't unpack it; left out" >&2
+    return 0
+  fi
+  unpacked_within "$spec" "$dir/x" || return 0
+
+  local top="$dir/x/$name-$version"
+  if [ ! -d "$top" ] || [ -L "$top" ] || [ "$(find "$dir/x" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -ne 1 ]; then
+    echo "bark: library code: $spec: not a single $name-$version directory in it; left out" >&2
+    return 0
+  fi
+  if ! drop_links "$top"; then
+    echo "bark: library code: $spec: couldn't remove its links; left out" >&2
+    return 0
+  fi
+
+  crate_target_ok "$name" "$version" || return 0
+  local crate_reg="$cargo_home/registry/src/index.crates.io-bark"
+  local target="$crate_reg/$name-$version"
+  if ! { printf '{"v":1}\n' >"$top/.cargo-ok" && mkdir -p "$crate_reg" && mv "$top" "$target"; }; then
+    echo "bark: library code: $spec: couldn't install it; left out" >&2
+  fi
+  return 0
+}
+
 npm_name='(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 npm_dir='dir=[A-Za-z0-9._~@][A-Za-z0-9._~@-]*(/[A-Za-z0-9._~@][A-Za-z0-9._~@-]*)*'
 npm_hash='(sha512-[A-Za-z0-9+/]{86}==|yarn:([0-9]+c[0-9]+/)?[0-9a-f]{128})'
 pypi_name='[a-z0-9]([a-z0-9-]*[a-z0-9])?==[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?'
+crate_name='[A-Za-z0-9][A-Za-z0-9_-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
 
 seen=""
 skipped=0
@@ -763,12 +885,13 @@ for _ in 1 2 3; do
   # which download-library-modules.sh fetches. Bark checks names, versions
   # and hashes; the filter is a second line.
   list=$(bark review --pr "$PR_NUMBER" --full --library-modules "--with-context=${BARK_WITH_CONTEXT:-true}" |
-    grep -E "^(npm $npm_name( $npm_dir)?( $npm_hash)*|pypi $pypi_name( sha256:[0-9a-f]{64})*)\$" |
+    grep -E "^(npm $npm_name( $npm_dir)?( $npm_hash)*|pypi $pypi_name( sha256:[0-9a-f]{64})*|crate $crate_name sha256:[0-9a-f]{64})\$" |
     sort -u || true)
 
   npms=()
   yarns=()
   pypis=()
+  crates=()
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     grep -qxF -- "$line" <<<"$seen" && continue
@@ -812,9 +935,12 @@ for _ in 1 2 3; do
       done
       pypis+=("$r")
       ;;
+    crate)
+      crates+=("$spec $hashes")
+      ;;
     esac
   done <<<"$list"
-  if [ ${#npms[@]} -eq 0 ] && [ ${#yarns[@]} -eq 0 ] && [ ${#pypis[@]} -eq 0 ]; then
+  if [ ${#npms[@]} -eq 0 ] && [ ${#yarns[@]} -eq 0 ] && [ ${#pypis[@]} -eq 0 ] && [ ${#crates[@]} -eq 0 ]; then
     break
   fi
 
@@ -841,6 +967,22 @@ for _ in 1 2 3; do
   fi
   if [ ${#pypis[@]} -gt 0 ]; then
     pypi_install "${pypis[@]}"
+  fi
+  if [ ${#crates[@]} -gt 0 ]; then
+    if command -v curl >/dev/null 2>&1; then
+      specs=()
+      for entry in "${crates[@]}"; do
+        read -r spec _ <<<"$entry"
+        specs+=("$spec")
+      done
+      echo "bark: library code: fetching ${#crates[@]} crate(s): ${specs[*]}" >&2
+      for entry in "${crates[@]}"; do
+        read -r spec hash <<<"$entry"
+        crate_install "${spec%@*}" "${spec##*@}" "$hash"
+      done
+    else
+      echo "bark: library code: no curl command on the runner, so no Rust crates are fetched" >&2
+    fi
   fi
 done
 

@@ -998,6 +998,153 @@ func TestLibraryPackages_PythonSpeculativeProbesNoFalseWants(t *testing.T) {
 	})
 }
 
+func TestLibraryPackages_Crates(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	sumB := strings.Repeat("b", 64)
+	manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\nbeta = \"0.4.0\"\nnosum = \"0.1.0\"\ngitdep = \"0.2.0\"\n"
+	lock := `version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+ "alpha",
+ "beta",
+ "nosum",
+ "gitdep",
+]
+
+[[package]]
+name = "alpha"
+version = "1.2.3"
+source = "sparse+https://index.crates.io/"
+checksum = "` + sum + `"
+dependencies = [
+ "gamma",
+]
+
+[[package]]
+name = "beta"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "` + sumB + `"
+
+[[package]]
+name = "gamma"
+version = "2.0.0"
+source = "sparse+https://index.crates.io/"
+checksum = "` + sumB + `"
+
+[[package]]
+name = "nosum"
+version = "0.1.0"
+source = "sparse+https://index.crates.io/"
+
+[[package]]
+name = "gitdep"
+version = "0.2.0"
+source = "git+https://github.com/example/gitdep#deadbeef"
+checksum = "` + sum + `"
+`
+
+	t.Run("missing crate listed when registry/src does not exist", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CARGO_HOME", home)
+		code := "fn run() {\n    alpha::hello();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": lock,
+			"src/lib.rs": code,
+		}
+		n := lineOf(t, code, "alpha::hello")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", n, n), installedRepo{repo, t.TempDir()})
+		assert.Equal(t, []string{"crate alpha@1.2.3 sha256:" + sum}, got)
+	})
+
+	t.Run("installed crate left out", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, "index.crates.io-bark", "alpha", "1.2.3", map[string]string{
+			"src/lib.rs": "pub fn hello() {}\n",
+		})
+		code := "fn run() {\n    alpha::hello();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": lock,
+			"src/lib.rs": code,
+		}
+		n := lineOf(t, code, "alpha::hello")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", n, n), installedRepo{repo, t.TempDir()})
+		assert.Empty(t, got)
+	})
+
+	t.Run("no checksum and non-crates.io source left out", func(t *testing.T) {
+		fakeCargoHome(t)
+		code := "fn run() {\n    nosum::f();\n    gitdep::g();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": lock,
+			"src/lib.rs": code,
+		}
+		first := lineOf(t, code, "nosum::f")
+		last := lineOf(t, code, "gitdep::g")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", first, last), installedRepo{repo, t.TempDir()})
+		assert.Empty(t, got)
+	})
+
+	t.Run("malformed checksum left out", func(t *testing.T) {
+		fakeCargoHome(t)
+		badLock := strings.Replace(lock, `checksum = "`+sum+`"`, `checksum = "NOTHEX"`, 1)
+		code := "fn run() {\n    alpha::hello();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": badLock,
+			"src/lib.rs": code,
+		}
+		n := lineOf(t, code, "alpha::hello")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", n, n), installedRepo{repo, t.TempDir()})
+		assert.Empty(t, got)
+	})
+
+	t.Run("crate reached through re-export listed", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, "index.crates.io-bark", "alpha", "1.2.3", map[string]string{
+			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.2.3\"\nedition = \"2021\"\n\n[dependencies]\ngamma = \"2.0.0\"\n",
+			"src/lib.rs": "pub use gamma::Item;\n",
+		})
+		code := "fn run() {\n    alpha::Item();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": lock,
+			"src/lib.rs": code,
+		}
+		n := lineOf(t, code, "alpha::Item")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", n, n), installedRepo{repo, t.TempDir()})
+		assert.Equal(t, []string{"crate gamma@2.0.0 sha256:" + sumB}, got)
+	})
+
+	t.Run("git index installed crate is not requested", func(t *testing.T) {
+		home := fakeCargoHome(t)
+		writeCrate(t, home, cratesIOGitIndexModernDir, "beta", "0.4.0", map[string]string{
+			"src/lib.rs": "pub fn go() {}\n",
+		})
+		code := "fn run() {\n    beta::go();\n}\n"
+		repo := fakeRepo{
+			"Cargo.toml": manifest,
+			"Cargo.lock": lock,
+			"src/lib.rs": code,
+		}
+		n := lineOf(t, code, "beta::go")
+
+		got := LibraryPackages(t.Context(), addDiff(repo, "src/lib.rs", n, n), installedRepo{repo, t.TempDir()})
+		assert.Empty(t, got)
+	})
+}
+
 func TestLibraryPieces_UnreadableGoModDoesNotFallThroughToRoot(t *testing.T) {
 	libCache(t)
 

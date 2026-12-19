@@ -125,14 +125,15 @@ By default Bark sends more than the diff: the functions, structs and classes aro
 
 For Go, it also sends what the change calls from other modules: each function's, method's or type's declaration and doc comment, read from the Go module cache at the version `go.mod` requires. A model that doesn't know a library still learns what its functions do. Bark never downloads anything itself: modules not in the cache (`go mod download` fills it) are left out, and so are private ones (`GOPRIVATE`).
 
-TypeScript and Python get the same, from the packages installed in the working tree:
+TypeScript, Python and Rust get the same, from what is installed:
 
 - **TypeScript:** `.d.ts` declarations and their JSDoc, from `node_modules` (or the package's `@types`). Yarn's Plug'n'Play installs have no `node_modules`, so they get nothing.
 - **Python:** signatures and docstrings, from `VIRTUAL_ENV`, else `.venv`, else Conda's `CONDA_PREFIX`. A stub package's `.pyi` files come first.
-- **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, or `==` pins in `requirements*.txt` and `requirements/*.txt`.
+- **Rust:** declarations and doc comments of crates.io crates, from `$CARGO_HOME/registry/src/index.crates.io-*/` (`CARGO_HOME` defaults to `~/.cargo`), at the version `Cargo.lock` pins. Crates not there yet are left out (`cargo fetch` fills it), and so are git, path, vendored and other-registry crates.
+- **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `==` pins in `requirements*.txt` and `requirements/*.txt`, or `Cargo.lock`.
 - **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
 
-Bark itself never installs anything and never starts Python. To get library code in CI, see the action's [`library-code` input](#library-code-in-ci).
+Bark itself never installs anything, never runs cargo and never starts Python. To get library code in CI, see the action's [`library-code` input](#library-code-in-ci).
 
 ### House rules
 
@@ -389,19 +390,21 @@ Set the `bark-review` action's `library-code` input to `true`, and before the re
 - **Go:** modules go into the module cache. Needs `actions/setup-go` earlier in the job.
 - **npm:** each package is fetched with `npm pack` into `node_modules`. Needs `actions/setup-node`.
 - **Python:** wheels only, into a new `.venv`. Needs `actions/setup-python`, at your project's Python version so the right wheels exist.
+- **Rust:** crates.io crates are fetched from `static.crates.io` into `$CARGO_HOME/registry/src/index.crates.io-bark`. Needs `curl`; no Rust toolchain needed. Without a `Cargo.lock`, nothing is fetched.
 
-Each npm or Python package must match a hash from your lockfile. That way a public package published under the name of one of your private packages is never read.
+Each npm, Python or Rust package must match a hash from your lockfile. That way a public package published under the name of one of your private packages is never read.
 
-- **npm, pnpm, Yarn 1, bun, uv, poetry, pdm, Pipenv:** the lockfile's hash is checked directly.
+- **npm, pnpm, Yarn 1, bun, uv, poetry, pdm, Pipenv, Cargo:** the lockfile's hash is checked directly. Rust crates always require `Cargo.lock`'s `sha256` checksum.
 - **Yarn 2 and later:** the lockfile's checksum is of Yarn's own zip, so the action rebuilds it with the Yarn release your `packageManager` field names, in an empty project with scripts off that fetches only those packages.
-- **No hash** (such as requirements files written without `--generate-hashes`): left out, unless you set `library-code-without-hashes: true`. Set it only if all your packages come from the public npm registry and PyPI.
+- **No hash** (such as requirements files written without `--generate-hashes`): left out, unless you set `library-code-without-hashes: true`. Set it only if all your packages come from the public npm registry and PyPI. It never applies to Rust crates.
 
 Also left out:
 
-- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded, and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
+- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded (`.crate` size for Rust), and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
 - **Private packages**, since no registry credentials are used.
+- **Git, path, vendored and other-registry Rust crates.**
 - **Packages your lockfile pins at more than one version.**
-- **npm and Python packages for pull requests from forks**, whose lockfile could name any public package.
+- **npm, Python and Rust packages for pull requests from forks**, whose lockfile could name any public package.
 
 ---
 
