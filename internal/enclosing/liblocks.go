@@ -1334,7 +1334,10 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			continue
 		}
 		all := strings.Split(string(src), "\n")
-		entries := entryChains(p, all)
+		entries, ok := entryChains(p, all)
+		if !ok {
+			known = false
+		}
 		for n := range lines {
 			if n < 1 || n > len(all) {
 				known = false
@@ -1353,7 +1356,12 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		if !isDependencyFile(p) {
 			continue
 		}
+		base := path.Base(p)
+		isCargo := base == "Cargo.toml" || base == "Cargo.lock"
 		for _, line := range lines {
+			if isCargo && cargoLineHasEscapedName(line, base == "Cargo.toml") {
+				known = false
+			}
 			markWords(line)
 		}
 	}
@@ -1478,19 +1486,20 @@ type entry struct {
 // continued line is part of; a JSON file's enclosing keys, by its
 // brackets (a Pipfile.lock hash is in "hashes", in its package's key);
 // else the lines a line is nested in by indentation, each above and
-// indented less than the one before.
-func entryChains(p string, lines []string) []*entry {
+// indented less than the one before. The bool is false when a Cargo TOML
+// file uses backslash escapes in names, package values, or header keys.
+func entryChains(p string, lines []string) ([]*entry, bool) {
 	switch base := path.Base(p); {
 	case isRequirements(p):
-		return requirementChains(lines)
+		return requirementChains(lines), true
 	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock" || base == "Cargo.lock":
 		return tomlChains(lines)
 	case base == "Cargo.toml":
 		return cargoTomlChains(lines)
 	case jsonDependencyFiles[base]:
-		return jsonChains(lines)
+		return jsonChains(lines), true
 	default:
-		return indentChains(lines, base == "yarn.lock")
+		return indentChains(lines, base == "yarn.lock"), true
 	}
 }
 
@@ -1533,63 +1542,187 @@ func stripTOMLComment(s string) string {
 	return s
 }
 
-// unquoteTOMLKey decodes a TOML bare, double-quoted, or single-quoted key.
-func unquoteTOMLKey(s string) (string, bool) {
-	if strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) >= 2 {
-		u, err := strconv.Unquote(s)
-		return u, err == nil
+// unquoteTOMLPlain strips surrounding quotes from a TOML key or string value
+// without decoding backslash escapes. hasEscape is true when a quoted token
+// contains a backslash.
+func unquoteTOMLPlain(s string) (val string, ok, hasEscape bool) {
+	if (strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) >= 2) ||
+		(strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`) && len(s) >= 2) {
+		if strings.ContainsRune(s, '\\') {
+			return "", false, true
+		}
+		return s[1 : len(s)-1], true, false
 	}
-	if strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`) && len(s) >= 2 {
-		return s[1 : len(s)-1], true
-	}
-	return s, s != ""
+	return s, s != "", false
 }
 
-// isTOMLPackageHeader reports whether line (already comment-stripped and
-// trimmed) is a Cargo.lock [[package]] array-of-tables header.
-func isTOMLPackageHeader(line string) bool {
-	if !strings.HasPrefix(line, "[[") || !strings.HasSuffix(line, "]]") {
+// isTOMLQuotedWithEscape reports whether s starts with a quote and contains a backslash.
+func isTOMLQuotedWithEscape(s string) bool {
+	return (strings.HasPrefix(s, `"`) || strings.HasPrefix(s, `'`)) && strings.ContainsRune(s, '\\')
+}
+
+// splitTOMLDottedKeys splits a TOML dotted key or table header on '.' outside quotes.
+func splitTOMLDottedKeys(s string) []string {
+	var parts []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '.':
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+// cutTOMLKeyValue splits s on the first '=' outside single or double quotes.
+func cutTOMLKeyValue(s string) (k, v string, ok bool) {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '=':
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
+}
+
+func isCargoDepTableKey(k string) bool {
+	return k == "dependencies" || k == "dev-dependencies" || k == "build-dependencies"
+}
+
+func isTOMLTargetCfgPart(i int, prev, part string) bool {
+	return i == 1 && prev == "target" && strings.HasPrefix(part, `"cfg(`)
+}
+
+func cargoLineHasEscapedName(raw string, isManifest bool) bool {
+	line := strings.TrimSpace(stripTOMLComment(raw))
+	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		parts := splitTOMLDottedKeys(strings.Trim(line, "[]"))
+		prev := ""
+		for i, rawPart := range parts {
+			p := strings.TrimSpace(rawPart)
+			if (!isManifest || !isTOMLTargetCfgPart(i, prev, p)) && isTOMLQuotedWithEscape(p) {
+				return true
+			}
+			prev = p
+		}
 		return false
 	}
-	inner := strings.TrimSpace(line[2 : len(line)-2])
-	k, ok := unquoteTOMLKey(inner)
-	return ok && k == "package"
+	if k, v, ok := cutTOMLKeyValue(line); ok {
+		keyParts := splitTOMLDottedKeys(k)
+		for _, part := range keyParts {
+			if isTOMLQuotedWithEscape(strings.TrimSpace(part)) {
+				return true
+			}
+		}
+		vt := strings.TrimSpace(v)
+		if len(keyParts) == 1 {
+			key, keyOK, keyEsc := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
+			if keyEsc {
+				return true
+			}
+			if keyOK && (key == "name" || (isManifest && key == "package")) && isTOMLQuotedWithEscape(vt) {
+				return true
+			}
+		} else if isManifest && len(keyParts) == 2 {
+			subKey, subOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[1]))
+			if subOK && subKey == "package" && isTOMLQuotedWithEscape(vt) {
+				return true
+			}
+		}
+		if isManifest && strings.Contains(vt, "package") && strings.ContainsRune(vt, '\\') {
+			return true
+		}
+	}
+	return false
 }
 
 // tomlChains gives each line from a [[package]] table to the next the
-// table's name, stopping at any other table header.
-func tomlChains(lines []string) []*entry {
+// table's name, stopping at any other table header. It returns known=false
+// if any quoted header key, name key, or name value contains a backslash escape.
+func tomlChains(lines []string) ([]*entry, bool) {
 	out := make([]*entry, len(lines))
 	var cur *entry
+	known := true
 	for i, line := range lines {
 		line = strings.TrimSpace(stripTOMLComment(line))
-		if isTOMLPackageHeader(line) {
-			cur = &entry{}
+		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") {
+			inner := strings.TrimSpace(line[2 : len(line)-2])
+			k, ok, esc := unquoteTOMLPlain(inner)
+			if esc {
+				known = false
+			}
+			if ok && k == "package" {
+				cur = &entry{}
+				continue
+			}
+			cur = nil
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
+			if strings.HasSuffix(line, "]") {
+				for _, rawPart := range splitTOMLDottedKeys(strings.Trim(line, "[]")) {
+					if _, _, esc := unquoteTOMLPlain(strings.TrimSpace(rawPart)); esc {
+						known = false
+					}
+				}
+			}
 			cur = nil
 			continue
 		}
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil {
-			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "name" {
-				cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			key, keyOK, keyEsc := unquoteTOMLPlain(strings.TrimSpace(k))
+			if keyEsc {
+				known = false
+			}
+			if keyOK && key == "name" && cur.names == nil {
+				vTrim := strings.TrimSpace(v)
+				if isTOMLQuotedWithEscape(vTrim) {
+					known = false
+				} else if val, valOK, _ := unquoteTOMLPlain(vTrim); valOK {
+					cur.names = []string{val}
+				}
 			}
 		}
 		out[i] = cur
 	}
-	return out
+	return out, known
 }
 
 // cargoTomlChains gives each line in a Cargo.toml table header's section
 // the package names from the header (e.g. [dependencies.alpha]) plus any
-// package = "..." rename declared inside that table.
-func cargoTomlChains(lines []string) []*entry {
+// package = "..." rename declared inside that table. In a dependency table,
+// dotted keys (<name>.<rest...>) are attributed to <name> (and any
+// <name>.package value is added to its entry). It returns known=false if any
+// quoted header key (outside target."cfg(...)"), key segment, or package value
+// contains a backslash escape.
+func cargoTomlChains(lines []string) ([]*entry, bool) {
 	out := make([]*entry, len(lines))
 	var cur *entry
+	known := true
+	inDepsTable := false
+	isDirectDepsTable := false
+	var depEntries map[string]*entry
 	for i, raw := range lines {
 		line := strings.TrimSpace(stripTOMLComment(raw))
 		if line == "" {
@@ -1597,10 +1730,26 @@ func cargoTomlChains(lines []string) []*entry {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			header := strings.Trim(line, "[]")
+			parts := splitTOMLDottedKeys(strings.Trim(line, "[]"))
 			var names []string
-			for part := range strings.SplitSeq(header, ".") {
-				names = append(names, dependencyWord.FindAllString(part, -1)...)
+			inDepsTable = false
+			isDirectDepsTable = false
+			depEntries = nil
+			prev := ""
+			for idx, rawPart := range parts {
+				p := strings.TrimSpace(rawPart)
+				val, valOK, esc := unquoteTOMLPlain(p)
+				if !isTOMLTargetCfgPart(idx, prev, p) && (esc || isTOMLQuotedWithEscape(p)) {
+					known = false
+				}
+				if valOK && isCargoDepTableKey(val) {
+					inDepsTable = true
+				}
+				if idx == len(parts)-1 {
+					isDirectDepsTable = valOK && isCargoDepTableKey(val)
+				}
+				names = append(names, dependencyWord.FindAllString(rawPart, -1)...)
+				prev = p
 			}
 			cur = &entry{names: names}
 			out[i] = cur
@@ -1609,16 +1758,56 @@ func cargoTomlChains(lines []string) []*entry {
 		if cur == nil {
 			continue
 		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			if key, ok := unquoteTOMLKey(strings.TrimSpace(k)); ok && key == "package" {
-				if name := strings.Trim(strings.TrimSpace(v), "\"'"); name != "" {
-					cur.names = append(cur.names, name)
+		if k, v, ok := cutTOMLKeyValue(line); ok {
+			keyParts := splitTOMLDottedKeys(k)
+			for _, part := range keyParts {
+				p := strings.TrimSpace(part)
+				if _, _, esc := unquoteTOMLPlain(p); esc || isTOMLQuotedWithEscape(p) {
+					known = false
 				}
+			}
+			vTrim := strings.TrimSpace(v)
+			if isDirectDepsTable && len(keyParts) >= 2 {
+				depName, depOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
+				if depOK {
+					if depEntries == nil {
+						depEntries = map[string]*entry{}
+					}
+					de := depEntries[depName]
+					if de == nil {
+						de = &entry{names: []string{depName}, parent: cur}
+						depEntries[depName] = de
+					}
+					if len(keyParts) == 2 {
+						subKey, subOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[1]))
+						if subOK && subKey == "package" {
+							if isTOMLQuotedWithEscape(vTrim) {
+								known = false
+							} else if pkgName, pkgOK, _ := unquoteTOMLPlain(vTrim); pkgOK && pkgName != "" && !slices.Contains(de.names, pkgName) {
+								de.names = append(de.names, pkgName)
+							}
+						}
+					}
+					out[i] = de
+					continue
+				}
+			} else if !isDirectDepsTable && len(keyParts) == 1 {
+				key, keyOK, _ := unquoteTOMLPlain(strings.TrimSpace(keyParts[0]))
+				if keyOK && key == "package" {
+					if isTOMLQuotedWithEscape(vTrim) {
+						known = false
+					} else if name, nameOK, _ := unquoteTOMLPlain(vTrim); nameOK && name != "" {
+						cur.names = append(cur.names, name)
+					}
+				}
+			}
+			if inDepsTable && strings.Contains(vTrim, "package") && strings.ContainsRune(vTrim, '\\') {
+				known = false
 			}
 		}
 		out[i] = cur
 	}
-	return out
+	return out, known
 }
 
 // jsonChains gives each line the objects and arrays open at its start,

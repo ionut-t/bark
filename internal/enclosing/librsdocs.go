@@ -34,9 +34,10 @@ const (
 	maxRsMods = 400
 	// maxRsMacroDepth caps nested pass-through macro expansion in one module.
 	maxRsMacroDepth = 8
-	// cratesIOGitIndexDir is Cargo's fixed registry/src directory name for
-	// the legacy Git-based crates.io index.
-	cratesIOGitIndexDir = "github.com-1ecc6299db9ec823"
+	// cratesIOGitIndexLegacyDir and cratesIOGitIndexModernDir are Cargo's
+	// fixed registry/src directory names for the Git-based crates.io index.
+	cratesIOGitIndexLegacyDir = "github.com-1ecc6299db9ec823"
+	cratesIOGitIndexModernDir = "github.com-25cdd57fae9f0462"
 )
 
 type rsPassMacroKind uint8
@@ -194,17 +195,40 @@ type rsUseEntry struct {
 	isPub    bool
 }
 
+// rsNS is Rust's two-namespace bitmask: type namespace and value namespace.
+type rsNS uint8
+
+const (
+	rsNSType  rsNS = 1 << iota // modules, all structs, enums, all enum variants, traits, type aliases, unions
+	rsNSValue                  // fns, consts, statics, tuple/unit structs, tuple/unit enum variants
+	rsNSBoth  = rsNSType | rsNSValue
+)
+
 // rsTarget is a resolved Rust item (declaration or direct module) in a crate.
 type rsTarget struct {
-	decl           rsDecl
-	resolvedMod    *rsMod
-	crossCrate     bool
-	fromEnumGlob   bool
-	enumGlobStruct bool
+	decl         rsDecl
+	resolvedMod  *rsMod
+	crossCrate   bool
+	fromEnumGlob bool
+	ns           rsNS
 }
 
-func isRsValueOnlyKind(kind string) bool {
-	return kind == "function_item" || kind == "const_item" || kind == "static_item"
+// rsDeclNS classifies a Rust declaration into Rust's type and value namespaces.
+func rsDeclNS(d rsDecl) rsNS {
+	switch d.kind {
+	case "mod_item", "extern_crate_declaration", "enum_item", "trait_item", "type_item", "union_item":
+		return rsNSType
+	case "struct_item":
+		body := d.node.ChildByFieldName("body", rsLanguage())
+		if body != nil && body.Type(rsLanguage()) == "field_declaration_list" {
+			return rsNSType
+		}
+		return rsNSBoth
+	case "function_item", "const_item", "static_item":
+		return rsNSValue
+	default:
+		return 0
+	}
 }
 
 func rsModKey(m *rsMod) string {
@@ -218,20 +242,12 @@ func (t rsTarget) key() string {
 	return rsModKey(t.decl.mod) + "\x00" + strconv.FormatUint(uint64(t.decl.baseByte+t.decl.node.StartByte()), 10)
 }
 
-type rsNamespace uint8
-
-const (
-	rsNSAny rsNamespace = iota
-	rsNSMod
-	rsNSType
-)
-
 // rsVisitKey guards recursive resolution against re-export cycles.
 type rsVisitKey struct {
 	modKey  string
 	name    string
 	pubOnly bool
-	wantNS  rsNamespace
+	wantNS  rsNS
 }
 
 // rsPiece returns the declaration and doc comments for a Rust LibraryCall,
@@ -269,44 +285,31 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 	}
 
 	visiting := map[rsVisitKey]bool{}
-	ns := rsNSAny
+	wantNS := rsNSValue
 	if c.rustStructLit {
-		ns = rsNSType
+		wantNS = rsNSType
 	}
-	targets, unknown := l.resolveRsPath(rootMod, segs, true, ns, 0, visiting)
+	targets, unknown := l.resolveRsPath(rootMod, segs, true, wantNS, 0, visiting)
 	if unknown {
 		return Piece{}, false, false
 	}
-
-	var matched []rsTarget
-	for _, t := range targets {
+	if len(targets) > 1 {
+		return Piece{}, false, false
+	}
+	if len(targets) == 1 {
+		t := targets[0]
 		if c.rustStructLit {
-			switch {
-			case t.fromEnumGlob && t.enumGlobStruct:
-				matched = append(matched, t)
-			case !t.fromEnumGlob && (t.decl.kind == "struct_item" || t.decl.kind == "union_item" || t.decl.kind == "type_item"):
-				matched = append(matched, t)
+			if !t.fromEnumGlob && (t.resolvedMod != nil || (t.decl.kind != "struct_item" && t.decl.kind != "union_item" && t.decl.kind != "type_item")) {
+				return Piece{}, false, false
 			}
-			continue
+		} else if t.resolvedMod != nil || t.decl.kind == "mod_item" || t.decl.kind == "extern_crate_declaration" {
+			return Piece{}, false, false
 		}
-		if t.fromEnumGlob && t.enumGlobStruct {
-			continue
+		display := segs[len(segs)-1]
+		if t.fromEnumGlob {
+			display = t.decl.name
 		}
-		matched = append(matched, t)
-	}
-	if len(matched) == 1 {
-		t := matched[0]
-		if t.resolvedMod == nil && t.decl.kind != "mod_item" && t.decl.kind != "extern_crate_declaration" {
-			display := segs[len(segs)-1]
-			if t.fromEnumGlob {
-				display = t.decl.name
-			}
-			return l.renderRsDecl(t.decl, display, c.Package, t.decl.kind != "function_item" && t.decl.kind != "const_item" && t.decl.kind != "static_item")
-		}
-		return Piece{}, false, false
-	}
-	if len(matched) > 1 {
-		return Piece{}, false, false
+		return l.renderRsDecl(t.decl, display, c.Package, t.decl.kind != "function_item" && t.decl.kind != "const_item" && t.decl.kind != "static_item")
 	}
 
 	if len(segs) < 2 {
@@ -315,32 +318,29 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 
 	typeSegs := segs[:len(segs)-1]
 	memberName := segs[len(segs)-1]
-	rawTypeTargets, unknown := l.resolveRsPath(rootMod, typeSegs, true, rsNSType, 0, map[rsVisitKey]bool{})
-	if unknown {
-		return Piece{}, false, false
-	}
-	var typeTargets []rsTarget
-	for _, t := range rawTypeTargets {
-		if !t.fromEnumGlob && !isRsValueOnlyKind(t.decl.kind) {
-			typeTargets = append(typeTargets, t)
-		}
-	}
-	if len(typeTargets) != 1 {
+	typeTargets, unknown := l.resolveRsPath(rootMod, typeSegs, true, rsNSType, 0, map[rsVisitKey]bool{})
+	if unknown || len(typeTargets) != 1 {
 		return Piece{}, false, false
 	}
 
 	tt := typeTargets[0]
+	if tt.resolvedMod != nil || tt.fromEnumGlob {
+		return Piece{}, false, false
+	}
 	switch tt.decl.kind {
 	case "enum_item":
-		if hasEnumVariant(tt.decl.node, tt.decl.src, memberName) {
+		if rsEnumVariantNS(tt.decl.node, tt.decl.src, memberName)&wantNS != 0 {
 			return l.renderRsDecl(tt.decl, tt.decl.name, c.Package, true)
 		}
 	case "trait_item":
-		if hasTraitMethod(tt.decl.node, tt.decl.src, memberName) {
+		if !c.rustStructLit && hasTraitMethod(tt.decl.node, tt.decl.src, memberName) {
 			return l.renderRsDecl(tt.decl, tt.decl.name, c.Package, true)
 		}
 	}
 
+	if c.rustStructLit {
+		return Piece{}, false, false
+	}
 	switch tt.decl.kind {
 	case "struct_item", "enum_item", "union_item", "type_item":
 		return l.rsInherentMethodPiece(tt.decl, memberName, typeSegs[len(typeSegs)-1], c.Package)
@@ -650,7 +650,7 @@ func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsC
 	crateDirName := lockPkg.Name + "-" + lockPkg.Version
 	var realDir string
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexDir {
+		if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexLegacyDir && e.Name() != cratesIOGitIndexModernDir {
 			continue
 		}
 		idxDir, ok := insideDir(regSrc, filepath.Join(regSrc, e.Name()))
@@ -1915,7 +1915,7 @@ func (l *libraryLookup) loadSubmod(m *rsMod, decl rsDecl) (*rsMod, bool) {
 // resolveRsPath resolves segs starting from module m (without use-relative
 // self/super/crate handling on the first segment unless routed through
 // resolveUsePath).
-func (l *libraryLookup) resolveRsPath(m *rsMod, segs []string, pubOnly bool, wantNS rsNamespace, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
+func (l *libraryLookup) resolveRsPath(m *rsMod, segs []string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
 	if len(segs) == 0 || depth > maxRsHops {
 		return nil, depth > maxRsHops
 	}
@@ -1924,7 +1924,7 @@ func (l *libraryLookup) resolveRsPath(m *rsMod, segs []string, pubOnly bool, wan
 		return l.resolveInMod(m, segs[0], pubOnly, wantNS, depth, visiting)
 	}
 
-	firstTargets, unknown := l.resolveInMod(m, segs[0], pubOnly, rsNSMod, depth, visiting)
+	firstTargets, unknown := l.resolveInMod(m, segs[0], pubOnly, rsNSType, depth, visiting)
 	if unknown {
 		return nil, true
 	}
@@ -2002,9 +2002,12 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 	}
 }
 
-// resolveInMod resolves a single name inside module m: direct declarations,
-// explicit use declarations, and (when neither matches) pub use * globs.
-func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNamespace, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
+// resolveInMod resolves a single name inside module m using Rust's two
+// namespaces: direct declarations, explicit use declarations (classified in
+// both namespaces, shadowing globs only in the namespaces they bind, with an
+// unclassifiable explicit use returning unknown), and pub use * globs for any
+// requested namespace not yet explicitly bound.
+func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
 	if depth > maxRsHops {
 		return nil, true
 	}
@@ -2023,19 +2026,11 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 	visiting[vk] = true
 	defer delete(visiting, vk)
 
-	wantMod := wantNS == rsNSMod
-	wantTypeOnly := wantNS == rsNSType
-
 	var out []rsTarget
 	seen := map[string]bool{}
-	explicitModFound := false
-	explicitTypeFound := false
-	explicitValFound := false
+	var explicitNS rsNS
 	add := func(t rsTarget) {
 		k := t.key()
-		if t.enumGlobStruct {
-			k += "\x00s"
-		}
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, t)
@@ -2046,32 +2041,11 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		if pubOnly && !d.isPub {
 			continue
 		}
-		isModKind := d.kind == "mod_item" || d.kind == "extern_crate_declaration"
-		if wantMod {
-			if !isModKind {
-				if !isRsValueOnlyKind(d.kind) {
-					// Type-namespace items shadow glob-imported modules of the same name
-					// (and stop enum globs from recursing through sibling globs).
-					explicitModFound = true
-				}
-				continue
-			}
-			explicitModFound = true
-			add(rsTarget{decl: d})
-			continue
+		dns := rsDeclNS(d)
+		explicitNS |= dns
+		if dns&wantNS != 0 {
+			add(rsTarget{decl: d, ns: dns})
 		}
-		if isModKind {
-			continue
-		}
-		if isRsValueOnlyKind(d.kind) {
-			if wantTypeOnly {
-				continue
-			}
-			explicitValFound = true
-		} else {
-			explicitTypeFound = true
-		}
-		add(rsTarget{decl: d})
 	}
 
 	for i := range m.uses[name] {
@@ -2079,42 +2053,23 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		if pubOnly && !u.isPub {
 			continue
 		}
-		res, unk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, wantNS, depth+1, visiting, u)
+		res, unk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, rsNSBoth, depth+1, visiting, u)
 		if unk {
 			return nil, true
 		}
-		if wantMod {
-			explicitModFound = true
-		} else if len(res) == 0 {
-			if wantTypeOnly {
-				anyRes, anyUnk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, rsNSAny, depth+1, visiting, u)
-				if anyUnk {
-					return nil, true
-				}
-				if len(anyRes) == 0 {
-					explicitTypeFound = true
-				}
-			} else {
-				explicitTypeFound = true
-				explicitValFound = true
-			}
+		if len(res) == 0 {
+			return nil, true
 		}
 		for _, rt := range res {
-			if !wantMod {
-				if isRsValueOnlyKind(rt.decl.kind) || (rt.fromEnumGlob && !rt.enumGlobStruct) {
-					if wantTypeOnly {
-						continue
-					}
-					explicitValFound = true
-				} else if rt.resolvedMod == nil && rt.decl.kind != "mod_item" && rt.decl.kind != "extern_crate_declaration" {
-					explicitTypeFound = true
-				}
+			explicitNS |= rt.ns
+			if rt.ns&wantNS != 0 {
+				add(rt)
 			}
-			add(rt)
 		}
 	}
 
-	if (wantMod && explicitModFound) || (wantTypeOnly && explicitTypeFound) || (!wantMod && !wantTypeOnly && explicitTypeFound && explicitValFound) {
+	needNS := wantNS &^ explicitNS
+	if needNS == 0 {
 		return out, false
 	}
 
@@ -2122,96 +2077,70 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		if pubOnly && !g.isPub {
 			continue
 		}
-		globMod, unk := l.resolveUseMod(g.mod, g.segments, g.leading, g.isPub, depth+1, visiting)
+		globTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, false, rsNSType, depth+1, visiting, nil)
 		if unk {
 			return nil, true
 		}
-		if globMod == nil {
-			if wantMod {
+		var mods []*rsMod
+		seenMod := map[string]bool{}
+		var enums []rsTarget
+		seenEnum := map[string]bool{}
+		for _, t := range globTargets {
+			if t.resolvedMod == nil && t.decl.kind == "enum_item" {
+				if g.isPub && !t.decl.isPub {
+					continue
+				}
+				ek := t.key()
+				if !seenEnum[ek] {
+					seenEnum[ek] = true
+					enums = append(enums, t)
+				}
 				continue
 			}
-			enumTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, g.isPub, rsNSType, depth+1, visiting, nil)
-			if unk || len(enumTargets) > 1 {
+			sub, _, unk := l.targetSubmod(t, g.isPub)
+			if unk {
 				return nil, true
 			}
-			if len(enumTargets) == 1 && enumTargets[0].decl.kind == "enum_item" {
-				hasStruct, hasValue := enumVariantNamespaces(enumTargets[0].decl.node, enumTargets[0].decl.src, name)
-				if hasStruct && !explicitTypeFound {
-					add(rsTarget{
-						decl:           enumTargets[0].decl,
-						fromEnumGlob:   true,
-						enumGlobStruct: true,
-					})
-				}
-				if hasValue && !explicitValFound && !wantTypeOnly {
-					add(rsTarget{
-						decl:         enumTargets[0].decl,
-						fromEnumGlob: true,
-					})
-				}
+			if sub == nil {
+				continue
 			}
-			continue
+			mk := rsModKey(sub)
+			if !seenMod[mk] {
+				seenMod[mk] = true
+				mods = append(mods, sub)
+			}
 		}
-		res, unk := l.resolveInMod(globMod, name, true, wantNS, depth+1, visiting)
-		if unk {
+		if len(mods)+len(enums) > 1 {
 			return nil, true
 		}
-		for _, rt := range res {
-			if !wantMod {
-				isVal := isRsValueOnlyKind(rt.decl.kind) || (rt.fromEnumGlob && !rt.enumGlobStruct)
-				if isVal && (explicitValFound || wantTypeOnly) {
-					continue
-				}
-				if !isVal && explicitTypeFound {
-					continue
+		if len(mods) == 1 {
+			res, unk := l.resolveInMod(mods[0], name, true, needNS, depth+1, visiting)
+			if unk {
+				return nil, true
+			}
+			for _, rt := range res {
+				if rt.ns&needNS != 0 {
+					add(rt)
 				}
 			}
-			add(rt)
+		} else if len(enums) == 1 {
+			vns := rsEnumVariantNS(enums[0].decl.node, enums[0].decl.src, name)
+			if vns&needNS != 0 {
+				add(rsTarget{
+					decl:         enums[0].decl,
+					fromEnumGlob: true,
+					ns:           vns,
+				})
+			}
 		}
 	}
 
 	return out, false
 }
 
-// resolveUseMod resolves a glob target path (`a::b` in `pub use a::b::*;`)
-// to its module. Same-crate globs may target a private module (the items
-// pulled out of it are still checked with pubOnly=true by resolveInMod);
-// cross-crate hops still enforce pubOnly=true via targetSubmod.
-func (l *libraryLookup) resolveUseMod(m *rsMod, segs []string, leading, fromPubUse bool, depth int, visiting map[rsVisitKey]bool) (*rsMod, bool) {
-	if len(segs) == 0 || depth > maxRsHops {
-		return nil, depth > maxRsHops
-	}
-
-	targets, unk := l.resolveUsePath(m, segs, leading, false, rsNSMod, depth, visiting, nil)
-	if unk {
-		return nil, true
-	}
-
-	var mods []*rsMod
-	seen := map[string]bool{}
-	for _, t := range targets {
-		sub, _, unk := l.targetSubmod(t, fromPubUse)
-		if unk {
-			return nil, true
-		}
-		if sub == nil {
-			continue
-		}
-		mk := rsModKey(sub)
-		if !seen[mk] {
-			seen[mk] = true
-			mods = append(mods, sub)
-		}
-	}
-	if len(mods) != 1 {
-		return nil, len(mods) > 1
-	}
-	return mods[0], false
-}
-
 // resolveUsePath resolves a path appearing inside a use declaration or
 // inherent impl type in module m.
-func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPubUse bool, wantNS rsNamespace, depth int, visiting map[rsVisitKey]bool, excludeUse *rsUseEntry) ([]rsTarget, bool) {
+func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPubUse bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool, excludeUse *rsUseEntry) ([]rsTarget, bool) {
 	if len(segs) == 0 || depth > maxRsHops {
 		return nil, depth > maxRsHops
 	}
@@ -2246,17 +2175,17 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 			return nil, false
 		}
 		if len(rest) == 0 {
-			if wantNS != rsNSMod {
+			if wantNS&rsNSType == 0 {
 				return nil, false
 			}
-			return []rsTarget{{resolvedMod: crRootMod, crossCrate: true}}, false
+			return []rsTarget{{resolvedMod: crRootMod, crossCrate: true, ns: rsNSType}}, false
 		}
 		return l.resolveRsPath(crRootMod, rest, true, wantNS, depth+1, visiting)
 	}
 
 	if len(rest) == 0 {
-		if wantNS == rsNSMod {
-			return []rsTarget{{resolvedMod: rootMod}}, false
+		if wantNS&rsNSType != 0 {
+			return []rsTarget{{resolvedMod: rootMod, ns: rsNSType}}, false
 		}
 		return nil, false
 	}
@@ -2273,7 +2202,7 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 		var next []modStep
 		seenMod := map[string]bool{}
 		for _, step := range cur {
-			targets, unk := l.resolveInMod(step.mod, rest[i], step.pubOnly, rsNSMod, depth+1+i, visiting)
+			targets, unk := l.resolveInMod(step.mod, rest[i], step.pubOnly, rsNSType, depth+1+i, visiting)
 			if unk {
 				return nil, true
 			}
@@ -2958,15 +2887,16 @@ func unquoteRustString(s string) (string, bool) {
 	return "", false
 }
 
-// enumVariantNamespaces reports whether enumNode declares a struct-like
-// variant (type namespace) and/or a unit or tuple variant (value namespace)
-// named name.
-func enumVariantNamespaces(enumNode *node, src []byte, name string) (hasStruct, hasValue bool) {
+// rsEnumVariantNS classifies an enum variant name into Rust's namespaces.
+// Every variant has a type-namespace binding (supporting brace expressions);
+// unit and tuple variants also have a value-namespace binding.
+func rsEnumVariantNS(enumNode *node, src []byte, name string) rsNS {
 	lang := rsLanguage()
 	body := enumNode.ChildByFieldName("body", lang)
 	if body == nil {
-		return false, false
+		return 0
 	}
+	var ns rsNS
 	for i := 0; i < body.NamedChildCount(); i++ {
 		c := body.NamedChild(i)
 		if c.Type(lang) != "enum_variant" {
@@ -2975,19 +2905,12 @@ func enumVariantNamespaces(enumNode *node, src []byte, name string) (hasStruct, 
 		if n := c.ChildByFieldName("name", lang); n == nil || n.Text(src) != name {
 			continue
 		}
-		if vb := c.ChildByFieldName("body", lang); vb != nil && vb.Type(lang) == "field_declaration_list" {
-			hasStruct = true
-		} else {
-			hasValue = true
+		ns |= rsNSType
+		if vb := c.ChildByFieldName("body", lang); vb == nil || vb.Type(lang) != "field_declaration_list" {
+			ns |= rsNSValue
 		}
 	}
-	return hasStruct, hasValue
-}
-
-// hasEnumVariant reports whether enumNode declares a variant named name.
-func hasEnumVariant(enumNode *node, src []byte, name string) bool {
-	hasStruct, hasValue := enumVariantNamespaces(enumNode, src, name)
-	return hasStruct || hasValue
+	return ns
 }
 
 // hasTraitMethod reports whether traitNode declares a method named name.
@@ -3114,16 +3037,21 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		return int(b.end - a.end)
 	})
 
-	limit := maxLibraryPieceLines - len(implLines)
+	budget := maxLibraryPieceLines
 	if isType {
-		limit = maxLibraryTypeLines - len(implLines)
+		budget = maxLibraryTypeLines
 	}
-	limit = max(limit, 0)
-	var lines []string
+
+	var (
+		prefixLines []string
+		isAttr      []bool
+		docGroup    []int
+		declLines   []string
+	)
 	if withDoc && from < decl.node.StartByte() {
-		prefixLines, isAttr, docGroup, mergedTail := renderRsPrefixWithAttrMask(src, from, decl.node.StartByte(), repls, decl.docs, lang)
+		var mergedTail string
+		prefixLines, isAttr, docGroup, mergedTail = renderRsPrefixWithAttrMask(src, from, decl.node.StartByte(), repls, decl.docs, lang)
 		declRaw := mergedTail + applyRsEdits(src, decl.node.StartByte(), to, repls)
-		var declLines []string
 		for line := range strings.SplitSeq(declRaw, "\n") {
 			declLines = append(declLines, strings.TrimRight(line, " \t\r"))
 		}
@@ -3132,96 +3060,76 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 				declLines = declLines[1:]
 			}
 		}
-		for len(declLines) > 0 && strings.TrimSpace(declLines[len(declLines)-1]) == "" {
-			declLines = declLines[:len(declLines)-1]
-		}
-		if len(prefixLines)+len(declLines) == 0 {
-			return Piece{}, false, false
-		}
-
-		attrCount := 0
-		for _, a := range isAttr {
-			if a {
-				attrCount++
-			}
-		}
-		docCount := len(prefixLines) - attrCount
-
-		if len(prefixLines)+len(declLines) <= limit {
-			lines = append(prefixLines, declLines...)
-		} else {
-			var keepDoc, declKept int
-			if !isType {
-				declKept = len(declLines)
-				keepDoc = max(0, limit-attrCount-declKept)
-			} else {
-				rem := max(0, limit-attrCount)
-				if len(declLines) <= rem {
-					declKept = len(declLines)
-					keepDoc = rem - declKept
-				} else if docCount == 0 {
-					keepDoc = 0
-					declKept = min(len(declLines), max(rem, 1))
-				} else {
-					minDecl := min(len(declLines), max(rem/2, 1))
-					keepDoc = min(docCount, max(0, rem-minDecl))
-					declKept = min(len(declLines), max(1, rem-keepDoc))
-				}
-			}
-
-			lines = make([]string, 0, attrCount+min(docCount, keepDoc)+declKept)
-			docsKept := 0
-			docStopped := false
-			for i := 0; i < len(prefixLines); {
-				if isAttr[i] {
-					lines = append(lines, prefixLines[i])
-					i++
-					continue
-				}
-				end := i + 1
-				if docGroup[i] > 0 {
-					for end < len(prefixLines) && !isAttr[end] && docGroup[end] == docGroup[i] {
-						end++
-					}
-				}
-				spanLen := end - i
-				if !docStopped && docsKept+spanLen <= keepDoc {
-					lines = append(lines, prefixLines[i:end]...)
-					docsKept += spanLen
-				} else {
-					docStopped = true
-				}
-				i = end
-			}
-			lines = append(lines, declLines[:declKept]...)
-		}
 	} else {
 		rendered := applyRsEdits(src, from, renderTo, repls)
-		rawLines := strings.SplitSeq(rendered, "\n")
-		for line := range rawLines {
+		for line := range strings.SplitSeq(rendered, "\n") {
 			trimmed := strings.TrimRight(line, " \t\r")
 			if !withDoc && strings.TrimSpace(trimmed) == "" {
 				continue
 			}
-			lines = append(lines, trimmed)
+			declLines = append(declLines, trimmed)
 		}
-		for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
-			lines = lines[1:]
-		}
-		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-			lines = lines[:len(lines)-1]
-		}
-		if len(lines) == 0 {
-			return Piece{}, false, false
-		}
-		if len(lines) > limit && decl.kind != "function_item" {
-			lines = lines[:limit]
+		for len(declLines) > 0 && strings.TrimSpace(declLines[0]) == "" {
+			declLines = declLines[1:]
 		}
 	}
-	if len(implLines) > 0 {
-		lines = append(implLines, lines...)
+	for len(declLines) > 0 && strings.TrimSpace(declLines[len(declLines)-1]) == "" {
+		declLines = declLines[:len(declLines)-1]
 	}
-	if tooLong(lines) {
+	if len(declLines) == 0 {
+		return Piece{}, false, false
+	}
+
+	attrCount := 0
+	for _, a := range isAttr {
+		if a {
+			attrCount++
+		}
+	}
+	docCount := len(prefixLines) - attrCount
+
+	// Piece budget priority: signature, outer attributes, impl header, then docs.
+	declKept := min(len(declLines), budget)
+	rem := budget - declKept
+	attrKept := min(attrCount, rem)
+	rem -= attrKept
+	implKept := min(len(implLines), rem)
+	rem -= implKept
+	docBudget := min(docCount, rem)
+
+	lines := make([]string, 0, implKept+attrKept+docBudget+declKept)
+	if implKept > 0 {
+		lines = append(lines, implLines[:implKept]...)
+	}
+	attrsAdded := 0
+	docsAdded := 0
+	docStopped := false
+	for i := 0; i < len(prefixLines); {
+		if isAttr[i] {
+			if attrsAdded < attrKept {
+				lines = append(lines, prefixLines[i])
+				attrsAdded++
+			}
+			i++
+			continue
+		}
+		end := i + 1
+		if docGroup[i] > 0 {
+			for end < len(prefixLines) && !isAttr[end] && docGroup[end] == docGroup[i] {
+				end++
+			}
+		}
+		spanLen := end - i
+		if !docStopped && docsAdded+spanLen <= docBudget {
+			lines = append(lines, prefixLines[i:end]...)
+			docsAdded += spanLen
+		} else {
+			docStopped = true
+		}
+		i = end
+	}
+	lines = append(lines, declLines[:declKept]...)
+	if len(lines) == 0 || tooLong(lines) {
 		return Piece{}, false, false
 	}
 

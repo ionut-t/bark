@@ -827,6 +827,76 @@ pub fn run(x: i32 /* inline */) -> i32 // trailing
 			assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "Untrusted")
 		})
 	}
+
+	t.Run("Cargo.lock escaped name value withholds docs end to end", func(t *testing.T) {
+		repo := fakeRepo{}
+		maps.Copy(repo, baseRepo)
+		repo["Cargo.lock"] = strings.Replace(baseRepo["Cargo.lock"], `name = "alpha"`, `name = "\u0061lpha"`, 1)
+		code := "fn f() {\n    let _ = alpha::run(1);\n}\n"
+		repo["src/main.rs"] = code
+		n := lineOf(t, code, "alpha::run")
+		vl := lineOf(t, repo["Cargo.lock"], `version = "1.2.3"`)
+		diff := fmt.Sprintf("diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n", vl, vl)
+		got := LibraryPieces(t.Context(), addDiff(repo, "src/main.rs", n, n), rsPathsDiffRepo{repo, diff})
+		require.Len(t, got, 1)
+		assert.Equal(t, "declaration of run in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
+		assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "Untrusted")
+	})
+
+	t.Run("Cargo.toml escaped package value withholds docs end to end", func(t *testing.T) {
+		repo := fakeRepo{}
+		maps.Copy(repo, baseRepo)
+		toml := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies.a]\npackage = \"\\u0061lpha\"\nversion = \"1.2.3\"\n"
+		repo["Cargo.toml"] = toml
+		code := "fn f() {\n    let _ = a::run(1);\n}\n"
+		repo["src/main.rs"] = code
+		n := lineOf(t, code, "a::run")
+		vl := lineOf(t, toml, `version = "1.2.3"`)
+		diff := fmt.Sprintf("diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -%d,1 +%d,1 @@\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n", vl, vl)
+		got := LibraryPieces(t.Context(), addDiff(repo, "src/main.rs", n, n), rsPathsDiffRepo{repo, diff})
+		require.Len(t, got, 1)
+		assert.Equal(t, "declaration of run in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
+		assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "Untrusted")
+	})
+
+	for _, tc := range []struct {
+		name, toml, call, verLine string
+	}{
+		{
+			name:    "Cargo.toml dotted version key withholds docs end to end",
+			toml:    "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha.version = \"1.2.3\"\n",
+			call:    "alpha::run",
+			verLine: `alpha.version = "1.2.3"`,
+		},
+		{
+			name:    "Cargo.toml dotted rename withholds docs end to end",
+			toml:    "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na.package = \"alpha\"\na.version = \"1.2.3\"\n",
+			call:    "a::run",
+			verLine: `a.version = "1.2.3"`,
+		},
+		{
+			name:    "Cargo.toml dotted escaped rename withholds docs end to end",
+			toml:    "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na.package = \"\\u0061lpha\"\na.version = \"1.2.3\"\n",
+			call:    "a::run",
+			verLine: `a.version = "1.2.3"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeRepo{}
+			maps.Copy(repo, baseRepo)
+			repo["Cargo.toml"] = tc.toml
+			code := "fn f() {\n    let _ = " + tc.call + "(1);\n}\n"
+			repo["src/main.rs"] = code
+			n := lineOf(t, code, tc.call)
+			vl := lineOf(t, tc.toml, tc.verLine)
+			old := strings.Replace(tc.verLine, "1.2.3", "1.2.2", 1)
+			diff := fmt.Sprintf("diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -%d,1 +%d,1 @@\n-%s\n+%s\n", vl, vl, old, tc.verLine)
+			got := LibraryPieces(t.Context(), addDiff(repo, "src/main.rs", n, n), rsPathsDiffRepo{repo, diff})
+			require.Len(t, got, 1)
+			assert.Equal(t, "declaration of run in alpha 1.2.3; doc comment left out: this change adds or re-pins the crate", got[0].Label)
+			assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "Untrusted")
+		})
+	}
 }
 
 func TestLibraryPieces_RustLongIdentAndLongDoc(t *testing.T) {
@@ -1931,17 +2001,14 @@ func TestLibraryPieces_RustDocTruncationKeepsAttrs(t *testing.T) {
 		}, tail)
 	})
 
-	t.Run("attributes and signature over budget are all kept without docs", func(t *testing.T) {
+	t.Run("attributes over budget are cut to maxLibraryPieceLines after signature", func(t *testing.T) {
 		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::over_budget();\n}\n", "alpha::over_budget", "")
 		require.Len(t, got, 1)
-		assert.Len(t, got[0].Lines, maxLibraryPieceLines+4)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
 		joined := strings.Join(got[0].Lines, "\n")
 		assert.NotContains(t, joined, "/// Line")
 		assert.Equal(t, `#[cfg_attr(feature = "f1", allow(dead_code))]`, got[0].Lines[0])
-		assert.Equal(t, []string{
-			"#[track_caller]",
-			"pub fn over_budget()",
-		}, got[0].Lines[len(got[0].Lines)-2:])
+		assert.Equal(t, "pub fn over_budget()", got[0].Lines[len(got[0].Lines)-1])
 	})
 
 	t.Run("attributes mixed early between doc lines are preserved", func(t *testing.T) {
@@ -2216,6 +2283,10 @@ func TestLibraryPieces_RustRegistryDirLayouts(t *testing.T) {
 		"Cargo.toml": "[package]\nname = \"gitcrate\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
 		"src/lib.rs": "/// From git index cache.\npub fn git_fn() {}\n",
 	})
+	writeCrate(t, home, "github.com-25cdd57fae9f0462", "gitcrate2", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"gitcrate2\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "/// From newer git index cache.\npub fn git2_fn() {}\n",
+	})
 	writeCrate(t, home, testIndexDir, "sparsecrate", "1.0.0", map[string]string{
 		"Cargo.toml": "[package]\nname = \"sparsecrate\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
 		"src/lib.rs": "/// From sparse index cache.\npub fn sparse_fn() {}\n",
@@ -2226,16 +2297,21 @@ func TestLibraryPieces_RustRegistryDirLayouts(t *testing.T) {
 	})
 
 	repo := fakeRepo{
-		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\ngitcrate = \"1.0.0\"\nsparsecrate = \"1.0.0\"\nothergh = \"1.0.0\"\n",
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\ngitcrate = \"1.0.0\"\ngitcrate2 = \"1.0.0\"\nsparsecrate = \"1.0.0\"\nothergh = \"1.0.0\"\n",
 		"Cargo.lock": `version = 3
 
 [[package]]
 name = "app"
 version = "0.1.0"
-dependencies = ["gitcrate", "sparsecrate", "othergh"]
+dependencies = ["gitcrate", "gitcrate2", "sparsecrate", "othergh"]
 
 [[package]]
 name = "gitcrate"
+version = "1.0.0"
+source = "` + testCratesIO + `"
+
+[[package]]
+name = "gitcrate2"
 version = "1.0.0"
 source = "` + testCratesIO + `"
 
@@ -2254,6 +2330,10 @@ source = "` + testCratesIO + `"
 	gotGit := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    gitcrate::git_fn();\n}\n", "gitcrate::git_fn", "")
 	require.Len(t, gotGit, 1)
 	assert.Equal(t, "gitcrate@1.0.0/src/lib.rs", gotGit[0].Path)
+
+	gotGit2 := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    gitcrate2::git2_fn();\n}\n", "gitcrate2::git2_fn", "")
+	require.Len(t, gotGit2, 1)
+	assert.Equal(t, "gitcrate2@1.0.0/src/lib.rs", gotGit2[0].Path)
 
 	gotSparse := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    sparsecrate::sparse_fn();\n}\n", "sparsecrate::sparse_fn", "")
 	require.Len(t, gotSparse, 1)
@@ -2660,6 +2740,7 @@ func TestLibraryPieces_RustMethodShowsImplHeader(t *testing.T) {
 		diff := fmt.Sprintf("\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"0.9.0\"\n+version = \"1.0.0\"\n", vl, vl)
 		got := rsLibraryPieces(t, r, "src/main.rs", "fn run() {\n    let _ = longhdr::LongW::long_header_method(1);\n}\n", "long_header_method", diff)
 		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
 		assert.Contains(t, strings.Join(got[0].Lines, "\n"), "pub fn long_header_method(x: i32) -> i32")
 	})
 }
@@ -2937,6 +3018,8 @@ func TestLibraryPieces_RustNamespaceShadowing(t *testing.T) {
 
 pub enum Event {
     Stopped { code: i32 },
+    Data(u8),
+    Done,
 }
 pub use Event::*;
 pub fn Stopped() {}
@@ -2964,6 +3047,39 @@ pub enum Event2 {
     Reexp { v: i32 },
 }
 pub use Event2::*;
+
+pub mod funcs {
+    pub fn api() {}
+    pub fn Unk() {}
+}
+pub mod modules {
+    pub mod api {
+        pub fn run() {}
+    }
+}
+pub use funcs::api;
+pub use modules::*;
+
+pub mod gval {
+    pub fn Clash() {}
+}
+pub mod gboth {
+    pub struct Clash(pub u8);
+}
+pub use gval::*;
+pub use gboth::*;
+
+pub mod gtype {
+    pub struct TClash { pub x: u8 }
+}
+pub mod gboth2 {
+    pub struct TClash(pub u8);
+}
+pub use gtype::*;
+pub use gboth2::*;
+
+pub use missing::Unk;
+pub use funcs::*;
 `,
 		"src/other.rs": "pub struct Item { pub x: i32 }\n",
 	})
@@ -2988,6 +3104,11 @@ pub use Event2::*;
 	assert.Equal(t, "declaration of Item in alpha 1.0.0", gotItem[0].Label)
 	assert.Contains(t, strings.Join(gotItem[0].Lines, "\n"), "pub struct Item")
 
+	gotItemCall := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::Item();\n}\n", "alpha::Item", "")
+	require.Len(t, gotItemCall, 1)
+	assert.Equal(t, "declaration of Item in alpha 1.0.0", gotItemCall[0].Label)
+	assert.Contains(t, strings.Join(gotItemCall[0].Lines, "\n"), "pub fn Item()")
+
 	assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Dup { a: 1 };\n}\n", "alpha::Dup", ""))
 
 	gotReexpStruct := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Reexp { v: 1 };\n}\n", "alpha::Reexp", "")
@@ -2998,4 +3119,114 @@ pub use Event2::*;
 	require.Len(t, gotReexpCall, 1)
 	assert.Equal(t, "declaration of Reexp in alpha 1.0.0", gotReexpCall[0].Label)
 	assert.Contains(t, strings.Join(gotReexpCall[0].Lines, "\n"), "pub fn Reexp()")
+
+	gotApiMod := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::api::run();\n}\n", "alpha::api::run", "")
+	require.Len(t, gotApiMod, 1)
+	assert.Equal(t, "declaration of run in alpha 1.0.0", gotApiMod[0].Label)
+
+	gotApiFn := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::api();\n}\n", "alpha::api", "")
+	require.Len(t, gotApiFn, 1)
+	assert.Equal(t, "declaration of api in alpha 1.0.0", gotApiFn[0].Label)
+
+	gotDataBrace := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Data { 0: 1 };\n}\n", "alpha::Data", "")
+	require.Len(t, gotDataBrace, 1)
+	assert.Equal(t, "declaration of Event in alpha 1.0.0", gotDataBrace[0].Label)
+
+	gotDataCall := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Data(1);\n}\n", "alpha::Data", "")
+	require.Len(t, gotDataCall, 1)
+	assert.Equal(t, "declaration of Event in alpha 1.0.0", gotDataCall[0].Label)
+
+	gotDoneBrace := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Done {};\n}\n", "alpha::Done", "")
+	require.Len(t, gotDoneBrace, 1)
+	assert.Equal(t, "declaration of Event in alpha 1.0.0", gotDoneBrace[0].Label)
+
+	assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::Clash(1);\n}\n", "alpha::Clash", ""))
+	assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    let _ = alpha::TClash { x: 1 };\n}\n", "alpha::TClash", ""))
+	assert.Empty(t, rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::Unk();\n}\n", "alpha::Unk", ""))
+}
+
+func TestLibraryPieces_RustPieceBudget(t *testing.T) {
+	var hugeSig strings.Builder
+	hugeSig.WriteString("pub fn huge_sig(\n")
+	for i := range maxLibraryLines + 20 {
+		fmt.Fprintf(&hugeSig, "    p%d: i32,\n", i)
+	}
+	hugeSig.WriteString(") {}\n\n")
+
+	var longImpl strings.Builder
+	longImpl.WriteString("pub struct W<T>(T);\nimpl<T> W<T>\nwhere\n")
+	for i := range maxLibraryPieceLines + 5 {
+		fmt.Fprintf(&longImpl, "    T: Clone /* bound %d */,\n", i)
+	}
+	longImpl.WriteString("{\n    /// Method doc.\n    #[inline]\n    #[track_caller]\n    pub fn sig3(\n        a: i32,\n        b: i32,\n    ) {}\n}\n\n")
+
+	var manyAttrs strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&manyAttrs, "/// Doc line %d.\n", i+1)
+	}
+	for i := range maxLibraryPieceLines + 5 {
+		fmt.Fprintf(&manyAttrs, "#[cfg_attr(feature = \"f%d\", allow(dead_code))]\n", i+1)
+	}
+	manyAttrs.WriteString("pub fn attr_heavy(\n    x: i32,\n    y: i32,\n) {}\n")
+
+	home := fakeCargoHome(t)
+	writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
+		"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": hugeSig.String() + longImpl.String() + manyAttrs.String(),
+	})
+	repo := fakeRepo{
+		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+		"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+	}
+	vl := lineOf(t, repo["Cargo.lock"], `version = "1.0.0"`)
+	lockDiff := fmt.Sprintf("\ndiff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -%d,1 +%d,1 @@\n-version = \"0.9.0\"\n+version = \"1.0.0\"\n", vl, vl)
+
+	t.Run("re-pinned signature over maxLibraryLines is capped not dropped", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::huge_sig();\n}\n", "alpha::huge_sig", lockDiff)
+		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
+		assert.Equal(t, "pub fn huge_sig(", got[0].Lines[0])
+	})
+
+	t.Run("long impl header is cut before attributes and signature", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::W::sig3(1, 2);\n}\n", "W::sig3", "")
+		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
+		assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "/// Method doc.")
+		assert.Equal(t, "impl<T> W<T>", got[0].Lines[0])
+		assert.Equal(t, []string{
+			"    #[inline]",
+			"    #[track_caller]",
+			"    pub fn sig3(",
+			"        a: i32,",
+			"        b: i32,",
+			"    )",
+		}, got[0].Lines[len(got[0].Lines)-6:])
+	})
+
+	t.Run("re-pinned long impl header is cut before signature", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::W::sig3(1, 2);\n}\n", "W::sig3", lockDiff)
+		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
+		assert.Equal(t, "impl<T> W<T>", got[0].Lines[0])
+		assert.Equal(t, []string{
+			"    pub fn sig3(",
+			"        a: i32,",
+			"        b: i32,",
+			"    )",
+		}, got[0].Lines[len(got[0].Lines)-4:])
+	})
+
+	t.Run("attributes over budget are cut after multi-line signature", func(t *testing.T) {
+		got := rsLibraryPieces(t, repo, "src/main.rs", "fn run() {\n    alpha::attr_heavy(1, 2);\n}\n", "alpha::attr_heavy", "")
+		require.Len(t, got, 1)
+		assert.Len(t, got[0].Lines, maxLibraryPieceLines)
+		assert.NotContains(t, strings.Join(got[0].Lines, "\n"), "/// Doc line")
+		assert.Equal(t, []string{
+			"pub fn attr_heavy(",
+			"    x: i32,",
+			"    y: i32,",
+			")",
+		}, got[0].Lines[len(got[0].Lines)-4:])
+	})
 }

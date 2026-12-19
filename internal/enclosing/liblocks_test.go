@@ -1420,6 +1420,175 @@ version = "0.9.0"
 	}
 }
 
+func TestChangedPackages_CargoEscapedTOMLUnknown(t *testing.T) {
+	unknownCases := []struct {
+		name, file, src, line string
+	}{
+		{
+			name: "Cargo.lock escaped name value",
+			file: "Cargo.lock",
+			src:  "version = 3\n\n[[package]]\nname = \"\\u0061lpha\"\nversion = \"1.2.3\"\n",
+			line: `version = "1.2.3"`,
+		},
+		{
+			name: "Cargo.lock escaped package header key",
+			file: "Cargo.lock",
+			src:  "version = 3\n\n[[\"\\u0070ackage\"]]\nname = \"alpha\"\nversion = \"1.2.3\"\n",
+			line: `version = "1.2.3"`,
+		},
+		{
+			name: "Cargo.toml escaped package value",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies.a]\npackage = \"\\u0061lpha\"\nversion = \"1.2.3\"\n",
+			line: `version = "1.2.3"`,
+		},
+		{
+			name: "Cargo.toml escaped table header key",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies.\"\\u0061lpha\"]\nversion = \"1.2.3\"\n",
+			line: `version = "1.2.3"`,
+		},
+		{
+			name: "Cargo.toml inline table escaped package value",
+			file: "Cargo.toml",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { package = \"\\u0061lpha\", version = \"1.2.3\" }\n",
+			line: `version = "1.2.3"`,
+		},
+	}
+
+	for _, tc := range unknownCases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeRepo{tc.file: tc.src}
+			n := lineOf(t, tc.src, tc.line)
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+			_, ok := l.changedPackages(addDiff(repo, tc.file, n, n))
+			assert.False(t, ok)
+		})
+	}
+
+	for _, tc := range []struct {
+		name, src, line string
+	}{
+		{
+			name: "escaped dotted dependency key",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\n\"\\u0061lpha\".version = \"1.2\"\n",
+			line: `version = "1.2"`,
+		},
+		{
+			name: "escaped dotted package value",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.package = \"\\u0061lpha\"\nx.version = \"1.2\"\n",
+			line: `x.version = "1.2"`,
+		},
+		{
+			name: "escaped dotted package key",
+			src:  "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nx.\"\\u0070ackage\" = \"alpha\"\nx.version = \"1.2\"\n",
+			line: `x.version = "1.2"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fakeRepo{"Cargo.toml": tc.src}
+			n := lineOf(t, tc.src, tc.line)
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+			_, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
+			assert.False(t, ok)
+		})
+	}
+
+	t.Run("target cfg header with escaped quotes remains known", func(t *testing.T) {
+		src := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[target.\"cfg(target_os = \\\"windows\\\")\".dependencies]\nalpha = \"1.2.3\"\n"
+		repo := fakeRepo{"Cargo.toml": src}
+		n := lineOf(t, src, `alpha = "1.2.3"`)
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+		got, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
+		assert.True(t, ok)
+		assert.True(t, got["alpha"])
+	})
+}
+
+func TestChangedPackages_CargoDottedKeys(t *testing.T) {
+	const head = "[package]\nname = \"app\"\nedition = \"2021\"\n\n"
+	tests := []struct {
+		name, src, line string
+		want, notWant   []string
+	}{
+		{
+			name:    "dependencies dotted version",
+			src:     head + "[dependencies]\nbeta = \"0.5\"\nalpha.version = \"1.2\"\n",
+			line:    `alpha.version = "1.2"`,
+			want:    []string{"alpha"},
+			notWant: []string{"beta"},
+		},
+		{
+			name: "workspace dependencies dotted version",
+			src:  "[workspace]\nmembers = []\n\n[workspace.dependencies]\nalpha.version = \"1.2\"\n",
+			line: `alpha.version = "1.2"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "dev-dependencies dotted version",
+			src:  head + "[dev-dependencies]\nalpha.version = \"1.2\"\n",
+			line: `alpha.version = "1.2"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "build-dependencies dotted version",
+			src:  head + "[build-dependencies]\nalpha.version = \"1.2\"\n",
+			line: `alpha.version = "1.2"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "target cfg dependencies dotted version",
+			src:  head + "[target.'cfg(unix)'.dependencies]\nalpha.version = \"1.2\"\n",
+			line: `alpha.version = "1.2"`,
+			want: []string{"alpha"},
+		},
+		{
+			name: "dotted rename version line",
+			src:  head + "[dependencies]\nx.package = \"alpha\"\nx.version = \"1.2\"\n",
+			line: `x.version = "1.2"`,
+			want: []string{"alpha", "x"},
+		},
+		{
+			name: "dotted rename package line",
+			src:  head + "[dependencies]\nx.package = \"alpha\"\nx.version = \"1.2\"\n",
+			line: `x.package = "alpha"`,
+			want: []string{"alpha", "x"},
+		},
+		{
+			name: "dotted rename with version before package",
+			src:  head + "[dependencies]\nx.version = \"1.2\"\nx.package = \"alpha\"\n",
+			line: `x.version = "1.2"`,
+			want: []string{"alpha", "x"},
+		},
+		{
+			name: "quoted dotted dependency key",
+			src:  head + "[dependencies]\n\"a.b\".version = \"1.2\"\n",
+			line: `version = "1.2"`,
+			want: []string{"a.b"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"Cargo.toml": tt.src}
+			n := lineOf(t, tt.src, tt.line)
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+
+			got, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
+
+			assert.True(t, ok)
+			for _, w := range tt.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
+			for _, w := range tt.notWant {
+				assert.False(t, got[w], "%s changed unexpectedly", w)
+			}
+		})
+	}
+}
+
 func TestCargoLock_SourcesAndDeps(t *testing.T) {
 	assert.True(t, isCratesIOSource("registry+https://github.com/rust-lang/crates.io-index"))
 	assert.True(t, isCratesIOSource("sparse+https://index.crates.io/"))
