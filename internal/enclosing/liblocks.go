@@ -2074,11 +2074,28 @@ func cargoPackageEdition(pkg, ws *cargoManifest) string {
 	}
 }
 
-// isModernRustEdition reports whether ed is Rust edition 2018 or newer;
-// edition 2015 and missing/invalid editions are treated as unknown.
+// isModernRustEdition reports whether ed is a known Rust edition 2018 or
+// newer; edition 2015 and missing/unknown editions are treated as unknown.
 func isModernRustEdition(ed string) bool {
-	y, err := strconv.Atoi(ed)
-	return err == nil && y >= 2018
+	switch ed {
+	case "2018", "2021", "2024":
+		return true
+	default:
+		return false
+	}
+}
+
+// cargoAllowsStdRoot reports whether std/core/alloc paths in from may be
+// resolved with edition 2018+ rules: true when no Cargo.toml package
+// governs from, or when the nearest package uses a known modern edition
+// (2018+). Edition 2015 and invalid/missing editions return false.
+func (r *related) cargoAllowsStdRoot(from string) bool {
+	pkgDir, pkg := r.nearestCargoPackage(from)
+	if pkg == nil {
+		return true
+	}
+	_, ws, _ := r.cargoWorkspaceRoot(pkgDir, pkg)
+	return isModernRustEdition(cargoPackageEdition(pkg, ws))
 }
 
 // isCargoBuildScript reports whether from is the build script of pkg at
@@ -2103,13 +2120,15 @@ func isCargoBuildScript(pkgDir string, pkg *cargoManifest, from string) bool {
 }
 
 // cargoReplaceCrate returns the Cargo crate name referenced by a [replace]
-// spec key such as "foo:1.0.0" or "https://...#foo:1.0.0".
+// spec key such as "foo:1.0.0", "foo@1.0.0", or "https://...#foo@1.0.0".
 func cargoReplaceCrate(spec string) string {
 	if _, after, ok := strings.Cut(spec, "#"); ok {
 		spec = after
 	}
-	name, _, _ := strings.Cut(spec, ":")
-	return strings.TrimSpace(name)
+	if i := strings.IndexAny(spec, ":@"); i >= 0 {
+		spec = spec[:i]
+	}
+	return strings.TrimSpace(spec)
 }
 
 // cargoCrates returns the crates.io dependencies visible to from, mapping
@@ -2190,9 +2209,10 @@ func (r *related) cargoCrates(from string) map[string]string {
 			}
 		}
 	}
-	markPatches(pkg)
 	if hasWS {
 		markPatches(ws)
+	} else {
+		markPatches(pkg)
 	}
 
 	out := map[string]string{}

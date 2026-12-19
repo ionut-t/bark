@@ -783,7 +783,7 @@ test = "1.0"
 			},
 		},
 		{
-			name: "patch crates-io and replace overrides",
+			name: "patch crates-io overrides",
 			repo: fakeRepo{
 				"Cargo.toml": `[workspace]
 members = ["crates/app"]
@@ -793,10 +793,6 @@ patched-path = { path = "vendor/patched-path" }
 patched-git = { git = "https://example.com/patched.git" }
 patched-reg = { version = "1.0", registry = "private" }
 patched-idx = { version = "1.0", registry-index = "https://priv.example/index" }
-
-[replace]
-"replaced-path:1.0.0" = { path = "vendor/replaced-path" }
-"https://github.com/rust-lang/crates.io-index#replaced-git:1.0.0" = { git = "https://example.com/replaced.git" }
 `,
 				"crates/app/Cargo.toml": `[package]
 name = "app"
@@ -808,14 +804,117 @@ patched-path = "1.0"
 patched-git = "1.0"
 patched-reg = "1.0"
 patched-idx = "1.0"
-replaced-path = "=1.0.0"
-replaced-git = "=1.0.0"
 `,
 			},
 			from: "crates/app/src/lib.rs",
 			want: map[string]string{
 				"ok": "ok",
 			},
+		},
+		{
+			name: "replace overrides with colon and at separators",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+
+[replace]
+"replaced-path:1.0.0" = { path = "vendor/replaced-path" }
+"replaced-at@1.0.0" = { path = "vendor/replaced-at" }
+"https://github.com/rust-lang/crates.io-index#replaced-git:1.0.0" = { git = "https://example.com/replaced.git" }
+"https://github.com/rust-lang/crates.io-index#replaced-url-at@1.0.0" = { git = "https://example.com/replaced2.git" }
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+ok = "1.0"
+replaced-path = "=1.0.0"
+replaced-at = "=1.0.0"
+replaced-git = "=1.0.0"
+replaced-url-at = "=1.0.0"
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"ok": "ok",
+			},
+		},
+		{
+			name: "member-level patch is ignored in workspace",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+ok = "1.0"
+mem-patched = "1.0"
+
+[patch.crates-io]
+mem-patched = { path = "vendor/mem-patched" }
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"ok":          "ok",
+				"mem_patched": "mem-patched",
+			},
+		},
+		{
+			name: "member-level replace is ignored in workspace",
+			repo: fakeRepo{
+				"Cargo.toml": `[workspace]
+members = ["crates/app"]
+`,
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+ok = "1.0"
+mem-replaced = "=1.0.0"
+
+[replace]
+"mem-replaced:1.0.0" = { path = "vendor/mem-replaced" }
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"ok":           "ok",
+				"mem_replaced": "mem-replaced",
+			},
+		},
+		{
+			name: "invalid numeric edition 2020 is unknown",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2020"
+
+[dependencies]
+ok = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "invalid signed edition +2021 is unknown",
+			repo: fakeRepo{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "+2021"
+
+[dependencies]
+ok = "1.0"
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{},
 		},
 		{
 			name: "nearest package wins and does not inherit parent deps",

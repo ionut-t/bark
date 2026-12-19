@@ -3,6 +3,7 @@ package enclosing
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -544,9 +545,37 @@ ws-util = { workspace = true }
 		},
 		{
 			name: "explicit use in same scope wins over glob",
-			code: "use serde_json::from_str;\nuse other::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			code: "use ::serde_json::from_str;\nuse other::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
 			line: "from_str(\"a\")",
 			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "explicit unprefixed use alongside opaque glob is unknown",
+			code: "use serde_json::from_str;\nuse other::*;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "explicit unprefixed use inside inline mod with safe super glob resolves",
+			code: "mod tests {\n    use super::*;\n    use serde_json::from_str;\n    fn t() {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:5 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "explicit unprefixed use inside inline mod with parent mod shadow via super glob is unknown",
+			code: "mod serde_json;\n\nmod tests {\n    use super::*;\n    use serde_json::from_str;\n    fn t() {\n        from_str(\"a\");\n    }\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "alias in earlier sibling block does not affect later block use",
+			code: "fn run() {\n    { use crate::local as serde_json; }\n    { use serde_json::from_str; from_str(\"a\"); }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:3 rust from_str "serde_json" method=false`},
+		},
+		{
+			name: "mod shadow in earlier sibling block does not affect later block use",
+			code: "fn run() {\n    { mod serde_json {} }\n    { use serde_json::from_str; from_str(\"a\"); }\n}\n",
+			line: "from_str(\"a\")",
+			want: []string{`src/run.rs:3 rust from_str "serde_json" method=false`},
 		},
 		{
 			name: "path call alongside top level glob is unknown",
@@ -826,4 +855,32 @@ ws-util = { workspace = true }
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestRustGlobMayProvide_LinearInRepeatedSuperGlobs(t *testing.T) {
+	const cargo = `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+serde_json = "1.0"
+`
+	const depth = 24
+	var b strings.Builder
+	for i := range depth {
+		fmt.Fprintf(&b, "mod m%d {\nuse super::*;\nuse super::{*};\n", i)
+	}
+	b.WriteString("fn t() {\nserde_json::from_str(\"a\");\n}\n")
+	for range depth {
+		b.WriteString("}\n")
+	}
+
+	repo := fakeRepo{
+		"Cargo.toml": cargo,
+		"src/run.rs": b.String(),
+	}
+
+	got := libraryCalls(t, repo, "src/run.rs", "serde_json::from_str")
+
+	assert.Equal(t, []string{`src/run.rs:74 rust serde_json::from_str "serde_json" method=false`}, got)
 }

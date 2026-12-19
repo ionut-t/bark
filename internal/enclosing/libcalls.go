@@ -773,6 +773,11 @@ var rustPreludeTraitMethods = set(
 // crate or module, never an external dependency.
 var rustRepoPrefixes = set("crate", "self", "super", "Self")
 
+// rustStdRelatedCrates are Rust standard library roots whose calls
+// Related leaves out (LibraryCalls still omits all standard crates).
+// proc_macro and test are left out so local test modules aren't hidden.
+var rustStdRelatedCrates = set("std", "core", "alloc")
+
 // maxRustAliasHops caps how many chained use aliases are followed.
 const maxRustAliasHops = 8
 
@@ -784,19 +789,33 @@ func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 }
 
 // rustExcludedFromRelated reports whether Related must leave out Rust call
-// c: either it is a confirmed crates.io library call, or it is an
-// unprefixed path call starting with a crates.io dependency name that an
-// in-scope glob made unknown.
+// c: either it resolves to a crates.io library call or a standard-library
+// root (std, core, alloc), or it is an unprefixed path call (or
+// crate/std-rooted use target) starting with one that an in-scope glob
+// made unknown.
 func (r *related) rustExcludedFromRelated(f *parsedFile, c call) bool {
-	_, exact, globBlockedCrate := r.resolveRustCall(f, c)
-	return exact || globBlockedCrate
+	_, _, excludeRelated := r.resolveRustCall(f, c)
+	return excludeRelated
+}
+
+// rustIsExcludedRoot reports whether root names a crates.io dependency
+// of from's package or a standard-library root (std, core, alloc) that
+// Related leaves out.
+func (r *related) rustIsExcludedRoot(from, root string) bool {
+	if rustStdRelatedCrates[root] {
+		return r.cargoAllowsStdRoot(from)
+	}
+	_, ok := r.cargoCrate(from, root)
+	return ok
 }
 
 // resolveRustCall classifies Rust call c in f. exact is true when c is a
-// confirmed crates.io library call. globBlockedCrate is true when c is an
-// unprefixed path call whose leading segment names a crates.io dependency
-// of f's package, but an in-scope glob prevented exact resolution.
-func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact, globBlockedCrate bool) {
+// confirmed crates.io library call. excludeRelated is true when Related
+// must leave c out: confirmed crates.io library calls, calls whose root
+// resolves to std/core/alloc, and unprefixed path calls or use targets
+// starting with a crates.io dependency or std/core/alloc root that an
+// in-scope glob prevented from resolving exactly.
+func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact, excludeRelated bool) {
 	if f.rs == nil {
 		return LibraryCall{}, false, false
 	}
@@ -844,10 +863,8 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 
 		res, lead, useScope, fromUse, globBlocked, ok := f.rs.resolveFirst(ms, first, p, wantValue)
 		if !ok {
-			if globBlocked && !wantValue {
-				if _, isCrate := r.cargoCrate(f.path, first); isCrate {
-					return LibraryCall{}, false, true
-				}
+			if globBlocked && !wantValue && r.rustIsExcludedRoot(f.path, first) {
+				return LibraryCall{}, false, true
 			}
 			return LibraryCall{}, false, false
 		}
@@ -858,11 +875,14 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 			hops := 0
 			for !usedLeading && len(resolved) > 0 {
 				cur := resolved[0]
-				if rustRepoPrefixes[cur] || rustStdCrates[cur] {
+				if rustRepoPrefixes[cur] {
 					break
 				}
-				nextSegs, nextLead, nextScope, nextFromUse, ok := f.rs.resolveUseAlias(ms, useScope, cur)
+				nextSegs, nextLead, nextScope, nextFromUse, aliasGlobBlocked, ok := f.rs.resolveUseAlias(ms, useScope, cur)
 				if !ok {
+					if aliasGlobBlocked && len(resolved) >= 2 && r.rustIsExcludedRoot(f.path, cur) {
+						return LibraryCall{}, false, true
+					}
 					return LibraryCall{}, false, false
 				}
 				if !nextFromUse {
@@ -890,14 +910,18 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 		return LibraryCall{}, false, false
 	}
 	crateIdent := resolved[0]
-	if rustRepoPrefixes[crateIdent] || rustStdCrates[crateIdent] {
+	if rustRepoPrefixes[crateIdent] {
 		return LibraryCall{}, false, false
 	}
 
 	// A module/type item of the same name at the enclosing module's root
-	// shadows a crate path unless written with a leading "::".
+	// shadows a crate or std path unless written with a leading "::".
 	if !usedLeading && f.rs.hasModRootTypeMod(ms, crateIdent) {
 		return LibraryCall{}, false, false
+	}
+
+	if rustStdCrates[crateIdent] {
+		return LibraryCall{}, false, rustStdRelatedCrates[crateIdent] && r.cargoAllowsStdRoot(f.path)
 	}
 
 	pkg, ok := r.cargoCrate(f.path, crateIdent)
@@ -919,7 +943,7 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 		Package: pkg,
 		Method:  false,
 		Type:    typ,
-	}, true, false
+	}, true, true
 }
 
 // rustScopeContains reports whether p lies within sc (a zero scope
@@ -940,10 +964,10 @@ func rustScopeStrictlyInside(inner, outer scope) bool {
 	if outer == (scope{}) {
 		return inner != (scope{})
 	}
-	if inner == (scope{}) {
+	if inner == (scope{}) || inner == outer {
 		return false
 	}
-	return inner.inside(outer)
+	return outer.contains(inner.start) && outer.contains(inner.end)
 }
 
 // rustScopeEncloses reports whether outer equals or encloses inner.
@@ -962,12 +986,19 @@ func (m *rustModule) hasModRootTypeMod(ms scope, name string) bool {
 	return false
 }
 
+const (
+	rustGlobActive uint8 = 1
+	rustGlobAbsent uint8 = 2
+)
+
 // globMayProvide reports whether wildcard use g could introduce name in
 // the requested namespace. Opaque globs (crate globs or super::* chains
 // that escape the file) always return true; same-file super::...::*
 // globs return true only when the target parent module declares, imports,
 // or transitively glob-imports something that could provide name.
-func (m *rustModule) globMayProvide(g rustGlob, name string, wantValue bool, visited map[scope]bool) bool {
+// state tracks active recursion frames (cycle guard) and modules already
+// proved unable to provide name (avoiding exponential re-walks).
+func (m *rustModule) globMayProvide(g rustGlob, name string, wantValue bool, state map[scope]uint8) bool {
 	if g.superDepth <= 0 {
 		return true
 	}
@@ -975,11 +1006,13 @@ func (m *rustModule) globMayProvide(g rustGlob, name string, wantValue bool, vis
 	if !ok {
 		return true
 	}
-	if visited[target] {
+	switch state[target] {
+	case rustGlobActive:
 		return true
+	case rustGlobAbsent:
+		return false
 	}
-	visited[target] = true
-	defer delete(visited, target)
+	state[target] = rustGlobActive
 
 	for _, s := range m.shadows[name] {
 		if s.modScope != target || s.scope != target {
@@ -997,11 +1030,12 @@ func (m *rustModule) globMayProvide(g rustGlob, name string, wantValue bool, vis
 	}
 
 	for _, pg := range m.globs {
-		if pg.modScope == target && pg.scope == target && m.globMayProvide(pg, name, wantValue, visited) {
+		if pg.modScope == target && pg.scope == target && m.globMayProvide(pg, name, wantValue, state) {
 			return true
 		}
 	}
 
+	state[target] = rustGlobAbsent
 	return false
 }
 
@@ -1053,12 +1087,13 @@ func (m *rustModule) resolveFirst(ms scope, name string, p pos, wantValue bool) 
 	// Any in-scope glob that could supply name without an explicit use (or
 	// strictly inside the explicit use's scope) makes both unqualified and
 	// unprefixed path calls unknown.
+	globState := map[scope]uint8{ms: rustGlobActive}
 	for _, g := range m.globs {
 		if g.modScope != ms || !rustScopeContains(g.scope, p) {
 			continue
 		}
 		if len(bestUses) == 0 || rustScopeStrictlyInside(g.scope, useScope) {
-			if m.globMayProvide(g, name, wantValue, map[scope]bool{ms: true}) {
+			if m.globMayProvide(g, name, wantValue, globState) {
 				return nil, false, scope{}, false, true, false
 			}
 		}
@@ -1078,8 +1113,9 @@ func (m *rustModule) resolveFirst(ms scope, name string, p pos, wantValue bool) 
 }
 
 // resolveUseAlias resolves the leading segment of a use target in the
-// type/module namespace at or enclosing sc within module ms.
-func (m *rustModule) resolveUseAlias(ms, sc scope, name string) (segs []string, leading bool, useScope scope, fromUse, ok bool) {
+// type/module namespace at or enclosing sc within module ms. globBlocked
+// is true when an in-scope glob may introduce name.
+func (m *rustModule) resolveUseAlias(ms, sc scope, name string) (segs []string, leading bool, useScope scope, fromUse, globBlocked, ok bool) {
 	hasShadow := false
 	var shadowScope scope
 	for _, s := range m.shadows[name] {
@@ -1106,18 +1142,30 @@ func (m *rustModule) resolveUseAlias(ms, sc scope, name string) (segs []string, 
 	}
 
 	if hasShadow && (len(bestUses) == 0 || !rustScopeStrictlyInside(useScope, shadowScope)) {
-		return nil, false, scope{}, false, false
+		return nil, false, scope{}, false, false, false
+	}
+
+	globState := map[scope]uint8{ms: rustGlobActive}
+	for _, g := range m.globs {
+		if g.modScope != ms || !rustScopeEncloses(g.scope, sc) {
+			continue
+		}
+		if len(bestUses) == 0 || rustScopeStrictlyInside(g.scope, useScope) {
+			if m.globMayProvide(g, name, false, globState) {
+				return nil, false, scope{}, false, true, false
+			}
+		}
 	}
 
 	if len(bestUses) == 0 {
-		return nil, false, scope{}, false, true
+		return nil, false, scope{}, false, false, true
 	}
 
 	first := bestUses[0]
 	for _, u := range bestUses[1:] {
 		if u.leadingColon != first.leadingColon || !slices.Equal(u.segments, first.segments) {
-			return nil, false, scope{}, false, false
+			return nil, false, scope{}, false, false, false
 		}
 	}
-	return first.segments, first.leadingColon, useScope, true, true
+	return first.segments, first.leadingColon, useScope, true, false, true
 }

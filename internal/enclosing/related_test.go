@@ -3608,6 +3608,10 @@ pub fn from_str(s: &str) -> &str {
 pub fn builder() -> Client {
     Client
 }
+
+pub fn bind(addr: &str) -> &str {
+    addr
+}
 `
 	tests := []struct {
 		name string
@@ -3658,8 +3662,72 @@ pub fn builder() -> Client {
 			want: []string{"src/helper.rs:3-5 definition of from_str"},
 		},
 		{
+			name: "std path call does not match repo function",
+			code: "fn run() {\n    std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+		},
+		{
+			name: "used std type associated function does not match repo function",
+			code: "use std::net::TcpListener;\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+		},
+		{
+			name: "leading colon std path call does not match repo function",
+			code: "fn run() {\n    ::std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+		},
+		{
+			name: "core path call does not match repo function",
+			code: "fn run() {\n    core::net::bind(\"127.0.0.1:0\");\n}\n",
+			line: "core::net::bind",
+		},
+		{
+			name: "used alloc function does not match repo function",
+			code: "use alloc::net::bind;\n\nfn run() {\n    bind(\"127.0.0.1:0\");\n}\n",
+			line: "bind(\"127.0.0.1:0\")",
+		},
+		{
+			name: "std path call alongside opaque glob does not match repo function",
+			code: "use other::*;\n\nfn run() {\n    std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+		},
+		{
+			name: "used std type alongside opaque glob does not match repo function",
+			code: "use other::*;\nuse std::net::TcpListener;\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+		},
+		{
+			name: "local mod std shadow still matches repo function",
+			code: "mod std;\n\nfn run() {\n    std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+			want: []string{"src/helper.rs:11-13 definition of bind"},
+		},
+		{
+			name: "local mod std shadow via use still matches repo function",
+			code: "mod std;\nuse std::net::TcpListener;\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+			want: []string{"src/helper.rs:11-13 definition of bind"},
+		},
+		{
+			name: "local struct shadow of used std type still matches repo function",
+			code: "use std::net::TcpListener;\nstruct TcpListener;\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+			want: []string{"src/run.rs:2-2 definition of TcpListener", "src/helper.rs:11-13 definition of bind"},
+		},
+		{
+			name: "aliased repo module named std still matches repo function",
+			code: "use crate::local as std;\nuse std::net::TcpListener;\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			line: "TcpListener::bind",
+			want: []string{"src/helper.rs:11-13 definition of bind"},
+		},
+		{
 			name: "used crate function does not match repo function",
 			code: "use serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
+			line: "from_str(\"a\")",
+		},
+		{
+			name: "used crate function alongside opaque glob still leaves out repo function",
+			code: "use other::*;\nuse serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n",
 			line: "from_str(\"a\")",
 		},
 		{
@@ -3742,6 +3810,10 @@ fn call_glob_crate() {
     }
 }
 `
+	const stdCaller = `fn call_std() {
+    std::fs::from_str("a");
+}
+`
 	const repoCaller = `fn call_repo() {
     from_str("a");
 }
@@ -3753,6 +3825,7 @@ fn call_glob_crate() {
 		"src/used_caller.rs":    usedLibCaller,
 		"src/glob_caller.rs":    globCaller,
 		"src/mod_glob_caller.rs": modGlobCaller,
+		"src/std_caller.rs":     stdCaller,
 		"src/repo_caller.rs":    repoCaller,
 	}
 	line := lineOf(t, helper, "s")
