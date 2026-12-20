@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/ionut-t/bark/v2/internal/github"
@@ -1160,6 +1159,11 @@ type ReviewDiff struct {
 	// description: the author's text, which the review reads as part of
 	// the change.
 	ContextHeader string
+	// LeftOut are the files the change touches that .barkignore (or the
+	// defaults) left out of a diff that isn't empty. The change names
+	// them, so they are listed with ContextHeader (FormatLeftOut) and only
+	// counted in Notes.
+	LeftOut []string
 	// Notes are Bark's own notes on the review, such as the Go version and
 	// the scope of a diff since an earlier review. They aren't the
 	// author's, so they're kept out of ContextHeader (see
@@ -1275,9 +1279,6 @@ func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 	return local
 }
 
-// maxLeftOut is how many ignored files a note names.
-const maxLeftOut = 20
-
 // setIgnored records the files the change touches, paths. If Diff is empty,
 // all of them are ignored (Ignored). Otherwise the ignored ones are named in
 // Notes (noteLeftOut).
@@ -1289,10 +1290,11 @@ func (r *ReviewDiff) setIgnored(ctx context.Context, paths []string) {
 	r.noteLeftOut(ctx, paths)
 }
 
-// noteLeftOut names the ignored ones of paths, the files the change
-// touches, in Notes, so the model knows they changed: it can't see a lock
-// file in the diff and may report that a manifest's change isn't reflected
-// in it.
+// noteLeftOut records the ignored ones of paths, the files the change
+// touches, in LeftOut and counts them in Notes, so the model knows they
+// changed: it can't see a lock file in the diff and may report that a
+// manifest's change isn't reflected in it. The names are the change's, not
+// Bark's: GetReviewDiff lists them with ContextHeader (FormatLeftOut).
 func (r *ReviewDiff) noteLeftOut(ctx context.Context, paths []string) {
 	rules := r.ignoreRules(ctx)
 	var left []string
@@ -1305,38 +1307,11 @@ func (r *ReviewDiff) noteLeftOut(ctx context.Context, paths []string) {
 		return
 	}
 
-	// The names come from the change, and Notes are Bark's own text: only
-	// names of printable characters, without a backtick, are named, so none
-	// can end its code span, break a line or hide text. The rest are
-	// counted.
-	var names []string
-	for _, p := range left {
-		if len(names) < maxLeftOut && !strings.ContainsFunc(p, unsafeInNote) {
-			names = append(names, p)
-		}
-	}
-	var list string
-	switch more := len(left) - len(names); {
-	case len(names) == 0:
-		list = fmt.Sprintf("%d files whose names Bark doesn't show", more)
-		if more == 1 {
-			list = "a file whose name Bark doesn't show"
-		}
-	case more > 0:
-		list = "`" + strings.Join(names, "`, `") + "`" + fmt.Sprintf(" and %d more", more)
-	default:
-		list = "`" + strings.Join(names, "`, `") + "`"
-	}
+	r.LeftOut = left
 	r.Notes += "## Changed but left out of the diff\n\n" +
-		"Bark leaves some files out of the diff: lock files, checksums, generated files and .barkignore patterns. This change also touches " + list +
-		". Their changes aren't shown, so the diff can't tell whether they're right or still exist; don't report one as not updated only because its changes aren't shown.\n\n"
-}
-
-// unsafeInNote reports whether a path holding c can't be named in Notes:
-// a backtick, or anything unicode.IsPrint rejects (control and format
-// characters, line and paragraph separators, spaces other than U+0020).
-func unsafeInNote(c rune) bool {
-	return c == '`' || !unicode.IsPrint(c)
+		"Bark leaves some files out of the diff: lock files, checksums, generated files and .barkignore patterns. " +
+		fmt.Sprintf("This change also touches %d of them, listed under \"Files changed but not shown\" with the change. ", len(left)) +
+		"Their changes aren't shown, so the diff can't tell whether they're right or still exist; don't report one as not updated only because its changes aren't shown.\n\n"
 }
 
 // IgnoredOnly says that r's diff is empty because every file the change
@@ -1943,6 +1918,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.ContextHeader = FormatBranchHeader(branch)
 	}
 
+	r.ContextHeader += FormatLeftOut(r.LeftOut)
 	return r, nil
 }
 

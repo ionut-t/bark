@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FormatCommitsSection formats a list of commits into a "## Commits" markdown section.
@@ -86,4 +88,48 @@ func FormatReviewNotes(notes string) string {
 	return "\n\n# About this review\n\n" +
 		"Bark, the tool running this review, wrote this section: it isn't part of the change, and the change's author didn't write it.\n\n" +
 		notes + "\n"
+}
+
+// maxLeftOut is how many left-out files FormatLeftOut names.
+const maxLeftOut = 20
+
+// FormatLeftOut lists paths, the files a change touches that Bark left out
+// of its diff (ReviewDiff.LeftOut), for the change's side of the prompt;
+// "" if there are none. Only names safe to show (safeToName) are named, up
+// to maxLeftOut; the rest are counted.
+func FormatLeftOut(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("## Files changed but not shown\n\n")
+	named := 0
+	for _, p := range paths {
+		if named < maxLeftOut && safeToName(p) {
+			b.WriteString("- `" + p + "`\n")
+			named++
+		}
+	}
+	switch more := len(paths) - named; {
+	case named > 0 && more > 0:
+		fmt.Fprintf(&b, "- and %d more\n", more)
+	case more == 1:
+		b.WriteString("- 1 file whose name Bark doesn't show\n")
+	case more > 1:
+		fmt.Fprintf(&b, "- %d files whose names Bark doesn't show\n", more)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// safeToName reports whether path can be named in a list item: valid
+// UTF-8 of printable characters (unicode.IsPrint: no control or format
+// characters, no line or paragraph separators, no spaces but U+0020), and
+// no backtick, so it can't end its code span, break a line, hide text or
+// show as another name.
+func safeToName(path string) bool {
+	return utf8.ValidString(path) && !strings.ContainsFunc(path, func(c rune) bool {
+		return c == '`' || !unicode.IsPrint(c)
+	})
 }
