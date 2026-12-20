@@ -240,8 +240,19 @@ impl Shell {
 		},
 		{
 			name:  "a constructor whose result is a generic named like the type",
+			code:  "use crate::other::Pipe;\nuse crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make(Pipe);\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn make<Shell>(s: Shell) -> Shell {\n        s\n    }\n}\n\npub struct Pipe;\n\nimpl Pipe {\n    pub fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+		},
+		{
+			name:  "a method of an impl whose file binds the type's name to another type",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "mod m {\n    use crate::other::Product as Shell;\n\n    impl Shell {\n        pub fn send(&self, b: &[u8]) {\n            let _ = b;\n        }\n    }\n}\n\npub struct Product;\n",
+			want:  []string{shellDef, sendDef},
+		},
+		{
+			name:  "a constructor of an impl whose file binds the type's name to another type",
 			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make();\n    s.send(b\"a\");\n}\n",
-			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn make<Shell: Default>() -> Shell {\n        Shell::default()\n    }\n}\n",
+			other: "mod m {\n    use crate::other::Product as Shell;\n\n    impl Shell {\n        pub fn make() -> Shell {\n            Shell\n        }\n    }\n}\n\npub struct Product;\n",
 		},
 		{
 			name: "a nested function's own parameter",
@@ -302,6 +313,8 @@ pub trait Bind {
 }
 
 pub fn bind() {}
+
+impl Bind for u8 {}
 `
 	const (
 		methodDef = "src/keymap.rs:4-6 definition of bind"
@@ -369,6 +382,12 @@ pub fn bind() {}
 			other: "pub struct Bind;\n\nimpl Bind {\n    pub fn bind(&self) {}\n}\n",
 			line:  "bind(x",
 			want:  []string{"src/keymap.rs:9-13 definition of Bind", "src/other.rs:1-1 definition of Bind"},
+		},
+		{
+			name: "a path through a type alias",
+			code: "use crate::keymap::Keymap;\n\ntype Short = Keymap;\n\npub fn go() {}\n\npub fn run() {\n    Short::go();\n}\n",
+			line: "Short::go",
+			want: []string{"src/run.rs:3-3 definition of Short", "src/keymap.rs:1-1 definition of Keymap"},
 		},
 		{
 			name: "the trait's path",

@@ -21,7 +21,8 @@ import (
 //   - A path call matches methods only through their type or trait:
 //     Shell::m matches Shell's functions and Bind::m a trait's own, when
 //     the repository has one type of the name, of any kind (none, and the
-//     path is taken for a module's; more, and it is unknown). Self::m
+//     path is taken for a module's; more, or an alias, and it is unknown).
+//     Self::m
 //     matches the function of its own inherent impl, or else the functions
 //     of the impl's type or trait when the repository has one of its kind.
 //     A module's path (crate::keymap::m, self::m, super::m) and a bare call
@@ -35,6 +36,8 @@ import (
 // one type declaration has (an associated type aside, which a bare name
 // never is) is unknown too: the methods' owners are names, not
 // declarations. So is one named in more than maxCallerGrepFiles files.
+// An impl written by a name its file imports under an alias, or from
+// outside the crate, is taken for another type's (see rustMethodOf).
 //
 // Paths aren't resolved to modules: their modules are told from types by
 // capitalisation. So a module named like a type (crate::Config::load())
@@ -415,7 +418,7 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 			if fn.owner == "" { // a trait's: its own methods
 				return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.trait != fn.trait })
 			}
-			return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.owner != fn.owner })
+			return slices.DeleteFunc(cands, func(d decl) bool { return !r.rustMethodOf(d, fn.owner) })
 		}
 
 		// A path through a repository type calls its functions only. A
@@ -433,8 +436,10 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 					return nil
 				case len(ds) == 1 && ds[0].rustItem == "trait_item":
 					return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.trait != name })
-				case len(ds) == 1 && ds[0].rustItem != "type_item":
-					return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.owner != name })
+				case len(ds) == 1 && ds[0].rustItem == "type_item":
+					return nil // an alias: not followed, and no module
+				case len(ds) == 1:
+					return slices.DeleteFunc(cands, func(d decl) bool { return !r.rustMethodOf(d, name) })
 				}
 			}
 		}
@@ -448,7 +453,40 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 		return nil
 	}
 
-	return slices.DeleteFunc(cands, func(d decl) bool { return !method(d) || !d.receiver || d.owner != owner })
+	return slices.DeleteFunc(cands, func(d decl) bool { return !d.receiver || !r.rustMethodOf(d, owner) })
+}
+
+// rustMethodOf reports whether the Rust function d belongs to an impl of
+// typ, a repository type, as far as names tell: its impl names typ, by a
+// path (impl crate::shell::Shell) or by a name its file binds to no other
+// type. A use binding the name that is an alias (use crate::other::Product
+// as Shell), that leads outside the crate, or a glob that may bring the
+// name, is another type's, as far as can be told.
+func (r *related) rustMethodOf(d decl, typ string) bool {
+	if !d.callable || d.owner != typ {
+		return false
+	}
+
+	if d.qualifiedOwner {
+		return true
+	}
+
+	f := r.files[d.path]
+	if f == nil || f.rs == nil {
+		return false
+	}
+
+	// What the name is where the impl is written: a local declaration
+	// shadows a use, and a glob may bring any type.
+	segs, lead, _, fromUse, globBlocked, ok := f.rs.resolveFirst(f.rs.enclosingInlineMod(d.impl), typ, d.impl, false)
+	switch {
+	case globBlocked:
+		return false
+	case ok && fromUse:
+		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && segs[len(segs)-1] == typ
+	}
+
+	return true
 }
 
 // rustEnclosingFn returns the innermost function around p of f that is a
@@ -654,7 +692,7 @@ func (r *related) rustTypeFiles(f *parsedFile, typ string) []string {
 // and there is one.
 func (r *related) rustAssocReturnsSelf(f *parsedFile, typ, assoc string) bool {
 	fns := r.declsIn(call{name: assoc}, r.rustTypeFiles(f, typ), func(string) bool { return true })
-	fns = slices.DeleteFunc(fns, func(d decl) bool { return !d.callable || d.owner != typ })
+	fns = slices.DeleteFunc(fns, func(d decl) bool { return !r.rustMethodOf(d, typ) })
 	return len(fns) > 0 && !slices.ContainsFunc(fns, func(d decl) bool { return !r.rustReturnsOwner(d, typ) })
 }
 
