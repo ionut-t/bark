@@ -2033,14 +2033,16 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 // requested namespace not yet explicitly bound.
 //
 // exclude is the use declaration whose own path is being resolved, or nil.
-// It is skipped, in every lookup made for that path (each segment, and
-// through globs): an import never resolves its path through itself. In
+// It is skipped, in every lookup made for that path (each segment, the
+// globs followed and the globs' own paths): an import never resolves its
+// path through itself. In
 // `mod layer; pub use layer::layer;` the segment `layer` is looked up in
 // the type namespace, where the import binds either nothing (its target is
 // a fn) or a clash with the module that the compiler rejects (E0255), so
-// the module is the only binding left. Only that one import is skipped: a
-// longer cycle, where the path goes through a second import that leads back
-// to the first, still ends as unknown.
+// the module is the only binding left. The exclusion ends where another
+// explicit import's path is resolved, which gets its own exclusion instead,
+// so a longer cycle (the path goes through a second explicit import that
+// leads back to the first) still ends as unknown.
 func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool, exclude *rsUseEntry) ([]rsTarget, bool) {
 	if depth > maxRsHops {
 		return nil, true
@@ -2115,7 +2117,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		if pubOnly && !g.isPub {
 			continue
 		}
-		globTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, false, rsNSType, depth+1, visiting, nil)
+		globTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, false, rsNSType, depth+1, visiting, exclude)
 		if unk {
 			return nil, true
 		}

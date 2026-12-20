@@ -3431,6 +3431,42 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			path: "alpha@1.0.0/src/lib.rs",
 		},
 		{
+			name: "single-segment self re-export shadowing a glob",
+			files: map[string]string{
+				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use self::layer;\n",
+				"src/inner.rs":       "pub mod layer;\n",
+				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
+			},
+			call: "alpha::layer::run",
+			path: "alpha@1.0.0/src/inner/layer.rs",
+		},
+		{
+			name: "single-segment crate re-export shadowing a glob",
+			files: map[string]string{
+				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use crate::layer;\n",
+				"src/inner.rs":       "pub mod layer;\n",
+				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
+			},
+			call: "alpha::layer::run",
+			path: "alpha@1.0.0/src/inner/layer.rs",
+		},
+		{
+			name: "last segment's glob leads back to the importing module",
+			files: map[string]string{
+				"src/lib.rs": "mod bridge {\n    pub use crate::*;\n\n    /// Doc.\n    pub fn item() -> u8 { 1 }\n}\n\npub use crate::bridge::item;\n",
+			},
+			call: "alpha::item",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
+			name: "glob path names the alias being resolved",
+			files: map[string]string{
+				"src/lib.rs": "pub mod layer {\n    /// Doc.\n    pub fn item() -> u8 { 1 }\n}\n\nmod bridge {\n    pub use crate::layer::*;\n}\n\npub use crate::bridge::item as layer;\n",
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
 			name: "module bound only by a glob",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use layer::layer;\n",
