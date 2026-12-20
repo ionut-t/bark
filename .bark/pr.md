@@ -65,4 +65,5 @@ Reason for the change.
 - Write in imperative mood ("Add flag" not "Added flag")
 - Call out breaking changes, new required secrets/variables, or config changes explicitly
 - Include issue numbers if found in commits or branch name (e.g. "Fixes #123")
+- If any commit has an `Assisted-by: <tool> (<model-id>)` trailer, end the description with an `## AI Assistance` section that names each tool and model exactly as the trailers give them. Don't guess which parts the tool wrote; leave a `<!-- say which parts it wrote -->` placeholder for the author. Leave the section out if no commit has such a trailer
 - Use British English
