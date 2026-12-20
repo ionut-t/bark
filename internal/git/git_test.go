@@ -1864,3 +1864,89 @@ func TestIgnoredOnly(t *testing.T) {
 		})
 	}
 }
+
+// TestPickSections uses git's own output (see gitOutput in ignore_test.go).
+func TestPickSections(t *testing.T) {
+	lock := func(path string) bool { return strings.HasSuffix(path, ".lock") }
+	only := func(want string) func(string) bool {
+		return func(path string) bool { return path == want }
+	}
+
+	tests := []struct {
+		name     string
+		sections []string
+		keep     func(string) bool
+		want     []string
+	}{
+		{
+			name:     "a quoted header after a picked section starts a new one",
+			sections: []string{"Cargo.lock", "tab.go->api.pb.go"},
+			keep:     lock,
+			want:     []string{"Cargo.lock"},
+		},
+		{
+			name:     "a quoted header after an unpicked section is read on its own",
+			sections: []string{"q b/z.go", "old.lock->tab.lock"},
+			keep:     lock,
+			want:     []string{"old.lock->tab.lock"},
+		},
+		{
+			name:     "a rename from a quoted path that is picked is picked",
+			sections: []string{"Cargo.lock", "tab.go->api.pb.go"},
+			keep:     only("tab\t.go"),
+			want:     []string{"tab.go->api.pb.go"},
+		},
+		{
+			name:     "a path with b/ in it is picked by its full path",
+			sections: []string{"Cargo.lock", "q b/z.go"},
+			keep:     only("q b/z.go"),
+			want:     []string{"q b/z.go"},
+		},
+		{
+			name:     "a rename from a path with b/ in it is picked by its full path",
+			sections: []string{"dir b/x.go->dir b/x.gen"},
+			keep:     only("dir b/x.go"),
+			want:     []string{"dir b/x.go->dir b/x.gen"},
+		},
+		{
+			name:     "a path that is not picked is left",
+			sections: []string{"q b/z.go", "dir b/x.go->dir b/x.gen"},
+			keep:     only("z.go"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var diff, want []string
+			for _, s := range tt.sections {
+				diff = append(diff, gitOutput[s])
+			}
+			for _, s := range tt.want {
+				want = append(want, gitOutput[s])
+			}
+
+			got := pickSections(strings.Join(diff, "\n"), tt.keep)
+
+			assert.Equal(t, strings.Join(want, "\n"), got)
+		})
+	}
+
+	t.Run("an unreadable header after a picked section is not glued on", func(t *testing.T) {
+		diff := gitOutput["Cargo.lock"] + "\ndiff --git garbage\n+x"
+
+		assert.Equal(t, gitOutput["Cargo.lock"], pickSections(diff, lock))
+	})
+
+	t.Run("a section with no known path is not picked", func(t *testing.T) {
+		diff := "diff --git garbage\n+x"
+
+		assert.Empty(t, pickSections(diff, func(string) bool { return true }))
+	})
+
+	t.Run("an old path that can't be decoded is not picked", func(t *testing.T) {
+		diff := "diff --git a/x b/y\nrename from \"bad\\q\"\nrename to y"
+
+		assert.Empty(t, pickSections(diff, only("bad\\q")))
+		assert.Equal(t, diff, pickSections(diff, only("y")), "its new path still is")
+	})
+}
