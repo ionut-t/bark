@@ -3,6 +3,7 @@ package enclosing
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -201,9 +202,9 @@ impl Shell {
 			naming: maxCallerGrepFiles,
 		},
 		{
-			name: "a field of a typed value",
+			name: "a field of a typed value (#363)",
 			code: "use crate::shell::Shell;\n\npub struct Holder {\n    shell: Shell,\n}\n\npub fn run(holder: &Holder) {\n    holder.shell.send(b\"a\");\n}\n",
-			want: []string{"src/run.rs:3-5 definition of Holder"},
+			want: []string{"src/run.rs:3-5 definition of Holder", sendDef},
 		},
 		{
 			name: "a call's result",
@@ -465,6 +466,282 @@ impl Bind for u8 {}
 			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
 
 			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// A Rust method call on a field (x.f, x.f.g) is typed by the declared type
+// of each field, read in the struct's own file (#363).
+func TestRelated_RustFieldReceivers(t *testing.T) {
+	const tools = `pub struct Tools;
+
+impl Tools {
+    pub fn pending_ids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+}
+`
+	const (
+		idsDef = "src/tools.rs:4-6 definition of pending_ids"
+		use    = "use crate::tools::Tools;\n\n"
+		call   = "pending_ids"
+	)
+
+	var (
+		found = []string{idsDef}
+		// none is for a receiver of unknown type: no method is shown.
+		none []string
+	)
+
+	tests := []struct {
+		name string
+		code string // src/run.rs
+		// files are the other files of the repository.
+		files map[string]string
+		// line is the changed line, if not the one calling pending_ids.
+		line string
+		want []string
+	}{
+		{
+			name: "the issue's example, across two files",
+			code: use + "pub struct Ctx {\n    tools: Tools,\n}\n\npub struct Runner {\n    ctx: Ctx,\n}\n\nimpl Runner {\n    pub fn finish(&self) {\n        let ids = self.ctx.tools.pending_ids();\n    }\n}\n",
+			want: found,
+		},
+		{
+			name: "a field of a typed parameter",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field of a let with its type written",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(x: u8) {\n    let env: Env = make(x);\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field of a parameter a closure captures",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    let f = || {\n        env.handle.pending_ids();\n    };\n}\n",
+			want: found,
+		},
+		{
+			name: "a field of a closure parameter with its type written",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run() {\n    let f = |env: &Env| {\n        env.handle.pending_ids();\n    };\n}\n",
+			want: found,
+		},
+		{
+			name: "a field typed by a reference with a lifetime",
+			code: use + "pub struct Env<'a> {\n    handle: &'a Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field typed by a mutable reference",
+			code: use + "pub struct Env<'a> {\n    handle: &'a mut Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field typed by a path",
+			code: "pub struct Env {\n    handle: crate::tools::Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field whose type the struct's file imports and the caller's doesn't",
+			code: "use crate::env::Env;\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			files: map[string]string{
+				"src/env.rs": use + "pub struct Env {\n    pub handle: Tools,\n}\n",
+			},
+			want: found,
+		},
+		{
+			name: "a field typed Self",
+			line: "self.prev.id",
+			code: "pub struct Node {\n    prev: &'static Self,\n}\n\nimpl Node {\n    fn id(&self) -> u8 {\n        1\n    }\n\n    fn walk(&self) -> u8 {\n        self.prev.id()\n    }\n}\n",
+			want: []string{"src/run.rs:6-8 definition of id"},
+		},
+		{
+			name: "a field typed by a generic parameter",
+			code: use + "pub struct Env<T> {\n    handle: T,\n}\n\npub fn run(env: &Env<Tools>) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by an Arc",
+			code: use + "use std::sync::Arc;\n\npub struct Env {\n    handle: Arc<Tools>,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by a Box",
+			code: use + "pub struct Env {\n    handle: Box<Tools>,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by an alias",
+			code: use + "type Handle = Tools;\n\npub struct Env {\n    handle: Handle,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by an outside crate's type",
+			code: "use other::Tools;\n\npub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			files: map[string]string{
+				"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nother = \"1\"\n",
+			},
+			want: none,
+		},
+		{
+			name: "a field typed by a tuple",
+			code: use + "pub struct Env {\n    handle: (Tools, u8),\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by a slice reference",
+			code: use + "pub struct Env<'a> {\n    handle: &'a [Tools],\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by a trait object",
+			code: use + "pub trait Handle {\n    fn pending_ids(&self) -> Vec<u32>;\n}\n\npub struct Env<'a> {\n    handle: &'a dyn Handle,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by a dereferencing trait object",
+			code: use + "use std::ops::Deref;\n\npub struct Env<'a> {\n    handle: &'a dyn Deref<Target = Tools>,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a tuple struct's field read by index",
+			code: use + "pub struct Env(Tools);\n\npub fn run(env: &Env) {\n    env.0.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field the struct doesn't declare",
+			code: use + "pub struct Env {\n    other: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field of a struct declared twice",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			files: map[string]string{
+				"src/other.rs": use + "pub struct Env {\n    handle: Tools,\n}\n",
+			},
+			want: none,
+		},
+		{
+			name: "a field of a struct declared twice under cfg",
+			code: use + "#[cfg(unix)]\npub struct Env {\n    handle: Tools,\n}\n\n#[cfg(not(unix))]\npub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field declared twice under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    #[cfg(not(unix))]\n    handle: u8,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg_attr",
+			code: use + "pub struct Env {\n    #[cfg_attr(unix, allow(dead_code))]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg that a Deref target's field replaces",
+			code: use + "use std::ops::Deref;\n\npub struct Other;\n\nimpl Other {\n    pub fn pending_ids(&self) -> Vec<u32> {\n        Vec::new()\n    }\n}\n\npub struct Inner {\n    handle: Other,\n}\n\npub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    inner: Inner,\n}\n\nimpl Deref for Env {\n    type Target = Inner;\n\n    fn deref(&self) -> &Inner {\n        &self.inner\n    }\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			line: "env.handle.pending_ids",
+			want: none,
+		},
+		{
+			name: "a field under a raw cfg",
+			code: use + "pub struct Env {\n    #[r#cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field after a duplicated field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    other: u8,\n    #[cfg(not(unix))]\n    other: u16,\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field under a tool attribute",
+			code: use + "pub struct Env {\n    #[rustfmt::skip]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field under another attribute",
+			code: use + "pub struct Env {\n    #[allow(dead_code)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field after a field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    other: u8,\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a chain with spaces",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env . handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a chain split across lines",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(ctxv: &Env) {\n    ctxv\n        // the tools\n        .handle\n        .pending_ids();\n}\n",
+			line: ".pending_ids",
+			want: found,
+		},
+		{
+			name: "a tuple field in the chain, after a field",
+			code: use + "pub struct Ctx(Tools);\n\npub struct Env {\n    ctx: Ctx,\n}\n\npub fn run(env: &Env) {\n    env.ctx.0.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field of an enum",
+			code: use + "pub enum Env {\n    A,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a call in the chain",
+			code: use + "pub struct Ctx {\n    tools: Tools,\n}\n\npub struct Runner {\n    ctx: Ctx,\n}\n\nimpl Runner {\n    pub fn ctx(&self) -> &Ctx {\n        &self.ctx\n    }\n\n    pub fn finish(&self) {\n        let ids = self.ctx().tools.pending_ids();\n    }\n}\n",
+			want: none,
+		},
+		{
+			name: "an index in the chain",
+			code: use + "pub struct Ctx {\n    items: Vec<Tools>,\n}\n\npub fn run(ctx: &Ctx) {\n    ctx.items[0].pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "an unknown root",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run() {\n    let env = make();\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field type the caller imports and the struct's file binds elsewhere",
+			code: use + "use crate::env::Env;\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			files: map[string]string{
+				"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nother = \"1\"\n",
+				"src/env.rs": "use other::Tools;\n\npub struct Env {\n    pub handle: Tools,\n}\n",
+			},
+			want: none,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"src/tools.rs": tools,
+				"src/run.rs":   tt.code,
+			}
+			maps.Copy(repo, tt.files)
+
+			line := lineOf(t, tt.code, cmp.Or(tt.line, call))
+			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
+
+			if tt.want == nil {
+				// No method of the name is shown: neither Tools's nor another
+				// type's, as a wrong guess would be.
+				for _, l := range labels(got) {
+					assert.NotContains(t, l, "definition of pending_ids")
+				}
+				return
+			}
+
+			assert.Subset(t, labels(got), tt.want)
 		})
 	}
 }

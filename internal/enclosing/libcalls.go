@@ -264,6 +264,9 @@ type rustModule struct {
 	// bindings in them whose type is written (see rsreceivers.go).
 	fns    []scope
 	locals []rustLocal
+	// structs are the file's struct items, with the types of their
+	// fields.
+	structs []rustStruct
 }
 
 // newRustModule returns an empty rustModule ready for recording.
