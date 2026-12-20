@@ -388,6 +388,26 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		assert.Contains(t, r.CommentDiff(), "second.txt")
 	})
 
+	t.Run("notes the ignored files the new commits change", func(t *testing.T) {
+		dir, view, diff, reviewed := newReviewedPR(t)
+		runGit(t, dir, "checkout", "feature")
+		commitFile(t, dir, "Cargo.toml", "[package]\n")
+		commitFile(t, dir, "Cargo.lock", "# lock\n")
+		view.HeadRefOid = revParse(t, dir, "feature")
+		runGit(t, dir, "checkout", "main")
+		fakeGH(t, view, diff)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+		require.NoError(t, err)
+		assert.Empty(t, r.FullReason)
+		assert.Contains(t, r.Diff, "Cargo.toml")
+		assert.NotContains(t, r.Diff, "Cargo.lock")
+		assert.Contains(t, r.Notes, "`Cargo.lock`")
+		assert.NotContains(t, r.Notes, "Cargo.toml")
+		assert.Less(t, strings.Index(r.Notes, "## Scope"), strings.Index(r.Notes, "left out of the diff"), "the Scope note comes first")
+		assert.Nil(t, r.Ignored)
+	})
+
 	t.Run("same base as recorded", func(t *testing.T) {
 		dir, view, diff, reviewed := newReviewedPR(t)
 		fakeGH(t, view, diff)
@@ -805,4 +825,22 @@ func TestGHFileContent_MissingWrapsErrNotExist(t *testing.T) {
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, fs.ErrNotExist)
 	})
+}
+
+// A pull request's diff from GitHub names the ignored files it changes in
+// the notes, so the model knows a lock file changed with its manifest.
+func TestGetReviewDiff_PRNotesLeftOutFiles(t *testing.T) {
+	_, view, _ := newPRRepo(t)
+	view.Files = []prFile{{Path: "Cargo.toml", Additions: 1}, {Path: "Cargo.lock", Additions: 1}}
+	view.ChangedFiles = 2
+	fakeGH(t, view, "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-a\n+b\n"+
+		"diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-a\n+b\n")
+
+	r, err := GetReviewDiff(t.Context(), PRDiff("7"))
+	require.NoError(t, err)
+	assert.Contains(t, r.Diff, "Cargo.toml")
+	assert.NotContains(t, r.Diff, "Cargo.lock")
+	assert.Contains(t, r.Notes, "`Cargo.lock`")
+	assert.NotContains(t, r.Notes, "Cargo.toml")
+	assert.Nil(t, r.Ignored)
 }

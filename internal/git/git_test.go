@@ -1416,6 +1416,39 @@ func TestGetReviewDiffListsIgnoredFiles(t *testing.T) {
 	})
 }
 
+// A diff with files left out names them in the notes, so the model knows a
+// lock file changed with its manifest.
+func TestGetReviewDiffNotesLeftOutFiles(t *testing.T) {
+	setup := func(t *testing.T) string {
+		dir := newDivergedRepo(t)
+		commitFile(t, dir, ".barkignore", "CHANGELOG.md\n")
+		runGit(t, dir, "checkout", "-b", "release")
+		return dir
+	}
+
+	t.Run("lists ignored files", func(t *testing.T) {
+		dir := setup(t)
+		commitFile(t, dir, "main.go", "package main\n")
+		commitFile(t, dir, "go.sum", "sum\n")
+		commitFile(t, dir, "CHANGELOG.md", "# 1.0\n")
+		r, err := GetReviewDiff(t.Context(), BranchDiff("feature"))
+		require.NoError(t, err)
+		assert.NotEmpty(t, r.Diff)
+		assert.Contains(t, r.Notes, "`CHANGELOG.md`, `go.sum`", ".barkignore patterns are listed too")
+		assert.NotContains(t, r.Notes, "main.go")
+		assert.Empty(t, r.Ignored)
+	})
+
+	t.Run("no ignored files", func(t *testing.T) {
+		dir := setup(t)
+		commitFile(t, dir, "main.go", "package main\n")
+		r, err := GetReviewDiff(t.Context(), BranchDiff("feature"))
+		require.NoError(t, err)
+		assert.NotEmpty(t, r.Diff)
+		assert.Empty(t, r.Notes)
+	})
+}
+
 // newUnbornRepo builds a repo with no commits yet and makes it the current
 // directory.
 func newUnbornRepo(t *testing.T) string {

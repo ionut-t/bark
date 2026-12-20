@@ -1274,6 +1274,46 @@ func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 	return local
 }
 
+// maxLeftOut is how many ignored files a note names.
+const maxLeftOut = 20
+
+// setIgnored records the files the change touches, paths. If Diff is empty,
+// all of them are ignored (Ignored). Otherwise the ignored ones are named in
+// Notes (noteLeftOut).
+func (r *ReviewDiff) setIgnored(ctx context.Context, paths []string) {
+	if r.Diff == "" {
+		r.Ignored = paths
+		return
+	}
+	r.noteLeftOut(ctx, paths)
+}
+
+// noteLeftOut names the ignored ones of paths, the files the change
+// touches, in Notes, so the model knows they changed: it can't see a lock
+// file in the diff and may report that a manifest's change isn't reflected
+// in it.
+func (r *ReviewDiff) noteLeftOut(ctx context.Context, paths []string) {
+	rules := r.ignoreRules(ctx)
+	var left []string
+	for _, p := range paths {
+		if rules.matches(p) {
+			left = append(left, p)
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+
+	names := left[:min(maxLeftOut, len(left))]
+	list := "`" + strings.Join(names, "`, `") + "`"
+	if len(left) > maxLeftOut {
+		list += fmt.Sprintf(" and %d more", len(left)-maxLeftOut)
+	}
+	r.Notes += "## Changed but left out of the diff\n\n" +
+		"Bark leaves some files out of the diff: lock files, checksums, generated files and .barkignore patterns. This change also touches " + list +
+		". Don't report them as missing or not updated.\n\n"
+}
+
 // IgnoredOnly says that r's diff is empty because every file the change
 // touches is one Bark ignores (Ignored), naming the first few. change
 // names the change with its verb, e.g. "commit abc1234 changes".
@@ -1835,9 +1875,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.source = head
 		r.pathsArgs = attrArgs(head, "diff", "--no-ext-diff", rng)
 		r.Commits = rangeCommits(ctx, base+".."+head)
-		if r.Diff == "" {
-			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", rng))
-		}
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", rng)))
 
 	case params.commitHash != "":
 		if !IsGitRepo() {
@@ -1858,9 +1896,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 
 		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
 		r.Stat = commitStat(ctx, commit, commit)
-		if r.Diff == "" {
-			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "-z", "--format=", commit))
-		}
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "-z", "--format=", commit)))
 
 	default:
 		all := !params.stagedOnly
@@ -1877,9 +1913,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		}
 		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
 		r.Stat = GetWorkingTreeStat(ctx, all)
-		if r.Diff == "" {
-			r.Ignored = WorkingTreePaths(ctx, all)
-		}
+		r.setIgnored(ctx, WorkingTreePaths(ctx, all))
 		branch, _ := GetCurrentBranch(ctx)
 		r.ContextHeader = FormatBranchHeader(branch)
 	}
@@ -1941,9 +1975,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	switch {
 	case err == nil:
 		r.Diff, r.Cut = truncateDiff(diff, params.limit)
-		if r.Diff == "" {
-			r.Ignored = ignored
-		}
+		r.setIgnored(ctx, ignored)
 		// The files the limit cut are in neither the review diff nor the
 		// ignored sections.
 		if local == "" && r.Cut != nil {
@@ -1956,9 +1988,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		if localErr != nil {
 			return fmt.Errorf("%w (the local diff of its commits failed too: %v)", err, localErr)
 		}
-		if r.Diff == "" {
-			r.Ignored = changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", local))
-		}
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", local)))
 		r.Warnings = append(r.Warnings, fmt.Sprintf(
 			"GitHub didn't give pull request #%s's diff (%s), so Bark reviews the local diff of its commits instead",
 			params.pr, oneLine(err)))
@@ -2034,6 +2064,9 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	r.Commits = parseCommits(out)
 	r.Stat = rangeStat(ctx, head, rng)
 	r.Notes += fmt.Sprintf("## Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)
+	if r.Diff != "" {
+		r.noteLeftOut(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", rng)))
+	}
 	return ""
 }
 
