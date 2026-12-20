@@ -3739,9 +3739,9 @@ pub fn new() -> Client {
 		},
 		{
 			name: "local struct shadow of used std type still matches its repo function",
-			code: "use std::net::TcpListener;\nstruct TcpListener;\n\nimpl TcpListener {\n    fn bind(_: &str) {}\n}\n\nfn run() {\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
+			code: "use std::net::TcpListener;\n\nfn run() {\n    struct TcpListener;\n\n    impl TcpListener {\n        fn bind(_: &str) {}\n    }\n\n    TcpListener::bind(\"127.0.0.1:0\");\n}\n",
 			line: "TcpListener::bind",
-			want: []string{"src/run.rs:2-2 definition of TcpListener", "src/run.rs:5-5 definition of bind"},
+			want: []string{"src/run.rs:4-4 definition of TcpListener", "src/run.rs:7-7 definition of bind"},
 		},
 		{
 			name: "aliased repo module named std still matches repo function",

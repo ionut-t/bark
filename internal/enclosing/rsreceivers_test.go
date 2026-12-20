@@ -233,6 +233,17 @@ impl Shell {
 			other: "mod m {\n    use crate::other::Other as Shell;\n\n    impl crate::shell::Shell {\n        pub fn new() -> Shell {\n            Shell\n        }\n    }\n}\n\npub struct Other;\n",
 		},
 		{
+			name:  "a constructor in an impl written through the import of the type",
+			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make();\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn make() -> Shell {\n        Shell\n    }\n}\n",
+			want:  []string{sendDef},
+		},
+		{
+			name:  "a constructor whose result is a generic named like the type",
+			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make();\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn make<Shell: Default>() -> Shell {\n        Shell::default()\n    }\n}\n",
+		},
+		{
 			name: "a nested function's own parameter",
 			code: "use crate::shell::Shell;\n\npub fn outer(s: u8) {\n    fn inner(s: &Shell) {\n        s.send(b\"a\");\n    }\n}\n",
 			want: []string{shellDef, sendDef},
@@ -299,10 +310,11 @@ pub fn bind() {}
 	)
 
 	tests := []struct {
-		name string
-		code string
-		line string
-		want []string
+		name  string
+		code  string
+		other string // src/other.rs, when set
+		line  string
+		want  []string
 	}{
 		{
 			name: "a crate path",
@@ -346,10 +358,23 @@ pub fn bind() {}
 			line: "bind(self",
 		},
 		{
+			name: "Self in an impl written through an alias",
+			code: "use crate::keymap::Keymap;\n\ntype Short = Keymap;\n\nimpl Short {\n    fn run() {\n        Self::go();\n    }\n\n    fn go() {}\n}\n",
+			line: "Self::go",
+			want: []string{"src/run.rs:10-10 definition of go"},
+		},
+		{
+			name:  "the trait's path, when a struct has the trait's name",
+			code:  "use crate::keymap::Bind;\n\npub fn run(x: &u8) {\n    Bind::bind(x);\n}\n",
+			other: "pub struct Bind;\n\nimpl Bind {\n    pub fn bind(&self) {}\n}\n",
+			line:  "bind(x",
+			want:  []string{"src/keymap.rs:9-13 definition of Bind", "src/other.rs:1-1 definition of Bind"},
+		},
+		{
 			name: "the trait's path",
 			code: "use crate::keymap::Bind;\n\npub fn run(x: &u8) {\n    Bind::bind(x);\n}\n",
 			line: "bind(x",
-			want: []string{"src/keymap.rs:9-13 definition of Bind", traitDef, freeDef},
+			want: []string{"src/keymap.rs:9-13 definition of Bind", traitDef},
 		},
 	}
 
@@ -359,6 +384,9 @@ pub fn bind() {}
 				"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
 				"src/keymap.rs": keymap,
 				"src/run.rs":    tt.code,
+			}
+			if tt.other != "" {
+				repo["src/other.rs"] = tt.other
 			}
 			line := lineOf(t, tt.code, tt.line)
 

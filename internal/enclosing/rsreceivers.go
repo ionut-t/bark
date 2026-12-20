@@ -10,29 +10,38 @@ import (
 // Rust receivers: Related matches a Rust call to repository methods only
 // when it can tell the method's type.
 //
-//   - A method call (x.m()) matches the methods of x's type, when that is
-//     known to be one struct or enum of the repository: x is self in an impl
-//     of it, or a parameter or let of the calling function with that type
-//     written (s: &Shell, let s: Shell), or a let built as Shell { ... } or
-//     by Shell::f(...) where every method f of Shell returns Self. Any other
-//     receiver (a field, a call's result, a generic, a type from outside the
+//   - A method call (x.m()) matches the methods taking self of x's type,
+//     when that is known to be one struct or enum of the repository: x is
+//     self in an impl of it, or a parameter or let of the calling function
+//     with that type written (s: &Shell, let s: Shell), or a let built as
+//     Shell { ... } or by Shell::f(...) where every function f of Shell
+//     returns Self (or Shell, as its impl names it). Any other receiver (a
+//     field, a call's result, a generic, a type from outside the
 //     repository) matches nothing.
-//   - A path call matches methods only through their type: Shell::m and
-//     Self::m (in an impl of Shell) match Shell's methods, while a module's
-//     path (crate::keymap::m, self::m, super::m) and a bare call (m(), or a
-//     function a use imports) match free functions only.
+//   - A path call matches methods only through their type or trait:
+//     Shell::m matches Shell's functions and Bind::m a trait's own, when
+//     the repository has one type of the name, of any kind (none, and the
+//     path is taken for a module's; more, and it is unknown). Self::m
+//     matches the function of its own inherent impl, or else the functions
+//     of the impl's type or trait when the repository has one of its kind.
+//     A module's path (crate::keymap::m, self::m, super::m) and a bare call
+//     (m(), or a function a use imports) match free functions only.
 //
 // Not covered, so unknown: a type written through an alias (type S =
 // Shell), a smart pointer around a repository type (Box<Shell>, Rc<Shell>),
 // methods reached through Deref, trait methods declared only in the trait,
-// a type a path reaches through another type or a generic (T::Shell,
-// Self::Shell: an associated type), and a function without self called
-// with a dot. A path's modules are told from types by capitalisation, and
-// not resolved: a use that re-exports another crate's type under a
-// repository type's name is taken for the repository's. A repository type whose name more than one type declaration has
-// (an impl's or trait's associated type aside, which a bare name never
-// is) is unknown too: the methods' owners are names, not declarations. So
-// is one named in more than maxCallerGrepFiles files.
+// and a type a path reaches through another type or a generic (T::Shell,
+// Self::Shell: an associated type). A repository type whose name more than
+// one type declaration has (an associated type aside, which a bare name
+// never is) is unknown too: the methods' owners are names, not
+// declarations. So is one named in more than maxCallerGrepFiles files.
+//
+// Paths aren't resolved to modules: their modules are told from types by
+// capitalisation. So a module named like a type (crate::Config::load())
+// is taken for the type of its name, a struct named like a module (struct
+// commands) for a module, and a use that re-exports another crate's type
+// under a repository type's name for the repository's. Rust's naming
+// lints warn on the first two.
 
 // rustLocal is a binding of a Rust function whose type is written: a
 // parameter, a let or self.
@@ -341,10 +350,15 @@ func rustReturns(n *node, owner string, lang *gotreesitter.Language, src []byte)
 		return ""
 	}
 
-	switch rt.Text(src) {
+	switch name := rt.Text(src); name {
 	case "Self":
 		return "Self"
 	case owner:
+		for _, tp := range namedChildren(n.ChildByFieldName("type_parameters", lang)) {
+			if tn := tp.ChildByFieldName("name", lang); tp.Type(lang) == "type_parameter" && tn != nil && tn.Text(src) == name {
+				return "" // fn new<Shell>() -> Shell
+			}
+		}
 		return "owner"
 	}
 	return ""
@@ -379,8 +393,22 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 		q := lastSegment(c.qualifier)
 		if q == "Self" {
 			// The impl's or trait's own methods: Self names no module.
-			fn, ok := r.rustSelfType(from, pos{c.line, c.col})
+			fn, ok := r.rustEnclosingFn(from, pos{c.line, c.col})
 			if !ok {
+				return nil
+			}
+
+			// A function of the same inherent impl is Self's whatever
+			// names its type (impl Short, an alias); in a trait's impl an
+			// inherent function of the name would come first.
+			same := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool {
+				return !d.callable || d.path != fn.path || d.owner == "" || d.impl != fn.impl || d.traitImpl
+			})
+			if len(same) > 0 {
+				return same
+			}
+
+			if !r.rustSelfKnown(from, fn) {
 				return nil
 			}
 
@@ -397,8 +425,17 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 		rest, _ := strings.CutSuffix(c.qualifier, q)
 		ty := rustType{qualifier: strings.TrimSuffix(rest, "::"), name: q, at: pos{c.line, c.col}}
 		if capitalized(q) {
-			if owner, ok := r.rustRepoType(from, ty); ok {
-				return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.owner != owner })
+			if name, ok := r.rustResolveType(from, ty); ok {
+				// A path may name a trait (Bind::bind), so every kind of
+				// type of the name counts: more than one is unknown.
+				switch ds := r.rustTypeDecls(from, name); {
+				case len(ds) > 1:
+					return nil
+				case len(ds) == 1 && ds[0].rustItem == "trait_item":
+					return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.trait != name })
+				case len(ds) == 1 && ds[0].rustItem != "type_item":
+					return slices.DeleteFunc(cands, func(d decl) bool { return !d.callable || d.owner != name })
+				}
 			}
 		}
 
@@ -414,10 +451,9 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 	return slices.DeleteFunc(cands, func(d decl) bool { return !method(d) || !d.receiver || d.owner != owner })
 }
 
-// rustSelfType returns the function around p of f, whose impl's owner or
-// trait is what Self is there, when the repository has one type of its
-// name of that kind (see rustOwnerKinds).
-func (r *related) rustSelfType(f *parsedFile, p pos) (decl, bool) {
+// rustEnclosingFn returns the innermost function around p of f that is a
+// method of an impl or a trait.
+func (r *related) rustEnclosingFn(f *parsedFile, p pos) (decl, bool) {
 	var fn decl
 	found := false
 	for _, d := range f.decls {
@@ -426,14 +462,16 @@ func (r *related) rustSelfType(f *parsedFile, p pos) (decl, bool) {
 		}
 	}
 
-	if !found || (fn.owner == "" && fn.trait == "") {
-		return decl{}, false
-	}
+	return fn, found && (fn.owner != "" || fn.trait != "")
+}
 
+// rustSelfKnown reports whether the repository has one type of the name
+// Self has in fn, of its kind (see rustOwnerKinds).
+func (r *related) rustSelfKnown(f *parsedFile, fn decl) bool {
 	if fn.owner == "" {
-		return fn, r.rustOne(f, fn.trait, rustTraitKinds)
+		return r.rustOne(f, fn.trait, rustTraitKinds)
 	}
-	return fn, r.rustOne(f, fn.owner, rustOwnerKinds)
+	return r.rustOne(f, fn.owner, rustOwnerKinds)
 }
 
 // rustOwnerKinds are the Rust items an impl's methods may belong to by
@@ -529,6 +567,15 @@ func (m *rustModule) innermostFn(p pos) (scope, bool) {
 // standard library or a dependency, not one an in-scope glob may bring,
 // not a prelude type.
 func (r *related) rustRepoType(f *parsedFile, ty rustType) (string, bool) {
+	name, ok := r.rustResolveType(f, ty)
+	return name, ok && r.rustOne(f, name, rustOwnerKinds)
+}
+
+// rustResolveType returns the name of the type ty, written in f, is
+// declared under, when it may be a repository type: not one of the
+// standard library or a dependency, one an in-scope glob may bring, a
+// prelude type or an associated type.
+func (r *related) rustResolveType(f *parsedFile, ty rustType) (string, bool) {
 	name := ty.name
 	if f.spec.builtins[name] {
 		return "", false
@@ -560,7 +607,7 @@ func (r *related) rustRepoType(f *parsedFile, ty rustType) (string, bool) {
 		return "", false
 	}
 
-	return name, r.rustOne(f, name, rustOwnerKinds)
+	return name, true
 }
 
 // rustModulePath reports whether segs, a Rust path's segments before its
@@ -619,6 +666,12 @@ func (r *related) rustReturnsOwner(d decl, typ string) bool {
 	case "Self":
 		return true
 	case "owner":
+		// impl Shell: its Shell and the result's are one name of one
+		// scope, whatever binds it.
+		if !d.qualifiedOwner {
+			return true
+		}
+
 		f := r.files[d.path]
 		if f == nil || f.rs == nil || len(f.rs.uses[typ]) > 0 {
 			return false
