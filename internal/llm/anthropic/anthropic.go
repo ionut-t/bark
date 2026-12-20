@@ -145,7 +145,7 @@ func applySystem(params *anthropic.MessageNewParams, system string) {
 // leave them answering without it.
 func (a *Anthropic) params(system, prompt string) anthropic.MessageNewParams {
 	params := anthropic.MessageNewParams{
-		Model: anthropic.Model(a.model),
+		Model: a.model,
 		Messages: []anthropic.MessageParam{
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
@@ -502,7 +502,7 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 // context window, as newer ones do, instead of rejecting a request whose
 // prompt and max_tokens together pass it: a larger max_tokens would
 // otherwise shrink the prompt such a model takes. atLimit reports the stop.
-var contextWindowBeta = option.WithHeaderAdd("anthropic-beta", string(anthropic.AnthropicBetaModelContextWindowExceeded2025_08_26))
+var contextWindowBeta = option.WithHeaderAdd("anthropic-beta", anthropic.AnthropicBetaModelContextWindowExceeded2025_08_26)
 
 // atLimit says whether the model stopped because it ran out of room for
 // its answer.

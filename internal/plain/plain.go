@@ -1005,7 +1005,7 @@ func finishReview(out io.Writer, output string, truncated, stream, structured bo
 	}
 
 	events, below := findings.DropBelow(findings.Parse(output), minSeverity)
-	checked := 0
+	var checked int
 	var report string
 	if checkFn != nil {
 		events, checked = checkFn(events)

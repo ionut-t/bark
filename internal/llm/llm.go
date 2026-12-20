@@ -116,10 +116,6 @@ func WithWillShare(ctx context.Context) context.Context {
 
 // WillShare reports whether ctx was marked with WithWillShare.
 func WillShare(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-
 	v, _ := ctx.Value(willShareKey{}).(bool)
 	return v
 }
@@ -136,10 +132,6 @@ func WithReasoning(ctx context.Context) context.Context {
 
 // WantsReasoning reports whether ctx was marked with WithReasoning.
 func WantsReasoning(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-
 	v, _ := ctx.Value(reasoningKey{}).(bool)
 	return v
 }

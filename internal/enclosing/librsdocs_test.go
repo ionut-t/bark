@@ -1058,13 +1058,13 @@ fn private_hidden() {}
 	t.Run("cross-crate type alias through private mod glob resolves inherent method", func(t *testing.T) {
 		home := fakeCargoHome(t)
 		writeCrate(t, home, testIndexDir, "alpha", "1.0.0", map[string]string{
-			"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nbeta = \"1.0.0\"\n",
-			"src/lib.rs": "mod wrapper;\npub use wrapper::Alias;\n",
+			"Cargo.toml":     "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[dependencies]\nbeta = \"1.0.0\"\n",
+			"src/lib.rs":     "mod wrapper;\npub use wrapper::Alias;\n",
 			"src/wrapper.rs": "pub type Alias<T> = beta::Inner<T>;\n",
 		})
 		writeCrate(t, home, testIndexDir, "beta", "1.0.0", map[string]string{
-			"Cargo.toml": "[package]\nname = \"beta\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
-			"src/lib.rs": "mod inner;\npub use crate::inner::*;\n",
+			"Cargo.toml":   "[package]\nname = \"beta\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			"src/lib.rs":   "mod inner;\npub use crate::inner::*;\n",
 			"src/inner.rs": "pub struct Inner<T>(T);\nimpl<T> Inner<T> {\n    /// Constructs Inner.\n    pub const fn new(val: T) -> Self { Self(val) }\n}\n",
 		})
 		repo := fakeRepo{
@@ -2405,9 +2405,9 @@ pub mod inl_file {
     pub fn f() {}
 }
 `,
-		"src/platform/child.rs":            "pub fn child_fn() {}\n",
+		"src/platform/child.rs":             "pub fn child_fn() {}\n",
 		"src/platform/nested/deep_child.rs": "pub fn deep_fn() {}\n",
-		"src/rel/child.rs":                 "pub fn child_fn() {}\n",
+		"src/rel/child.rs":                  "pub fn child_fn() {}\n",
 	})
 	repo := fakeRepo{
 		"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",

@@ -1,0 +1,20 @@
+version: "2"
+
+linters:
+  # The standard set (errcheck, govet, ineffassign, staticcheck, unused)
+  # plus a few that catch real bugs and rarely misfire.
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - unconvert
+    - usestdlibvars
+    - wastedassign
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
