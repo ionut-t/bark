@@ -1802,3 +1802,65 @@ func TestFetchCommit(t *testing.T) {
 		}
 	})
 }
+
+func TestIgnoredOnly(t *testing.T) {
+	const change = "the staged changes touch"
+
+	tests := []struct {
+		name    string
+		ignored []string
+		want    string
+	}{
+		{
+			name:    "plain names",
+			ignored: []string{"go.sum", "yarn.lock"},
+			want:    "the staged changes touch only files Bark ignores (go.sum, yarn.lock), so there's nothing to review",
+		},
+		{
+			name:    "more than three plain names",
+			ignored: []string{"a.lock", "b.lock", "c.lock", "d.lock", "e.lock"},
+			want:    "the staged changes touch only files Bark ignores (a.lock, b.lock, c.lock and 2 more), so there's nothing to review",
+		},
+		{
+			name:    "ANSI escape",
+			ignored: []string{"a\x1b[31mred.lock"},
+			want:    "the staged changes touch only files Bark ignores (1 file whose name Bark doesn't show), so there's nothing to review",
+		},
+		{
+			name:    "newline",
+			ignored: []string{"a\nb.lock"},
+			want:    "the staged changes touch only files Bark ignores (1 file whose name Bark doesn't show), so there's nothing to review",
+		},
+		{
+			name:    "carriage return",
+			ignored: []string{"x\rnothing.lock"},
+			want:    "the staged changes touch only files Bark ignores (1 file whose name Bark doesn't show), so there's nothing to review",
+		},
+		{
+			name:    "invalid UTF-8",
+			ignored: []string{"a\xffb.lock"},
+			want:    "the staged changes touch only files Bark ignores (1 file whose name Bark doesn't show), so there's nothing to review",
+		},
+		{
+			name:    "one unsafe name among safe ones",
+			ignored: []string{"a.lock", "b\x1b[2K.lock", "c.lock"},
+			want:    "the staged changes touch only files Bark ignores (a.lock, c.lock and 1 more), so there's nothing to review",
+		},
+		{
+			name:    "safe and unsafe names over the limit",
+			ignored: []string{"\x1b[31m.lock", "a.lock", "b\n.lock", "c.lock", "d.lock", "e.lock", "f\r.lock"},
+			want:    "the staged changes touch only files Bark ignores (a.lock, c.lock, d.lock and 4 more), so there's nothing to review",
+		},
+		{
+			name:    "only unsafe names",
+			ignored: []string{"a\x1b[31m.lock", "b\n.lock", "c\xff.lock"},
+			want:    "the staged changes touch only files Bark ignores (3 files whose names Bark doesn't show), so there's nothing to review",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, IgnoredOnly(change, tt.ignored, "review"))
+		})
+	}
+}
