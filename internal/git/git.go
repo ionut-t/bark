@@ -1315,22 +1315,42 @@ func (r *ReviewDiff) noteLeftOut(ctx context.Context, paths []string) {
 }
 
 // IgnoredOnly says that r's diff is empty because every file the change
-// touches is one Bark ignores (Ignored), naming the first few. change
+// touches is one Bark ignores (Ignored), naming the first few safe names. change
 // names the change with its verb, e.g. "commit abc1234 changes".
 func (r ReviewDiff) IgnoredOnly(change string) string {
 	return IgnoredOnly(change, r.Ignored, "review")
 }
 
 // IgnoredOnly says that a change's diff is empty because every file it
-// touches (ignored) is one Bark ignores, naming the first few, so there's
-// nothing to do the task for. change names the change with its verb, e.g.
-// "the staged changes touch"; task is e.g. "review".
+// touches (ignored) is one Bark ignores, so there's nothing to do the task
+// for. It names the first three files whose names are safe to show
+// (safeToName) and counts the rest: a name with a control character, an
+// escape sequence or invalid UTF-8 would break the line or run in the
+// user's terminal, so it is never printed. change names the change with
+// its verb, e.g. "the staged changes touch"; task is e.g. "review".
 func IgnoredOnly(change string, ignored []string, task string) string {
 	const shown = 3
-	files := strings.Join(ignored[:min(shown, len(ignored))], ", ")
-	if len(ignored) > shown {
-		files += fmt.Sprintf(" and %d more", len(ignored)-shown)
+
+	var named []string
+	for _, p := range ignored {
+		if len(named) == shown {
+			break
+		}
+		if safeToName(p) {
+			named = append(named, p)
+		}
 	}
+
+	files := strings.Join(named, ", ")
+	switch more := len(ignored) - len(named); {
+	case len(named) > 0 && more > 0:
+		files += fmt.Sprintf(" and %d more", more)
+	case more == 1:
+		files = "1 file whose name Bark doesn't show"
+	case more > 1:
+		files = fmt.Sprintf("%d files whose names Bark doesn't show", more)
+	}
+
 	return fmt.Sprintf("%s only files Bark ignores (%s), so there's nothing to %s", change, files, task)
 }
 
