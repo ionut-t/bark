@@ -457,18 +457,17 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 }
 
 // rustMethodOf reports whether the Rust function d belongs to an impl of
-// typ, a repository type, as far as names tell: its impl names typ, by a
-// path (impl crate::shell::Shell) or by a name its file binds to no other
-// type. A use binding the name that is an alias (use crate::other::Product
-// as Shell), that leads outside the crate, or a glob that may bring the
-// name, is another type's, as far as can be told.
+// typ, a repository type, as far as names tell: its impl names typ by a
+// name, or a path whose first segment is a name, that its module binds in
+// the crate. That is crate, self or super, a declaration of the module,
+// or a use of the crate that keeps the name (use crate::shell::Shell, use
+// crate::shell). A name bound by an alias (use crate::other::Product as
+// Shell), by a use from outside the crate, by a glob that may bring it,
+// or by nothing the module declares (the prelude's, another crate's) is
+// another type's, as far as can be told.
 func (r *related) rustMethodOf(d decl, typ string) bool {
 	if !d.callable || d.owner != typ {
 		return false
-	}
-
-	if d.qualifiedOwner {
-		return true
 	}
 
 	f := r.files[d.path]
@@ -476,17 +475,28 @@ func (r *related) rustMethodOf(d decl, typ string) bool {
 		return false
 	}
 
+	name := typ
+	if d.ownerQualifier != "" {
+		name, _, _ = strings.Cut(d.ownerQualifier, "::")
+		if name == "Self" {
+			return false
+		}
+		if rustRepoPrefixes[name] {
+			return true
+		}
+	}
+
 	// What the name is where the impl is written: a local declaration
-	// shadows a use, and a glob may bring any type.
-	segs, lead, _, fromUse, globBlocked, ok := f.rs.resolveFirst(f.rs.enclosingInlineMod(d.impl), typ, d.impl, false)
+	// shadows a use (ok is false then), and a glob may bring any type.
+	segs, lead, _, fromUse, globBlocked, ok := f.rs.resolveFirst(f.rs.enclosingInlineMod(d.impl), name, d.impl, false)
 	switch {
 	case globBlocked:
 		return false
 	case ok && fromUse:
-		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && segs[len(segs)-1] == typ
+		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && segs[len(segs)-1] == name
 	}
 
-	return true
+	return !ok
 }
 
 // rustEnclosingFn returns the innermost function around p of f that is a

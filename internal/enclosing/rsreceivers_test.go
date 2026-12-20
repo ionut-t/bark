@@ -25,6 +25,10 @@ impl Shell {
     pub fn open() -> Result<Self, ()> {
         Ok(Shell)
     }
+
+    pub fn make() -> Self {
+        Shell
+    }
 }
 `
 	const (
@@ -252,7 +256,26 @@ impl Shell {
 		{
 			name:  "a constructor of an impl whose file binds the type's name to another type",
 			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make();\n    s.send(b\"a\");\n}\n",
-			other: "mod m {\n    use crate::other::Product as Shell;\n\n    impl Shell {\n        pub fn make() -> Shell {\n            Shell\n        }\n    }\n}\n\npub struct Product;\n",
+			other: "mod m {\n    use crate::other::Product as Shell;\n\n    impl Shell {\n        pub fn make() {}\n    }\n}\n\npub struct Product;\n",
+			want:  []string{sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for another crate's type of the name",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "pub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for dependency::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for the type through its module's import",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell;\n\npub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for shell::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, "src/other.rs:8-10 definition of send", sendDef},
+		},
+		{
+			name:  "a method of an impl of a name its file doesn't bind",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "pub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, sendDef},
 		},
 		{
 			name: "a nested function's own parameter",
