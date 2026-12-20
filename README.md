@@ -63,6 +63,7 @@ That's the whole tool. Everything below is for when you want it to behave a cert
 - [Configuration](#configuration): providers, repo config, `.bark/` files, large diffs, ignoring files
 - [Masking secrets](#masking-secrets)
 - [Costs](#costs): prices, thinking effort, timeouts
+- [Contributing](#contributing)
 
 ---
 
@@ -660,6 +661,12 @@ bark config --timeout 20m    # for good, every command
 ```
 
 Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubted findings (without `--stream`), the verdict rewrite another 20. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+
+---
+
+## Contributing
+
+Bug reports and pull requests are welcome, especially from people who use Bark. Open an issue first, say what you ran and what Bark did, and read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Using AI to write code is fine, as long as you say so.
 
 ---
 
