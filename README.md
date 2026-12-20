@@ -400,7 +400,7 @@ Each npm, Python or Rust package must match a hash from your lockfile. That way 
 
 Also left out:
 
-- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded (for Rust, a `.crate` whose size is known is skipped before download, and one with no known size is cut off during the download at the cap), and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
+- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded (for Rust, a `.crate` whose size is known is skipped before download, and one with no known size is rejected, with the download bounded near the cap), and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
 - **Private packages**, since no registry credentials are used.
 - **Git, path and other-registry Rust crates.** Bark doesn't read `vendor/` directories, but for a vendored crate whose `Cargo.lock` entry is crates.io the action fetches the crates.io copy.
 - **Packages your lockfile pins at more than one version.**

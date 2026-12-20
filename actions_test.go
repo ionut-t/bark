@@ -2050,15 +2050,11 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects streamed GET over max size when Content-Length is omitted", func(t *testing.T) {
-		crates := t.TempDir()
-		// Larger than 1 MB cap plus typical pipe buffer so curl hits EPIPE/SIGPIPE
-		// before finishing if the pipe bounds the GET.
-		bigData := bytes.Repeat([]byte("x"), 2*1048576)
+		// Larger than 1 MB cap plus typical pipe buffer (32 * 64 KB = 2 MB of
+		// spaces) so the writer hits EPIPE before finishing when the pipe
+		// bounds the GET.
+		bigData := bytes.Repeat([]byte(" "), 32*65536)
 		sum := fmt.Sprintf("%x", sha256.Sum256(bigData))
-		require.NoError(t, os.WriteFile(filepath.Join(crates, "stream-1.0.0.crate"), bigData, 0o644))
-		// No Content-Length in HEAD, and make curl ignore --max-filesize.
-		head := "HTTP/2 200\r\n\r\n"
-		require.NoError(t, os.WriteFile(filepath.Join(crates, "head.stream-1.0.0.crate"), []byte(head), 0o644))
 		bark := "if [ \"$n\" = 1 ]; then printf '%s\\n' 'crate stream@1.0.0 sha256:" + sum + "'; fi\n"
 
 		dir := t.TempDir()
@@ -2068,9 +2064,13 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		require.NoError(t, os.MkdirAll(checkout, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "bark"), []byte("#!/bin/bash\n"+
 			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
+		// Use bash builtins rather than cat/head/dd/yes: Ubuntu 26.04's uutils
+		// cat exits 0 on a broken pipe.
 		streamCurl := "#!/bin/bash\n" +
 			"for a in \"$@\"; do [ \"$a\" = -I ] || [ \"$a\" = -fsSIL ] && { printf 'HTTP/2 200\\r\\n\\r\\n'; exit 0; }; done\n" +
-			"cat \"" + filepath.Join(crates, "stream-1.0.0.crate") + "\" && touch \"" + finished + "\"\n"
+			"s=$(printf '%65536s' '')\n" +
+			"for ((i = 0; i < 32; i++)); do printf %s \"$s\" || exit 23; done\n" +
+			"touch \"" + finished + "\"\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(streamCurl), 0o755))
 
 		out := runScript(t, checkout, []string{
@@ -2153,10 +2153,11 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), fill(fakeCurl), 0o755))
 		// Wrap mv so the cross-dir move into .bark-stage.* succeeds, then the
 		// final same-dir rename to racy-1.0.0 fails.
+		rejected := filepath.Join(dir, "mv-rejected")
 		realMv, err := exec.LookPath("mv")
 		require.NoError(t, err)
 		fakeMv := "#!/bin/bash\n" +
-			"if [[ \"$2\" == */index.crates.io-bark/racy-1.0.0 ]]; then exit 1; fi\n" +
+			"if [[ \"${@: -1}\" == */index.crates.io-bark/racy-1.0.0 ]]; then touch \"" + rejected + "\"; exit 1; fi\n" +
 			"exec \"" + realMv + "\" \"$@\"\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "mv"), []byte(fakeMv), 0o755))
 
@@ -2167,6 +2168,7 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 			"RUNNER_TEMP=" + dir,
 			"CARGO_HOME=" + cargoHome,
 		})
+		assert.FileExists(t, rejected, "fake mv should have rejected the final rename")
 		assert.Contains(t, out, "racy@1.0.0: couldn't install it; left out")
 		assert.NoDirExists(t, filepath.Join(regDir, "racy-1.0.0"))
 		entries, err := os.ReadDir(regDir)
