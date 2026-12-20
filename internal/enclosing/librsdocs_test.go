@@ -3476,6 +3476,13 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			call: "alpha::layer",
 		},
 		{
+			name: "skipped import would let an enum glob fallback answer",
+			files: map[string]string{
+				"src/lib.rs": "pub enum Fallback {\n    /// Fallback.\n    Item(),\n}\n\npub use self::Fallback::*;\npub use crate::bridge::Item;\n\nmod bridge {\n    #[allow(non_snake_case)]\n    pub mod Item {}\n\n    pub use crate::*;\n}\n",
+			},
+			call: "alpha::Item",
+		},
+		{
 			name: "module bound only by a glob is unknown",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use layer::layer;\n",
