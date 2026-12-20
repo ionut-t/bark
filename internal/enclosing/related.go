@@ -2369,6 +2369,11 @@ type call struct {
 	// structLit reports a Rust struct_expression (Name { ... }), resolved
 	// in the type namespace rather than the value namespace.
 	structLit bool
+	// chain is a Rust method call's receiver when it is a chain of names
+	// joined by dots (self.ctx.tools), read from the syntax tree, so
+	// spaces, comments and line breaks in it don't matter. It is empty for
+	// any other receiver: a call's result, an index, a tuple field (self.0).
+	chain string
 }
 
 type parsedFile struct {
@@ -2726,6 +2731,9 @@ func parse(p string, src []byte) *parsedFile {
 			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
 				if sp.family == famRust && t == "struct_expression" {
 					c.structLit = true
+				}
+				if sp.family == famRust && fn.Type(lang) == "field_expression" {
+					c.chain = rustFieldChain(fn.ChildByFieldName("value", lang), lang, src)
 				}
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row

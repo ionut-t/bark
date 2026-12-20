@@ -596,7 +596,12 @@ impl Tools {
 		},
 		{
 			name: "a field typed by a trait object",
-			code: use + "pub struct Env {\n    handle: Box<dyn Tools>,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			code: use + "pub trait Handle {\n    fn pending_ids(&self) -> Vec<u32>;\n}\n\npub struct Env<'a> {\n    handle: &'a dyn Handle,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field typed by a dereferencing trait object",
+			code: use + "use std::ops::Deref;\n\npub struct Env<'a> {\n    handle: &'a dyn Deref<Target = Tools>,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
 			want: none,
 		},
 		{
@@ -625,6 +630,47 @@ impl Tools {
 		{
 			name: "a field declared twice under cfg",
 			code: use + "pub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    #[cfg(not(unix))]\n    handle: u8,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg_attr",
+			code: use + "pub struct Env {\n    #[cfg_attr(unix, allow(dead_code))]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under cfg that a Deref target's field replaces",
+			code: use + "use std::ops::Deref;\n\npub struct Inner {\n    handle: Other,\n}\n\npub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    inner: Inner,\n}\n\nimpl Deref for Env {\n    type Target = Inner;\n\n    fn deref(&self) -> &Inner {\n        &self.inner\n    }\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under another attribute",
+			code: use + "pub struct Env {\n    #[allow(dead_code)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field after a field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    other: u8,\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a chain with spaces",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env . handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a chain split across lines",
+			code: use + "pub struct Env {\n    handle: Tools,\n}\n\npub fn run(ctxv: &Env) {\n    ctxv\n        // the tools\n        .handle\n        .pending_ids();\n}\n",
+			line: ".pending_ids",
+			want: found,
+		},
+		{
+			name: "a tuple field in the chain, after a field",
+			code: use + "pub struct Ctx(Tools);\n\npub struct Env {\n    ctx: Ctx,\n}\n\npub fn run(env: &Env) {\n    env.ctx.0.pending_ids();\n}\n",
 			want: none,
 		},
 		{

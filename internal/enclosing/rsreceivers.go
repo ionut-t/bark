@@ -36,10 +36,11 @@ import (
 // Not covered, so unknown: a type written through an alias (type S =
 // Shell), a smart pointer around a repository type (Box<Shell>, Rc<Shell>,
 // as a field's type too), a field of a tuple struct (self.0), of an enum,
-// or one the struct doesn't declare (a Deref target's), a field the
-// struct declares twice (#[cfg]), a field typed by a generic of its struct
+// or one the struct doesn't declare (a Deref target's), a field under
+// #[cfg] or #[cfg_attr] (compiled out, its name may reach a Deref
+// target's), a field typed by a generic of its struct
 // or by a tuple, array, slice or trait object, a receiver chain with a
-// call, an index, a comment or a line break in it,
+// call, an index or a tuple field in it,
 // methods reached through Deref, trait methods declared only in the trait,
 // and a type a path reaches through another type or a generic (T::Shell,
 // Self::Shell: an associated type). A repository type whose name more than
@@ -205,8 +206,8 @@ type rustStruct struct {
 
 // rustField is a field's declared type: ok is false for a type that names
 // no repository type for sure (a generic parameter of the struct, a tuple,
-// a trait object...), and for a field the struct declares more than once
-// (under #[cfg]).
+// a trait object...), for a field the struct declares more than once, and
+// for one a #[cfg] or #[cfg_attr] sits on.
 type rustField struct {
 	ty rustType
 	ok bool
@@ -232,6 +233,7 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 		}
 	}
 
+	cfg := false // an attribute before the next field makes it conditional
 	for _, c := range namedChildren(body) {
 		switch c.Type(lang) {
 		case "field_declaration":
@@ -247,11 +249,15 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 			}
 
 			ty, ok := rustFieldType(f, c.ChildByFieldName("type", lang), st.name, generics, lang, src)
-			st.fields[name.Text(src)] = rustField{ty: ty, ok: ok}
+			st.fields[name.Text(src)] = rustField{ty: ty, ok: ok && !cfg}
+			cfg = false
 
-		case "attribute_item", "line_comment", "block_comment":
-			// An attribute may remove the field (#[cfg]): a second field of
-			// its name is what tells, above.
+		case "attribute_item":
+			// A field a #[cfg] may remove is unknown: with it gone, the
+			// name may reach a Deref target's field, which Bark can't see.
+			cfg = cfg || rustCfgAttr(c, lang, src)
+
+		case "line_comment", "block_comment":
 
 		default:
 			st.fields = nil // a macro, or what can't be read
@@ -260,6 +266,22 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 	}
 
 	return st
+}
+
+// rustCfgAttr reports whether the attribute item n is #[cfg(...)] or
+// #[cfg_attr(...)].
+func rustCfgAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
+	for _, a := range namedChildren(n) {
+		if a.Type(lang) != "attribute" || a.NamedChildCount() == 0 {
+			continue
+		}
+
+		if name := a.NamedChild(0); name.Type(lang) == "identifier" {
+			return name.Text(src) == "cfg" || name.Text(src) == "cfg_attr"
+		}
+	}
+
+	return false
 }
 
 // rustFieldType reads the type n of a field of the struct named self, as
@@ -704,11 +726,10 @@ func (r *related) rustTypeDecls(f *parsedFile, name string) []decl {
 // its root (x in x, x.f, x.f.g), then of each field, as its struct
 // declares it (see rustFieldOf).
 func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
-	// The receiver's text tells a chain of names from one with a call, an
-	// index, a tuple field (self.0), a comment or a line break: those are
-	// unknown.
-	chain := strings.Split(c.qualifier, ".")
-	if c.line == 0 || slices.ContainsFunc(chain, func(s string) bool { return !isIdent(s) }) {
+	// A receiver with a call, an index or a tuple field (self.0) in it
+	// has no chain: it is unknown.
+	chain := strings.Split(c.chain, ".")
+	if c.line == 0 || c.chain == "" || slices.ContainsFunc(chain, func(s string) bool { return !isIdent(s) }) {
 		return "", false
 	}
 
@@ -724,6 +745,35 @@ func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
 	}
 
 	return name, true
+}
+
+// rustFieldChain returns the receiver n of a Rust method call as the
+// names it is a chain of, joined by dots (self.ctx.tools), or "" when it
+// is anything else: a call, an index, a tuple field, a parenthesized
+// value.
+func rustFieldChain(n *node, lang *gotreesitter.Language, src []byte) string {
+	if n == nil {
+		return ""
+	}
+
+	switch n.Type(lang) {
+	case "identifier", "self":
+		return n.Text(src)
+
+	case "field_expression":
+		field := n.ChildByFieldName("field", lang)
+		if field == nil || field.Type(lang) != "field_identifier" {
+			return "" // self.0
+		}
+
+		root := rustFieldChain(n.ChildByFieldName("value", lang), lang, src)
+		if root == "" {
+			return ""
+		}
+		return root + "." + field.Text(src)
+	}
+
+	return ""
 }
 
 // rustFieldOf returns the name of the repository type of the field of the
