@@ -3414,6 +3414,23 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			path: "alpha@1.0.0/src/lib.rs",
 		},
 		{
+			name: "sibling of the same-named fn in a group",
+			files: map[string]string{
+				"src/lib.rs":   "mod layer;\npub use crate::layer::{layer, other};\n",
+				"src/layer.rs": "pub fn layer() -> u8 { 1 }\n\n/// Doc.\npub fn other() -> u8 { 2 }\n",
+			},
+			call: "alpha::other",
+			path: "alpha@1.0.0/src/layer.rs",
+		},
+		{
+			name: "glob leads back to the importing module",
+			files: map[string]string{
+				"src/lib.rs": "mod bridge {\n    pub use crate::*;\n}\n\npub mod layer {\n    /// Doc.\n    pub fn layer() -> u8 { 1 }\n}\n\npub use crate::bridge::layer::layer;\n",
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
 			name: "module bound only by a glob",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use layer::layer;\n",

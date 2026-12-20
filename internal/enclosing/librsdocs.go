@@ -248,6 +248,10 @@ type rsVisitKey struct {
 	name    string
 	pubOnly bool
 	wantNS  rsNS
+
+	// exclude is resolveInMod's exclude: a lookup that skips an import is
+	// a different question from one that does not, so it is not a cycle.
+	exclude *rsUseEntry
 }
 
 // rsPiece returns the declaration and doc comments for a Rust LibraryCall,
@@ -2029,11 +2033,14 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 // requested namespace not yet explicitly bound.
 //
 // exclude is the use declaration whose own path is being resolved, or nil.
-// It is skipped: an import never resolves its path through itself. In
+// It is skipped, in every lookup made for that path (each segment, and
+// through globs): an import never resolves its path through itself. In
 // `mod layer; pub use layer::layer;` the segment `layer` is looked up in
 // the type namespace, where the import binds either nothing (its target is
 // a fn) or a clash with the module that the compiler rejects (E0255), so
-// the module is the only binding left.
+// the module is the only binding left. Only that one import is skipped: a
+// longer cycle, where the path goes through a second import that leads back
+// to the first, still ends as unknown.
 func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool, exclude *rsUseEntry) ([]rsTarget, bool) {
 	if depth > maxRsHops {
 		return nil, true
@@ -2046,6 +2053,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		name:    name,
 		pubOnly: pubOnly,
 		wantNS:  wantNS,
+		exclude: exclude,
 	}
 	if visiting[vk] {
 		return nil, false
@@ -2144,7 +2152,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 			return nil, true
 		}
 		if len(mods) == 1 {
-			res, unk := l.resolveInMod(mods[0], name, true, needNS, depth+1, visiting, nil)
+			res, unk := l.resolveInMod(mods[0], name, true, needNS, depth+1, visiting, exclude)
 			if unk {
 				return nil, true
 			}
@@ -2294,7 +2302,7 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 	}
 
 	for _, step := range cur {
-		res, unk := l.resolveInMod(step.mod, last, fromPubUse || step.pubOnly, wantNS, depth+len(rest), visiting, nil)
+		res, unk := l.resolveInMod(step.mod, last, fromPubUse || step.pubOnly, wantNS, depth+len(rest), visiting, excludeUse)
 		if unk {
 			return nil, true
 		}
