@@ -2332,14 +2332,18 @@ type decl struct {
 	impl                      pos
 	qualifiedOwner, traitImpl bool
 	selfMode                  string
-	// nominal reports a Rust struct or enum, a type inherent impls give
-	// methods to, and returnsSelf a Rust method returning its impl's type.
-	// trait is the trait whose body declares a Rust function: a method,
-	// though it has no owner.
-	// associated reports a Rust trait's or impl's associated type (type
-	// Key;), which a bare name never names.
-	nominal, returnsSelf, associated bool
-	trait                            string
+	// rustItem is a Rust type's item (struct_item, trait_item...), and
+	// associated reports an associated type of a trait or impl (type Key
+	// = u8;), which a bare name never names. receiver reports a Rust
+	// function taking self, which a dot call can call, and returns how
+	// its result names its impl's type: "Self", "owner" (its name, which
+	// a use in its file may rebind) or "". trait is the trait whose body
+	// declares a Rust function: a method, though it has no owner.
+	rustItem   string
+	associated bool
+	receiver   bool
+	returns    string
+	trait      string
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -2602,8 +2606,10 @@ func parse(p string, src []byte) *parsedFile {
 					d.results = results(sp.family, n, t, lang, src)
 				}
 				if d.isType {
-					d.nominal = sp.family == famRust && (t == "struct_item" || t == "enum_item")
-					d.associated = sp.family == famRust && t == "type_item" && rustAssociated(n, lang)
+					if sp.family == famRust {
+						d.rustItem = t
+						d.associated = t == "type_item" && rustAssociated(n, lang)
+					}
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
@@ -2621,12 +2627,13 @@ func parse(p string, src []byte) *parsedFile {
 
 					if sp.family == famRust {
 						d.trait = rustTraitOf(n, lang, src)
+						d.receiver = rustTakesSelf(n, lang)
 					}
 
 					if sp.family == famRust && d.owner != "" {
 						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
 						d.selfMode = rustSelfMode(n, lang)
-						d.returnsSelf = rustReturnsSelf(n, d.owner, lang, src)
+						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
 					d.setter = t == "method_definition" && hasToken(n, "set", lang)

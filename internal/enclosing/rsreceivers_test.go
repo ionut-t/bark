@@ -197,6 +197,47 @@ impl Shell {
 			naming: maxCallerGrepFiles,
 		},
 		{
+			name: "a field of a typed value",
+			code: "use crate::shell::Shell;\n\npub struct Holder {\n    shell: Shell,\n}\n\npub fn run(holder: &Holder) {\n    holder.shell.send(b\"a\");\n}\n",
+			want: []string{"src/run.rs:3-5 definition of Holder"},
+		},
+		{
+			name: "a call's result",
+			code: "use crate::shell::Shell;\n\npub fn run() {\n    make_shell().send(b\"a\");\n}\n",
+		},
+		{
+			name: "a function without self, called with a dot",
+			code: "struct Local;\n\nimpl Local {\n    fn send() {}\n}\n\nfn run(l: &Local) {\n    l.send();\n}\n",
+			line: "l.send",
+			want: []string{"src/run.rs:1-1 definition of Local"},
+		},
+		{
+			name:  "a type name a trait has too",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "pub trait Shell {\n    fn send(&self) {\n        let _ = 1;\n    }\n}\n",
+			want:  []string{"src/other.rs:1-5 definition of Shell", shellDef, sendDef},
+		},
+		{
+			name: "a type through a generic parameter",
+			code: "pub fn run<T: Source>(s: T::Shell) {\n    s.send(b\"a\");\n}\n",
+			want: []string{shellDef},
+		},
+		{
+			name: "an associated type through Self",
+			code: "impl Source for u8 {\n    fn run(s: Self::Shell) {\n        s.send(b\"a\");\n    }\n}\n",
+			want: []string{shellDef},
+		},
+		{
+			name:  "a constructor returning a name its file binds to another type",
+			code:  "pub fn run() {\n    let s = crate::shell::Shell::new();\n    s.send(b\"a\");\n}\n",
+			other: "mod m {\n    use crate::other::Other as Shell;\n\n    impl crate::shell::Shell {\n        pub fn new() -> Shell {\n            Shell\n        }\n    }\n}\n\npub struct Other;\n",
+		},
+		{
+			name: "a nested function's own parameter",
+			code: "use crate::shell::Shell;\n\npub fn outer(s: u8) {\n    fn inner(s: &Shell) {\n        s.send(b\"a\");\n    }\n}\n",
+			want: []string{shellDef, sendDef},
+		},
+		{
 			name: "a path through the type",
 			code: "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    Shell::send(s, b\"a\");\n}\n",
 			line: "Shell::send",
@@ -291,13 +332,18 @@ pub fn bind() {}
 			name: "the type's path",
 			code: "use crate::keymap::Keymap;\n\npub fn run(k: &mut Keymap) {\n    Keymap::bind(k, 1);\n}\n",
 			line: "bind(k",
-			want: []string{"src/keymap.rs:1-1 definition of Keymap", methodDef, freeDef},
+			want: []string{"src/keymap.rs:1-1 definition of Keymap", methodDef},
 		},
 		{
 			name: "Self in an impl of the type",
 			code: "use crate::keymap::Keymap;\n\nimpl Keymap {\n    fn run(&mut self) {\n        Self::bind(self, 1);\n    }\n}\n",
 			line: "bind(self",
 			want: []string{methodDef},
+		},
+		{
+			name: "Self in an impl of a type whose name another type has",
+			code: "mod a {\n    pub struct Keymap;\n\n    impl Keymap {\n        fn run(&mut self) {\n            Self::bind(self, 1);\n        }\n    }\n}\n",
+			line: "bind(self",
 		},
 		{
 			name: "the trait's path",
