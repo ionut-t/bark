@@ -271,10 +271,12 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 }
 
 // rustCfgAttr reports whether the attribute item n may remove or change
-// the field it sits on: #[cfg(...)], #[cfg_attr(...)] (also spelled
-// #[r#cfg(...)]), or an attribute named by a path (#[a::cfg(...)]), which
-// may be anything. Not covered: an attribute macro on the struct itself,
-// which can rewrite its fields; the struct's fields are read as written.
+// the field it sits on: #[cfg(...)] or #[cfg_attr(...)], also spelled
+// #[r#cfg(...)]. An attribute named by a path (#[rustfmt::skip]) isn't
+// one: rustc rejects a path-form cfg on a field ("expected attribute,
+// found macro"), and attribute macros can't be applied to fields, so it
+// leaves the field as written. Not covered: an attribute macro on the
+// struct itself, which can rewrite its fields; they are read as written.
 func rustCfgAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
 	for _, a := range namedChildren(n) {
 		if a.Type(lang) != "attribute" || a.NamedChildCount() == 0 {
@@ -283,7 +285,7 @@ func rustCfgAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
 
 		name := a.NamedChild(0)
 		if name.Type(lang) != "identifier" {
-			return true // a path: unknown
+			return false // a path
 		}
 
 		attr := strings.TrimPrefix(name.Text(src), "r#") // #[r#cfg(unix)]

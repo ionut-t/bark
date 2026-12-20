@@ -645,6 +645,7 @@ impl Tools {
 		{
 			name: "a field under cfg that a Deref target's field replaces",
 			code: use + "use std::ops::Deref;\n\npub struct Other;\n\nimpl Other {\n    pub fn pending_ids(&self) -> Vec<u32> {\n        Vec::new()\n    }\n}\n\npub struct Inner {\n    handle: Other,\n}\n\npub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    inner: Inner,\n}\n\nimpl Deref for Env {\n    type Target = Inner;\n\n    fn deref(&self) -> &Inner {\n        &self.inner\n    }\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			line: "env.handle.pending_ids",
 			want: none,
 		},
 		{
@@ -658,9 +659,9 @@ impl Tools {
 			want: found,
 		},
 		{
-			name: "a field under a path attribute",
-			code: use + "pub struct Env {\n    #[a::cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
-			want: none,
+			name: "a field under a tool attribute",
+			code: use + "pub struct Env {\n    #[rustfmt::skip]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
 		},
 		{
 			name: "a field under another attribute",
@@ -732,7 +733,11 @@ impl Tools {
 			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
 
 			if tt.want == nil {
-				assert.NotContains(t, labels(got), idsDef)
+				// No method of the name is shown: neither Tools's nor another
+				// type's, as a wrong guess would be.
+				for _, l := range labels(got) {
+					assert.NotContains(t, l, "definition of pending_ids")
+				}
 				return
 			}
 
