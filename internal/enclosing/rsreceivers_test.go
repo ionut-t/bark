@@ -644,7 +644,22 @@ impl Tools {
 		},
 		{
 			name: "a field under cfg that a Deref target's field replaces",
-			code: use + "use std::ops::Deref;\n\npub struct Inner {\n    handle: Other,\n}\n\npub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    inner: Inner,\n}\n\nimpl Deref for Env {\n    type Target = Inner;\n\n    fn deref(&self) -> &Inner {\n        &self.inner\n    }\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			code: use + "use std::ops::Deref;\n\npub struct Other;\n\nimpl Other {\n    pub fn pending_ids(&self) -> Vec<u32> {\n        Vec::new()\n    }\n}\n\npub struct Inner {\n    handle: Other,\n}\n\npub struct Env {\n    #[cfg(unix)]\n    handle: Tools,\n    inner: Inner,\n}\n\nimpl Deref for Env {\n    type Target = Inner;\n\n    fn deref(&self) -> &Inner {\n        &self.inner\n    }\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field under a raw cfg",
+			code: use + "pub struct Env {\n    #[r#cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: none,
+		},
+		{
+			name: "a field after a duplicated field under cfg",
+			code: use + "pub struct Env {\n    #[cfg(unix)]\n    other: u8,\n    #[cfg(not(unix))]\n    other: u16,\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
+			want: found,
+		},
+		{
+			name: "a field under a path attribute",
+			code: use + "pub struct Env {\n    #[a::cfg(unix)]\n    handle: Tools,\n}\n\npub fn run(env: &Env) {\n    env.handle.pending_ids();\n}\n",
 			want: none,
 		},
 		{

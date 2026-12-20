@@ -243,14 +243,16 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 				return st
 			}
 
+			conditional := cfg
+			cfg = false
+
 			if _, dup := st.fields[name.Text(src)]; dup {
 				st.fields[name.Text(src)] = rustField{}
 				continue
 			}
 
 			ty, ok := rustFieldType(f, c.ChildByFieldName("type", lang), st.name, generics, lang, src)
-			st.fields[name.Text(src)] = rustField{ty: ty, ok: ok && !cfg}
-			cfg = false
+			st.fields[name.Text(src)] = rustField{ty: ty, ok: ok && !conditional}
 
 		case "attribute_item":
 			// A field a #[cfg] may remove is unknown: with it gone, the
@@ -268,17 +270,24 @@ func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []b
 	return st
 }
 
-// rustCfgAttr reports whether the attribute item n is #[cfg(...)] or
-// #[cfg_attr(...)].
+// rustCfgAttr reports whether the attribute item n may remove or change
+// the field it sits on: #[cfg(...)], #[cfg_attr(...)] (also spelled
+// #[r#cfg(...)]), or an attribute named by a path (#[a::cfg(...)]), which
+// may be anything. Not covered: an attribute macro on the struct itself,
+// which can rewrite its fields; the struct's fields are read as written.
 func rustCfgAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
 	for _, a := range namedChildren(n) {
 		if a.Type(lang) != "attribute" || a.NamedChildCount() == 0 {
 			continue
 		}
 
-		if name := a.NamedChild(0); name.Type(lang) == "identifier" {
-			return name.Text(src) == "cfg" || name.Text(src) == "cfg_attr"
+		name := a.NamedChild(0)
+		if name.Type(lang) != "identifier" {
+			return true // a path: unknown
 		}
+
+		attr := strings.TrimPrefix(name.Text(src), "r#") // #[r#cfg(unix)]
+		return attr == "cfg" || attr == "cfg_attr"
 	}
 
 	return false
@@ -752,28 +761,25 @@ func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
 // is anything else: a call, an index, a tuple field, a parenthesized
 // value.
 func rustFieldChain(n *node, lang *gotreesitter.Language, src []byte) string {
-	if n == nil {
-		return ""
-	}
-
-	switch n.Type(lang) {
-	case "identifier", "self":
-		return n.Text(src)
-
-	case "field_expression":
+	// The names from the last field back to the root, joined once.
+	var names []string
+	for n != nil && n.Type(lang) == "field_expression" {
 		field := n.ChildByFieldName("field", lang)
 		if field == nil || field.Type(lang) != "field_identifier" {
 			return "" // self.0
 		}
 
-		root := rustFieldChain(n.ChildByFieldName("value", lang), lang, src)
-		if root == "" {
-			return ""
-		}
-		return root + "." + field.Text(src)
+		names = append(names, field.Text(src))
+		n = n.ChildByFieldName("value", lang)
 	}
 
-	return ""
+	if n == nil || (n.Type(lang) != "identifier" && n.Type(lang) != "self") {
+		return ""
+	}
+
+	names = append(names, n.Text(src))
+	slices.Reverse(names)
+	return strings.Join(names, ".")
 }
 
 // rustFieldOf returns the name of the repository type of the field of the
