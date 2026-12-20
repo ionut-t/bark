@@ -768,8 +768,9 @@ sha256_file() {
 # crate_size prints the Content-Length of url from a HEAD request; nothing
 # when it can't tell or curl doesn't answer within 30 seconds.
 crate_size() {
-  clean curl -q -fsSIL --proto '=https' --proto-redir '=https' --max-time 30 "$1" 2>/dev/null |
-    awk '{ sub(/\r$/, "") } /^HTTP\// { n = "" } tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }'
+  local out
+  out=$(clean curl -q -fsSIL --proto '=https' --proto-redir '=https' --max-time 30 "$1" 2>/dev/null) || return 0
+  awk '{ sub(/\r$/, "") } /^HTTP\// { n = "" } tolower($1) == "content-length:" { n = $2 } END { if (n ~ /^[0-9]+$/) print n }' <<<"$out"
 }
 
 # tar_paths_safe reports whether every member name in the gzipped tarball
@@ -803,7 +804,10 @@ crate_target_ok() {
 # .cargo-ok. Always removes its own staging dir on return.
 crate_install() {
   local dir
-  dir=$(mktemp -d "$workdir/crate.XXXXXX")
+  dir=$(mktemp -d "$workdir/crate.XXXXXX") || {
+    echo "bark: library code: $1@$2: no work directory; left out" >&2
+    return 0
+  }
   _crate_install "$dir" "$@"
   chmod -R u+rwX "$dir" 2>/dev/null
   rm -rf "$dir" "$dir.err"
@@ -873,7 +877,9 @@ _crate_install() {
     echo "bark: library code: $spec: couldn't remove its links; left out" >&2
     return 0
   fi
-  if [ -n "$(find "$top" ! -type f ! -type d -print 2>/dev/null | head -n 1)" ]; then
+  local bad=""
+  bad=$(find "$top" ! -type f ! -type d -print -quit 2>/dev/null) || bad=error
+  if [ -n "$bad" ]; then
     echo "bark: library code: $spec: special file in archive; left out" >&2
     return 0
   fi

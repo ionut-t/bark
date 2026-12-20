@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1863,6 +1865,20 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		"fi\n" +
 		"if [ -n \"$out\" ]; then cp \"$src\" \"$out\"; else cat \"$src\" || exit 23; fi\n"
 
+	runScript := func(t *testing.T, checkout string, env []string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "bash", script)
+		cmd.WaitDelay = 5 * time.Second
+		cmd.Dir = checkout
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, ctx.Err(), "script timed out:\n%s", string(out))
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+
 	type result struct {
 		calls     []string
 		cargoHome string
@@ -1886,17 +1902,13 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), fill(fakeCurl), 0o755))
 
-		cmd := exec.Command("bash", script)
-		cmd.Dir = checkout
-		cmd.Env = append([]string{
+		out := runScript(t, checkout, append([]string{
 			"PATH=" + bin + ":/usr/bin:/bin",
 			"GH_TOKEN=secret",
 			"PR_NUMBER=7",
 			"RUNNER_TEMP=" + dir,
 			"CARGO_HOME=" + cargoHome,
-		}, env...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
+		}, env...))
 		left, err := filepath.Glob(filepath.Join(dir, "bark-packages.*"))
 		require.NoError(t, err)
 		assert.Empty(t, left, "the work directory is removed on exit")
@@ -1910,7 +1922,7 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		}
 		res.cargoHome = cargoHome
 		res.checkout = checkout
-		res.out = string(out)
+		res.out = out
 		return res
 	}
 
@@ -2008,18 +2020,49 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		assert.FileExists(t, filepath.Join(res.cargoHome, "registry/src/index.crates.io-bark/redir-1.0.0/.cargo-ok"))
 	})
 
+	t.Run("failed HEAD with large Content-Length does not skip crate", func(t *testing.T) {
+		crates := t.TempDir()
+		_, sum := packCrate(t, crates, "failhead", "1.0.0",
+			tarEntry{name: "failhead-1.0.0/src/lib.rs", data: []byte("pub fn ok() {}\n")},
+		)
+		bark := "if [ \"$n\" = 1 ]; then printf '%s\\n' 'crate failhead@1.0.0 sha256:" + sum + "'; fi\n"
+
+		dir := t.TempDir()
+		bin, checkout, cargoHome := filepath.Join(dir, "bin"), filepath.Join(dir, "checkout"), filepath.Join(dir, "cargo")
+		require.NoError(t, os.MkdirAll(bin, 0o755))
+		require.NoError(t, os.MkdirAll(checkout, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "bark"), []byte("#!/bin/bash\n"+
+			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
+		failHeadCurl := "#!/bin/bash\n" +
+			"for a in \"$@\"; do [ \"$a\" = -I ] || [ \"$a\" = -fsSIL ] && { printf 'HTTP/2 200\\r\\nContent-Length: 999999999\\r\\n\\r\\n'; exit 22; }; done\n" +
+			"cat \"" + filepath.Join(crates, "failhead-1.0.0.crate") + "\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(failHeadCurl), 0o755))
+
+		runScript(t, checkout, []string{
+			"PATH=" + bin + ":/usr/bin:/bin",
+			"GH_TOKEN=secret",
+			"PR_NUMBER=7",
+			"RUNNER_TEMP=" + dir,
+			"CARGO_HOME=" + cargoHome,
+			"BARK_LIBRARY_MAX_SIZE=1",
+		})
+		assert.FileExists(t, filepath.Join(cargoHome, "registry/src/index.crates.io-bark/failhead-1.0.0/.cargo-ok"))
+	})
+
 	t.Run("rejects streamed GET over max size when Content-Length is omitted", func(t *testing.T) {
 		crates := t.TempDir()
-		bigData := bytes.Repeat([]byte("x"), 1048576+1024)
+		// Larger than 1 MB cap plus typical pipe buffer so curl hits EPIPE/SIGPIPE
+		// before finishing if the pipe bounds the GET.
+		bigData := bytes.Repeat([]byte("x"), 2*1048576)
 		sum := fmt.Sprintf("%x", sha256.Sum256(bigData))
 		require.NoError(t, os.WriteFile(filepath.Join(crates, "stream-1.0.0.crate"), bigData, 0o644))
-		// No Content-Length in HEAD, and make fakeCurl stream without checking --max-filesize.
+		// No Content-Length in HEAD, and make curl ignore --max-filesize.
 		head := "HTTP/2 200\r\n\r\n"
 		require.NoError(t, os.WriteFile(filepath.Join(crates, "head.stream-1.0.0.crate"), []byte(head), 0o644))
 		bark := "if [ \"$n\" = 1 ]; then printf '%s\\n' 'crate stream@1.0.0 sha256:" + sum + "'; fi\n"
 
-		// Use a custom curl that ignores --max-filesize to prove the pipe bound works.
 		dir := t.TempDir()
+		finished := filepath.Join(dir, "curl-finished")
 		bin, checkout, cargoHome := filepath.Join(dir, "bin"), filepath.Join(dir, "checkout"), filepath.Join(dir, "cargo")
 		require.NoError(t, os.MkdirAll(bin, 0o755))
 		require.NoError(t, os.MkdirAll(checkout, 0o755))
@@ -2027,23 +2070,20 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
 		streamCurl := "#!/bin/bash\n" +
 			"for a in \"$@\"; do [ \"$a\" = -I ] || [ \"$a\" = -fsSIL ] && { printf 'HTTP/2 200\\r\\n\\r\\n'; exit 0; }; done\n" +
-			"cat \"" + filepath.Join(crates, "stream-1.0.0.crate") + "\" || exit 23\n"
+			"cat \"" + filepath.Join(crates, "stream-1.0.0.crate") + "\" && touch \"" + finished + "\"\n"
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(streamCurl), 0o755))
 
-		cmd := exec.Command("bash", script)
-		cmd.Dir = checkout
-		cmd.Env = []string{
+		out := runScript(t, checkout, []string{
 			"PATH=" + bin + ":/usr/bin:/bin",
 			"GH_TOKEN=secret",
 			"PR_NUMBER=7",
 			"RUNNER_TEMP=" + dir,
 			"CARGO_HOME=" + cargoHome,
 			"BARK_LIBRARY_MAX_SIZE=1",
-		}
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
+		})
+		assert.NoFileExists(t, finished, "pipe should cut curl off before it finishes writing")
 		assert.NoDirExists(t, filepath.Join(cargoHome, "registry/src/index.crates.io-bark/stream-1.0.0"))
-		assert.Contains(t, string(out), "over library-code-max-size")
+		assert.Contains(t, out, "over library-code-max-size")
 	})
 
 	t.Run("rejects crate with FIFO entry including .cargo-ok", func(t *testing.T) {
@@ -2085,7 +2125,52 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 		for _, c := range res.calls {
 			assert.NotContains(t, c, "leftover:", "staging dir leaked: %s", c)
 		}
-		entries, _ := os.ReadDir(filepath.Join(res.cargoHome, "registry/src/index.crates.io-bark"))
+		entries, err := os.ReadDir(filepath.Join(res.cargoHome, "registry/src/index.crates.io-bark"))
+		require.NoError(t, err)
+		for _, e := range entries {
+			assert.False(t, strings.HasPrefix(e.Name(), ".bark-stage."), "hidden stage dir left behind: %s", e.Name())
+		}
+	})
+
+	t.Run("cleans up hidden stage dir when final mv fails", func(t *testing.T) {
+		crates := t.TempDir()
+		_, sum := packCrate(t, crates, "racy", "1.0.0",
+			tarEntry{name: "racy-1.0.0/src/lib.rs", data: []byte("pub fn hi() {}\n")},
+		)
+		bark := "if [ \"$n\" = 1 ]; then printf '%s\\n' 'crate racy@1.0.0 sha256:" + sum + "'; fi\n"
+
+		dir := t.TempDir()
+		bin, checkout, cargoHome := filepath.Join(dir, "bin"), filepath.Join(dir, "checkout"), filepath.Join(dir, "cargo")
+		regDir := filepath.Join(cargoHome, "registry/src/index.crates.io-bark")
+		require.NoError(t, os.MkdirAll(bin, 0o755))
+		require.NoError(t, os.MkdirAll(checkout, 0o755))
+		require.NoError(t, os.MkdirAll(regDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "bark"), []byte("#!/bin/bash\n"+
+			"n=$(cat \""+dir+"/n\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \""+dir+"/n\"\n"+bark), 0o755))
+		fill := func(s string) []byte {
+			return []byte(strings.NewReplacer("LOGFILE", filepath.Join(dir, "calls.log"), "CRATES", crates).Replace(s))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), fill(fakeCurl), 0o755))
+		// Wrap mv so the cross-dir move into .bark-stage.* succeeds, then the
+		// final same-dir rename to racy-1.0.0 fails.
+		realMv, err := exec.LookPath("mv")
+		require.NoError(t, err)
+		fakeMv := "#!/bin/bash\n" +
+			"if [[ \"$2\" == */index.crates.io-bark/racy-1.0.0 ]]; then exit 1; fi\n" +
+			"exec \"" + realMv + "\" \"$@\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "mv"), []byte(fakeMv), 0o755))
+
+		out := runScript(t, checkout, []string{
+			"PATH=" + bin + ":/usr/bin:/bin",
+			"GH_TOKEN=secret",
+			"PR_NUMBER=7",
+			"RUNNER_TEMP=" + dir,
+			"CARGO_HOME=" + cargoHome,
+		})
+		assert.Contains(t, out, "racy@1.0.0: couldn't install it; left out")
+		assert.NoDirExists(t, filepath.Join(regDir, "racy-1.0.0"))
+		entries, err := os.ReadDir(regDir)
+		require.NoError(t, err)
 		for _, e := range entries {
 			assert.False(t, strings.HasPrefix(e.Name(), ".bark-stage."), "hidden stage dir left behind: %s", e.Name())
 		}
