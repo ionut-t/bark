@@ -754,30 +754,86 @@ func prDiff(ctx context.Context, prNumber string, rules ignoreRules) (diff strin
 
 var diffFileHeaderRe = regexp.MustCompile(`^diff --git a/.+ b/(.+)$`)
 
-// filterDiff removes the file sections of a unified git diff whose path the
-// rules ignore, and returns what's left, the paths it removed and their
-// sections.
+// filterDiff removes the file sections of a unified git diff whose new path
+// the rules ignore, and returns what's left, the paths it removed and their
+// whole sections.
+//
+// A section is not removed whole when it renames a path the rules don't
+// ignore to one they do (api.go to api.pb.go): git's ignore pathspecs
+// would show that old file as deleted, so the review has to see it moved
+// out of view. Its header is kept (the diff --git line and the extended
+// lines up to ---, +++, Binary files or the first hunk) and its content is
+// dropped. A copy leaves the old file in place, so it is removed whole. A
+// rename from an ignored path to a reviewed one is not removed at all.
+//
+// The old path is the one "rename from" says, as the diff --git line can't
+// tell where it ends. If a quoted one can't be decoded it counts as not
+// ignored: a header shown by mistake costs little, a hidden removal is the
+// bug. This doesn't cover a quoted diff --git line, which diffFileHeaderRe
+// doesn't match: its section is kept whole.
 func filterDiff(diff string, rules ignoreRules) (string, []string, string) {
 	lines := strings.Split(diff, "\n")
 	out := make([]string, 0, len(lines))
 	var ignored, removed []string
-	skip := false
 
-	for _, line := range lines {
-		if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
-			skip = rules.matches(m[1])
-			if skip {
-				ignored = append(ignored, m[1])
-			}
+	start := 0
+	newPath := ""
+	flush := func(end int) {
+		section := lines[start:end]
+		if newPath == "" || !rules.matches(newPath) {
+			out = append(out, section...)
+			return
 		}
-		if skip {
-			removed = append(removed, line)
-		} else {
-			out = append(out, line)
+
+		ignored = append(ignored, newPath)
+		removed = append(removed, section...)
+		if renamedFromReviewed(section, rules) {
+			out = append(out, renameHeader(section)...)
 		}
 	}
 
+	for i, line := range lines {
+		if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
+			flush(i)
+			start, newPath = i, m[1]
+		}
+	}
+	flush(len(lines))
+
 	return strings.Join(out, "\n"), ignored, strings.Join(removed, "\n")
+}
+
+// renameHeader returns the lines of a section's header: its diff --git line
+// and the extended lines that follow, up to the first line of content.
+func renameHeader(section []string) []string {
+	for i, line := range section[1:] {
+		if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "Binary files ") ||
+			strings.HasPrefix(line, "GIT binary patch") {
+			return section[:i+1]
+		}
+	}
+	return section
+}
+
+// renamedFromReviewed reports whether a section renames a path rules don't
+// ignore. It is false for any other section, a copy too.
+func renamedFromReviewed(section []string, rules ignoreRules) bool {
+	for _, line := range renameHeader(section) {
+		from, ok := strings.CutPrefix(line, "rename from ")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(from, `"`) {
+			u, err := strconv.Unquote(from)
+			if err != nil {
+				return true
+			}
+			from = u
+		}
+		return !rules.matches(from)
+	}
+	return false
 }
 
 // changedPaths runs cmd, a git command that lists paths with --name-only

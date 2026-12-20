@@ -299,6 +299,231 @@ func TestFilterDiffMatchesWholePaths(t *testing.T) {
 	assert.NotContains(t, got, "+sum")
 }
 
+func TestFilterDiffRenames(t *testing.T) {
+	rules, err := parseIgnore("")
+	require.NoError(t, err)
+
+	renameToPB := strings.Join([]string{
+		"diff --git a/api.go b/api.pb.go",
+		"similarity index 80%",
+		"rename from api.go",
+		"rename to api.pb.go",
+		"index 1111111..2222222 100644",
+		"--- a/api.go",
+		"+++ b/api.pb.go",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+	}, "\n")
+	renameToPBHeader := strings.Join([]string{
+		"diff --git a/api.go b/api.pb.go",
+		"similarity index 80%",
+		"rename from api.go",
+		"rename to api.pb.go",
+		"index 1111111..2222222 100644",
+	}, "\n")
+	reviewed := "diff --git a/main.go b/main.go\n+main"
+
+	tests := []struct {
+		name        string
+		section     string
+		wantKept    string
+		wantIgnored []string
+	}{
+		{
+			name:        "reviewed file renamed to an ignored name keeps its header",
+			section:     renameToPB,
+			wantKept:    renameToPBHeader,
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a pure rename keeps its header",
+			section: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 100%",
+				"rename from api.go",
+				"rename to api.pb.go",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 100%",
+				"rename from api.go",
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a binary rename keeps its header, not its content line",
+			section: strings.Join([]string{
+				"diff --git a/a.bin b/a.lock",
+				"similarity index 90%",
+				"rename from a.bin",
+				"rename to a.lock",
+				"Binary files a/a.bin and b/a.lock differ",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/a.bin b/a.lock",
+				"similarity index 90%",
+				"rename from a.bin",
+				"rename to a.lock",
+			}, "\n"),
+			wantIgnored: []string{"a.lock"},
+		},
+		{
+			name: "mode lines are part of the kept header",
+			section: strings.Join([]string{
+				"diff --git a/run b/run.lock",
+				"old mode 100644",
+				"new mode 100755",
+				"similarity index 90%",
+				"rename from run",
+				"rename to run.lock",
+				"--- a/run",
+				"+++ b/run.lock",
+				"@@ -1 +1 @@",
+				"-rename from fake",
+				"+x",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/run b/run.lock",
+				"old mode 100644",
+				"new mode 100755",
+				"similarity index 90%",
+				"rename from run",
+				"rename to run.lock",
+			}, "\n"),
+			wantIgnored: []string{"run.lock"},
+		},
+		{
+			name: "an ignored file renamed to another ignored name is dropped",
+			section: strings.Join([]string{
+				"diff --git a/old.lock b/new.lock",
+				"similarity index 100%",
+				"rename from old.lock",
+				"rename to new.lock",
+			}, "\n"),
+			wantIgnored: []string{"new.lock"},
+		},
+		{
+			name: "an ignored file renamed to a reviewed name is kept whole",
+			section: strings.Join([]string{
+				"diff --git a/api.pb.go b/api.go",
+				"similarity index 80%",
+				"rename from api.pb.go",
+				"rename to api.go",
+				"--- a/api.pb.go",
+				"+++ b/api.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/api.pb.go b/api.go",
+				"similarity index 80%",
+				"rename from api.pb.go",
+				"rename to api.go",
+				"--- a/api.pb.go",
+				"+++ b/api.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+		},
+		{
+			name: "a copy to an ignored name is dropped",
+			section: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 80%",
+				"copy from api.go",
+				"copy to api.pb.go",
+				"--- a/api.go",
+				"+++ b/api.pb.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a quoted old path that decodes is read",
+			section: strings.Join([]string{
+				`diff --git a/caf\303\251.go b/api.pb.go`,
+				"similarity index 100%",
+				`rename from "caf\303\251.go"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				`diff --git a/caf\303\251.go b/api.pb.go`,
+				"similarity index 100%",
+				`rename from "caf\303\251.go"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a quoted old path that is ignored once decoded is dropped",
+			section: strings.Join([]string{
+				"diff --git a/x b/api.pb.go",
+				"similarity index 100%",
+				`rename from "caf\303\251.lock"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a quoted old path that doesn't decode is treated as not ignored",
+			section: strings.Join([]string{
+				"diff --git a/x b/api.pb.go",
+				"similarity index 100%",
+				`rename from "bad\q.lock"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/x b/api.pb.go",
+				"similarity index 100%",
+				`rename from "bad\q.lock"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			// The header's new path is read by diffFileHeaderRe, which is out
+			// of scope here; the old path is what rename from says.
+			name:        "a path with b/ in it is read from rename from",
+			section:     "diff --git a/dir b/x.go b/dir b/x.lock\nsimilarity index 100%\nrename from dir b/x.go\nrename to dir b/x.lock",
+			wantKept:    "diff --git a/dir b/x.go b/dir b/x.lock\nsimilarity index 100%\nrename from dir b/x.go\nrename to dir b/x.lock",
+			wantIgnored: []string{"x.lock"},
+		},
+		{
+			name:        "a plain ignored file is dropped",
+			section:     "diff --git a/go.sum b/go.sum\n+sum",
+			wantIgnored: []string{"go.sum"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diff := reviewed + "\n" + tt.section + "\n" + "diff --git a/last.go b/last.go\n+last"
+
+			got, ignored, removed := filterDiff(diff, rules)
+
+			want := reviewed
+			if tt.wantKept != "" {
+				want += "\n" + tt.wantKept
+			}
+			want += "\n" + "diff --git a/last.go b/last.go\n+last"
+			assert.Equal(t, want, got)
+			assert.Equal(t, tt.wantIgnored, ignored)
+
+			if len(tt.wantIgnored) > 0 {
+				assert.Equal(t, tt.section, removed, "removed holds the whole section")
+			} else {
+				assert.Empty(t, removed)
+			}
+		})
+	}
+}
+
 func TestCheckIgnoreFile(t *testing.T) {
 	dir := newDivergedRepo(t)
 	assert.NoError(t, CheckIgnoreFile(t.Context()), "no file is fine")
