@@ -1280,8 +1280,8 @@ func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 }
 
 // setIgnored records the files the change touches, paths. If Diff is empty,
-// all of them are ignored (Ignored). Otherwise the ignored ones are named in
-// Notes (noteLeftOut).
+// all of them are ignored (Ignored). Otherwise noteLeftOut records the
+// ignored ones in LeftOut and adds their count to Notes.
 func (r *ReviewDiff) setIgnored(ctx context.Context, paths []string) {
 	if r.Diff == "" {
 		r.Ignored = paths

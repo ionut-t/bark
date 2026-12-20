@@ -124,10 +124,12 @@ func FormatLeftOut(paths []string) string {
 }
 
 // safeToName reports whether path can be named in a list item: valid
-// UTF-8 of printable characters (unicode.IsPrint: no control or format
-// characters, no line or paragraph separators, no spaces but U+0020), and
-// no backtick, so it can't end its code span, break a line, hide text or
-// show as another name.
+// UTF-8, so the request's JSON keeps its bytes, of printable characters
+// (unicode.IsPrint: no control or format characters, no line or paragraph
+// separators, no spaces but U+0020), and no backtick, so it can't end its
+// code span or break the list. That is all it guards: the list is the
+// author's text, read as is by the model, not rendered, so a name that
+// looks like another one (a combining mark, spaces at its ends) is named.
 func safeToName(path string) bool {
 	return utf8.ValidString(path) && !strings.ContainsFunc(path, func(c rune) bool {
 		return c == '`' || !unicode.IsPrint(c)
