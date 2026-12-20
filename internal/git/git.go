@@ -752,32 +752,161 @@ func prDiff(ctx context.Context, prNumber string, rules ignoreRules) (diff strin
 	return diff, ignored, removed, nil
 }
 
-var diffFileHeaderRe = regexp.MustCompile(`^diff --git a/.+ b/(.+)$`)
-
-// filterDiff removes the file sections of a unified git diff whose path the
-// rules ignore, and returns what's left, the paths it removed and their
-// sections.
+// filterDiff removes the file sections of a unified git diff whose new path
+// the rules ignore, and returns what's left, the paths it removed and their
+// whole sections.
+//
+// A section starts at every line that starts with "diff --git ", quoted
+// path or not. Its new path is the one "rename to" or "copy to" says, or
+// else the one both halves of the header repeat (a/<p> b/<p>, or the two
+// quoted strings of a header with a quoted path). A section with no path
+// found that way is kept whole: showing an ignored file costs tokens,
+// hiding a reviewed one is the bug.
+//
+// A section is not removed whole when it renames a path the rules don't
+// ignore to one they do (api.go to api.pb.go): git's ignore pathspecs
+// would show that old file as deleted, so the review has to see it moved
+// out of view. Its header is kept (the diff --git line and the extended
+// lines up to ---, +++, Binary files or the first hunk) and its content is
+// dropped. The old path is the one "rename from" says; if a quoted one
+// can't be decoded it counts as not ignored. A copy leaves the old file in
+// place, so it is removed whole. A rename from an ignored path to a
+// reviewed one is not removed at all.
+//
+// This doesn't cover a header git itself wouldn't write: a "diff --git"
+// line of a combined diff (diff --cc), a rename line a path can't be read
+// from, or two different paths with no rename or copy line. Those sections
+// are kept whole.
 func filterDiff(diff string, rules ignoreRules) (string, []string, string) {
 	lines := strings.Split(diff, "\n")
 	out := make([]string, 0, len(lines))
 	var ignored, removed []string
-	skip := false
 
-	for _, line := range lines {
-		if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
-			skip = rules.matches(m[1])
-			if skip {
-				ignored = append(ignored, m[1])
-			}
+	start := 0
+	flush := func(end int) {
+		section := lines[start:end]
+		path, ok := sectionNewPath(section)
+		if !ok || !rules.matches(path) {
+			out = append(out, section...)
+			return
 		}
-		if skip {
-			removed = append(removed, line)
-		} else {
-			out = append(out, line)
+
+		ignored = append(ignored, path)
+		removed = append(removed, section...)
+		if renamedFromReviewed(section, rules) {
+			out = append(out, renameHeader(section)...)
 		}
 	}
 
+	for i, line := range lines {
+		if strings.HasPrefix(line, fileHeader) {
+			flush(i)
+			start = i
+		}
+	}
+	flush(len(lines))
+
 	return strings.Join(out, "\n"), ignored, strings.Join(removed, "\n")
+}
+
+// sectionNewPath returns the new path of a file section of a diff, and false
+// if it can't tell, or the section has no "diff --git " line (what comes
+// before the first file).
+func sectionNewPath(section []string) (string, bool) {
+	if len(section) == 0 || !strings.HasPrefix(section[0], fileHeader) {
+		return "", false
+	}
+
+	for _, line := range renameHeader(section) {
+		for _, prefix := range []string{"rename to ", "copy to "} {
+			if to, ok := strings.CutPrefix(line, prefix); ok {
+				return unquoteGitPath(to)
+			}
+		}
+	}
+
+	return headerNewPath(strings.TrimPrefix(section[0], fileHeader))
+}
+
+// headerNewPath reads the path of a file git didn't rename or copy from
+// what follows "diff --git ": the same path twice, either both unquoted
+// with a/ and b/, or both quoted. It doesn't reuse headerPath (rank.go):
+// that guesses where the new path starts with LastIndex, which is fine for
+// ranking files but not for deciding which to ignore or pick. This
+// returns a path only when the header says it exactly.
+func headerNewPath(rest string) (string, bool) {
+	if strings.HasPrefix(rest, `"`) {
+		first, err := strconv.QuotedPrefix(rest)
+		if err != nil || !strings.HasPrefix(rest[len(first):], " ") {
+			return "", false
+		}
+		second, err := strconv.QuotedPrefix(rest[len(first)+1:])
+		if err != nil || len(first)+1+len(second) != len(rest) {
+			return "", false
+		}
+		a, errA := strconv.Unquote(first)
+		b, errB := strconv.Unquote(second)
+		a, okA := strings.CutPrefix(a, "a/")
+		b, okB := strings.CutPrefix(b, "b/")
+		if errA != nil || errB != nil || !okA || !okB || a != b {
+			return "", false
+		}
+		return b, true
+	}
+
+	// "a/" + p + " b/" + p: 5 bytes of syntax and p twice.
+	if n := len(rest) - 5; n > 0 && n%2 == 0 {
+		p := rest[2 : 2+n/2]
+		if rest == "a/"+p+" b/"+p {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// unquoteGitPath decodes a path as git prints it after "rename from " or
+// "rename to ": in C-style quotes if it has unusual characters. It is false
+// if a quoted path can't be decoded. It reads git's default quoting
+// (core.quotePath on: bytes outside ASCII are octal escapes), which is what
+// GitHub's pull request diff uses, the only input filterDiff and
+// pickSections read. A raw non-UTF-8 byte needs core.quotePath=false; it
+// would not decode exactly.
+func unquoteGitPath(p string) (string, bool) {
+	if !strings.HasPrefix(p, `"`) {
+		return p, true
+	}
+	u, err := strconv.Unquote(p)
+	return u, err == nil
+}
+
+// renameHeader returns the lines of a section's header: its diff --git line
+// and the extended lines that follow, up to the first line of content.
+func renameHeader(section []string) []string {
+	for i, line := range section[1:] {
+		if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") ||
+			strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "Binary files ") ||
+			strings.HasPrefix(line, "GIT binary patch") {
+			return section[:i+1]
+		}
+	}
+	return section
+}
+
+// renamedFromReviewed reports whether a section renames a path rules don't
+// ignore. It is false for any other section, a copy too.
+func renamedFromReviewed(section []string, rules ignoreRules) bool {
+	for _, line := range renameHeader(section) {
+		from, ok := strings.CutPrefix(line, "rename from ")
+		if !ok {
+			continue
+		}
+		from, ok = unquoteGitPath(from)
+		if !ok {
+			return true
+		}
+		return !rules.matches(from)
+	}
+	return false
 }
 
 // changedPaths runs cmd, a git command that lists paths with --name-only
@@ -1555,38 +1684,55 @@ func (r ReviewDiff) PathsDiff(ctx context.Context, pathspecs []string, keep func
 
 // pickSections returns the file sections of diff whose new path keep
 // picks, or, for a rename or copy, whose old path it picks: moving a
-// file away changes what it governed.
+// file away changes what it governed. Sections are split and their paths
+// read as filterDiff does; one with no known new path isn't picked, nor by
+// an old path that can't be decoded.
 func pickSections(diff string, keep func(path string) bool) string {
-	var out, section []string
-	take := false
-	flush := func() {
-		if take {
+	lines := strings.Split(diff, "\n")
+	var out []string
+
+	start := 0
+	flush := func(end int) {
+		section := lines[start:end]
+		if pickedSection(section, keep) {
 			out = append(out, section...)
 		}
-		section, take = nil, false
 	}
 
-	inHunk := false
-	for line := range strings.SplitSeq(diff, "\n") {
-		if m := diffFileHeaderRe.FindStringSubmatch(line); m != nil {
-			flush()
-			take, inHunk = keep(m[1]), false
+	for i, line := range lines {
+		if strings.HasPrefix(line, fileHeader) {
+			flush(i)
+			start = i
 		}
-		switch {
-		case strings.HasPrefix(line, "@@ "):
-			inHunk = true
-		case !inHunk && !take && (strings.HasPrefix(line, "rename from ") || strings.HasPrefix(line, "copy from ")):
-			_, from, _ := strings.Cut(line, " from ")
-			if u, err := strconv.Unquote(from); err == nil {
-				from = u
-			}
-			take = keep(from)
-		}
-		section = append(section, line)
-
 	}
-	flush()
+	flush(len(lines))
+
 	return strings.Join(out, "\n")
+}
+
+// pickedSection reports whether keep picks a file section of a diff by its
+// new path or, for a rename or copy, its old one.
+func pickedSection(section []string, keep func(path string) bool) bool {
+	path, ok := sectionNewPath(section)
+	if !ok {
+		return false
+	}
+	if keep(path) {
+		return true
+	}
+
+	for _, line := range renameHeader(section) {
+		from, ok := strings.CutPrefix(line, "rename from ")
+		if !ok {
+			from, ok = strings.CutPrefix(line, "copy from ")
+		}
+		if !ok {
+			continue
+		}
+		from, ok = unquoteGitPath(from)
+		return ok && keep(from)
+	}
+	return false
 }
 
 // searchSource returns where Grep and RepoFile look: a revision, ":" for the

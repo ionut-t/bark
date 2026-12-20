@@ -299,6 +299,460 @@ func TestFilterDiffMatchesWholePaths(t *testing.T) {
 	assert.NotContains(t, got, "+sum")
 }
 
+func TestFilterDiffRenames(t *testing.T) {
+	rules, err := parseIgnore("")
+	require.NoError(t, err)
+
+	renameToPB := strings.Join([]string{
+		"diff --git a/api.go b/api.pb.go",
+		"similarity index 80%",
+		"rename from api.go",
+		"rename to api.pb.go",
+		"index 1111111..2222222 100644",
+		"--- a/api.go",
+		"+++ b/api.pb.go",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+	}, "\n")
+	renameToPBHeader := strings.Join([]string{
+		"diff --git a/api.go b/api.pb.go",
+		"similarity index 80%",
+		"rename from api.go",
+		"rename to api.pb.go",
+		"index 1111111..2222222 100644",
+	}, "\n")
+	reviewed := "diff --git a/main.go b/main.go\n+main"
+
+	tests := []struct {
+		name        string
+		section     string
+		wantKept    string
+		wantIgnored []string
+	}{
+		{
+			name:        "reviewed file renamed to an ignored name keeps its header",
+			section:     renameToPB,
+			wantKept:    renameToPBHeader,
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a pure rename keeps its header",
+			section: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 100%",
+				"rename from api.go",
+				"rename to api.pb.go",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 100%",
+				"rename from api.go",
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name: "a binary rename keeps its header, not its content line",
+			section: strings.Join([]string{
+				"diff --git a/a.bin b/a.lock",
+				"similarity index 90%",
+				"rename from a.bin",
+				"rename to a.lock",
+				"Binary files a/a.bin and b/a.lock differ",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/a.bin b/a.lock",
+				"similarity index 90%",
+				"rename from a.bin",
+				"rename to a.lock",
+			}, "\n"),
+			wantIgnored: []string{"a.lock"},
+		},
+		{
+			name: "mode lines are part of the kept header",
+			section: strings.Join([]string{
+				"diff --git a/run b/run.lock",
+				"old mode 100644",
+				"new mode 100755",
+				"similarity index 90%",
+				"rename from run",
+				"rename to run.lock",
+				"--- a/run",
+				"+++ b/run.lock",
+				"@@ -1 +1 @@",
+				"-rename from fake",
+				"+x",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/run b/run.lock",
+				"old mode 100644",
+				"new mode 100755",
+				"similarity index 90%",
+				"rename from run",
+				"rename to run.lock",
+			}, "\n"),
+			wantIgnored: []string{"run.lock"},
+		},
+		{
+			name: "an ignored file renamed to another ignored name is dropped",
+			section: strings.Join([]string{
+				"diff --git a/old.lock b/new.lock",
+				"similarity index 100%",
+				"rename from old.lock",
+				"rename to new.lock",
+			}, "\n"),
+			wantIgnored: []string{"new.lock"},
+		},
+		{
+			name: "an ignored file renamed to a reviewed name is kept whole",
+			section: strings.Join([]string{
+				"diff --git a/api.pb.go b/api.go",
+				"similarity index 80%",
+				"rename from api.pb.go",
+				"rename to api.go",
+				"--- a/api.pb.go",
+				"+++ b/api.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/api.pb.go b/api.go",
+				"similarity index 80%",
+				"rename from api.pb.go",
+				"rename to api.go",
+				"--- a/api.pb.go",
+				"+++ b/api.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+		},
+		{
+			name: "a copy to an ignored name is dropped",
+			section: strings.Join([]string{
+				"diff --git a/api.go b/api.pb.go",
+				"similarity index 80%",
+				"copy from api.go",
+				"copy to api.pb.go",
+				"--- a/api.go",
+				"+++ b/api.pb.go",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			// Not Git output (Git never writes an escape it can't decode): it
+			// covers the decoder's failure. TestFilterDiffGitOutput has the
+			// real quoted headers.
+			name: "a quoted old path that doesn't decode is treated as not ignored",
+			section: strings.Join([]string{
+				"diff --git a/x b/api.pb.go",
+				"similarity index 100%",
+				`rename from "bad\q.lock"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantKept: strings.Join([]string{
+				"diff --git a/x b/api.pb.go",
+				"similarity index 100%",
+				`rename from "bad\q.lock"`,
+				"rename to api.pb.go",
+			}, "\n"),
+			wantIgnored: []string{"api.pb.go"},
+		},
+		{
+			name:        "a plain ignored file is dropped",
+			section:     "diff --git a/go.sum b/go.sum\n+sum",
+			wantIgnored: []string{"go.sum"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diff := reviewed + "\n" + tt.section + "\n" + "diff --git a/last.go b/last.go\n+last"
+
+			got, ignored, removed := filterDiff(diff, rules)
+
+			want := reviewed
+			if tt.wantKept != "" {
+				want += "\n" + tt.wantKept
+			}
+			want += "\n" + "diff --git a/last.go b/last.go\n+last"
+			assert.Equal(t, want, got)
+			assert.Equal(t, tt.wantIgnored, ignored)
+
+			if len(tt.wantIgnored) > 0 {
+				assert.Equal(t, tt.section, removed, "removed holds the whole section")
+			} else {
+				assert.Empty(t, removed)
+			}
+		})
+	}
+}
+
+// The fixtures of TestFilterDiffGitOutput are the exact output of
+// `git diff -M --cached` in a temporary repository whose base commit has the
+// files "tab\t.go", "café.go", "dir b/x.go", "q b/z.go" and "old.lock", each
+// with six distinct lines, after these changes were staged:
+//
+//	git mv "tab<TAB>.go" api.pb.go            # then one line appended
+//	git mv café.go café.pb.go                 # then one line appended
+//	git mv "dir b/x.go" "dir b/x.gen"         # then one line appended
+//	echo changed >> "q b/z.go"
+//	git mv old.lock "tab<TAB>.lock"           # no content change
+//
+// Git writes the tab and the é as escapes in quotes, and a trailing tab
+// after a path with a space in ---/+++ lines.
+var gitOutput = map[string]string{
+	"tab.go->api.pb.go": strings.Join([]string{
+		"diff --git \"a/tab\\t.go\" b/api.pb.go",
+		"similarity index 70%",
+		"rename from \"tab\\t.go\"",
+		"rename to api.pb.go",
+		"index b414108..dcac687 100644",
+		"--- \"a/tab\\t.go\"",
+		"+++ b/api.pb.go",
+		"@@ -4,3 +4,4 @@",
+		" 4",
+		" 5",
+		" 6",
+		"+more",
+	}, "\n"),
+	"cafe.go->cafe.pb.go": strings.Join([]string{
+		"diff --git \"a/caf\\303\\251.go\" \"b/caf\\303\\251.pb.go\"",
+		"similarity index 70%",
+		"rename from \"caf\\303\\251.go\"",
+		"rename to \"caf\\303\\251.pb.go\"",
+		"index 0fdf397..28c54b7 100644",
+		"--- \"a/caf\\303\\251.go\"",
+		"+++ \"b/caf\\303\\251.pb.go\"",
+		"@@ -4,3 +4,4 @@ c",
+		" d",
+		" e",
+		" f",
+		"+more",
+	}, "\n"),
+	"dir b/x.go->dir b/x.gen": strings.Join([]string{
+		"diff --git a/dir b/x.go b/dir b/x.gen",
+		"similarity index 70%",
+		"rename from dir b/x.go",
+		"rename to dir b/x.gen",
+		"index 166015b..e07df13 100644",
+		"--- a/dir b/x.go\t",
+		"+++ b/dir b/x.gen\t",
+		"@@ -4,3 +4,4 @@ i",
+		" j",
+		" k",
+		" l",
+		"+more",
+	}, "\n"),
+	"q b/z.go": strings.Join([]string{
+		"diff --git a/q b/z.go b/q b/z.go",
+		"index e4c4be9..45e586b 100644",
+		"--- a/q b/z.go\t",
+		"+++ b/q b/z.go\t",
+		"@@ -4,3 +4,4 @@ o",
+		" p",
+		" q",
+		" r",
+		"+changed",
+	}, "\n"),
+	// Staged on top of the base commit: Cargo.lock with six lines, one
+	// appended, from `git diff`.
+	"Cargo.lock": strings.Join([]string{
+		"diff --git a/Cargo.lock b/Cargo.lock",
+		"index 0fdf397..0f52a85 100644",
+		"--- a/Cargo.lock",
+		"+++ b/Cargo.lock",
+		"@@ -4,3 +4,4 @@ c",
+		" d",
+		" e",
+		" f",
+		"+changed",
+	}, "\n"),
+	// Committed on top of those, then staged: "mod\tified.go" and
+	// "mod\tified.lock" with six lines, one appended to each, and
+	// `git mv "src<TAB>.lock" dst.lock` (an ignored name to an ignored name).
+	"mod\tified.go": strings.Join([]string{
+		"diff --git \"a/mod\\tified.go\" \"b/mod\\tified.go\"",
+		"index 166015b..a87740e 100644",
+		"--- \"a/mod\\tified.go\"",
+		"+++ \"b/mod\\tified.go\"",
+		"@@ -4,3 +4,4 @@ i",
+		" j",
+		" k",
+		" l",
+		"+changed",
+	}, "\n"),
+	"mod\tified.lock": strings.Join([]string{
+		"diff --git \"a/mod\\tified.lock\" \"b/mod\\tified.lock\"",
+		"index 166015b..a87740e 100644",
+		"--- \"a/mod\\tified.lock\"",
+		"+++ \"b/mod\\tified.lock\"",
+		"@@ -4,3 +4,4 @@ i",
+		" j",
+		" k",
+		" l",
+		"+changed",
+	}, "\n"),
+	"src\t.lock->dst.lock": strings.Join([]string{
+		"diff --git \"a/src\\t.lock\" b/dst.lock",
+		"similarity index 100%",
+		"rename from \"src\\t.lock\"",
+		"rename to dst.lock",
+	}, "\n"),
+	"old.lock->tab.lock": strings.Join([]string{
+		"diff --git a/old.lock \"b/tab\\t.lock\"",
+		"similarity index 100%",
+		"rename from old.lock",
+		"rename to \"tab\\t.lock\"",
+	}, "\n"),
+}
+
+// fixtureHeader returns the lines of a fixture up to its first hunk, ---/+++ lines
+// aside: what filterDiff keeps of a rename to an ignored name.
+func fixtureHeader(section string) string {
+	lines := strings.Split(section, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "@@ ") {
+			return strings.Join(lines[:i], "\n")
+		}
+	}
+	return section
+}
+
+func TestFilterDiffGitOutput(t *testing.T) {
+	defaults, err := parseIgnore("")
+	require.NoError(t, err)
+	fullPath, err := parseIgnore("dir b/x.gen\nq b/z.go\n")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name        string
+		rules       ignoreRules
+		sections    []string
+		wantKept    []string
+		wantIgnored []string
+		wantRemoved []string
+	}{
+		{
+			name:        "a quoted rename of a reviewed file to an ignored name keeps its header",
+			rules:       defaults,
+			sections:    []string{"tab.go->api.pb.go"},
+			wantKept:    []string{fixtureHeader(gitOutput["tab.go->api.pb.go"])},
+			wantIgnored: []string{"api.pb.go"},
+			wantRemoved: []string{gitOutput["tab.go->api.pb.go"]},
+		},
+		{
+			name:        "a non-ASCII rename to an ignored name keeps its header",
+			rules:       defaults,
+			sections:    []string{"cafe.go->cafe.pb.go"},
+			wantKept:    []string{fixtureHeader(gitOutput["cafe.go->cafe.pb.go"])},
+			wantIgnored: []string{"café.pb.go"},
+			wantRemoved: []string{gitOutput["cafe.go->cafe.pb.go"]},
+		},
+		{
+			name:        "a quoted ignored section doesn't take the reviewed one after it",
+			rules:       defaults,
+			sections:    []string{"old.lock->tab.lock", "q b/z.go"},
+			wantKept:    []string{gitOutput["q b/z.go"]},
+			wantIgnored: []string{"tab\t.lock"},
+			wantRemoved: []string{gitOutput["old.lock->tab.lock"]},
+		},
+		{
+			name:        "a quoted header after a reviewed file starts a section",
+			rules:       defaults,
+			sections:    []string{"q b/z.go", "tab.go->api.pb.go", "q b/z.go"},
+			wantKept:    []string{gitOutput["q b/z.go"], fixtureHeader(gitOutput["tab.go->api.pb.go"]), gitOutput["q b/z.go"]},
+			wantIgnored: []string{"api.pb.go"},
+			wantRemoved: []string{gitOutput["tab.go->api.pb.go"]},
+		},
+		{
+			name:        "a rename to a name with b/ in it matches the rule for its full path",
+			rules:       fullPath,
+			sections:    []string{"dir b/x.go->dir b/x.gen"},
+			wantKept:    []string{fixtureHeader(gitOutput["dir b/x.go->dir b/x.gen"])},
+			wantIgnored: []string{"dir b/x.gen"},
+			wantRemoved: []string{gitOutput["dir b/x.go->dir b/x.gen"]},
+		},
+		{
+			name:        "an unrenamed file with b/ in its name matches the rule for its full path",
+			rules:       fullPath,
+			sections:    []string{"q b/z.go"},
+			wantIgnored: []string{"q b/z.go"},
+			wantRemoved: []string{gitOutput["q b/z.go"]},
+		},
+		{
+			name:        "a modified file with a quoted path is dropped when a rule ignores it",
+			rules:       defaults,
+			sections:    []string{"mod\tified.go", "mod\tified.lock", "q b/z.go"},
+			wantKept:    []string{gitOutput["mod\tified.go"], gitOutput["q b/z.go"]},
+			wantIgnored: []string{"mod\tified.lock"},
+			wantRemoved: []string{gitOutput["mod\tified.lock"]},
+		},
+		{
+			name:        "a quoted ignored rename source to an ignored name is dropped whole",
+			rules:       defaults,
+			sections:    []string{"src\t.lock->dst.lock", "q b/z.go"},
+			wantKept:    []string{gitOutput["q b/z.go"]},
+			wantIgnored: []string{"dst.lock"},
+			wantRemoved: []string{gitOutput["src\t.lock->dst.lock"]},
+		},
+		{
+			name:     "a file with b/ in its name that no rule names is kept",
+			rules:    defaults,
+			sections: []string{"q b/z.go"},
+			wantKept: []string{gitOutput["q b/z.go"]},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var diff []string
+			for _, s := range tt.sections {
+				diff = append(diff, gitOutput[s])
+			}
+
+			got, ignored, removed := filterDiff(strings.Join(diff, "\n"), tt.rules)
+
+			assert.Equal(t, strings.Join(tt.wantKept, "\n"), got)
+			assert.Equal(t, tt.wantIgnored, ignored)
+			assert.Equal(t, strings.Join(tt.wantRemoved, "\n"), removed)
+		})
+	}
+}
+
+// A header Bark can't read starts a section and has no known path: it is
+// kept whole, never ignored.
+func TestFilterDiffKeepsUnreadableHeaders(t *testing.T) {
+	rules, err := parseIgnore("")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{name: "no paths", header: "diff --git garbage"},
+		{name: "unequal paths and no rename lines", header: "diff --git a/x.go b/api.pb.go"},
+		{name: "unterminated quote", header: "diff --git \"a/x.go b/api.pb.go"},
+		{name: "mixed quoting and no rename lines", header: "diff --git a/api.pb.go \"b/api.pb.go\""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diff := "diff --git a/go.sum b/go.sum\n+sum\n" + tt.header + "\n+kept\ndiff --git a/main.go b/main.go\n+main"
+
+			got, ignored, removed := filterDiff(diff, rules)
+
+			assert.Equal(t, tt.header+"\n+kept\ndiff --git a/main.go b/main.go\n+main", got)
+			assert.Equal(t, []string{"go.sum"}, ignored)
+			assert.Equal(t, "diff --git a/go.sum b/go.sum\n+sum", removed)
+		})
+	}
+}
+
 func TestCheckIgnoreFile(t *testing.T) {
 	dir := newDivergedRepo(t)
 	assert.NoError(t, CheckIgnoreFile(t.Context()), "no file is fine")
