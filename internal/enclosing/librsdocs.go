@@ -115,14 +115,14 @@ type rsMod struct {
 	pathBase          string
 	fileMountsUnknown bool
 	block             *node
-	src      []byte
-	baseByte uint32
-	decls    map[string][]rsDecl
-	mods     map[string][]rsDecl
-	uses     map[string][]rsUseEntry
-	globs    []rsUseEntry
-	impls    []rsImpl
-	loaded   map[string]rsSubmodResult
+	src               []byte
+	baseByte          uint32
+	decls             map[string][]rsDecl
+	mods              map[string][]rsDecl
+	uses              map[string][]rsUseEntry
+	globs             []rsUseEntry
+	impls             []rsImpl
+	loaded            map[string]rsSubmodResult
 
 	macroDefs         []rsMacroDef
 	macroInvocs       []rsMacroInvoc

@@ -1987,7 +1987,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		var localErr error
 		r.Diff, r.Cut, localErr = rangeDiff(ctx, meta.HeadSHA, local, params.limit)
 		if localErr != nil {
-			return fmt.Errorf("%w (the local diff of its commits failed too: %v)", err, localErr)
+			return fmt.Errorf("%w (the local diff of its commits failed too: %w)", err, localErr)
 		}
 		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", local)))
 		r.Warnings = append(r.Warnings, fmt.Sprintf(

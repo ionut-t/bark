@@ -88,7 +88,7 @@ func userMessage(text string, cacheBreakpoint bool) responses.ResponseInputItemU
 func (o *OpenAI) paramsFor(system string, input responses.ResponseNewParamsInputUnion) responses.ResponseNewParams {
 	params := responses.ResponseNewParams{
 		Input: input,
-		Model: openai.ChatModel(o.model),
+		Model: o.model,
 	}
 	applySystem(&params, system)
 

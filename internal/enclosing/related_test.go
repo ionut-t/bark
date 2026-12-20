@@ -3855,15 +3855,15 @@ fn call_extern_crate() {
 }
 `
 	repo := fakeRepo{
-		"Cargo.toml":                cargo,
-		"src/helper.rs":             helper,
-		"src/lib_caller.rs":         libCaller,
-		"src/used_caller.rs":        usedLibCaller,
-		"src/glob_caller.rs":        globCaller,
-		"src/mod_glob_caller.rs":    modGlobCaller,
-		"src/std_caller.rs":         stdCaller,
+		"Cargo.toml":                 cargo,
+		"src/helper.rs":              helper,
+		"src/lib_caller.rs":          libCaller,
+		"src/used_caller.rs":         usedLibCaller,
+		"src/glob_caller.rs":         globCaller,
+		"src/mod_glob_caller.rs":     modGlobCaller,
+		"src/std_caller.rs":          stdCaller,
 		"src/extern_crate_caller.rs": externCrateCaller,
-		"src/repo_caller.rs":        repoCaller,
+		"src/repo_caller.rs":         repoCaller,
 	}
 	line := lineOf(t, helper, "s")
 

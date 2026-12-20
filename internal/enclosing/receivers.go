@@ -1389,14 +1389,14 @@ func rustSelfMode(n *node, lang *gotreesitter.Language) string {
 		return ""
 	}
 
-	for i := 0; i < int(ps.NamedChildCount()); i++ {
+	for i := 0; i < ps.NamedChildCount(); i++ {
 		p := ps.NamedChild(i)
 		if p.Type(lang) != "self_parameter" {
 			continue
 		}
 
 		ref, mut := false, false
-		for j := 0; j < int(p.ChildCount()); j++ {
+		for j := 0; j < p.ChildCount(); j++ {
 			switch p.Child(j).Type(lang) {
 			case "&":
 				ref = true

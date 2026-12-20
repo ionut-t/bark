@@ -60,7 +60,7 @@ func isPyValue(n *node, lang *gotreesitter.Language) bool {
 	if p == nil {
 		return true
 	}
-	field := ""
+	var field string
 	switch p.Type(lang) {
 	case "attribute":
 		field = "attribute"

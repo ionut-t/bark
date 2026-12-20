@@ -1369,7 +1369,7 @@ name = "alpha"# note
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 `,
-			line: `"1.2.3"`,
+			line:    `"1.2.3"`,
 			want:    []string{"alpha"},
 			notWant: []string{"note"},
 		},
@@ -2159,9 +2159,9 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 
 	t.Run("explicit workspace path uses that workspace root Cargo.lock", func(t *testing.T) {
 		repo := fakeRepo{
-			"ws/Cargo.toml":         "[workspace]\nmembers = [\"../apps/app\"]\n",
-			"ws/Cargo.lock":         "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"sparse+https://index.crates.io/\"\n",
-			"apps/app/Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"../../ws\"\n",
+			"ws/Cargo.toml":       "[workspace]\nmembers = [\"../apps/app\"]\n",
+			"ws/Cargo.lock":       "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"sparse+https://index.crates.io/\"\n",
+			"apps/app/Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"../../ws\"\n",
 		}
 		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("apps/app/src/lib.rs")

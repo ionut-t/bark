@@ -26,6 +26,8 @@ CONTRIBUTING.md first. In short:
 
 - Separate logical blocks inside a function with blank lines. Write a long
   struct or slice literal with one field or element per line.
+- Run `go fix ./...` after changes, and `golangci-lint run` before you
+  push: CI runs it with `.golangci.yml`.
 - Keep the `go` directive in go.mod at the latest Go release. If CI's Go
   is too old, fix the setup step. Don't lower the directive.
 

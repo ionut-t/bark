@@ -255,17 +255,17 @@ func TestSharesPrompts(t *testing.T) {
 	t.Parallel()
 
 	for model, want := range map[string]bool{
-		"openai/gpt-6.2-sol":            true,
-		"openai/gpt-6.2":                true,
-		"openai/gpt-6.2-sol:nitro":      true,
-		"openai/gpt-6.2:floor":          true,
-		"openai/gpt-6.2-sol:free:nitro": true,
-		"OPENAI/GPT-6.2-SOL":            true,
-		"OPENAI/GPT-6.2-SOL:NITRO":      true,
-		"openai/gpt-6.2-sol:\u212a":     false,
-		"openai/gpt-6.1-sol":            false,
-		"openai/gpt-5.6":                false,
-		"openai/gpt-5.5":                false,
+		"openai/gpt-6.2-sol":             true,
+		"openai/gpt-6.2":                 true,
+		"openai/gpt-6.2-sol:nitro":       true,
+		"openai/gpt-6.2:floor":           true,
+		"openai/gpt-6.2-sol:free:nitro":  true,
+		"OPENAI/GPT-6.2-SOL":             true,
+		"OPENAI/GPT-6.2-SOL:NITRO":       true,
+		"openai/gpt-6.2-sol:\u212a":      false,
+		"openai/gpt-6.1-sol":             false,
+		"openai/gpt-5.6":                 false,
+		"openai/gpt-5.5":                 false,
 		"openai/gpt-6.2-sol:":            false,
 		"openai/gpt-6.2::nitro":          false,
 		"openai/gpt-6.2-sol: :nitro":     false,
@@ -277,10 +277,10 @@ func TestSharesPrompts(t *testing.T) {
 		" openai/gpt-6.2-sol":            false,
 		"openai/sub/gpt-6.2-sol":         false,
 		"openai/ft:gpt-6.2-sol:org::abc": false,
-		"gpt-6.2-sol":                   false,
-		"other/gpt-6.2-sol":             false,
-		"qwen/qwen3-coder":              false,
-		"anthropic/claude-sonnet-4.5":   false,
+		"gpt-6.2-sol":                    false,
+		"other/gpt-6.2-sol":              false,
+		"qwen/qwen3-coder":               false,
+		"anthropic/claude-sonnet-4.5":    false,
 	} {
 		assert.Equal(t, want, llm.SharesPrompts(New(model, "k", "")), model)
 	}
