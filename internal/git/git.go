@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/ionut-t/bark/v2/internal/github"
@@ -332,9 +333,9 @@ func workingTreeBase(ctx context.Context) string {
 // files .barkignore (or the defaults) left out of it.
 func WorkingTreePaths(ctx context.Context, all bool) []string {
 	if !all {
-		return changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", "--staged"))
+		return changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", "--staged"))
 	}
-	cmd := execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", workingTreeBase(ctx))
+	cmd := execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", workingTreeBase(ctx))
 	cleanup, err := withUntrackedIndex(ctx, cmd)
 	if err != nil {
 		return nil
@@ -790,7 +791,7 @@ func changedPaths(cmd *exec.Cmd) []string {
 	}
 	var paths []string
 	for p := range strings.SplitSeq(string(out), "\x00") {
-		if p = strings.TrimSpace(p); p != "" {
+		if p != "" {
 			paths = append(paths, p)
 		}
 	}
@@ -1304,14 +1305,38 @@ func (r *ReviewDiff) noteLeftOut(ctx context.Context, paths []string) {
 		return
 	}
 
-	names := left[:min(maxLeftOut, len(left))]
-	list := "`" + strings.Join(names, "`, `") + "`"
-	if len(left) > maxLeftOut {
-		list += fmt.Sprintf(" and %d more", len(left)-maxLeftOut)
+	// The names come from the change, and Notes are Bark's own text: only
+	// names of printable characters, without a backtick, are named, so none
+	// can end its code span, break a line or hide text. The rest are
+	// counted.
+	var names []string
+	for _, p := range left {
+		if len(names) < maxLeftOut && !strings.ContainsFunc(p, unsafeInNote) {
+			names = append(names, p)
+		}
+	}
+	var list string
+	switch more := len(left) - len(names); {
+	case len(names) == 0:
+		list = fmt.Sprintf("%d files whose names Bark doesn't show", more)
+		if more == 1 {
+			list = "a file whose name Bark doesn't show"
+		}
+	case more > 0:
+		list = "`" + strings.Join(names, "`, `") + "`" + fmt.Sprintf(" and %d more", more)
+	default:
+		list = "`" + strings.Join(names, "`, `") + "`"
 	}
 	r.Notes += "## Changed but left out of the diff\n\n" +
 		"Bark leaves some files out of the diff: lock files, checksums, generated files and .barkignore patterns. This change also touches " + list +
-		". Don't report them as missing or not updated.\n\n"
+		". Their changes aren't shown, so the diff can't tell whether they're right or still exist; don't report one as not updated only because its changes aren't shown.\n\n"
+}
+
+// unsafeInNote reports whether a path holding c can't be named in Notes:
+// a backtick, or anything unicode.IsPrint rejects (control and format
+// characters, line and paragraph separators, spaces other than U+0020).
+func unsafeInNote(c rune) bool {
+	return c == '`' || !unicode.IsPrint(c)
 }
 
 // IgnoredOnly says that r's diff is empty because every file the change
@@ -1875,7 +1900,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		r.source = head
 		r.pathsArgs = attrArgs(head, "diff", "--no-ext-diff", rng)
 		r.Commits = rangeCommits(ctx, base+".."+head)
-		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", rng)))
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", rng)))
 
 	case params.commitHash != "":
 		if !IsGitRepo() {
@@ -1896,7 +1921,7 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 
 		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
 		r.Stat = commitStat(ctx, commit, commit)
-		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "-z", "--format=", commit)))
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "--no-renames", "-z", "--format=", commit)))
 
 	default:
 		all := !params.stagedOnly
@@ -1988,7 +2013,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		if localErr != nil {
 			return fmt.Errorf("%w (the local diff of its commits failed too: %v)", err, localErr)
 		}
-		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", local)))
+		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", local)))
 		r.Warnings = append(r.Warnings, fmt.Sprintf(
 			"GitHub didn't give pull request #%s's diff (%s), so Bark reviews the local diff of its commits instead",
 			params.pr, oneLine(err)))
@@ -2065,7 +2090,7 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	r.Stat = rangeStat(ctx, head, rng)
 	r.Notes += fmt.Sprintf("## Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)
 	if r.Diff != "" {
-		r.noteLeftOut(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "-z", rng)))
+		r.noteLeftOut(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", rng)))
 	}
 	return ""
 }
