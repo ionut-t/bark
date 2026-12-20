@@ -15,9 +15,14 @@ import (
 //     self in an impl of it, or a parameter or let of the calling function
 //     with that type written (s: &Shell, let s: Shell), or a let built as
 //     Shell { ... } or by Shell::f(...) where every function f of Shell
-//     returns Self (or Shell, as its impl names it). Any other receiver (a
-//     field, a call's result, a generic, a type from outside the
-//     repository) matches nothing.
+//     returns Self (or Shell, as its impl names it); also a typed
+//     parameter of a closure. A field of such a receiver (x.f, x.f.g) has
+//     the type its struct declares for it, when that is a repository type
+//     written as a name or a path, through references and generic
+//     arguments (&'a Tools, Tools<u8>), read in the struct's own file
+//     (Self there is the struct); each step needs the one struct of the
+//     name. Any other receiver (a call's result, an index, a generic, a
+//     type from outside the repository) matches nothing.
 //   - A path call matches methods only through their type or trait:
 //     Shell::m matches Shell's functions and Bind::m a trait's own, when
 //     the repository has one type of the name, of any kind (none, and the
@@ -29,7 +34,12 @@ import (
 //     (m(), or a function a use imports) match free functions only.
 //
 // Not covered, so unknown: a type written through an alias (type S =
-// Shell), a smart pointer around a repository type (Box<Shell>, Rc<Shell>),
+// Shell), a smart pointer around a repository type (Box<Shell>, Rc<Shell>,
+// as a field's type too), a field of a tuple struct (self.0), of an enum,
+// or one the struct doesn't declare (a Deref target's), a field the
+// struct declares twice (#[cfg]), a field typed by a generic of its struct
+// or by a tuple, array, slice or trait object, a receiver chain with a
+// call, an index, a comment or a line break in it,
 // methods reached through Deref, trait methods declared only in the trait,
 // and a type a path reaches through another type or a generic (T::Shell,
 // Self::Shell: an associated type). A repository type whose name more than
@@ -93,7 +103,15 @@ func readRustLocals(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			rs.locals = append(rs.locals, rustLocal{name: "self", fn: sc, scope: sc, ty: ty})
 		}
 
+	case "struct_item":
+		rs.structs = append(rs.structs, readRustStruct(f, n, lang, src))
+
 	case "parameter":
+		if ps := f.parent(n); ps != nil && ps.Type(lang) == "closure_parameters" {
+			readRustClosureParam(f, n, ps, lang, src)
+			return
+		}
+
 		fn, body, ok := rustParamFunc(f, n, lang)
 		if !ok {
 			return
@@ -141,6 +159,137 @@ func readRustLocals(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			})
 		}
 	}
+}
+
+// readRustClosureParam records the parameter n of a closure, whose
+// parameters are ps, when it names its type (|s: &Shell| ...): visible in
+// the closure's body, in the function item around the closure.
+func readRustClosureParam(f *parsedFile, n, ps *node, lang *gotreesitter.Language, src []byte) {
+	cl := f.parent(ps)
+	if cl == nil || cl.Type(lang) != "closure_expression" {
+		return
+	}
+
+	body := cl.ChildByFieldName("body", lang)
+	pat := n.ChildByFieldName("pattern", lang)
+	if body == nil || pat == nil || pat.Type(lang) != "identifier" {
+		return
+	}
+
+	fn, ok := rustEnclosingFunc(f, cl, lang)
+	if !ok {
+		return
+	}
+
+	ty, ok := rustTypeOf(f, n.ChildByFieldName("type", lang), rustImplOf(f, fn, lang), lang, src)
+	if !ok {
+		return
+	}
+
+	f.rs.locals = append(f.rs.locals, rustLocal{
+		name:  pat.Text(src),
+		fn:    scopeOf(fn.ChildByFieldName("body", lang)),
+		scope: scopeOf(body),
+		ty:    ty,
+	})
+}
+
+// rustStruct is a struct item and the types its fields name, by field. A
+// struct whose fields can't all be read, or that has none by name (a unit
+// or tuple struct), has no fields.
+type rustStruct struct {
+	name   string
+	at     pos
+	fields map[string]rustField
+}
+
+// rustField is a field's declared type: ok is false for a type that names
+// no repository type for sure (a generic parameter of the struct, a tuple,
+// a trait object...), and for a field the struct declares more than once
+// (under #[cfg]).
+type rustField struct {
+	ty rustType
+	ok bool
+}
+
+// readRustStruct reads the fields of the struct item n.
+func readRustStruct(f *parsedFile, n *node, lang *gotreesitter.Language, src []byte) rustStruct {
+	st := rustStruct{at: startPos(n), fields: map[string]rustField{}}
+	if name := n.ChildByFieldName("name", lang); name != nil {
+		st.name = name.Text(src)
+	}
+
+	body := n.ChildByFieldName("body", lang)
+	if body == nil || body.Type(lang) != "field_declaration_list" || n.HasError() {
+		st.fields = nil
+		return st
+	}
+
+	generics := map[string]bool{}
+	for _, tp := range namedChildren(n.ChildByFieldName("type_parameters", lang)) {
+		if tn := tp.ChildByFieldName("name", lang); tn != nil {
+			generics[tn.Text(src)] = true
+		}
+	}
+
+	for _, c := range namedChildren(body) {
+		switch c.Type(lang) {
+		case "field_declaration":
+			name := c.ChildByFieldName("name", lang)
+			if name == nil {
+				st.fields = nil
+				return st
+			}
+
+			if _, dup := st.fields[name.Text(src)]; dup {
+				st.fields[name.Text(src)] = rustField{}
+				continue
+			}
+
+			ty, ok := rustFieldType(f, c.ChildByFieldName("type", lang), st.name, generics, lang, src)
+			st.fields[name.Text(src)] = rustField{ty: ty, ok: ok}
+
+		case "attribute_item", "line_comment", "block_comment":
+			// An attribute may remove the field (#[cfg]): a second field of
+			// its name is what tells, above.
+
+		default:
+			st.fields = nil // a macro, or what can't be read
+			return st
+		}
+	}
+
+	return st
+}
+
+// rustFieldType reads the type n of a field of the struct named self, as
+// rustTypeOf does for a parameter: through references and generic
+// arguments, a type name or a path. Self is the struct, and a name that is
+// one of the struct's generics (generics) is no type.
+func rustFieldType(f *parsedFile, n *node, self string, generics map[string]bool, lang *gotreesitter.Language, src []byte) (rustType, bool) {
+	for n != nil && (n.Type(lang) == "reference_type" || n.Type(lang) == "generic_type") {
+		n = n.ChildByFieldName("type", lang)
+	}
+
+	if n == nil {
+		return rustType{}, false
+	}
+
+	if n.Type(lang) == "type_identifier" && n.Text(src) == "Self" {
+		return rustType{name: self, at: startPos(n)}, isIdent(self)
+	}
+
+	ty, ok := rustTypeOf(f, n, nil, lang, src)
+	if !ok {
+		return rustType{}, false
+	}
+
+	first, _, _ := strings.Cut(strings.TrimPrefix(ty.qualifier, "::"), "::")
+	if ty.qualifier == "" {
+		first = ty.name
+	}
+
+	return ty, !generics[first]
 }
 
 // rustParamFunc returns the function item whose parameter n is, and its
@@ -551,14 +700,66 @@ func (r *related) rustTypeDecls(f *parsedFile, name string) []decl {
 }
 
 // rustReceiverType returns the name of the repository type of the
-// receiver of c, a Rust method call in f, if it is known.
+// receiver of c, a Rust method call in f, if it is known: the type of
+// its root (x in x, x.f, x.f.g), then of each field, as its struct
+// declares it (see rustFieldOf).
 func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
-	q := c.qualifier
-	if c.line == 0 || (q != "self" && !isIdent(q)) {
+	// The receiver's text tells a chain of names from one with a call, an
+	// index, a tuple field (self.0), a comment or a line break: those are
+	// unknown.
+	chain := strings.Split(c.qualifier, ".")
+	if c.line == 0 || slices.ContainsFunc(chain, func(s string) bool { return !isIdent(s) }) {
 		return "", false
 	}
 
-	p := pos{c.line, c.col}
+	name, ok := r.rustRootType(f, chain[0], pos{c.line, c.col})
+	if !ok {
+		return "", false
+	}
+
+	for _, field := range chain[1:] {
+		if name, ok = r.rustFieldOf(f, name, field); !ok {
+			return "", false
+		}
+	}
+
+	return name, true
+}
+
+// rustFieldOf returns the name of the repository type of the field of the
+// repository type owner, as the one struct of that name declares it, read
+// where the struct is declared: its file's uses and modules say what the
+// field's type is. It reports false for an enum, a union, a name of more
+// than one type, a struct whose fields can't be read, a field it doesn't
+// declare (one a Deref target has), or one whose type isn't a repository
+// type for sure (see rustField).
+func (r *related) rustFieldOf(f *parsedFile, owner, field string) (string, bool) {
+	ds := slices.DeleteFunc(r.rustTypeDecls(f, owner), func(d decl) bool { return !slices.Contains(rustOwnerKinds, d.rustItem) })
+	if len(ds) != 1 || ds[0].rustItem != "struct_item" {
+		return "", false
+	}
+
+	sf := r.files[ds[0].path]
+	if sf == nil || sf.rs == nil {
+		return "", false
+	}
+
+	i := slices.IndexFunc(sf.rs.structs, func(st rustStruct) bool { return st.name == owner && st.at == ds[0].at })
+	if i < 0 {
+		return "", false
+	}
+
+	fld, ok := sf.rs.structs[i].fields[field]
+	if !ok || !fld.ok {
+		return "", false
+	}
+
+	return r.rustRepoType(sf, fld.ty)
+}
+
+// rustRootType returns the name of the repository type of the binding
+// root, a name or self, as read at p in f, if it is known.
+func (r *related) rustRootType(f *parsedFile, root string, p pos) (string, bool) {
 	fn, ok := f.rs.innermostFn(p)
 	if !ok {
 		return "", false
@@ -568,8 +769,8 @@ func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
 	// pattern, closure parameter or second let of its name hides it.
 	// self can't be bound again.
 	var visible []rustShadow
-	if q != "self" {
-		for _, s := range f.rs.shadows[q] {
+	if root != "self" {
+		for _, s := range f.rs.shadows[root] {
 			// An outer function's binding: a function item can't see it.
 			outer := !fn.contains(s.scope.start) || !fn.contains(s.scope.end)
 			if s.isValue && s.scope != (scope{}) && !outer && s.scope.contains(p) && (s.from == (pos{}) || s.from.atOrBefore(p)) {
@@ -583,10 +784,10 @@ func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
 	}
 
 	i := slices.IndexFunc(f.rs.locals, func(l rustLocal) bool {
-		if l.name != q || l.fn != fn || !l.scope.contains(p) || (l.from != (pos{}) && !l.from.atOrBefore(p)) {
+		if l.name != root || l.fn != fn || !l.scope.contains(p) || (l.from != (pos{}) && !l.from.atOrBefore(p)) {
 			return false
 		}
-		return q == "self" || (visible[0].scope == l.scope && visible[0].from == l.from)
+		return root == "self" || (visible[0].scope == l.scope && visible[0].from == l.from)
 	})
 	if i < 0 {
 		return "", false
