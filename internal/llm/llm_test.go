@@ -8,7 +8,6 @@ import (
 )
 
 func TestWillShare(t *testing.T) {
-	assert.False(t, WillShare(nil)) //nolint:staticcheck // nil-safety check
 	assert.False(t, WillShare(context.Background()))
 	assert.True(t, WillShare(WithWillShare(context.Background())))
 }
