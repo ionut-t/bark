@@ -3431,24 +3431,22 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			path: "alpha@1.0.0/src/lib.rs",
 		},
 		{
-			name: "single-segment self re-export shadowing a glob",
+			name: "single-segment self re-export shadowing a glob is unknown",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use self::layer;\n",
 				"src/inner.rs":       "pub mod layer;\n",
 				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
 			},
 			call: "alpha::layer::run",
-			path: "alpha@1.0.0/src/inner/layer.rs",
 		},
 		{
-			name: "single-segment crate re-export shadowing a glob",
+			name: "single-segment crate re-export shadowing a glob is unknown",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use crate::layer;\n",
 				"src/inner.rs":       "pub mod layer;\n",
 				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
 			},
 			call: "alpha::layer::run",
-			path: "alpha@1.0.0/src/inner/layer.rs",
 		},
 		{
 			name: "last segment's glob leads back to the importing module",
@@ -3467,14 +3465,24 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			path: "alpha@1.0.0/src/lib.rs",
 		},
 		{
-			name: "module bound only by a glob",
+			name: "skipped alias would let a glob fallback answer",
+			files: map[string]string{
+				"src/lib.rs":            "pub use fallback::*;\npub use crate::bridge::item as layer;\n\nmod fallback;\nmod bridge;\n",
+				"src/fallback.rs":       "pub mod layer;\n",
+				"src/fallback/layer.rs": "/// Fallback.\npub fn item() -> u8 { 1 }\n",
+				"src/bridge.rs":         "pub mod item;\npub use crate::layer::*;\n",
+				"src/bridge/item.rs":    "/// Bridge.\npub fn item() -> u8 { 2 }\n",
+			},
+			call: "alpha::layer",
+		},
+		{
+			name: "module bound only by a glob is unknown",
 			files: map[string]string{
 				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use layer::layer;\n",
 				"src/inner.rs":       "pub mod layer;\n",
 				"src/inner/layer.rs": layerRs,
 			},
 			call: "alpha::layer",
-			path: "alpha@1.0.0/src/inner/layer.rs",
 		},
 		{
 			name: "nested module re-exports its same-named fn",
@@ -3503,6 +3511,12 @@ func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
 			}
 
 			got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    "+tt.call+"();\n}\n", tt.call, "")
+			if tt.path == "" {
+				assert.Empty(t, got, "Bark can't tell which binding wins, so it leaves the call out")
+
+				return
+			}
+
 			require.Len(t, got, 1)
 			assert.Equal(t, tt.path, got[0].Path)
 			assert.Contains(t, strings.Join(got[0].Lines, "\n"), "/// Doc.")

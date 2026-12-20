@@ -2039,7 +2039,11 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 // `mod layer; pub use layer::layer;` the segment `layer` is looked up in
 // the type namespace, where the import binds either nothing (its target is
 // a fn) or a clash with the module that the compiler rejects (E0255), so
-// the module is the only binding left. The exclusion ends where another
+// the module is the only binding left. That holds against declarations and
+// other explicit imports, which would clash with the import, but not against
+// globs: the import shadows them only in the namespaces it binds, which is
+// what resolving it would tell. So when the import was skipped and a glob
+// answers, the name is unknown. The exclusion ends where another
 // explicit import's path is resolved, which gets its own exclusion instead,
 // so a longer cycle (the path goes through a second explicit import that
 // leads back to the first) still ends as unknown.
@@ -2087,9 +2091,15 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		}
 	}
 
+	skippedExclude := false
 	for i := range m.uses[name] {
 		u := &m.uses[name][i]
-		if u == exclude || pubOnly && !u.isPub {
+		if u == exclude {
+			skippedExclude = true
+
+			continue
+		}
+		if pubOnly && !u.isPub {
 			continue
 		}
 
@@ -2113,6 +2123,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		return out, false
 	}
 
+	fromGlob := false
 	for _, g := range m.globs {
 		if pubOnly && !g.isPub {
 			continue
@@ -2162,6 +2173,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 				if ns := rt.ns & needNS; ns != 0 {
 					rt.ns = ns
 					add(rt)
+					fromGlob = true
 				}
 			}
 		} else if len(enums) == 1 {
@@ -2172,8 +2184,16 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 					fromEnumGlob: true,
 					ns:           ns,
 				})
+				fromGlob = true
 			}
 		}
+	}
+
+	// The skipped import shadows globs in the namespaces it binds, which
+	// resolving it is what would tell. A glob answering here may be the very
+	// binding the import hides, so the name is unknown.
+	if skippedExclude && fromGlob {
+		return nil, true
 	}
 
 	return out, false
