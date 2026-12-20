@@ -497,7 +497,7 @@ func (r *related) rustMethodOf(d decl, typ string) bool {
 	case ok && fromUse:
 		// A module may be imported under another name (use crate::shell
 		// as transport), the type itself can't (see above).
-		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && (name != typ || segs[len(segs)-1] == typ)
+		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && (d.ownerRoot != "" || segs[len(segs)-1] == typ)
 	}
 
 	return !ok

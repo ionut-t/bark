@@ -1430,7 +1430,10 @@ func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, root
 				ty = ty.ChildByFieldName("type", lang)
 			}
 			if ty != nil && ty.Type(lang) == "scoped_type_identifier" {
-				root = rustPathRoot(ty.ChildByFieldName("path", lang), lang, src)
+				root = "::" // impl ::Popup: a global path of one segment
+				if path := ty.ChildByFieldName("path", lang); path != nil {
+					root = rustPathRoot(path, lang, src)
+				}
 			}
 			return startPos(p), root, p.ChildByFieldName("trait", lang) != nil
 		}
@@ -1441,7 +1444,7 @@ func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, root
 
 // rustPathRoot returns the first segment of the Rust path n, a type's
 // qualifier, as the syntax tree has it: crate, self, super or a name, or
-// "::" for a global path (::dep::Popup). It is "" when n is nil.
+// "::" for a global path (::dep::Popup).
 func rustPathRoot(n *node, lang *gotreesitter.Language, src []byte) string {
 	for n != nil && n.Type(lang) == "scoped_identifier" {
 		path := n.ChildByFieldName("path", lang)
@@ -1451,9 +1454,6 @@ func rustPathRoot(n *node, lang *gotreesitter.Language, src []byte) string {
 		n = path
 	}
 
-	if n == nil {
-		return ""
-	}
 	return n.Text(src)
 }
 

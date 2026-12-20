@@ -278,6 +278,18 @@ impl Shell {
 			want:  []string{shellDef, "src/other.rs:8-10 definition of send", sendDef},
 		},
 		{
+			name:  "a method of a trait's impl for the type through its module imported under the type's name",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell as Shell;\n\npub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for Shell::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, "src/other.rs:8-10 definition of send", sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for a global path of one segment",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell::Shell;\n\npub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for ::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, sendDef},
+		},
+		{
 			name:  "a method of a trait's impl for the type by a spaced path",
 			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
 			other: "pub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for crate :: shell :: Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
