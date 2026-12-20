@@ -866,7 +866,11 @@ func headerNewPath(rest string) (string, bool) {
 
 // unquoteGitPath decodes a path as git prints it after "rename from " or
 // "rename to ": in C-style quotes if it has unusual characters. It is false
-// if a quoted path can't be decoded.
+// if a quoted path can't be decoded. It reads git's default quoting
+// (core.quotePath on: bytes outside ASCII are octal escapes), which is what
+// GitHub's pull request diff uses, the only input filterDiff and
+// pickSections read. A raw non-UTF-8 byte needs core.quotePath=false; it
+// would not decode exactly.
 func unquoteGitPath(p string) (string, bool) {
 	if !strings.HasPrefix(p, `"`) {
 		return p, true

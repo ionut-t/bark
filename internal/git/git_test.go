@@ -1909,6 +1909,18 @@ func TestPickSections(t *testing.T) {
 			want:     []string{"dir b/x.go->dir b/x.gen"},
 		},
 		{
+			name:     "a modified file with a quoted path is picked by its decoded path",
+			sections: []string{"Cargo.lock", "mod\tified.go", "q b/z.go"},
+			keep:     only("mod\tified.go"),
+			want:     []string{"mod\tified.go"},
+		},
+		{
+			name:     "a quoted rename source of an ignored name is picked by its old path",
+			sections: []string{"src\t.lock->dst.lock"},
+			keep:     only("src\t.lock"),
+			want:     []string{"src\t.lock->dst.lock"},
+		},
+		{
 			name:     "a path that is not picked is left",
 			sections: []string{"q b/z.go", "dir b/x.go->dir b/x.gen"},
 			keep:     only("z.go"),

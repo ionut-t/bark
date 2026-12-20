@@ -573,6 +573,37 @@ var gitOutput = map[string]string{
 		" f",
 		"+changed",
 	}, "\n"),
+	// Committed on top of those, then staged: "mod\tified.go" and
+	// "mod\tified.lock" with six lines, one appended to each, and
+	// `git mv "src<TAB>.lock" dst.lock` (an ignored name to an ignored name).
+	"mod\tified.go": strings.Join([]string{
+		"diff --git \"a/mod\\tified.go\" \"b/mod\\tified.go\"",
+		"index 166015b..a87740e 100644",
+		"--- \"a/mod\\tified.go\"",
+		"+++ \"b/mod\\tified.go\"",
+		"@@ -4,3 +4,4 @@ i",
+		" j",
+		" k",
+		" l",
+		"+changed",
+	}, "\n"),
+	"mod\tified.lock": strings.Join([]string{
+		"diff --git \"a/mod\\tified.lock\" \"b/mod\\tified.lock\"",
+		"index 166015b..a87740e 100644",
+		"--- \"a/mod\\tified.lock\"",
+		"+++ \"b/mod\\tified.lock\"",
+		"@@ -4,3 +4,4 @@ i",
+		" j",
+		" k",
+		" l",
+		"+changed",
+	}, "\n"),
+	"src\t.lock->dst.lock": strings.Join([]string{
+		"diff --git \"a/src\\t.lock\" b/dst.lock",
+		"similarity index 100%",
+		"rename from \"src\\t.lock\"",
+		"rename to dst.lock",
+	}, "\n"),
 	"old.lock->tab.lock": strings.Join([]string{
 		"diff --git a/old.lock \"b/tab\\t.lock\"",
 		"similarity index 100%",
@@ -653,6 +684,22 @@ func TestFilterDiffGitOutput(t *testing.T) {
 			sections:    []string{"q b/z.go"},
 			wantIgnored: []string{"q b/z.go"},
 			wantRemoved: []string{gitOutput["q b/z.go"]},
+		},
+		{
+			name:        "a modified file with a quoted path is dropped when a rule ignores it",
+			rules:       defaults,
+			sections:    []string{"mod\tified.go", "mod\tified.lock", "q b/z.go"},
+			wantKept:    []string{gitOutput["mod\tified.go"], gitOutput["q b/z.go"]},
+			wantIgnored: []string{"mod\tified.lock"},
+			wantRemoved: []string{gitOutput["mod\tified.lock"]},
+		},
+		{
+			name:        "a quoted ignored rename source to an ignored name is dropped whole",
+			rules:       defaults,
+			sections:    []string{"src\t.lock->dst.lock", "q b/z.go"},
+			wantKept:    []string{gitOutput["q b/z.go"]},
+			wantIgnored: []string{"dst.lock"},
+			wantRemoved: []string{gitOutput["src\t.lock->dst.lock"]},
 		},
 		{
 			name:     "a file with b/ in its name that no rule names is kept",
