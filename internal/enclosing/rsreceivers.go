@@ -460,11 +460,11 @@ func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 // typ, a repository type, as far as names tell: its impl names typ by a
 // name, or a path whose first segment is a name, that its module binds in
 // the crate. That is crate, self or super, a declaration of the module,
-// or a use of the crate that keeps the name (use crate::shell::Shell, use
-// crate::shell). A name bound by an alias (use crate::other::Product as
-// Shell), by a use from outside the crate, by a glob that may bring it,
-// or by nothing the module declares (the prelude's, another crate's) is
-// another type's, as far as can be told.
+// or a use of the crate (use crate::shell::Shell, use crate::shell as
+// transport). A type's name bound by an alias (use crate::other::Product
+// as Shell), a name bound by a use from outside the crate, by a glob that
+// may bring it, or by nothing the module declares (the prelude's, another
+// crate's, a global path's) is another type's, as far as can be told.
 func (r *related) rustMethodOf(d decl, typ string) bool {
 	if !d.callable || d.owner != typ {
 		return false
@@ -475,15 +475,17 @@ func (r *related) rustMethodOf(d decl, typ string) bool {
 		return false
 	}
 
+	// A path is the crate's by its first segment: then any type of typ's
+	// name the path reaches is the repository's one.
 	name := typ
-	if d.ownerQualifier != "" {
-		name, _, _ = strings.Cut(d.ownerQualifier, "::")
-		if name == "Self" {
+	if root := d.ownerRoot; root != "" {
+		if root == "Self" || !isIdent(root) {
 			return false
 		}
-		if rustRepoPrefixes[name] {
+		if rustRepoPrefixes[root] {
 			return true
 		}
+		name = root
 	}
 
 	// What the name is where the impl is written: a local declaration
@@ -493,7 +495,9 @@ func (r *related) rustMethodOf(d decl, typ string) bool {
 	case globBlocked:
 		return false
 	case ok && fromUse:
-		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && segs[len(segs)-1] == name
+		// A module may be imported under another name (use crate::shell
+		// as transport), the type itself can't (see above).
+		return !lead && len(segs) >= 2 && rustRepoPrefixes[segs[0]] && (name != typ || segs[len(segs)-1] == typ)
 	}
 
 	return !ok

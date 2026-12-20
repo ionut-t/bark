@@ -238,8 +238,8 @@ impl Shell {
 		},
 		{
 			name:  "a constructor in an impl written through the import of the type",
-			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::make();\n    s.send(b\"a\");\n}\n",
-			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn make() -> Shell {\n        Shell\n    }\n}\n",
+			code:  "use crate::shell::Shell;\n\npub fn run() {\n    let s = Shell::build();\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell::Shell;\n\nimpl Shell {\n    pub fn build() -> Shell {\n        Shell\n    }\n}\n",
 			want:  []string{sendDef},
 		},
 		{
@@ -270,6 +270,24 @@ impl Shell {
 			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
 			other: "use crate::shell;\n\npub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for shell::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
 			want:  []string{shellDef, "src/other.rs:8-10 definition of send", sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for the type through its module's renamed import",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "use crate::shell as transport;\n\npub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for transport::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, "src/other.rs:8-10 definition of send", sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for the type by a spaced path",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "pub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for crate :: shell :: Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, "src/other.rs:6-8 definition of send", sendDef},
+		},
+		{
+			name:  "a method of a trait's impl for another crate's type by a global path",
+			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
+			other: "pub trait Tr {\n    fn send(&self, b: &[u8]);\n}\n\nimpl Tr for ::dependency::Shell {\n    fn send(&self, b: &[u8]) {\n        let _ = b;\n    }\n}\n",
+			want:  []string{shellDef, sendDef},
 		},
 		{
 			name:  "a method of an impl of a name its file doesn't bind",

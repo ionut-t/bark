@@ -2327,12 +2327,12 @@ type decl struct {
 	incomplete bool
 	// impl is where a Rust method's impl block starts, qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
-	// type of owner's name, ownerQualifier that path's qualifier, and
+	// type of owner's name, ownerRoot that path's first segment, and
 	// traitImpl whether it implements a trait. selfMode is how it takes
 	// self (see rustSelfMode).
 	impl                      pos
 	qualifiedOwner, traitImpl bool
-	ownerQualifier            string
+	ownerRoot                 string
 	selfMode                  string
 	// rustItem is a Rust type's item (struct_item, trait_item...), and
 	// associated reports an associated type of a trait or impl (type Key
@@ -2633,8 +2633,8 @@ func parse(p string, src []byte) *parsedFile {
 					}
 
 					if sp.family == famRust && d.owner != "" {
-						d.impl, d.ownerQualifier, d.traitImpl = rustImpl(n, lang, src)
-						d.qualifiedOwner = d.ownerQualifier != ""
+						d.impl, d.ownerRoot, d.traitImpl = rustImpl(n, lang, src)
+						d.qualifiedOwner = d.ownerRoot != ""
 						d.selfMode = rustSelfMode(n, lang)
 						d.returns = rustReturns(n, d.owner, lang, src)
 					}
