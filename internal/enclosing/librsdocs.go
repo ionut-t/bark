@@ -248,6 +248,10 @@ type rsVisitKey struct {
 	name    string
 	pubOnly bool
 	wantNS  rsNS
+
+	// exclude is resolveInMod's exclude: a lookup that skips an import is
+	// a different question from one that does not, so it is not a cycle.
+	exclude *rsUseEntry
 }
 
 // rsPiece returns the declaration and doc comments for a Rust LibraryCall,
@@ -1919,10 +1923,10 @@ func (l *libraryLookup) resolveRsPath(m *rsMod, segs []string, pubOnly bool, wan
 	}
 
 	if len(segs) == 1 {
-		return l.resolveInMod(m, segs[0], pubOnly, wantNS, depth, visiting)
+		return l.resolveInMod(m, segs[0], pubOnly, wantNS, depth, visiting, nil)
 	}
 
-	firstTargets, unknown := l.resolveInMod(m, segs[0], pubOnly, rsNSType, depth, visiting)
+	firstTargets, unknown := l.resolveInMod(m, segs[0], pubOnly, rsNSType, depth, visiting, nil)
 	if unknown {
 		return nil, true
 	}
@@ -2027,7 +2031,23 @@ func (l *libraryLookup) targetSubmod(t rsTarget, pubOnly bool) (*rsMod, bool, bo
 // both namespaces, shadowing globs only in the namespaces they bind, with an
 // unclassifiable explicit use returning unknown), and pub use * globs for any
 // requested namespace not yet explicitly bound.
-func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool) ([]rsTarget, bool) {
+//
+// exclude is the use declaration whose own path is being resolved, or nil.
+// It is skipped, in every lookup made for that path (each segment, the
+// globs followed and the globs' own paths): an import never resolves its
+// path through itself. In
+// `mod layer; pub use layer::layer;` the segment `layer` is looked up in
+// the type namespace, where the import binds either nothing (its target is
+// a fn) or a clash with the module that the compiler rejects (E0255), so
+// the module is the only binding left. That holds against declarations and
+// other explicit imports, which would clash with the import, but not against
+// globs: the import shadows them only in the namespaces it binds, which is
+// what resolving it would tell. So when the import was skipped and a glob
+// answers, the name is unknown. The exclusion ends where another
+// explicit import's path is resolved, which gets its own exclusion instead,
+// so a longer cycle (the path goes through a second explicit import that
+// leads back to the first) still ends as unknown.
+func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS rsNS, depth int, visiting map[rsVisitKey]bool, exclude *rsUseEntry) ([]rsTarget, bool) {
 	if depth > maxRsHops {
 		return nil, true
 	}
@@ -2039,6 +2059,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		name:    name,
 		pubOnly: pubOnly,
 		wantNS:  wantNS,
+		exclude: exclude,
 	}
 	if visiting[vk] {
 		return nil, false
@@ -2070,11 +2091,18 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		}
 	}
 
+	skippedExclude := false
 	for i := range m.uses[name] {
 		u := &m.uses[name][i]
+		if u == exclude {
+			skippedExclude = true
+
+			continue
+		}
 		if pubOnly && !u.isPub {
 			continue
 		}
+
 		res, unk := l.resolveUsePath(u.mod, u.segments, u.leading, u.isPub, rsNSBoth, depth+1, visiting, u)
 		if unk {
 			return nil, true
@@ -2095,11 +2123,12 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 		return out, false
 	}
 
+	fromGlob := false
 	for _, g := range m.globs {
 		if pubOnly && !g.isPub {
 			continue
 		}
-		globTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, false, rsNSType, depth+1, visiting, nil)
+		globTargets, unk := l.resolveUsePath(g.mod, g.segments, g.leading, false, rsNSType, depth+1, visiting, exclude)
 		if unk {
 			return nil, true
 		}
@@ -2136,7 +2165,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 			return nil, true
 		}
 		if len(mods) == 1 {
-			res, unk := l.resolveInMod(mods[0], name, true, needNS, depth+1, visiting)
+			res, unk := l.resolveInMod(mods[0], name, true, needNS, depth+1, visiting, exclude)
 			if unk {
 				return nil, true
 			}
@@ -2144,6 +2173,7 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 				if ns := rt.ns & needNS; ns != 0 {
 					rt.ns = ns
 					add(rt)
+					fromGlob = true
 				}
 			}
 		} else if len(enums) == 1 {
@@ -2154,8 +2184,16 @@ func (l *libraryLookup) resolveInMod(m *rsMod, name string, pubOnly bool, wantNS
 					fromEnumGlob: true,
 					ns:           ns,
 				})
+				fromGlob = true
 			}
 		}
+	}
+
+	// The skipped import shadows globs in the namespaces it binds, which
+	// resolving it is what would tell. A glob answering here may be the very
+	// binding the import hides, so the name is unknown.
+	if skippedExclude && fromGlob {
+		return nil, true
 	}
 
 	return out, false
@@ -2238,7 +2276,7 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 		seenMod := map[string]bool{}
 		isBeforeLast := i == len(rest)-2
 		for _, step := range cur {
-			targets, unk := l.resolveInMod(step.mod, rest[i], step.pubOnly, rsNSType, depth+1+i, visiting)
+			targets, unk := l.resolveInMod(step.mod, rest[i], step.pubOnly, rsNSType, depth+1+i, visiting, excludeUse)
 			if unk {
 				return nil, true
 			}
@@ -2286,7 +2324,7 @@ func (l *libraryLookup) resolveUsePath(m *rsMod, segs []string, leading, fromPub
 	}
 
 	for _, step := range cur {
-		res, unk := l.resolveInMod(step.mod, last, fromPubUse || step.pubOnly, wantNS, depth+len(rest), visiting)
+		res, unk := l.resolveInMod(step.mod, last, fromPubUse || step.pubOnly, wantNS, depth+len(rest), visiting, excludeUse)
 		if unk {
 			return nil, true
 		}

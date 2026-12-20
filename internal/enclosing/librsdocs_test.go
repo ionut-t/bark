@@ -3368,3 +3368,165 @@ func TestLibraryPieces_RustMultilineAttributeWholeBudget(t *testing.T) {
 	assert.NotContains(t, joined, "must_use")
 	assert.Equal(t, "pub fn multi_attr(", got[0].Lines[0])
 }
+
+func TestLibraryPieces_RustReexportFromSameNamedModule(t *testing.T) {
+	layerRs := "/// Doc.\npub fn layer() -> u8 { 1 }\n\npub struct Other;\n"
+
+	tests := []struct {
+		name  string
+		files map[string]string
+		call  string
+		path  string
+	}{
+		{
+			name: "brace group",
+			files: map[string]string{
+				"src/lib.rs":   "mod layer;\npub use layer::{layer, Other};\n",
+				"src/layer.rs": layerRs,
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/layer.rs",
+		},
+		{
+			name: "crate-rooted",
+			files: map[string]string{
+				"src/lib.rs":   "mod layer;\npub use crate::layer::{layer, Other};\n",
+				"src/layer.rs": layerRs,
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/layer.rs",
+		},
+		{
+			name: "single use",
+			files: map[string]string{
+				"src/lib.rs":   "mod layer;\npub use layer::layer;\n",
+				"src/layer.rs": layerRs,
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/layer.rs",
+		},
+		{
+			name: "module and fn of the same name both re-exported",
+			files: map[string]string{
+				"src/lib.rs": "pub use inner::m;\npub use inner::m::m;\n\nmod inner {\n    pub mod m {\n        /// Doc.\n        pub fn m() -> u8 { 1 }\n    }\n}\n",
+			},
+			call: "alpha::m",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
+			name: "sibling of the same-named fn in a group",
+			files: map[string]string{
+				"src/lib.rs":   "mod layer;\npub use crate::layer::{layer, other};\n",
+				"src/layer.rs": "pub fn layer() -> u8 { 1 }\n\n/// Doc.\npub fn other() -> u8 { 2 }\n",
+			},
+			call: "alpha::other",
+			path: "alpha@1.0.0/src/layer.rs",
+		},
+		{
+			name: "glob leads back to the importing module",
+			files: map[string]string{
+				"src/lib.rs": "mod bridge {\n    pub use crate::*;\n}\n\npub mod layer {\n    /// Doc.\n    pub fn layer() -> u8 { 1 }\n}\n\npub use crate::bridge::layer::layer;\n",
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
+			name: "single-segment self re-export shadowing a glob is unknown",
+			files: map[string]string{
+				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use self::layer;\n",
+				"src/inner.rs":       "pub mod layer;\n",
+				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
+			},
+			call: "alpha::layer::run",
+		},
+		{
+			name: "single-segment crate re-export shadowing a glob is unknown",
+			files: map[string]string{
+				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use crate::layer;\n",
+				"src/inner.rs":       "pub mod layer;\n",
+				"src/inner/layer.rs": "/// Doc.\npub fn run() -> u8 { 1 }\n",
+			},
+			call: "alpha::layer::run",
+		},
+		{
+			name: "last segment's glob leads back to the importing module",
+			files: map[string]string{
+				"src/lib.rs": "mod bridge {\n    pub use crate::*;\n\n    /// Doc.\n    pub fn item() -> u8 { 1 }\n}\n\npub use crate::bridge::item;\n",
+			},
+			call: "alpha::item",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
+			name: "glob path names the alias being resolved",
+			files: map[string]string{
+				"src/lib.rs": "pub mod layer {\n    /// Doc.\n    pub fn item() -> u8 { 1 }\n}\n\nmod bridge {\n    pub use crate::layer::*;\n}\n\npub use crate::bridge::item as layer;\n",
+			},
+			call: "alpha::layer",
+			path: "alpha@1.0.0/src/lib.rs",
+		},
+		{
+			name: "skipped alias would let a glob fallback answer",
+			files: map[string]string{
+				"src/lib.rs":            "pub use fallback::*;\npub use crate::bridge::item as layer;\n\nmod fallback;\nmod bridge;\n",
+				"src/fallback.rs":       "pub mod layer;\n",
+				"src/fallback/layer.rs": "/// Fallback.\npub fn item() -> u8 { 1 }\n",
+				"src/bridge.rs":         "pub mod item;\npub use crate::layer::*;\n",
+				"src/bridge/item.rs":    "/// Bridge.\npub fn item() -> u8 { 2 }\n",
+			},
+			call: "alpha::layer",
+		},
+		{
+			name: "skipped import would let an enum glob fallback answer",
+			files: map[string]string{
+				"src/lib.rs": "pub enum Fallback {\n    /// Fallback.\n    Item(),\n}\n\npub use self::Fallback::*;\npub use crate::bridge::Item;\n\nmod bridge {\n    #[allow(non_snake_case)]\n    pub mod Item {}\n\n    pub use crate::*;\n}\n",
+			},
+			call: "alpha::Item",
+		},
+		{
+			name: "module bound only by a glob is unknown",
+			files: map[string]string{
+				"src/lib.rs":         "mod inner;\npub use inner::*;\npub use layer::layer;\n",
+				"src/inner.rs":       "pub mod layer;\n",
+				"src/inner/layer.rs": layerRs,
+			},
+			call: "alpha::layer",
+		},
+		{
+			name: "nested module re-exports its same-named fn",
+			files: map[string]string{
+				"src/lib.rs":         "pub mod outer;\n",
+				"src/outer.rs":       "mod layer;\npub use layer::{layer, Other};\n",
+				"src/outer/layer.rs": layerRs,
+			},
+			call: "alpha::outer::layer",
+			path: "alpha@1.0.0/src/outer/layer.rs",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := fakeCargoHome(t)
+			files := map[string]string{
+				"Cargo.toml": "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+			}
+			maps.Copy(files, tt.files)
+			writeCrate(t, home, testIndexDir, "alpha", "1.0.0", files)
+
+			repo := fakeRepo{
+				"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.0.0\"\n",
+				"Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"" + testCratesIO + "\"\n",
+			}
+
+			got := rsLibraryPieces(t, repo, "src/main.rs", "fn f() {\n    "+tt.call+"();\n}\n", tt.call, "")
+			if tt.path == "" {
+				assert.Empty(t, got, "Bark can't tell which binding wins, so it leaves the call out")
+
+				return
+			}
+
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.path, got[0].Path)
+			assert.Contains(t, strings.Join(got[0].Lines, "\n"), "/// Doc.")
+		})
+	}
+}
