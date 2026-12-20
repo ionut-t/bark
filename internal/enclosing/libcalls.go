@@ -260,6 +260,10 @@ type rustModule struct {
 	globs      []rustGlob
 	shadows    map[string][]rustShadow
 	inlineMods []scope
+	// fns are the bodies of the file's function items, and locals the
+	// bindings in them whose type is written (see rsreceivers.go).
+	fns    []scope
+	locals []rustLocal
 }
 
 // newRustModule returns an empty rustModule ready for recording.

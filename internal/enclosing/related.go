@@ -1148,6 +1148,10 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		cands = slices.DeleteFunc(cands, func(d decl) bool { return d.callable && !d.isType && d.owner == "" && d.topLevel })
 	}
 
+	if from.rs != nil && c.kind == refCall && !c.structLit {
+		cands = r.rustCallees(c, from, cands)
+	}
+
 	// A method call on a receiver of a known type calls the method of that
 	// type, or of the nearest supertype declaring it.
 	cands = c.recv.reachable(cands, c.name, nil, r.subtypeOf)
@@ -2323,11 +2327,25 @@ type decl struct {
 	incomplete bool
 	// impl is where a Rust method's impl block starts, qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
-	// type of owner's name, and traitImpl whether it implements a trait.
-	// selfMode is how it takes self (see rustSelfMode).
+	// type of owner's name, ownerRoot that path's first segment, and
+	// traitImpl whether it implements a trait. selfMode is how it takes
+	// self (see rustSelfMode).
 	impl                      pos
 	qualifiedOwner, traitImpl bool
+	ownerRoot                 string
 	selfMode                  string
+	// rustItem is a Rust type's item (struct_item, trait_item...), and
+	// associated reports an associated type of a trait or impl (type Key
+	// = u8;), which a bare name never names. receiver reports a Rust
+	// function taking self, which a dot call can call, and returns how
+	// its result names its impl's type: "Self", "owner" (its name, which
+	// a use in its file may rebind) or "". trait is the trait whose body
+	// declares a Rust function: a method, though it has no owner.
+	rustItem   string
+	associated bool
+	receiver   bool
+	returns    string
+	trait      string
 }
 
 // call is a reference to a function, type or value: a call, unless kind
@@ -2590,6 +2608,10 @@ func parse(p string, src []byte) *parsedFile {
 					d.results = results(sp.family, n, t, lang, src)
 				}
 				if d.isType {
+					if sp.family == famRust {
+						d.rustItem = t
+						d.associated = t == "type_item" && rustAssociated(n, lang)
+					}
 					d.members = members(sp.family, n, lang, src)
 					d.open = isOpen(sp.family, n, t, lang, src)
 					d.supers, d.incomplete = supers(sp.family, n, t, lang, src)
@@ -2605,9 +2627,16 @@ func parse(p string, src []byte) *parsedFile {
 					d.params = params(sp.family, n, lang, src)
 					d.owner, d.self = owner(sp.family, n, t, lang, src)
 
+					if sp.family == famRust {
+						d.trait = rustTraitOf(n, lang, src)
+						d.receiver = rustTakesSelf(n, lang)
+					}
+
 					if sp.family == famRust && d.owner != "" {
-						d.impl, d.qualifiedOwner, d.traitImpl = rustImpl(n, lang, src)
+						d.impl, d.ownerRoot, d.traitImpl = rustImpl(n, lang, src)
+						d.qualifiedOwner = d.ownerRoot != ""
 						d.selfMode = rustSelfMode(n, lang)
+						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
 					d.setter = t == "method_definition" && hasToken(n, "set", lang)
@@ -2633,6 +2662,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if f.rs != nil {
 			readRustNode(f, n, t, lang, src)
+			readRustLocals(f, n, t, lang, src)
 		}
 		switch t {
 		case "shorthand_property_identifier": // { f }: f's value

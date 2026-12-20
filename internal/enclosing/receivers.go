@@ -1419,17 +1419,42 @@ func rustSelfMode(n *node, lang *gotreesitter.Language) string {
 }
 
 // rustImpl returns where the impl block of the Rust function n starts,
-// whether its type is a path (impl other::Popup), and whether it
-// implements a trait.
-func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, qualified, trait bool) {
+// the first segment of its type's path, if it is one (crate for impl
+// crate::other::Popup<T>, see rustPathRoot), and whether it implements a
+// trait.
+func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, root string, trait bool) {
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		if p.Type(lang) == "impl_item" {
-			refs := typeRefs(famRust, p.ChildByFieldName("type", lang), lang, src)
-			return startPos(p), len(refs) > 0 && refs[0].qualifier != "", p.ChildByFieldName("trait", lang) != nil
+			ty := p.ChildByFieldName("type", lang)
+			for ty != nil && slices.Contains([]string{"generic_type", "reference_type", "pointer_type"}, ty.Type(lang)) {
+				ty = ty.ChildByFieldName("type", lang)
+			}
+			if ty != nil && ty.Type(lang) == "scoped_type_identifier" {
+				root = "::" // impl ::Popup: a global path of one segment
+				if path := ty.ChildByFieldName("path", lang); path != nil {
+					root = rustPathRoot(path, lang, src)
+				}
+			}
+			return startPos(p), root, p.ChildByFieldName("trait", lang) != nil
 		}
 	}
 
-	return pos{}, false, false
+	return pos{}, "", false
+}
+
+// rustPathRoot returns the first segment of the Rust path n, a type's
+// qualifier, as the syntax tree has it: crate, self, super or a name, or
+// "::" for a global path (::dep::Popup).
+func rustPathRoot(n *node, lang *gotreesitter.Language, src []byte) string {
+	for n != nil && n.Type(lang) == "scoped_identifier" {
+		path := n.ChildByFieldName("path", lang)
+		if path == nil {
+			return "::"
+		}
+		n = path
+	}
+
+	return n.Text(src)
 }
 
 // ownMethods returns cands with the methods called name that rc's types
