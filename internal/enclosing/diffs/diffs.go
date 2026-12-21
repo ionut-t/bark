@@ -6,7 +6,9 @@
 // and end. What the walker does not cover:
 //   - combined diffs (`diff --cc`, `@@@ ... @@@` hunks): their lines are not
 //     credited to any file, and a file whose hunk header does not parse
-//     gets no more added lines;
+//     gets no more added lines. In a plain diff without `diff` lines
+//     between files, the files after it are left out too: nothing marks
+//     where the next file starts;
 //   - a `diff --git a/X b/Y` line is split into a path only when that is
 //     certain: equal a/ and b/ halves, both quoted or neither. Otherwise
 //     the path has to come from a `+++` or `rename to` / `copy to` header,
@@ -172,7 +174,8 @@ type section struct {
 	path    string
 	hasPath bool
 
-	// gitPath is the path of a `diff --git` line whose split is certain.
+	// gitPath is the path of a `diff --git` line whose split is certain,
+	// or of a `diff --cc` line.
 	gitPath string
 
 	deleted bool
@@ -305,7 +308,10 @@ func sections(diff string) []*section {
 			cur = &section{gitPath: gitLinePath(strings.TrimPrefix(l, "diff --git "))}
 			out = append(out, cur)
 		case strings.HasPrefix(l, "diff --cc "), strings.HasPrefix(l, "diff --combined "):
-			cur = &section{combined: true}
+			// A combined header names one path, the rest of the line, which
+			// git quotes when it needs to. A +++ header still wins.
+			_, p, _ := strings.Cut(strings.TrimPrefix(l, "diff --"), " ")
+			cur = &section{combined: true, gitPath: unquote(p)}
 			out = append(out, cur)
 		case strings.HasPrefix(l, "--- "):
 			// In a git diff this follows the `diff --git` line; in a plain

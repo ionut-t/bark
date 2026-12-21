@@ -231,6 +231,42 @@ func TestChangedFilesHeaders(t *testing.T) {
 			want: []string{"m.sh", "c.go"},
 		},
 		{
+			name: "plain diff, bad hunk header: later files without a diff line are left out",
+			diff: "--- a/a.go\n+++ b/a.go\n@@ nonsense @@\n+x\n" +
+				"--- a/b.go\n+++ b/b.go\n@@ -1 +1,2 @@\n a\n+z\n",
+			want: []string{"a.go"},
+		},
+		{
+			name: "combined mode-only change, no +++ header",
+			diff: "diff --cc run.sh\nmode 100644,100644..100755\n",
+			want: []string{"run.sh"},
+		},
+		{
+			name: "combined path with a space, no +++ header",
+			diff: "diff --combined my run.sh\nmode 100644,100644..100755\n",
+			want: []string{"my run.sh"},
+		},
+		{
+			name: "quoted combined path, no +++ header",
+			diff: "diff --cc \"caf\\303\\251.sh\"\nmode 100644,100644..100755\n",
+			want: []string{"café.sh"},
+		},
+		{
+			name: "combined path that doesn't unquote is left out",
+			diff: "diff --cc \"bad\nmode 100644,100644..100755\n",
+			want: []string{},
+		},
+		{
+			name: "combined +++ header wins over the diff --cc path",
+			diff: "diff --cc old.go\nindex 1,2..3\n--- a/old.go\n+++ b/new.go\n@@@ -1,2 -1,2 +1,3 @@@\n  a\n++b\n",
+			want: []string{"new.go"},
+		},
+		{
+			name: "combined deletion is left out",
+			diff: "diff --cc gone.go\ndeleted file mode 100644,100644\n",
+			want: []string{},
+		},
+		{
 			name: "git diff with added, modified and deleted files",
 			diff: "diff --git a/add.go b/add.go\nnew file mode 100644\n--- /dev/null\n+++ b/add.go\n@@ -0,0 +1 @@\n+x\n" +
 				"diff --git a/mod.go b/mod.go\n--- a/mod.go\n+++ b/mod.go\n@@ -1 +1 @@\n-x\n+y\n" +
