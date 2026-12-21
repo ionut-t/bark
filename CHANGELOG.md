@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.47.0](https://github.com/ionut-t/bark/compare/v2.46.0...v2.47.0) (2026-12-20)
+
+
+### Features
+
+* **ci:** add automatic Rust crate fetching to review action ([#352](https://github.com/ionut-t/bark/issues/352)) ([62f059b](https://github.com/ionut-t/bark/commit/62f059b642948dd11d5737563381218eec173d16))
+* **enclosing:** add Rust library code lookup and parsing ([#350](https://github.com/ionut-t/bark/issues/350)) ([3032909](https://github.com/ionut-t/bark/commit/3032909d905630a1cfe520fcb8a33326c9071efb))
+* **enclosing:** improve Rust inline module handling and Cargo glob matching ([#348](https://github.com/ionut-t/bark/issues/348)) ([75eaf80](https://github.com/ionut-t/bark/commit/75eaf80ba0c13fe3ca569689e8735acea74b8a8d))
+
+
+### Bug Fixes
+
+* **enclosing:** match Rust method calls only through the receiver's type ([#365](https://github.com/ionut-t/bark/issues/365)) ([75467bd](https://github.com/ionut-t/bark/commit/75467bdee4a85d81ad782e2f0735d32d0c122a0d))
+* **enclosing:** resolve Rust re-exports from a module of the same name ([#362](https://github.com/ionut-t/bark/issues/362)) ([4972a39](https://github.com/ionut-t/bark/commit/4972a39d3906d483cc577f212de2da1df290bf4c))
+* **enclosing:** type Rust method receivers that read a struct field ([#366](https://github.com/ionut-t/bark/issues/366)) ([91b952a](https://github.com/ionut-t/bark/commit/91b952a058197efe7a2823b1118bf535a0b79cdc))
+* **git:** add notes for ignored files in non-empty diffs ([#355](https://github.com/ionut-t/bark/issues/355)) ([b13ea3f](https://github.com/ionut-t/bark/commit/b13ea3fb9e4ac1fba80265647d579e9b1977540f))
+* **git:** don't print unsafe file names in ignored-only messages ([#367](https://github.com/ionut-t/bark/issues/367)) ([d4a80ce](https://github.com/ionut-t/bark/commit/d4a80ced7608afa7262e56ec1c7be2abdd4614c8)), closes [#356](https://github.com/ionut-t/bark/issues/356)
+* **git:** keep the header of a PR file renamed to an ignored name ([#368](https://github.com/ionut-t/bark/issues/368)) ([5932914](https://github.com/ionut-t/bark/commit/5932914617cd39b3eb3db3261b0a8b1e1820b17b))
+* **prompt:** instruct models to review code moved in refactors ([#345](https://github.com/ionut-t/bark/issues/345)) ([62253d7](https://github.com/ionut-t/bark/commit/62253d7a5eac00715735189730524b2abfa4c11f))
+
 ## [2.46.0](https://github.com/ionut-t/bark/compare/v2.45.0...v2.46.0) (2026-12-18)
 
 
