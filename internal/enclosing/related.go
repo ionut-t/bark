@@ -744,6 +744,8 @@ type related struct {
 	registryDeps map[string]bool
 	// cargo is the Cargo lookups, made on first use by cargoLookup.
 	cargo *manifest.Cargo
+	// rsModules caches the modules Rust files are (see rustFileModules).
+	rsModules map[string][]rustModPath
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool

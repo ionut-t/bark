@@ -18,21 +18,38 @@ type CargoManifest struct {
 	Target            map[string]CargoTargetDeps `toml:"target"`
 	Patch             map[string]map[string]any  `toml:"patch"`
 	Replace           map[string]any             `toml:"replace"`
+	Bin               []CargoTarget              `toml:"bin"`
+	Test              []CargoTarget              `toml:"test"`
+	Example           []CargoTarget              `toml:"example"`
+	Bench             []CargoTarget              `toml:"bench"`
 	Invalid           bool                       `toml:"-"`
 }
 
-// CargoPackage holds a package's name, edition, build script, and
-// optional explicit workspace path.
+// CargoPackage holds a package's name, edition, build script, optional
+// explicit workspace path, and whether Cargo discovers each kind of
+// target (nil: the default, true).
 type CargoPackage struct {
-	Name      string `toml:"name"`
-	Edition   any    `toml:"edition"`
-	Build     any    `toml:"build"`
-	Workspace string `toml:"workspace"`
+	Name         string `toml:"name"`
+	Edition      any    `toml:"edition"`
+	Build        any    `toml:"build"`
+	Workspace    string `toml:"workspace"`
+	Autolib      *bool  `toml:"autolib"`
+	Autobins     *bool  `toml:"autobins"`
+	Autotests    *bool  `toml:"autotests"`
+	Autoexamples *bool  `toml:"autoexamples"`
+	Autobenches  *bool  `toml:"autobenches"`
 }
 
-// CargoLib holds a package's custom [lib] name, if declared.
+// CargoLib holds a package's custom [lib] name and path, if declared.
 type CargoLib struct {
 	Name string `toml:"name"`
+	Path string `toml:"path"`
+}
+
+// CargoTarget is a [[bin]], [[test]], [[example]] or [[bench]] entry.
+type CargoTarget struct {
+	Name string `toml:"name"`
+	Path string `toml:"path"`
 }
 
 // CargoWorkspace holds workspace members, excludes, shared package
@@ -60,6 +77,7 @@ type CargoTargetDeps struct {
 // CargoDep is a parsed Cargo.toml dependency entry.
 type CargoDep struct {
 	Pkg         string
+	Path        string
 	HasVersion  bool
 	Workspace   bool
 	NonCratesIO bool
@@ -97,6 +115,13 @@ func ParseCargoDep(raw any) CargoDep {
 				return CargoDep{}
 			}
 			d.Workspace = b
+		}
+		if p, exists := v["path"]; exists {
+			s, ok := p.(string)
+			if !ok {
+				return CargoDep{}
+			}
+			d.Path = s
 		}
 		for _, k := range []string{"path", "git", "registry", "registry-index"} {
 			if _, exists := v[k]; exists {

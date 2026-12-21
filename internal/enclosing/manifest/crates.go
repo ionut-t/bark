@@ -21,6 +21,9 @@ type Cargo struct {
 	manifests map[string]*CargoManifest
 	deps      map[string]map[string]string
 	members   map[string]map[string]bool
+	// libs caches whether a package directory has a library (see
+	// libraryRoot).
+	libs map[string]libProbe
 }
 
 // NewCargo returns the Cargo lookups of a repository: read reads a file

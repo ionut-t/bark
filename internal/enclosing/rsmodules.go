@@ -54,6 +54,38 @@ type rustModule struct {
 	// structs are the file's struct items, with the types of their
 	// fields.
 	structs []rustStruct
+	// mods are the modules each module declares at its root, by name
+	// (see rsmodtree.go), and macroArgs the token trees of the file's
+	// macro invocations, which the parse doesn't read into calls.
+	mods      map[scope]map[string]rustMod
+	macroArgs []scope
+	// macroLines indexes macroArgs by line (see macrosOn).
+	macroLines map[int][]scope
+}
+
+// rustMod is a mod item: an inline one's scope, or a file one (mod x;),
+// with whether an attribute may name its file. dup reports a name
+// declared twice, such as under two #[cfg]s.
+type rustMod struct {
+	inline   scope
+	file     bool
+	pathAttr bool
+	dup      bool
+}
+
+// addMod records that module ms declares the module name.
+func (m *rustModule) addMod(ms scope, name string, md rustMod) {
+	if m.mods == nil {
+		m.mods = map[scope]map[string]rustMod{}
+	}
+	if m.mods[ms] == nil {
+		m.mods[ms] = map[string]rustMod{}
+	}
+
+	if _, ok := m.mods[ms][name]; ok {
+		md.dup = true
+	}
+	m.mods[ms][name] = md
 }
 
 // newRustModule returns an empty rustModule ready for recording.
@@ -207,6 +239,14 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	}
 
 	switch t {
+	case "macro_invocation":
+		for i := n.NamedChildCount() - 1; i >= 0; i-- {
+			if tt := n.NamedChild(i); tt.Type(lang) == "token_tree" {
+				rs.macroArgs = append(rs.macroArgs, scopeOf(tt))
+				break
+			}
+		}
+
 	case "use_declaration":
 		sc, ok := itemScope()
 		if !ok {
@@ -220,6 +260,14 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
 				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
+
+				if t == "mod_item" && sc == ms {
+					md := rustMod{file: n.ChildByFieldName("body", lang) == nil, pathAttr: rustModFileAttr(n, lang, src)}
+					if !md.file {
+						md.inline = scopeOf(n)
+					}
+					rs.addMod(ms, name.Text(src), md)
+				}
 			}
 		}
 
