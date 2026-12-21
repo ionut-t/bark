@@ -3058,8 +3058,8 @@ func TestRelated_PieceOverTheByteCap(t *testing.T) {
 		kept       bool
 	}{
 		{name: "short lines", body: short, kept: true},
-		{name: "a line over maxLineChars", body: "\t_ = \"" + strings.Repeat("x", maxLineChars) + "\"\n"},
-		{name: "lines over maxPieceChars together", body: strings.Repeat("\t_ = \""+strings.Repeat("x", maxLineChars-10)+"\"\n", maxPieceChars/(maxLineChars-10)+1)},
+		{name: "a line over maxLineChars", body: "\t_ = \"" + strings.Repeat("x", piece.MaxLineChars) + "\"\n"},
+		{name: "lines over maxPieceChars together", body: strings.Repeat("\t_ = \""+strings.Repeat("x", piece.MaxLineChars-10)+"\"\n", piece.MaxPieceChars/(piece.MaxLineChars-10)+1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

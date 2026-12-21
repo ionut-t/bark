@@ -29,3 +29,26 @@ type Piece struct {
 	Label string
 	Lines []string
 }
+
+// MaxPieceChars is the most bytes a piece may hold, newlines left
+// out, and MaxLineChars the most one of its lines may: one line can
+// hold a whole program, so lines alone don't cap a piece. A longer
+// piece is left out.
+const (
+	MaxPieceChars = 8000
+	MaxLineChars  = 1000
+)
+
+// TooLong reports whether a piece's lines are over MaxPieceChars bytes
+// together, or one of them over MaxLineChars.
+func TooLong(lines []string) bool {
+	n := 0
+	for _, l := range lines {
+		if len(l) > MaxLineChars {
+			return true
+		}
+		n += len(l)
+	}
+
+	return n > MaxPieceChars
+}

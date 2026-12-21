@@ -1,4 +1,4 @@
-package enclosing
+package library
 
 import (
 	"bufio"
@@ -19,6 +19,8 @@ import (
 	"github.com/odvcencio/gotreesitter/grammars"
 )
 
+type node = gotreesitter.Node
+
 // Python library code: the signatures and docstrings of what a change
 // calls from installed distributions, read from the Python environment's
 // site-packages (a stub package's .pyi first, then the module's .pyi,
@@ -34,9 +36,9 @@ import (
 
 const (
 	// maxPyHops caps how deep a name is followed through imports, and
-	// maxPyFiles how many modules one review parses.
+	// MaxPyFiles how many modules one review parses.
 	maxPyHops  = 6
-	maxPyFiles = 200
+	MaxPyFiles = 200
 	// maxPyDists caps the distributions read, and maxPyRecordBytes what
 	// is read of their RECORD files in all.
 	maxPyDists       = 5000
@@ -107,14 +109,14 @@ type pyTarget struct {
 // pyPiece returns the definition c calls, a call of a function, class or
 // method from an installed distribution, as a piece, and whether it is a
 // class.
-func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
+func (l *libraryLookup) pyPiece(c Call) (piece.Piece, bool, bool) {
 	if l.python().site == "" {
 		l.want(c.Path, c.Package, true)
 		// from google.cloud import storage: storage.Client() may be
 		// google-cloud-storage's.
 		if q, _, ok := strings.Cut(c.Call, "."); ok {
-			if imp, ok := c.imported(q); ok && imp.name != "" && imp.module == c.Package {
-				l.want(c.Path, c.Package+"."+imp.name, true)
+			if imp, ok := c.imported(q); ok && imp.Name != "" && imp.Module == c.Package {
+				l.want(c.Path, c.Package+"."+imp.Name, true)
 			}
 		}
 		return piece.Piece{}, false, false
@@ -126,16 +128,16 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	switch {
 	case c.Method && c.Type != "":
 		cls := c.Type
-		if imp, ok := c.imported(cls); ok && imp.name != "" && imp.module == c.Package {
-			cls = imp.name
+		if imp, ok := c.imported(cls); ok && imp.Name != "" && imp.Module == c.Package {
+			cls = imp.Name
 		}
 		t = l.pyMember(l.pyExport(c.Path, l.pyLoad(c.Path, c.Package), cls, 0), name)
 	case len(parts) == 1:
 		imp, ok := c.imported(name)
-		if !ok || imp.name == "" || imp.module != c.Package {
+		if !ok || imp.Name == "" || imp.Module != c.Package {
 			return piece.Piece{}, false, false
 		}
-		t = l.pyExport(c.Path, l.pyLoad(c.Path, imp.module), imp.name, 0)
+		t = l.pyExport(c.Path, l.pyLoad(c.Path, imp.Module), imp.Name, 0)
 	default:
 		// A qualifier an import binds: from a import b makes b.f a
 		// method call to LibraryCalls, b being a module or a class.
@@ -148,7 +150,7 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 // pyQualified returns what parts, a qualified call (requests.get,
 // os.path.join, models.User.create), refers to, through the longest
 // qualifier the calling file imports, from c's module.
-func (l *libraryLookup) pyQualified(c LibraryCall, parts []string) pyTarget {
+func (l *libraryLookup) pyQualified(c Call, parts []string) pyTarget {
 	from, module := c.Path, c.Package
 	name := parts[len(parts)-1]
 	for k := len(parts) - 1; k >= 1; k-- {
@@ -156,32 +158,32 @@ func (l *libraryLookup) pyQualified(c LibraryCall, parts []string) pyTarget {
 		if !ok {
 			continue
 		}
-		if imp.module != module {
+		if imp.Module != module {
 			return pyTarget{}
 		}
 
 		middle := parts[k : len(parts)-1]
-		if imp.name == "" { // import a.b as q: q.f, q.sub.f
+		if imp.Name == "" { // import a.b as q: q.f, q.sub.f
 			if len(middle) == 0 {
-				return l.pyExport(from, l.pyLoad(from, imp.module), name, 0)
+				return l.pyExport(from, l.pyLoad(from, imp.Module), name, 0)
 			}
-			sub := strings.Join(append([]string{imp.module}, middle...), ".")
+			sub := strings.Join(append([]string{imp.Module}, middle...), ".")
 			if m := l.pyProbe(from, sub); m != nil {
 				return l.pyExport(from, m, name, 0)
 			}
-			if parent := l.pyProbe(from, imp.module); parent == nil || (parent.nsInit && !parent.hasBinding(middle[0])) {
+			if parent := l.pyProbe(from, imp.Module); parent == nil || (parent.nsInit && !parent.hasBinding(middle[0])) {
 				l.wantPy(from, sub)
 			}
 			return pyTarget{}
 		}
 
 		// from a import b: b a submodule (b.f), or a class (b.create).
-		sub := strings.Join(append([]string{imp.module, imp.name}, middle...), ".")
+		sub := strings.Join(append([]string{imp.Module, imp.Name}, middle...), ".")
 		if m := l.pyProbe(from, sub); m != nil {
 			return l.pyExport(from, m, name, 0)
 		}
 		if len(middle) == 0 {
-			parent := l.pyLoad(from, imp.module)
+			parent := l.pyLoad(from, imp.Module)
 			if parent == nil {
 				// imp.module isn't installed (or is a namespace package
 				// like google.cloud): imp.module.imp.name may be its own
@@ -189,8 +191,8 @@ func (l *libraryLookup) pyQualified(c LibraryCall, parts []string) pyTarget {
 				l.wantPy(from, sub)
 				return pyTarget{}
 			}
-			exp := l.pyExport(from, parent, imp.name, 0)
-			if len(exp.defs) == 0 && exp.module == nil && parent.nsInit && !parent.hasBinding(imp.name) {
+			exp := l.pyExport(from, parent, imp.Name, 0)
+			if len(exp.defs) == 0 && exp.module == nil && parent.nsInit && !parent.hasBinding(imp.Name) {
 				// pkgutil/pkg_resources namespace initializer: an
 				// unbound child may live in a split distribution.
 				l.wantPy(from, sub)
@@ -198,7 +200,7 @@ func (l *libraryLookup) pyQualified(c LibraryCall, parts []string) pyTarget {
 			}
 			return l.pyMember(exp, name)
 		}
-		if parent := l.pyProbe(from, imp.module); parent == nil || (parent.nsInit && !parent.hasBinding(imp.name)) {
+		if parent := l.pyProbe(from, imp.Module); parent == nil || (parent.nsInit && !parent.hasBinding(imp.Name)) {
 			l.wantPy(from, sub)
 		}
 		return pyTarget{}
@@ -458,7 +460,7 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 	env.files[rel] = nil
 
 	dist := l.pyOwner(rel)
-	if dist == nil || env.parsed >= maxPyFiles {
+	if dist == nil || env.parsed >= MaxPyFiles {
 		return nil
 	}
 	env.parsed++
@@ -871,12 +873,12 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (piece.Piece, bool, 
 		lines = append(lines, ls...)
 	}
 
-	if tooLong(lines) {
+	if piece.TooLong(lines) {
 		return piece.Piece{}, false, false
 	}
-	limit := maxLibraryPieceLines
+	limit := MaxPieceLines
 	if isType {
-		limit = maxLibraryTypeLines
+		limit = MaxTypeLines
 	}
 	if len(lines) > limit {
 		lines = lines[:limit]
@@ -1025,7 +1027,7 @@ func longPyIdent(n *node, src []byte) bool {
 		if id.StartByte() >= bodyFrom && id.EndByte() <= bodyTo && bodyTo > 0 {
 			continue
 		}
-		if len(id.Text(src)) > maxLibraryIdent {
+		if len(id.Text(src)) > MaxIdent {
 			return true
 		}
 	}

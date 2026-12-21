@@ -1,4 +1,4 @@
-package enclosing
+package library
 
 import (
 	"encoding/json"
@@ -86,7 +86,7 @@ type dtsTarget struct {
 // tsPiece returns the declarations c calls, a call of a function or a
 // method from an npm package, as a piece, and whether they declare
 // types.
-func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
+func (l *libraryLookup) tsPiece(c Call) (piece.Piece, bool, bool) {
 	name, sub := imports.SplitPackage(c.Package)
 	if name == "" || strings.HasPrefix(c.Package, "node:") || imports.NodeBuiltins[name] {
 		return piece.Piece{}, false, false
@@ -109,26 +109,26 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	switch {
 	case c.Method && c.Type != "":
 		typ := imports.TSIdent(c.Type)
-		if imp, ok := c.imported(c.Type); ok && imp.module == c.Package && imp.name != "*" {
-			typ = imp.name
+		if imp, ok := c.imported(c.Type); ok && imp.Module == c.Package && imp.Name != "*" {
+			typ = imp.Name
 		}
 		types := l.dtsExport(entry, typ, 0)
 		types.module = nil // a namespace isn't a type
 		t = l.dtsMember(types, names[len(names)-1], 0)
 	case len(parts) <= 2:
 		imp, ok := c.imported(parts[0])
-		if !ok || imp.module != c.Package {
+		if !ok || imp.Module != c.Package {
 			return piece.Piece{}, false, false
 		}
 		target := dtsTarget{module: entry}
-		if imp.name != "*" {
-			target = l.dtsExport(entry, imp.name, 0)
+		if imp.Name != "*" {
+			target = l.dtsExport(entry, imp.Name, 0)
 		}
 
 		// A module without a default export: TypeScript's synthetic
 		// default (allowSyntheticDefaultImports) is the module itself. A
 		// default it declares but that isn't found is unknown.
-		if imp.name == "default" && len(target.decls) == 0 && target.module == nil && !entry.mod.HasDefault && entry.exportEquals == "" {
+		if imp.Name == "default" && len(target.decls) == 0 && target.module == nil && !entry.mod.HasDefault && entry.exportEquals == "" {
 			target = dtsTarget{module: entry}
 		}
 
@@ -187,13 +187,13 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (piece.Piece, boo
 		lines = append(lines, ls...)
 	}
 
-	if tooLong(lines) {
+	if piece.TooLong(lines) {
 		return piece.Piece{}, false, false
 	}
 
-	limit := maxLibraryPieceLines
+	limit := MaxPieceLines
 	if isType {
-		limit = maxLibraryTypeLines
+		limit = MaxTypeLines
 	}
 	if len(lines) > limit {
 		lines = lines[:limit]
@@ -300,7 +300,7 @@ func longTSIdent(n *node, src []byte) bool {
 		if long {
 			return
 		}
-		if strings.HasSuffix(n.Type(lang), "identifier") && len(n.Text(src)) > maxLibraryIdent {
+		if strings.HasSuffix(n.Type(lang), "identifier") && len(n.Text(src)) > MaxIdent {
 			long = true
 			return
 		}

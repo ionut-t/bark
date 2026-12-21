@@ -9,62 +9,17 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 )
 
-// LibraryCall is a call on a changed line of a function from outside the
-// repository: one an import of a package binds, or a method of a value
-// whose type is a package's. Related shows nothing for these.
-type LibraryCall struct {
-	Path string
-	Line int
-	// Call is the call as written, qualifier included (klog.NewContext,
-	// mu.RLock).
-	Call string
-	// Lang is "go", "ts", "python" or "rust".
-	Lang string
-	// Package is what the import names: a Go import path, a TypeScript
-	// module specifier, a Python module. Empty for a method whose
-	// receiver is known to be outside the repository, but not whose.
-	Package string
-	// Method reports a method of a value of the package's type, not a
-	// function the import binds.
-	Method bool
-	// Type is the name of that type in Package (Logger for a klog.Logger
-	// receiver), when the receiver has one type: "" otherwise.
-	Type string
-	// rustPath is the resolved module/item path inside Package (without
-	// the leading crate identifier), used by librsdocs.go.
-	rustPath string
-	// rustStructLit reports a Rust struct_expression call site.
-	rustStructLit bool
-	// imports are what the calling file's imports bind, file-wide, the
-	// names a TypeScript or Python call is looked up by: each dotted
-	// prefix of Call, and Type. A name no import binds, or (Python) two
-	// bind differently, isn't there.
-	imports map[string]libraryImport
-}
-
-// libraryImport is what an import binds a name to: module is a Python
-// module or a TypeScript module specifier, and name what it imports from
-// it: "" for Python's import a.b, "*" for a TypeScript namespace import,
-// "default" for a default one.
-type libraryImport struct{ module, name string }
-
-// imported returns what the calling file's imports bind name to, one of
-// the names c is looked up by (see imports).
-func (c LibraryCall) imported(name string) (libraryImport, bool) {
-	imp, ok := c.imports[name]
-	return imp, ok
-}
-
 // LibraryCalls returns the calls on the diff's added and modified lines
 // of functions from outside the repository, by the tests Related uses to
 // leave them out (see packageImport, pyOutsideModule and inRepo). A call
 // whose receiver's type can't be told isn't one.
-func LibraryCalls(ctx context.Context, diff string, repo piece.Repo) []LibraryCall {
+func LibraryCalls(ctx context.Context, diff string, repo piece.Repo) []library.Call {
 	return newLibraryLookup(ctx, diff, repo).libraryCalls(diff)
 }
 
@@ -77,7 +32,7 @@ func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *relate
 	}
 }
 
-func (r *related) libraryCalls(diff string) []LibraryCall {
+func (r *related) libraryCalls(diff string) []library.Call {
 	targets := diffs.AddedLines(diff)
 	for p, ls := range ModifiedLinesFromDiff(diff) {
 		if targets[p] == nil {
@@ -95,7 +50,7 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 	}
 	sort.Strings(paths)
 
-	var out []LibraryCall
+	var out []library.Call
 	goTargets := map[string]map[int]bool{}
 	for _, p := range paths {
 		f := r.file(p, true)
@@ -127,7 +82,7 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 				}
 				if lc, ok := r.libraryCall(f, c); ok {
 					lc.Path, lc.Line = p, l
-					lc.imports = callImports(f, lc)
+					lc.Imports = callImports(f, lc)
 					out = append(out, lc)
 				}
 			}
@@ -156,7 +111,7 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 
 // libraryCall reports whether c, a call in f, calls a function from
 // outside the repository, and which package's.
-func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
+func (r *related) libraryCall(f *parsedFile, c call) (library.Call, bool) {
 	written := c.name
 	if c.qualifier != "" {
 		written = c.qualifier + "." + c.name
@@ -171,25 +126,25 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 		if imp, ok := f.ts.Imports[name]; ok && (c.line == 0 || !f.shadows(name, c.line, c.col)) && r.tsPackageImport(f.path, imp.Source) {
 			// A member of an imported value (express().get) is still the
 			// package's.
-			return LibraryCall{Call: written, Lang: "ts", Package: imp.Source, Method: c.qualifier != "" && imp.Name != "*"}, true
+			return library.Call{Call: written, Lang: "ts", Package: imp.Source, Method: c.qualifier != "" && imp.Name != "*"}, true
 		}
 	case f.py != nil:
 		if module, ok := r.pyOutsideModule(c, f); ok {
-			return LibraryCall{Call: written, Lang: "python", Package: module, Method: c.qualifier != "" && r.methodCall(f, c, c.line)}, true
+			return library.Call{Call: written, Lang: "python", Package: module, Method: c.qualifier != "" && r.methodCall(f, c, c.line)}, true
 		}
 	case f.rs != nil:
 		return r.rustLibraryCall(f, c)
 	default:
-		return LibraryCall{}, false
+		return library.Call{}, false
 	}
 
 	if c.qualifier == "" || c.line == 0 || !r.methodCall(f, c, c.line) {
-		return LibraryCall{}, false
+		return library.Call{}, false
 	}
 
 	types, ok := r.receiverTypes(f, c.line, c.col, c.qualifier)
 	if !ok || len(types) == 0 {
-		return LibraryCall{}, false
+		return library.Call{}, false
 	}
 
 	// Only a receiver all of whose types are outside: a repository type
@@ -197,7 +152,7 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 	pkg, typ := "", ""
 	for i, t := range types {
 		if !r.outside(t) {
-			return LibraryCall{}, false
+			return library.Call{}, false
 		}
 		p := r.typePackage(t)
 		switch name := t.c.name; {
@@ -212,24 +167,24 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 		}
 	}
 
-	return LibraryCall{Call: written, Lang: langOf(f), Package: pkg, Method: true, Type: typ}, true
+	return library.Call{Call: written, Lang: langOf(f), Package: pkg, Method: true, Type: typ}, true
 }
 
 // callImports returns what f's imports bind the names c, a call in f, is
 // looked up by: each dotted prefix of the call, and its receiver's type.
 // It returns nil for a file that is neither TypeScript nor Python.
-func callImports(f *parsedFile, c LibraryCall) map[string]libraryImport {
-	var lookup func(name string) (libraryImport, bool)
+func callImports(f *parsedFile, c library.Call) map[string]library.Import {
+	var lookup func(name string) (library.Import, bool)
 	switch {
 	case f.ts != nil:
-		lookup = func(name string) (libraryImport, bool) {
+		lookup = func(name string) (library.Import, bool) {
 			imp, ok := f.ts.Imports[name]
-			return libraryImport{module: imp.Source, name: imp.Name}, ok
+			return library.Import{Module: imp.Source, Name: imp.Name}, ok
 		}
 	case f.py != nil:
-		lookup = func(name string) (libraryImport, bool) {
+		lookup = func(name string) (library.Import, bool) {
 			imp, ok := f.py.Imported(name)
-			return libraryImport{module: imp.Module, name: imp.Name}, ok
+			return library.Import{Module: imp.Module, Name: imp.Name}, ok
 		}
 	default:
 		return nil
@@ -246,7 +201,7 @@ func callImports(f *parsedFile, c LibraryCall) map[string]libraryImport {
 	}
 	names = append(names, c.Call)
 
-	out := map[string]libraryImport{}
+	out := map[string]library.Import{}
 	for _, name := range names {
 		if imp, ok := lookup(name); ok {
 			out[name] = imp
@@ -848,7 +803,7 @@ const maxRustAliasHops = 8
 
 // rustLibraryCall reports whether c, a Rust call in f, calls a function
 // or associated function of a crates.io crate.
-func (r *related) rustLibraryCall(f *parsedFile, c call) (LibraryCall, bool) {
+func (r *related) rustLibraryCall(f *parsedFile, c call) (library.Call, bool) {
 	lc, exact, _ := r.resolveRustCall(f, c)
 	return lc, exact
 }
@@ -880,15 +835,15 @@ func (r *related) rustIsExcludedRoot(from, root string) bool {
 // resolves to std/core/alloc, and unprefixed path calls or use targets
 // starting with a crates.io dependency or std/core/alloc root that an
 // in-scope glob prevented from resolving exactly.
-func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact, excludeRelated bool) {
+func (r *related) resolveRustCall(f *parsedFile, c call) (lc library.Call, exact, excludeRelated bool) {
 	if f.rs == nil {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 	p := pos{c.line, c.col}
 	ms := f.rs.enclosingInlineMod(p)
 	// Method calls (x.f()) are unknown: Rust values aren't typed.
 	if c.qualifier != "" && !c.path {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 
 	written := c.name
@@ -908,7 +863,7 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 
 	for _, s := range segments {
 		if !imports.IsIdent(s) {
-			return LibraryCall{}, false, false
+			return library.Call{}, false, false
 		}
 	}
 
@@ -916,22 +871,22 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 	usedLeading := leadingColon
 	if leadingColon {
 		if len(segments) < 2 {
-			return LibraryCall{}, false, false
+			return library.Call{}, false, false
 		}
 		resolved = segments
 	} else {
 		first := segments[0]
 		if rustRepoPrefixes[first] {
-			return LibraryCall{}, false, false
+			return library.Call{}, false, false
 		}
 		wantValue := len(segments) == 1 && !c.structLit
 
 		res, lead, useScope, fromUse, globBlocked, ok := f.rs.resolveFirst(ms, first, p, wantValue)
 		if !ok {
 			if globBlocked && !wantValue && r.rustIsExcludedRoot(f.path, first) {
-				return LibraryCall{}, false, true
+				return library.Call{}, false, true
 			}
-			return LibraryCall{}, false, false
+			return library.Call{}, false, false
 		}
 		if fromUse {
 			usedLeading = lead
@@ -946,9 +901,9 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 				nextSegs, nextLead, nextScope, nextFromUse, aliasGlobBlocked, ok := f.rs.resolveUseAlias(ms, useScope, cur)
 				if !ok {
 					if aliasGlobBlocked && len(resolved) >= 2 && r.rustIsExcludedRoot(f.path, cur) {
-						return LibraryCall{}, false, true
+						return library.Call{}, false, true
 					}
-					return LibraryCall{}, false, false
+					return library.Call{}, false, false
 				}
 				if !nextFromUse {
 					break
@@ -958,7 +913,7 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 					break
 				}
 				if seen[cur] || hops >= maxRustAliasHops {
-					return LibraryCall{}, false, false
+					return library.Call{}, false, false
 				}
 				seen[cur] = true
 				hops++
@@ -972,44 +927,44 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 	}
 
 	if len(resolved) < 2 {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 	crateIdent := resolved[0]
 	if rustRepoPrefixes[crateIdent] {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 
 	// A module/type item of the same name at the enclosing module's root
 	// shadows a crate or std path unless written with a leading "::".
 	if !usedLeading && f.rs.hasModRootTypeMod(ms, crateIdent) {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 
 	if manifest.RustStdCrates[crateIdent] {
-		return LibraryCall{}, false, rustStdRelatedCrates[crateIdent] && r.cargoLookup().AllowsStdRoot(f.path)
+		return library.Call{}, false, rustStdRelatedCrates[crateIdent] && r.cargoLookup().AllowsStdRoot(f.path)
 	}
 
 	pkg, ok := r.cargoLookup().Crate(f.path, crateIdent)
 	if !ok {
-		return LibraryCall{}, false, false
+		return library.Call{}, false, false
 	}
 
 	typ := ""
 	if len(resolved) >= 3 && capitalized(resolved[len(resolved)-2]) && !capitalized(resolved[len(resolved)-1]) {
 		typ = resolved[len(resolved)-2]
 		if rustPreludeTraitMethods[resolved[len(resolved)-1]] {
-			return LibraryCall{}, false, false
+			return library.Call{}, false, false
 		}
 	}
 
-	return LibraryCall{
+	return library.Call{
 		Call:          written,
 		Lang:          "rust",
 		Package:       pkg,
 		Method:        false,
 		Type:          typ,
-		rustPath:      strings.Join(resolved[1:], "::"),
-		rustStructLit: c.structLit,
+		RustPath:      strings.Join(resolved[1:], "::"),
+		RustStructLit: c.structLit,
 	}, true, true
 }
 

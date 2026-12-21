@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -152,30 +153,30 @@ func TestLibraryCalls_Python(t *testing.T) {
 func TestLibraryCalls_Imports(t *testing.T) {
 	tests := []struct {
 		name, path, code, line string
-		want                   map[string]libraryImport
+		want                   map[string]library.Import
 	}{
 		{
 			name: "a Python module imported under an alias",
 			path: "app/run.py",
 			code: "import requests as rq\n\nrq.get(\"u\")\n",
 			line: "rq.get",
-			want: map[string]libraryImport{"rq": {module: "requests"}},
+			want: map[string]library.Import{"rq": {Module: "requests"}},
 		},
 		{
 			name: "a Python name from a module",
 			path: "app/run.py",
 			code: "from requests import get\n\nget(\"u\")\n",
 			line: "get(",
-			want: map[string]libraryImport{"get": {module: "requests", name: "get"}},
+			want: map[string]library.Import{"get": {Module: "requests", Name: "get"}},
 		},
 		{
 			name: "each dotted prefix of a Python call",
 			path: "app/run.py",
 			code: "import requests\nimport requests.api\n\nrequests.api.get(\"u\")\n",
 			line: "requests.api.get",
-			want: map[string]libraryImport{
-				"requests":     {module: "requests"},
-				"requests.api": {module: "requests.api"},
+			want: map[string]library.Import{
+				"requests":     {Module: "requests"},
+				"requests.api": {Module: "requests.api"},
 			},
 		},
 		{
@@ -183,35 +184,35 @@ func TestLibraryCalls_Imports(t *testing.T) {
 			path: "app/run.py",
 			code: "from confluent_kafka import Consumer as KC\n\nc = KC({})\nc.poll(1.0)\n",
 			line: "c.poll",
-			want: map[string]libraryImport{"KC": {module: "confluent_kafka", name: "Consumer"}},
+			want: map[string]library.Import{"KC": {Module: "confluent_kafka", Name: "Consumer"}},
 		},
 		{
 			name: "a Python name two imports bind",
 			path: "app/run.py",
 			code: "from requests import get\n\n\ndef run(u):\n    from requests import post as get\n    return get(u)\n",
 			line: "return get(u)",
-			want: map[string]libraryImport{},
+			want: map[string]library.Import{},
 		},
 		{
 			name: "a TypeScript namespace import",
 			path: "src/run.ts",
 			code: "import * as ics from \"ics\";\n\nics.createEvent({});\n",
 			line: "ics.createEvent",
-			want: map[string]libraryImport{"ics": {module: "ics", name: "*"}},
+			want: map[string]library.Import{"ics": {Module: "ics", Name: "*"}},
 		},
 		{
 			name: "a TypeScript receiver's class imported under an alias",
 			path: "src/run.ts",
 			code: "import { Calendar as Cal } from \"ics\";\n\nexport function run(c: Cal) {\n  c.add({});\n}\n",
 			line: "c.add",
-			want: map[string]libraryImport{"Cal": {module: "ics", name: "Calendar"}},
+			want: map[string]library.Import{"Cal": {Module: "ics", Name: "Calendar"}},
 		},
 		{
 			name: "a TypeScript default import's member",
 			path: "src/run.ts",
 			code: "import express from \"express\";\n\nexpress.static(\"a\");\n",
 			line: "express.static",
-			want: map[string]libraryImport{"express": {module: "express", name: "default"}},
+			want: map[string]library.Import{"express": {Module: "express", Name: "default"}},
 		},
 	}
 	for _, tt := range tests {
@@ -227,7 +228,7 @@ func TestLibraryCalls_Imports(t *testing.T) {
 
 			assert.Len(t, calls, 1)
 			for _, c := range calls {
-				assert.Equal(t, tt.want, c.imports)
+				assert.Equal(t, tt.want, c.Imports)
 			}
 		})
 	}

@@ -59,12 +59,6 @@ const (
 	// maxCallers is how many callers are shown, the closest first.
 	maxCallSites = 12
 	maxCallers   = 4
-	// maxPieceChars is the most bytes a piece may hold, newlines left
-	// out, and maxLineChars the most one of its lines may: one line can
-	// hold a whole program, so lines alone don't cap a piece. A longer
-	// piece is left out.
-	maxPieceChars = 8000
-	maxLineChars  = 1000
 )
 
 // Related finds code the diff's changes depend on and code that depends on
@@ -493,7 +487,7 @@ func Related(ctx context.Context, diff string, repo piece.Repo, opt RelatedOptio
 		}
 		lines := r.files[pc.Path].shownLines()
 		pc.Lines = lines[pc.Start-1 : min(pc.End, len(lines))]
-		if tooLong(pc.Lines) {
+		if piece.TooLong(pc.Lines) {
 			continue
 		}
 
@@ -528,20 +522,6 @@ func hides(sub, base []member) bool {
 	return slices.ContainsFunc(sub, func(m member) bool {
 		return !m.validated && (!m.instance || !property)
 	})
-}
-
-// tooLong reports whether a piece's lines are over maxPieceChars bytes
-// together, or one of them over maxLineChars.
-func tooLong(lines []string) bool {
-	n := 0
-	for _, l := range lines {
-		if len(l) > maxLineChars {
-			return true
-		}
-		n += len(l)
-	}
-
-	return n > maxPieceChars
 }
 
 // withCallees returns a piece's label naming more changed functions it
@@ -763,8 +743,6 @@ type related struct {
 	imported    map[string][]decl
 	modulePaths map[string]string
 	tsconfigs   map[string]tsPaths
-	// goMods caches the nearest parsed go.mod by directory (zero GoMod: none).
-	goMods map[string]golang.GoMod
 	// packageJSONs caches package.json files by directory (nil: none);
 	// workspace maps the repository's package names to their directories
 	// (see workspacePackages); registryDeps its dependencies by whether
