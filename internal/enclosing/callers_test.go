@@ -117,6 +117,15 @@ func TestCallers_RustRepositoryPaths(t *testing.T) {
 			caller: "use crate::alpha;\n\nfn caller() {\n    assert_eq!(crate::beta::\n        \falpha::render(), 1);\n}\n",
 		},
 		{
+			name:   "a macro's qualified path continued after a left-to-right mark",
+			caller: "use crate::alpha;\n\nfn caller() {\n    assert_eq!(crate::beta::\u200e\n        alpha::render(), 1);\n}\n",
+		},
+		{
+			name:   "a macro's call after a range ending the line above",
+			caller: "use crate::alpha::render;\n\nfn caller() {\n    dbg!(..\n        \frender());\n}\n",
+			want:   true,
+		},
+		{
 			name:   "a macro's path continued past a blank line",
 			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n\n        // the call\n        render(), 1);\n}\n",
 		},

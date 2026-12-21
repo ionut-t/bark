@@ -165,8 +165,9 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	line := f.code(n)
 	continued := false
 	for l := n - 1; l >= 1; l-- {
-		if prev := strings.TrimSpace(f.code(l)); prev != "" {
-			continued = strings.HasSuffix(prev, "::") || strings.HasSuffix(prev, ".")
+		if prev := strings.TrimFunc(f.code(l), isRustSpace); prev != "" {
+			// A path's ::, or a chain's dot; not a range's .. (a..\n f()).
+			continued = strings.HasSuffix(prev, "::") || strings.HasSuffix(prev, ".") && !strings.HasSuffix(prev, "..")
 			break
 		}
 	}
@@ -198,6 +199,11 @@ func isPathOrSpace(r rune) bool {
 		return true
 	}
 
+	return isRustSpace(r)
+}
+
+// isRustSpace reports whether r is whitespace to Rust (Pattern_White_Space).
+func isRustSpace(r rune) bool {
 	return strings.ContainsRune(" \t\n\v\f\r\u0085\u200e\u200f\u2028\u2029", r)
 }
 
