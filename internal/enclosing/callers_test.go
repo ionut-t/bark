@@ -109,6 +109,10 @@ func TestCallers_RustRepositoryPaths(t *testing.T) {
 			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n        render(), 1);\n}\n",
 		},
 		{
+			name:   "a macro's qualified path continued on the next line",
+			caller: "use crate::alpha;\n\nfn caller() {\n    assert_eq!(crate::beta::\n        alpha::render(), 1);\n}\n",
+		},
+		{
 			name:   "a macro's path continued past a blank line",
 			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n\n        // the call\n        render(), 1);\n}\n",
 		},

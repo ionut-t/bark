@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"errors"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -31,7 +33,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		return *b
 	}
 
-	if lib, ok := c.libraryRoot(pkgDir, m); ok {
+	if lib, has := c.libraryRoot(pkgDir, m); has != libNone {
 		roots = append(roots, lib)
 	}
 
@@ -104,8 +106,13 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 
 	var found []string
 	buildScript := isCargoBuildScript(pkgDir, pkg, from)
-	if _, hasLib := c.libraryRoot(pkgDir, pkg); hasLib && !buildScript && libIdent(pkg) == ident {
-		found = append(found, pkgDir)
+	if !buildScript && libIdent(pkg) == ident {
+		switch _, has := c.libraryRoot(pkgDir, pkg); has {
+		case libUnknown:
+			return "", false
+		case libFound:
+			found = append(found, pkgDir)
+		}
 	}
 
 	wsDir, ws, hasWS := c.WorkspaceRoot(pkgDir, pkg)
@@ -128,20 +135,30 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 		for key, raw := range table {
 			d := ParseCargoDep(raw)
 			base, rel := pkgDir, d.Path
-			if d.OK && d.Path == "" && d.Workspace && hasWS && ws.Workspace != nil {
-				wd := ParseCargoDep(ws.Workspace.Dependencies[key])
-				base, rel = wsDir, wd.Path
-				if d.Pkg == "" {
-					d.Pkg = wd.Pkg
+			inherited := true // workspace = true read from the workspace's entry
+			if d.OK && d.Path == "" && d.Workspace {
+				inherited = false
+				if hasWS && ws.Workspace != nil {
+					wd := ParseCargoDep(ws.Workspace.Dependencies[key])
+					inherited = wd.OK
+					base, rel = wsDir, wd.Path
+					if d.Pkg == "" {
+						d.Pkg = wd.Pkg
+					}
 				}
 			}
 
 			// A dependency Bark can't read may be ident (on another target):
 			// then ident is unknown. A renamed one is its key; a registry's
 			// or git's is taken to be its package's name, as its library's
-			// isn't read; a path's library may have any name.
+			// isn't read; a path's library, or an entry inherited from a
+			// workspace Bark can't read, may have any name.
 			unread := func() bool {
-				return RustCrateIdent(key) == ident || (rel != "" && d.Pkg == "")
+				return RustCrateIdent(key) == ident || (d.Pkg == "" && (rel != "" || !inherited))
+			}
+
+			if !inherited && unread() {
+				return "", false
 			}
 
 			dir, inRepo := repoDir(base, rel)
@@ -160,16 +177,19 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 				continue
 			}
 
-			if _, hasLib := c.libraryRoot(dir, dm); !hasLib {
-				continue // a binary-only package: no crate to name
-			}
-
 			// A renamed dependency is its key; otherwise its library's name.
 			name := libIdent(dm)
 			if d.Pkg != "" {
 				name = RustCrateIdent(key)
 			}
-			if name == ident {
+			if name != ident {
+				continue
+			}
+
+			switch _, has := c.libraryRoot(dir, dm); has {
+			case libUnknown:
+				return "", false // a library Bark can't tell is there
+			case libFound:
 				found = append(found, dir)
 			}
 		}
@@ -181,28 +201,58 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 		return "", false
 	}
 
-	return c.libraryRoot(found[0], c.manifest(found[0]))
+	root, _ := c.libraryRoot(found[0], c.manifest(found[0]))
+	return root, true
+}
+
+// libHas is whether a package has a library.
+type libHas int
+
+const (
+	libNone    libHas = iota // no library
+	libFound                 // a library at root
+	libUnknown               // src/lib.rs couldn't be read
+)
+
+// libProbe is libraryRoot's answer for a package directory.
+type libProbe struct {
+	root string
+	has  libHas
 }
 
 // libraryRoot returns the root file of the library of the package m at
-// dir: its [lib] path, or src/lib.rs when that file is there. ok is false
-// when the package has none (no src/lib.rs, or autolib = false with no
-// [lib]).
-func (c *Cargo) libraryRoot(dir string, m *CargoManifest) (string, bool) {
+// dir: its [lib] path, or src/lib.rs when that file is there. A package
+// has none with no src/lib.rs, or with autolib = false and no [lib]; a
+// failed read that isn't a missing file leaves it unknown. Probes are
+// cached by directory.
+func (c *Cargo) libraryRoot(dir string, m *CargoManifest) (string, libHas) {
 	if m.Lib != nil && m.Lib.Path != "" {
-		return path.Join(dir, cleanCargoGlob(m.Lib.Path)), true
+		return path.Join(dir, cleanCargoGlob(m.Lib.Path)), libFound
 	}
 
 	if m.Lib == nil && m.Package != nil && m.Package.Autolib != nil && !*m.Package.Autolib {
-		return "", false
+		return "", libNone
+	}
+
+	if p, ok := c.libs[dir]; ok {
+		return p.root, p.has
 	}
 
 	lib := path.Join(dir, "src/lib.rs")
+	p := libProbe{lib, libFound}
 	if _, err := c.read(lib); err != nil {
-		return "", false
+		p = libProbe{"", libUnknown}
+		if errors.Is(err, fs.ErrNotExist) {
+			p.has = libNone
+		}
 	}
 
-	return lib, true
+	if c.libs == nil {
+		c.libs = map[string]libProbe{}
+	}
+	c.libs[dir] = p
+
+	return p.root, p.has
 }
 
 // repoDir returns the directory a dependency's path rel, relative to

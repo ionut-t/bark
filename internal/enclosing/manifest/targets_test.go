@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,6 +151,67 @@ func TestCargoCrateRoots(t *testing.T) {
 
 			assert.Equal(t, ".", pkg)
 			assert.Equal(t, tt.want, roots)
+		})
+	}
+}
+
+// A library Bark can't establish leaves a name it may bind unknown: a
+// src/lib.rs it fails to read (not a missing one), or an entry inherited
+// from a workspace it can't read. Each package's src/lib.rs is read once.
+func TestCargoLibraryRootUnreadable(t *testing.T) {
+	codec := "[package]\nname = \"local-codec\"\n\n[lib]\nname = \"codec\"\n"
+	tests := []struct {
+		name  string
+		files fakeFiles
+		want  string
+	}{
+		{
+			name: "the only library of the name",
+			files: fakeFiles{
+				"Cargo.toml":       "[package]\nname = \"solo\"\n\n[dependencies]\nlocal-codec = { path = \"codec\" }\n",
+				"codec/Cargo.toml": codec,
+			},
+			want: "codec/src/lib.rs",
+		},
+		{
+			name: "another whose src/lib.rs can't be read",
+			files: fakeFiles{
+				"Cargo.toml": "[package]\nname = \"solo\"\n\n[dependencies]\nlocal-codec = { path = \"codec\" }\n\n" +
+					"[target.'cfg(windows)'.dependencies]\nbroken-codec = { path = \"broken\" }\n",
+				"codec/Cargo.toml":  codec,
+				"broken/Cargo.toml": "[package]\nname = \"broken-codec\"\n\n[lib]\nname = \"codec\"\n",
+			},
+		},
+		{
+			name: "another inherited from a workspace Bark can't read",
+			files: fakeFiles{
+				"Cargo.toml": "[package]\nname = \"solo\"\n\n[dependencies]\nlocal-codec = { path = \"codec\" }\n\n" +
+					"[target.'cfg(windows)'.dependencies]\nvendor-codec = { workspace = true }\n",
+				"codec/Cargo.toml": codec,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.files["src/lib.rs"] = ""
+			tt.files["codec/src/lib.rs"] = ""
+			reads := map[string]int{}
+			read := func(p string) ([]byte, error) {
+				reads[p]++
+				if p == "broken/src/lib.rs" {
+					return nil, errors.New("permission denied")
+				}
+				return tt.files.read(p)
+			}
+			c := NewCargo(read, tt.files.Grep, map[string]bool{})
+
+			root, ok := c.LibraryRoot("src/lib.rs", "codec")
+			again, _ := c.LibraryRoot("src/lib.rs", "codec")
+
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, root)
+			assert.Equal(t, root, again)
+			assert.LessOrEqual(t, reads["codec/src/lib.rs"], 1)
 		})
 	}
 }

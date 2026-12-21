@@ -177,8 +177,9 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 				continue
 			}
 
-			if continued && c.qualifier == "" && strings.TrimSpace(line[:c.col-1]) == "" {
-				c.qualifier = "?" // crate::beta::\n render(): the path is on the line above
+			// crate::beta::\n alpha::render(): the path starts on a line above.
+			if continued && strings.TrimRight(line[:c.col-1], pathChars) == "" {
+				c.qualifier, c.path = "?", false
 			}
 			out = append(out, c)
 		}
@@ -186,6 +187,10 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 
 	return out
 }
+
+// pathChars are the bytes a path written before a call's name is made
+// of, with the spaces around it.
+const pathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_: \t"
 
 // macrosOn returns the token trees of macro invocations (see macroArgs)
 // on line n.
