@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,7 +87,7 @@ func pyLibrary(t *testing.T) (string, string, fakeRepo) {
 
 // pyLibraryPieces returns the library pieces for a change to line in
 // app/run.py, holding code.
-func pyLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []Piece {
+func pyLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []piece.Piece {
 	t.Helper()
 	repo["app/run.py"] = code
 	n := lineOf(t, code, line)

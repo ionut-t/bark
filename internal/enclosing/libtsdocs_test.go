@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,14 +117,14 @@ func tsLibrary(t *testing.T) (string, fakeRepo) {
 
 // tsLibraryPieces returns the library pieces for a change to line in
 // src/run.ts, holding code.
-func tsLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []Piece {
+func tsLibraryPieces(t *testing.T, root string, repo fakeRepo, code, line, extraDiff string) []piece.Piece {
 	t.Helper()
 	repo["src/run.ts"] = code
 	n := lineOf(t, code, line)
 	return LibraryPieces(t.Context(), addDiff(repo, "src/run.ts", n, n)+extraDiff, installedRepo{repo, root})
 }
 
-func pieceText(pcs []Piece) []string {
+func pieceText(pcs []piece.Piece) []string {
 	var out []string
 	for _, pc := range pcs {
 		out = append(out, pc.Path+" ("+pc.Label+")")

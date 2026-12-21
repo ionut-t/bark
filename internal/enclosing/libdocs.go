@@ -19,6 +19,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
 
 // Library code: the declarations and doc comments of the functions and
@@ -67,19 +68,19 @@ const (
 // standard libraries are left out, as is a method of a receiver whose
 // type can't be told, a name declared more than once, and a package not
 // installed at the version the head requires.
-func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
+func LibraryPieces(ctx context.Context, diff string, repo piece.Repo) []piece.Piece {
 	r, l := newPackageLookup(ctx, diff, repo)
 
 	// Pieces ranked for the budget: functions and methods the change's
 	// code calls, then its types, then what only tests use (testify's
 	// assertions, which every model knows, come last).
 	type ranked struct {
-		pc   Piece
+		pc   piece.Piece
 		rank int
 	}
 	var found []ranked
 	for _, c := range r.libraryCalls(diff) {
-		var pc Piece
+		var pc piece.Piece
 		var isType, ok bool
 		switch c.Lang {
 		case "go":
@@ -117,7 +118,7 @@ func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
 
 	slices.SortStableFunc(found, func(a, b ranked) int { return a.rank - b.rank })
 
-	var out []Piece
+	var out []piece.Piece
 	lines := 0
 	for _, f := range found {
 		if lines+len(f.pc.Lines) > maxLibraryLines {
@@ -151,7 +152,7 @@ func LibraryPieces(ctx context.Context, diff string, repo Repo) []Piece {
 // so a caller installing them asks again until nothing new comes back.
 // Names and versions are checked to be plain ones: safe to hand to npm
 // pack, pip and curl.
-func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
+func LibraryPackages(ctx context.Context, diff string, repo piece.Repo) []string {
 	r, l := newPackageLookup(ctx, diff, repo)
 	for _, c := range r.libraryCalls(diff) {
 		switch c.Lang {
@@ -245,7 +246,8 @@ func validNpmRelDir(dir string) bool {
 	return true
 }
 
-// pathsDiffer is a Repo that can diff files its review diff may leave out.
+// pathsDiffer is a piece.Repo that can diff files its review diff may
+// leave out.
 type pathsDiffer interface {
 	// PathsDiff returns the change's diff of the files pathspecs name,
 	// ignore rules aside; keep picks them by path where git can't.
@@ -277,7 +279,7 @@ func isDiffedDependency(p string) bool {
 // Sections also in the review diff come twice, which a set doesn't mind.
 // ok is false when repo can give it but couldn't read it whole: any
 // package may be re-pinned then.
-func dependencyDiff(ctx context.Context, repo Repo) (diff string, ok bool) {
+func dependencyDiff(ctx context.Context, repo piece.Repo) (diff string, ok bool) {
 	pd, isPD := repo.(pathsDiffer)
 	if !isPD {
 		return "", true
@@ -298,7 +300,7 @@ func dependencyDiff(ctx context.Context, repo Repo) (diff string, ok bool) {
 // newPackageLookup returns the lookups LibraryPieces and LibraryPackages
 // use for diff: the dependency files' diff is the change's too, so its
 // lockfiles are read on the new side, where its line numbers point.
-func newPackageLookup(ctx context.Context, diff string, repo Repo) (*related, *libraryLookup) {
+func newPackageLookup(ctx context.Context, diff string, repo piece.Repo) (*related, *libraryLookup) {
 	deps, ok := dependencyDiff(ctx, repo)
 	r := newLibraryLookup(ctx, diff+deps, repo)
 	l := newLibrary(r, diff+deps, installRoot(ctx, diff, repo))
@@ -306,7 +308,7 @@ func newPackageLookup(ctx context.Context, diff string, repo Repo) (*related, *l
 	return r, l
 }
 
-// installRooter is a Repo whose files are a working tree's: the packages
+// installRooter is a piece.Repo whose files are a working tree's: the packages
 // installed there (node_modules, a .venv) are read for library code.
 type installRooter interface {
 	// InstallRoot returns the working tree's directory, or "" when the
@@ -317,7 +319,7 @@ type installRooter interface {
 // installRoot returns repo's working tree directory, if it is one, and ""
 // when the change touches its installed packages: files it commits under
 // node_modules or .venv would be shown as a library's own.
-func installRoot(ctx context.Context, diff string, repo Repo) string {
+func installRoot(ctx context.Context, diff string, repo piece.Repo) string {
 	ir, ok := repo.(installRooter)
 	if !ok {
 		return ""
@@ -395,7 +397,7 @@ func newLibrary(r *related, diff, root string) *libraryLookup {
 // again until nothing new comes back. Every entry passes the same checks
 // as the paths LibraryPieces reads, so it is safe to hand to go mod
 // download.
-func LibraryModules(ctx context.Context, diff string, repo Repo) []string {
+func LibraryModules(ctx context.Context, diff string, repo piece.Repo) []string {
 	r := newLibraryLookup(ctx, diff, repo)
 	l := newLibrary(r, diff, "")
 
@@ -456,7 +458,7 @@ func (l *libraryLookup) modules(dir, imp, typ, name string) []string {
 
 // FormatLibraryPieces renders pieces as a prompt section, without line
 // numbers: no finding can point into them.
-func FormatLibraryPieces(pieces []Piece) string {
+func FormatLibraryPieces(pieces []piece.Piece) string {
 	if len(pieces) == 0 {
 		return ""
 	}
@@ -582,21 +584,21 @@ type libraryPackage struct {
 // piece returns the declaration of name in the package imp, a method of
 // typ when typ isn't "", as dir's go.mod requires it, and whether it
 // declares a type.
-func (l *libraryLookup) piece(dir, imp, typ, name string) (Piece, bool, bool) {
+func (l *libraryLookup) piece(dir, imp, typ, name string) (piece.Piece, bool, bool) {
 	for range maxAliasHops + 1 {
 		req, ok := l.r.goRequirement(dir, imp)
 		if !ok || l.isPrivate(req.Module) || l.isPrivate(req.Path) {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 
 		pkgDir, ok := l.packageDir(req, imp)
 		if !ok {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 
 		pkg := l.load(pkgDir)
 		if pkg == nil {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 
 		if typ == "" {
@@ -614,12 +616,12 @@ func (l *libraryLookup) piece(dir, imp, typ, name string) (Piece, bool, bool) {
 		// type Logger = logr.Logger: the method is the aliased type's.
 		next, nextTyp, ok := aliasTarget(pkg, typ)
 		if !ok {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		imp, typ = next, nextTyp
 	}
 
-	return Piece{}, false, false
+	return piece.Piece{}, false, false
 }
 
 // libraryDecl is a declaration found in a library package.
@@ -632,9 +634,9 @@ type libraryDecl struct {
 // declPiece renders d, found in pkg for name, as a piece: its doc comment
 // and declaration, never a body, or the declaration alone when the change
 // adds or re-pins its module.
-func (l *libraryLookup) declPiece(pkg *libraryPackage, req manifest.GoRequire, imp string, d libraryDecl, name string) (Piece, bool) {
+func (l *libraryLookup) declPiece(pkg *libraryPackage, req manifest.GoRequire, imp string, d libraryDecl, name string) (piece.Piece, bool) {
 	if d.node == nil || longIdent(d.node) {
-		return Piece{}, false
+		return piece.Piece{}, false
 	}
 
 	withDoc := !l.allChanged && !l.changed[req.Module] && !l.changed[req.Path]
@@ -649,7 +651,7 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req manifest.GoRequire, i
 	}
 
 	if len(lines) == 0 || tooLong(lines) {
-		return Piece{}, false
+		return piece.Piece{}, false
 	}
 
 	limit := maxLibraryPieceLines
@@ -672,7 +674,7 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req manifest.GoRequire, i
 	rel := strings.TrimPrefix(imp, req.Module)
 	file := path.Join(req.Path+"@"+version+rel, filepath.Base(start.Filename))
 
-	return Piece{Path: file, Start: start.Line, End: start.Line + len(lines) - 1, Label: label, Lines: lines}, true
+	return piece.Piece{Path: file, Start: start.Line, End: start.Line + len(lines) - 1, Label: label, Lines: lines}, true
 }
 
 // sourceLines returns d's source from its doc comment to the end of its

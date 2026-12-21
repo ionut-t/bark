@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -84,21 +85,21 @@ type dtsTarget struct {
 // tsPiece returns the declarations c calls, a call of a function or a
 // method from an npm package, as a piece, and whether they declare
 // types.
-func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
+func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	name, sub := splitPackage(c.Package)
 	if name == "" || strings.HasPrefix(c.Package, "node:") || nodeBuiltins[name] {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	f := l.r.file(c.Path, true)
 	if f == nil || f.ts == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	l.npmFrom = c.Path
 	entry := l.dtsEntry(c.Path, name, sub)
 	if entry == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	// The declaration file's names are decoded; so are the call's, to
@@ -121,7 +122,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 	case len(parts) <= 2:
 		imp, ok := f.ts.imports[parts[0]]
 		if !ok || imp.source != c.Package {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		target := dtsTarget{module: entry}
 		if imp.name != "*" {
@@ -138,7 +139,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 		switch {
 		case len(parts) == 1:
 			if target.module != nil {
-				return Piece{}, false, false // a module called
+				return piece.Piece{}, false, false // a module called
 			}
 			t = target
 		default:
@@ -153,7 +154,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (Piece, bool, bool) {
 // overloads, say), as a piece: each with its JSDoc. A namespace merged
 // with a function or class isn't shown, nor are declarations of more than
 // one file.
-func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, bool) {
+func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (piece.Piece, bool, bool) {
 	var shown []dtsDecl
 	for _, d := range decls {
 		if k := d.kind(); k != "internal_module" && k != "module" {
@@ -161,7 +162,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 		}
 	}
 	if len(shown) == 0 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	file := shown[0].file
@@ -170,7 +171,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 	start, end := 0, 0
 	for _, d := range shown {
 		if d.file != file || longTSIdent(d.show, file.src) {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		switch d.kind() {
 		case "class_declaration", "abstract_class_declaration", "interface_declaration", "type_alias_declaration", "enum_declaration":
@@ -181,7 +182,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 		withDoc := !l.pkgChanged(file.pkg.name)
 		from, to, ls := dtsLines(d, withDoc)
 		if len(ls) == 0 {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		if start == 0 {
 			start = from
@@ -191,7 +192,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 	}
 
 	if tooLong(lines) {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	limit := maxLibraryPieceLines
@@ -208,7 +209,7 @@ func (l *libraryLookup) dtsPiece(decls []dtsDecl, name string) (Piece, bool, boo
 		label += "; doc comment left out: this change adds or re-pins the package"
 	}
 
-	return Piece{Path: pkg.name + "@" + pkg.version + "/" + file.rel, Start: start, End: max(end, start), Label: label, Lines: lines}, isType, true
+	return piece.Piece{Path: pkg.name + "@" + pkg.version + "/" + file.rel, Start: start, End: max(end, start), Label: label, Lines: lines}, isType, true
 }
 
 // dtsLines returns the lines of d, from its JSDoc when withDoc, else with

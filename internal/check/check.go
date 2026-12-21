@@ -23,6 +23,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/houserules"
@@ -160,13 +161,13 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 
 // relatedToSend is in.Related without the pieces ReviewPrompt already shows,
 // when the check sends it; Related itself stays whole, for the evidence.
-func (in Input) relatedToSend() []enclosing.Piece {
+func (in Input) relatedToSend() []piece.Piece {
 	if in.ReviewPrompt == "" || len(in.ReviewRelated) == 0 {
 		return in.Related
 	}
-	var out []enclosing.Piece
+	var out []piece.Piece
 	for _, pc := range in.Related {
-		if !slices.ContainsFunc(in.ReviewRelated, func(r enclosing.Piece) bool {
+		if !slices.ContainsFunc(in.ReviewRelated, func(r piece.Piece) bool {
 			return r.Path == pc.Path && r.Start == pc.Start && r.End == pc.End && slices.Equal(r.Lines, pc.Lines)
 		}) {
 			out = append(out, pc)
@@ -244,7 +245,7 @@ type Input struct {
 	// ReviewRelated is the related code ReviewPrompt shows
 	// (enclosing.Context.Related): Prompt doesn't send a piece of Related
 	// again that it shows the same.
-	ReviewRelated []enclosing.Piece
+	ReviewRelated []piece.Piece
 	// Files maps a path to its full new-side content. Files that couldn't be
 	// read are left out; their findings are checked against the diff alone.
 	// Long files are cut to the lines around the findings (see excerpts).
@@ -252,7 +253,7 @@ type Input struct {
 	// Related is code from other files around the findings: definitions of
 	// what the findings' functions use, and their callers (see
 	// enclosing.Related).
-	Related []enclosing.Piece
+	Related []piece.Piece
 	// Prior is what earlier reviews of the same pull request raised, oldest
 	// first. The check drops a finding that repeats one of these points
 	// (see priorPoints for what it's shown). A point with Dismissed set was
@@ -978,7 +979,7 @@ type corpus struct {
 	lines []string
 }
 
-func newCorpus(diff string, files []excerpt, related []enclosing.Piece) corpus {
+func newCorpus(diff string, files []excerpt, related []piece.Piece) corpus {
 	var c corpus
 	diff, _ = redact.Mask(diff)
 	for l := range strings.SplitSeq(diff, "\n") {
@@ -1140,7 +1141,7 @@ type Review struct {
 	// the code and related code in its context (see Input.ReviewPrompt).
 	ReviewPrompt  string
 	ReviewCode    []string
-	ReviewRelated []enclosing.Piece
+	ReviewRelated []piece.Piece
 	// Persona, if set, is the reviewer's prompt; Revise then rewrites the
 	// intro and verdict in its voice. Leave it empty when the review's own
 	// intro and verdict have already been shown (streamed output).
@@ -1230,7 +1231,7 @@ const relatedLines = 300
 
 // related finds code in other files around the lines fs point to (see
 // enclosing.Related). Files the check is already shown are left out.
-func related(ctx context.Context, repo enclosing.Repo, diff string, fs []findings.Finding, files map[string]string) []enclosing.Piece {
+func related(ctx context.Context, repo piece.Repo, diff string, fs []findings.Finding, files map[string]string) []piece.Piece {
 	focus := map[string][]int{}
 	for _, f := range fs {
 		if f.File == "" || f.Line <= 0 {

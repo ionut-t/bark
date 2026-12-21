@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,7 +151,7 @@ func lineOf(t *testing.T, content, s string) int {
 	return 0
 }
 
-func labels(pieces []Piece) []string {
+func labels(pieces []piece.Piece) []string {
 	var out []string
 	for _, p := range pieces {
 		out = append(out, fmt.Sprintf("%s:%d-%d %s", p.Path, p.Start, p.End, p.Label))
@@ -158,7 +159,7 @@ func labels(pieces []Piece) []string {
 	return out
 }
 
-func findRelated(t *testing.T, repo fakeRepo, diff string, opt RelatedOptions) []Piece {
+func findRelated(t *testing.T, repo fakeRepo, diff string, opt RelatedOptions) []piece.Piece {
 	t.Helper()
 	if opt.MaxLines == 0 {
 		opt.MaxLines = 1000
@@ -1607,7 +1608,7 @@ func TestRelated_UnreadableAndUnsupportedFiles(t *testing.T) {
 func TestFormatRelated(t *testing.T) {
 	assert.Empty(t, FormatRelated(nil))
 
-	got := FormatRelated([]Piece{{Path: "a.go", Start: 7, End: 8, Label: "definition of F", Lines: []string{"func F() {", "}"}}})
+	got := FormatRelated([]piece.Piece{{Path: "a.go", Start: 7, End: 8, Label: "definition of F", Lines: []string{"func F() {", "}"}}})
 
 	assert.True(t, strings.HasPrefix(got, "## Related code\n\n"), got)
 	assert.Contains(t, got, "\n### a.go:7-8 (definition of F)\n\n7\tfunc F() {\n8\t}\n")
@@ -2847,7 +2848,7 @@ func TestRelated_ChangeInALocalFunction(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			line := lineOf(t, tt.repo[tt.file], tt.change)
-			done := make(chan []Piece, 1)
+			done := make(chan []piece.Piece, 1)
 			go func() { done <- findRelated(t, tt.repo, addDiff(tt.repo, tt.file, line, line), RelatedOptions{}) }()
 			select {
 			case got := <-done:
@@ -3315,10 +3316,10 @@ func TestRelated_RespelledFilesAmongProse(t *testing.T) {
 	}
 }
 
-// escapesOnly is a Repo that can search for escaped words but not for
+// escapesOnly is a piece.Repo that can search for escaped words but not for
 // words outside ASCII.
 type escapesOnly struct {
-	Repo
+	piece.Repo
 	f fakeRepo
 }
 
@@ -3326,7 +3327,7 @@ func (e escapesOnly) GrepEscapedWords(ctx context.Context, keep func(string) boo
 	return e.f.GrepEscapedWords(ctx, keep, globs...)
 }
 
-// A Repo that searches only for escapes still finds JavaScript callers
+// A piece.Repo that searches only for escapes still finds JavaScript callers
 // that escape a name.
 func TestRelated_EscapedSearchAlone(t *testing.T) {
 	repo := fakeRepo{

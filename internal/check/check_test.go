@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
-	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -1142,22 +1142,22 @@ func TestSystem_LibraryCodeIsntEvidence(t *testing.T) {
 func TestPromptSharedLeavesOutRelatedInReviewPrompt(t *testing.T) {
 	t.Parallel()
 
-	shown := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 41 }"}}
-	other := enclosing.Piece{Path: "c.go", Start: 5, End: 5, Label: "definition of other", Lines: []string{"func other() {}"}}
-	moved := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 42 }"}}
+	shown := piece.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 41 }"}}
+	other := piece.Piece{Path: "c.go", Start: 5, End: 5, Label: "definition of other", Lines: []string{"func other() {}"}}
+	moved := piece.Piece{Path: "b.go", Start: 1, End: 1, Label: "definition of helper", Lines: []string{"func helper() int { return 42 }"}}
 	in := reviewInput()
-	in.ReviewRelated = []enclosing.Piece{shown}
+	in.ReviewRelated = []piece.Piece{shown}
 	fs := []findings.Finding{{File: "a.go", Line: 4, Title: "t"}}
 
-	in.Related = []enclosing.Piece{shown, other}
+	in.Related = []piece.Piece{shown, other}
 	got := Prompt(in, fs)
 	assert.NotContains(t, got, "### b.go:1-1")
 	assert.Contains(t, got, "### c.go:5-5 (definition of other)")
 
-	in.Related = []enclosing.Piece{moved}
+	in.Related = []piece.Piece{moved}
 	assert.Contains(t, Prompt(in, fs), "return 42", "a piece with other lines is sent")
 
-	in.Related = []enclosing.Piece{shown}
+	in.Related = []piece.Piece{shown}
 	assert.NotContains(t, Prompt(in, fs), "## Related code", "no heading over nothing")
 
 	in.ReviewPrompt = ""
@@ -1168,8 +1168,8 @@ func TestPromptSharedLeavesOutRelatedInReviewPrompt(t *testing.T) {
 func TestReviewInputCarriesReviewPrompt(t *testing.T) {
 	t.Parallel()
 
-	piece := enclosing.Piece{Path: "b.go", Start: 1, End: 1, Lines: []string{"func helper() {}"}}
-	r := Review{ReviewPrompt: "review prompt", ReviewCode: []string{"func helper() {}"}, ReviewRelated: []enclosing.Piece{piece}}
+	pc := piece.Piece{Path: "b.go", Start: 1, End: 1, Lines: []string{"func helper() {}"}}
+	r := Review{ReviewPrompt: "review prompt", ReviewCode: []string{"func helper() {}"}, ReviewRelated: []piece.Piece{pc}}
 
 	in := r.input(t.Context(), nil)
 	assert.Equal(t, "review prompt", in.ReviewPrompt)

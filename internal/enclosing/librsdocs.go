@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 	"github.com/pelletier/go-toml/v2"
@@ -257,36 +258,36 @@ type rsVisitKey struct {
 
 // rsPiece returns the declaration and doc comments for a Rust LibraryCall,
 // and whether the shown item is a type or trait.
-func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
+func (l *libraryLookup) rsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	if l.cargoHome == "" || c.Package == "" || c.rustPath == "" {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	segs := strings.Split(c.rustPath, "::")
 	for _, s := range segs {
 		if !isIdent(s) {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 	}
 
 	_, lock, rootPkg := l.cargoLockFor(c.Path)
 	if lock == nil || rootPkg == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	lockPkg := resolveCargoLockDep(lock, rootPkg, c.Package)
 	if lockPkg == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	cr := l.loadRsCrate(lock, lockPkg)
 	if cr == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	rootMod, _ := l.loadCrateRootMod(cr)
 	if rootMod == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	visiting := map[rsVisitKey]bool{}
@@ -296,19 +297,19 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 	}
 	targets, unknown := l.resolveRsPath(rootMod, segs, true, wantNS, 0, visiting)
 	if unknown {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	if len(targets) > 1 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	if len(targets) == 1 {
 		t := targets[0]
 		if c.rustStructLit {
 			if !t.fromEnumGlob && (t.resolvedMod != nil || (t.decl.kind != "struct_item" && t.decl.kind != "union_item" && t.decl.kind != "type_item")) {
-				return Piece{}, false, false
+				return piece.Piece{}, false, false
 			}
 		} else if t.resolvedMod != nil || t.decl.kind == "mod_item" || t.decl.kind == "extern_crate_declaration" {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		display := segs[len(segs)-1]
 		if t.fromEnumGlob {
@@ -318,19 +319,19 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 	}
 
 	if len(segs) < 2 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	typeSegs := segs[:len(segs)-1]
 	memberName := segs[len(segs)-1]
 	typeTargets, unknown := l.resolveRsPath(rootMod, typeSegs, true, rsNSType, 0, map[rsVisitKey]bool{})
 	if unknown || len(typeTargets) != 1 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	tt := typeTargets[0]
 	if tt.resolvedMod != nil || tt.fromEnumGlob {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	switch tt.decl.kind {
 	case "enum_item":
@@ -344,13 +345,13 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 	}
 
 	if c.rustStructLit {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	switch tt.decl.kind {
 	case "struct_item", "enum_item", "union_item", "type_item":
 		return l.rsInherentMethodPiece(tt.decl, memberName, typeSegs[len(typeSegs)-1], c.Package)
 	default:
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 }
 
@@ -358,10 +359,10 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (Piece, bool, bool) {
 // inherent `pub fn <method>` whose Self type resolves to typeDecl. For
 // type aliases, it also follows the aliased type up to maxAliasHops when
 // the alias itself has no direct inherent method.
-func (l *libraryLookup) rsInherentMethodPiece(typeDecl rsDecl, method, displayType, callPkg string) (Piece, bool, bool) {
+func (l *libraryLookup) rsInherentMethodPiece(typeDecl rsDecl, method, displayType, callPkg string) (piece.Piece, bool, bool) {
 	decl, _, ok := l.rsInherentMethod(typeDecl, method)
 	if !ok {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	return l.renderRsDecl(decl, displayType+"::"+method, callPkg, false)
 }
@@ -3020,10 +3021,10 @@ func hasTraitMethod(traitNode *node, src []byte, name string) bool {
 	return false
 }
 
-// renderRsDecl renders decl as a Piece, stripping doc comments, attributes
-// and inline comments when the calling crate or defining crate was added
-// or re-pinned by the change.
-func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, isType bool) (Piece, bool, bool) {
+// renderRsDecl renders decl as a piece.Piece, stripping doc comments,
+// attributes and inline comments when the calling crate or defining crate
+// was added or re-pinned by the change.
+func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, isType bool) (piece.Piece, bool, bool) {
 	lang := rsLanguage()
 	src := decl.src
 	cr := decl.mod.crate
@@ -3042,7 +3043,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 			}
 		}
 		if longRsIdent(decl.implNode, src, implTo, nil) {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		var implRepls []rsByteEdit
 		implEnd := implTo
@@ -3103,7 +3104,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	}
 
 	if longRsIdent(decl.node, src, to, repls) {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	renderTo := to
@@ -3166,7 +3167,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		declLines = declLines[:len(declLines)-1]
 	}
 	if len(declLines) == 0 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	attrCount := 0
@@ -3226,7 +3227,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	}
 	lines = append(lines, declLines[:declKept]...)
 	if len(lines) == 0 || tooLong(lines) {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	absFrom := decl.baseByte + from
@@ -3238,7 +3239,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		label += "; doc comment left out: this change adds or re-pins the crate"
 	}
 
-	return Piece{
+	return piece.Piece{
 		Path:  cr.name + "@" + cr.version + "/" + decl.mod.rel,
 		Start: startLine,
 		End:   max(endLine, startLine),

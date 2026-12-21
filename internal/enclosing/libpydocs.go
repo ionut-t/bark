@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -105,10 +106,10 @@ type pyTarget struct {
 // pyPiece returns the definition c calls, a call of a function, class or
 // method from an installed distribution, as a piece, and whether it is a
 // class.
-func (l *libraryLookup) pyPiece(c LibraryCall) (Piece, bool, bool) {
+func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	f := l.r.file(c.Path, true)
 	if f == nil || f.py == nil {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	if l.python().site == "" {
 		l.want(c.Path, c.Package, true)
@@ -119,7 +120,7 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (Piece, bool, bool) {
 				l.want(c.Path, c.Package+"."+imp.name, true)
 			}
 		}
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	parts := strings.Split(c.Call, ".")
@@ -135,7 +136,7 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (Piece, bool, bool) {
 	case len(parts) == 1:
 		imp, ok := f.py.imported(name)
 		if !ok || imp.name == "" || imp.module != c.Package {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		t = l.pyExport(c.Path, l.pyLoad(c.Path, imp.module), imp.name, 0)
 	default:
@@ -831,13 +832,13 @@ func pyDefinition(s *node) *node {
 // pyDefPiece renders t's definitions of name as a piece: a function's
 // signature and docstring (an @overload's every signature), a class's
 // header and docstring with its __init__'s.
-func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) {
+func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (piece.Piece, bool, bool) {
 	if len(t.defs) == 0 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	defs := pyOverloads(t.defs, t.file.src)
 	if len(defs) == 0 {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 
 	lang := pyLanguage()
@@ -847,7 +848,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 	start, end := 0, 0
 	for _, s := range defs {
 		if longPyIdent(s, t.file.src) {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		d := pyDefinition(s)
 		from, to, ls := pyDefLines(s, t.file.src, withDoc)
@@ -863,7 +864,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 			}
 		}
 		if len(ls) == 0 {
-			return Piece{}, false, false
+			return piece.Piece{}, false, false
 		}
 		if start == 0 {
 			start = from
@@ -873,7 +874,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 	}
 
 	if tooLong(lines) {
-		return Piece{}, false, false
+		return piece.Piece{}, false, false
 	}
 	limit := maxLibraryPieceLines
 	if isType {
@@ -889,7 +890,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 		label += "; docstring left out: this change adds or re-pins the package"
 	}
 
-	return Piece{Path: dist.name + "@" + dist.version + "/" + t.file.rel, Start: start, End: max(end, start), Label: label, Lines: lines}, isType, true
+	return piece.Piece{Path: dist.name + "@" + dist.version + "/" + t.file.rel, Start: start, End: max(end, start), Label: label, Lines: lines}, isType, true
 }
 
 // pyOverloads returns defs, one name's definitions, if one; else its
