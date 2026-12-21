@@ -8,9 +8,10 @@
 # only an API key: claude-* is anthropic, gemini-* (and models/gemini-*)
 # is gemini, gpt-*, chatgpt-*, codex-*, o1, o3-mini... and ft: fine-tunes
 # are openai, and vendor/model slugs (with optional OpenRouter suffixes like
-# :free or :floor) are openrouter. Names with gpt-oss, multi-slash paths,
-# dotted vendors, or unknown ':' tags (gpt-oss:20b, user/llama3:8b) say
-# nothing.
+# :free or :floor, and one optional '~' before the vendor, as in
+# ~anthropic/claude-opus-latest) are openrouter. Names with gpt-oss,
+# multi-slash paths, dotted vendors, or unknown ':' tags (gpt-oss:20b,
+# user/llama3:8b) say nothing.
 set -euo pipefail
 export LC_ALL=C
 
@@ -34,6 +35,7 @@ is_openrouter_model() {
   esac
 
   vendor=${model%%/*}
+  vendor=${vendor#'~'}
   rest=${model#*/}
 
   case "$vendor" in
@@ -64,7 +66,7 @@ is_openrouter_model() {
   while [ -n "$suffixes" ]; do
     suffix=${suffixes%%:*}
     case "$suffix" in
-      free | nitro | floor | online | exacto | thinking | extended | beta) ;;
+      free | nitro | floor | online | exacto | thinking | extended | beta | tee) ;;
       *) return 1 ;;
     esac
     if [ "$suffix" = "$suffixes" ]; then

@@ -251,6 +251,9 @@ func TestProviderForModel(t *testing.T) {
 		{model: "openai/gpt-6.2-sol:floor", want: "openrouter"},
 		{model: "deepseek/deepseek-v4.1-flash:nitro", want: "openrouter"},
 		{model: "qwen/qwen3-coder:free:nitro", want: "openrouter"},
+		{model: "z-ai/glm-5.3:tee", want: "openrouter"},
+		{model: "~anthropic/claude-opus-latest", want: "openrouter"},
+		{model: "~z-ai/glm-latest:tee", want: "openrouter"},
 		{model: "  Qwen/Qwen3-Coder:FREE  ", want: "openrouter"},
 
 		// Excluded / malformed OpenRouter-like names.
@@ -265,6 +268,13 @@ func TestProviderForModel(t *testing.T) {
 		{model: "models/a/b", want: ""},
 		{model: "models/gemini-2.5-pro:foo", want: ""},
 		{model: "models/gemini-2.5-pro/bar", want: ""},
+		{model: "~/x", want: ""},
+		{model: "~~a/b", want: ""},
+		{model: "~a", want: ""},
+		{model: "a~b/c", want: ""},
+		{model: "a/~b", want: ""},
+		{model: "~a/b:8b", want: ""},
+		{model: "~a/b/c", want: ""},
 		{model: "/foo", want: ""},
 		{model: "foo/", want: ""},
 		{model: "qwen/qwen3-coder:", want: ""},

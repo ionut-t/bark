@@ -21,6 +21,7 @@ var openRouterSuffixes = map[string]bool{
 	"thinking": true,
 	"extended": true,
 	"beta":     true,
+	"tee":      true,
 }
 
 // providersForModel returns the providers that serve model, in the order
@@ -30,13 +31,15 @@ var openRouterSuffixes = map[string]bool{
 // It only claims names whose shape is unambiguous:
 //   - Anthropic (claude-*), Gemini / Vertex AI (gemini-*, models/gemini-*),
 //     and OpenAI (gpt-*, chatgpt-*, codex-*, o1/o3-*, ft:*), excluding gpt-oss
-//   - OpenRouter / Ollama: openrouter/* and chained OpenRouter suffixes
-//     (multiple ':' separators, e.g. :free:nitro) return ["openrouter"] only;
+//   - OpenRouter / Ollama: openrouter/*, OpenRouter's aliases with one '~'
+//     before the vendor (~anthropic/claude-opus-latest, with or without
+//     known suffixes) and chained OpenRouter suffixes (multiple ':'
+//     separators, e.g. :free:nitro) return ["openrouter"] only;
 //     bare or single-suffix single-slash vendor/model slugs (with lowercase
 //     ASCII alphanumeric/hyphen/underscore vendor, [a-z0-9._-] model containing
 //     at least one [a-z0-9], and optional known OpenRouter suffix :free, :nitro,
-//     :floor, :online, :exacto, :thinking, :extended, :beta) return
-//     ["openrouter", "ollama"] so configured Ollama or OLLAMA_HOST without
+//     :floor, :online, :exacto, :thinking, :extended, :beta, :tee)
+//     return ["openrouter", "ollama"] so configured Ollama or OLLAMA_HOST without
 //     OPENROUTER_API_KEY stays on Ollama, while OpenRouter is preferred
 //     otherwise. Multi-slash registry paths (hf.co/org/model,
 //     gpt-registry/acme/code), dotted hostnames, models/* names other than
@@ -90,6 +93,7 @@ func providersForModel(model string) []string {
 
 func openRouterProviders(m string) []string {
 	vendor, rest, ok := strings.Cut(m, "/")
+	vendor, isAlias := strings.CutPrefix(vendor, "~")
 	if !ok || !isOpenRouterVendor(vendor) || rest == "" || strings.Contains(rest, "/") {
 		return nil
 	}
@@ -105,7 +109,7 @@ func openRouterProviders(m string) []string {
 		}
 	}
 
-	if vendor == "openrouter" || len(parts) > 2 {
+	if isAlias || vendor == "openrouter" || len(parts) > 2 {
 		return []string{"openrouter"}
 	}
 

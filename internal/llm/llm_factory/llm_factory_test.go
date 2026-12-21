@@ -112,6 +112,9 @@ func TestResolveProvider(t *testing.T) {
 		{name: "suffixed vendor/model keeps configured ollama", provider: "ollama", model: "acme/code:beta", creds: all, want: "ollama"},
 		{name: "openrouter floor suffix keeps configured ollama", provider: "ollama", model: "qwen/qwen3-coder:floor", creds: all, want: "ollama"},
 		{name: "chained openrouter suffixes switch from ollama to openrouter", provider: "ollama", model: "qwen/qwen3-coder:free:nitro", creds: all, want: "openrouter"},
+		{name: "tee suffix keeps configured ollama", provider: "ollama", model: "z-ai/glm-5.3:tee", creds: all, want: "ollama"},
+		{name: "latest alias switches from ollama to openrouter", provider: "ollama", model: "~anthropic/claude-opus-latest", creds: all, want: "openrouter"},
+		{name: "latest alias with ollama creds only", model: "~anthropic/claude-opus-latest", creds: ollamaOnly, want: "openrouter"},
 		{name: "multi-slash gpt- prefix keeps configured ollama", provider: "ollama", model: "gpt-registry/acme/code", creds: all, want: "ollama"},
 		{name: "openrouter/auto switches from ollama to openrouter", provider: "ollama", model: "openrouter/auto", creds: all, want: "openrouter"},
 
