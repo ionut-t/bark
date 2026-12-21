@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
@@ -105,7 +106,7 @@ func LibraryPieces(ctx context.Context, diff string, repo piece.Repo) []piece.Pi
 		if isType {
 			rank = 1
 		}
-		if isTestPath(c.Path) {
+		if diffs.IsTestPath(c.Path) {
 			rank += 2
 		}
 
@@ -1076,9 +1077,9 @@ func goModChangedPaths(diff string) map[string]bool {
 			// A copy's source stays as it was.
 			copied = true
 		case !inHunk && strings.HasPrefix(l, "--- "):
-			inGoMod = !copied && path.Base(strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")) == "go.mod"
+			inGoMod = !copied && path.Base(strings.TrimPrefix(diffs.NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")) == "go.mod"
 		case !inHunk && strings.HasPrefix(l, "+++ "):
-			inGoMod = inGoMod || path.Base(NewFilePath(l)) == "go.mod"
+			inGoMod = inGoMod || path.Base(diffs.NewFilePath(l)) == "go.mod"
 		case strings.HasPrefix(l, "@@ "):
 			inHunk = true
 		case inHunk && inGoMod && (strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-") && !copied):
@@ -1114,14 +1115,14 @@ func (l *libraryLookup) markMovedGoMods(diff string) bool {
 
 	known := true
 	removed := slices.DeleteFunc(deletedFiles(diff), func(p string) bool { return !isGoMod(p) })
-	for _, mv := range movedFiles(diff) {
-		if !mv.copy && isGoMod(mv.from) {
-			removed = append(removed, mv.from)
+	for _, mv := range diffs.MovedFiles(diff) {
+		if !mv.Copy && isGoMod(mv.From) {
+			removed = append(removed, mv.From)
 		}
-		if !isGoMod(mv.to) && (mv.copy || !isGoMod(mv.from)) {
+		if !isGoMod(mv.To) && (mv.Copy || !isGoMod(mv.From)) {
 			continue
 		}
-		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
+		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.To)
 		if err != nil {
 			known = false
 			continue

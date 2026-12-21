@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/odvcencio/gotreesitter"
+
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 )
 
 // Receiver types: a method call x.M() is looked up by name, so it can match
@@ -92,10 +94,10 @@ type binding struct {
 	result int
 	// imported is the module and name a TypeScript local destructured
 	// from a dynamic import binds: const { a } = await import('m').
-	imported *tsImport
+	imported *imports.TSImport
 	// pyImported is what a Python function's import binds the local to:
 	// from m import a, inside the function.
-	pyImported *pyImport
+	pyImported *imports.PyImport
 	// pyDotted reports a Python function's import a.b, which binds a:
 	// the file's imports tell what a.b names.
 	pyDotted bool
@@ -264,16 +266,6 @@ func readBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	}
 }
 
-// hasToken reports whether n has an unnamed child of type tok, such as :=.
-func hasToken(n *node, tok string, lang *gotreesitter.Language) bool {
-	for i := 0; i < n.ChildCount(); i++ {
-		if c := n.Child(i); !c.IsNamed() && c.Type(lang) == tok {
-			return true
-		}
-	}
-	return false
-}
-
 // identifiers returns the identifiers n is or holds: the names a tuple of
 // targets binds. Attributes and subscripts bind none.
 func identifiers(n *node, lang *gotreesitter.Language, src []byte) []string {
@@ -313,7 +305,7 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			}
 			for _, id := range boundNames(name, lang, src) {
 				if b := f.declare(n, id, nil, block, !block, lang); b != nil && imported[id] != "" {
-					b.imported = &tsImport{mod, imported[id]}
+					b.imported = &imports.TSImport{Source: mod, Name: imported[id]}
 				}
 			}
 			return
@@ -337,11 +329,11 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		left := n.ChildByFieldName("left", lang)
 		names := boundNames(left, lang, src)
 		switch {
-		case hasToken(n, "const", lang), hasToken(n, "let", lang):
+		case imports.HasToken(n, "const", lang), imports.HasToken(n, "let", lang):
 			for _, id := range names {
 				f.declareIn(n, left, id, nil, false)
 			}
-		case hasToken(n, "var", lang):
+		case imports.HasToken(n, "var", lang):
 			for _, id := range names {
 				f.declare(n, id, nil, false, true, lang)
 			}
@@ -520,9 +512,9 @@ func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			}
 		}
 	case "import_statement", "import_from_statement":
-		pyImports(n, lang, src, func(local string, imp pyImport) {
+		imports.PyImports(n, lang, src, func(local string, imp imports.PyImport) {
 			first, _, dotted := strings.Cut(local, ".")
-			if b := f.pyPackageBinding(n, first, lang); b != nil && (dotted || imp == pyImport{module: first}) {
+			if b := f.pyPackageBinding(n, first, lang); b != nil && (dotted || imp == imports.PyImport{Module: first}) {
 				// import a, import a.b: the same package a, bound once.
 				if !dotted {
 					b.pyImported, b.pyDotted = &imp, false
@@ -551,7 +543,7 @@ func (f *parsedFile) pyPackageBinding(n *node, name string, lang *gotreesitter.L
 	s := scopeOf(sc)
 	bs := f.bindings[name]
 	for i := range bs {
-		if b := &bs[i]; b.scope == s && (b.pyDotted || (b.pyImported != nil && *b.pyImported == pyImport{module: name})) {
+		if b := &bs[i]; b.scope == s && (b.pyDotted || (b.pyImported != nil && *b.pyImported == imports.PyImport{Module: name})) {
 			return b
 		}
 	}
@@ -652,7 +644,7 @@ func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 			return []call{{name: fn.Text(src), kind: refCall}}
 		case "member_expression": // ns.f()
 			c, ok := readCall(fn, lang, src)
-			if ok && isIdent(c.qualifier) {
+			if ok && imports.IsIdent(c.qualifier) {
 				c.kind = refCall
 				return []call{c}
 			}
@@ -675,14 +667,14 @@ func namedChildren(n *node) []*node {
 
 // receiverRe matches a receiver expression worth typing: a name, or a
 // chain of field reads on one (m.list.items, this._store, this.items$).
-var receiverRe = regexp.MustCompile(`^` + identPat + `(\.` + identPat + `)*$`)
+var receiverRe = regexp.MustCompile(`^` + imports.IdentPat + `(\.` + imports.IdentPat + `)*$`)
 
 // pyImportedName returns the name c calls as its module declares it:
 // StreamProcessor for SP() after from m import StreamProcessor as SP.
 func (f *parsedFile) pyImportedName(c call) string {
 	if c.qualifier == "" {
-		if imp, ok := f.py.imported(c.name); ok && imp.name != "" {
-			return imp.name
+		if imp, ok := f.py.Imported(c.name); ok && imp.Name != "" {
+			return imp.Name
 		}
 	}
 
@@ -705,7 +697,7 @@ func (f *parsedFile) pyModuleVar(name string) (binding, bool) {
 	if f.py == nil || len(f.pyVars[name]) != 1 || len(f.globals[name]) > 0 {
 		return binding{}, false
 	}
-	if _, imported := f.py.imports[name]; imported {
+	if _, imported := f.py.Imports[name]; imported {
 		return binding{}, false
 	}
 	return f.pyVars[name][0], true
@@ -854,10 +846,10 @@ func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 			return true
 		}
 		// import m as q, or from pkg import q where q is a module.
-		return imp.name != "" && r.pyImportedModule(f.path, imp) == ""
+		return imp.Name != "" && r.pyImportedModule(f.path, imp) == ""
 	case famJS:
-		imp, ok := f.ts.imports[q]
-		return !ok || imp.name != "*" || f.shadows(q, line, c.col)
+		imp, ok := f.ts.Imports[q]
+		return !ok || imp.Name != "*" || f.shadows(q, line, c.col)
 	}
 	return false
 }
@@ -902,7 +894,7 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 	rc := receiver{known: true}
 	for _, t := range types {
 		if t.from.py != nil && (t.c.name == "Any" || t.c.name == "object") && t.c.qualifier != "" {
-			if imp, ok := t.from.py.imported(t.c.qualifier); ok && imp.name == "" && pyAnyModules[imp.module] {
+			if imp, ok := t.from.py.Imported(t.c.qualifier); ok && imp.Name == "" && pyAnyModules[imp.Module] {
 				return receiver{} // typing.Any, tp.Any: any type
 			}
 		}
@@ -1103,11 +1095,11 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 func (r *related) isModule(f *parsedFile, q string) bool {
 	switch f.spec.family {
 	case famJS:
-		_, ok := f.ts.imports[q]
+		_, ok := f.ts.Imports[q]
 		return ok
 	case famPython:
-		imp, ok := f.py.imported(q)
-		return ok && (imp.name == "" || r.pyImportedModule(f.path, imp) != "")
+		imp, ok := f.py.Imported(q)
+		return ok && (imp.Name == "" || r.pyImportedModule(f.path, imp) != "")
 	}
 	return false
 }
@@ -1180,8 +1172,8 @@ func (r *related) outside(t ref) bool {
 		if t.c.qualifier != "" {
 			name = t.c.qualifier
 		}
-		if imp, ok := t.from.py.imported(name); ok {
-			return r.resolvePyModule(t.from.path, imp.module) == "" && len(r.definitions(call{name: t.c.name, kind: t.c.kind}, t.from)) == 0
+		if imp, ok := t.from.py.Imported(name); ok {
+			return r.resolvePyModule(t.from.path, imp.Module) == "" && len(r.definitions(call{name: t.c.name, kind: t.c.kind}, t.from)) == 0
 		}
 		return t.c.qualifier == "" && t.from.spec.builtins[t.c.name] && !t.from.declaresType(t.c.name)
 	}
@@ -1190,8 +1182,8 @@ func (r *related) outside(t ref) bool {
 		if t.c.qualifier != "" {
 			name = t.c.qualifier
 		}
-		if imp, ok := t.from.ts.imports[name]; ok {
-			return !strings.HasPrefix(imp.source, ".") && r.resolveModule(t.from.path, imp.source) == "" &&
+		if imp, ok := t.from.ts.Imports[name]; ok {
+			return !strings.HasPrefix(imp.Source, ".") && r.resolveModule(t.from.path, imp.Source) == "" &&
 				len(r.definitions(call{name: t.c.name, kind: t.c.kind}, t.from)) == 0
 		}
 		return t.c.qualifier == "" && t.from.spec.builtins[t.c.name] && !t.from.declaresType(t.c.name)
@@ -1324,9 +1316,9 @@ func (r *related) importsDecl(f *parsedFile, d decl) bool {
 	if f.ts == nil {
 		return false
 	}
-	for local, imp := range f.ts.imports {
+	for local, imp := range f.ts.Imports {
 		c := call{name: local, kind: refCall}
-		if imp.name == "*" {
+		if imp.Name == "*" {
 			c = call{qualifier: local, name: d.name, kind: refCall}
 		}
 

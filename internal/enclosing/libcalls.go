@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
@@ -68,7 +70,7 @@ func LibraryCalls(ctx context.Context, diff string, repo piece.Repo) []LibraryCa
 
 func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *related {
 	return &related{
-		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
+		ctx: ctx, repo: repo, diffFiles: diffs.ChangedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
 		packageJSONs: map[string]*manifest.PackageJSON{},
 		ignored:      func(string) bool { return false },
@@ -76,7 +78,7 @@ func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *relate
 }
 
 func (r *related) libraryCalls(diff string) []LibraryCall {
-	targets := addedLines(diff)
+	targets := diffs.AddedLines(diff)
 	for p, ls := range ModifiedLinesFromDiff(diff) {
 		if targets[p] == nil {
 			targets[p] = map[int]bool{}
@@ -166,10 +168,10 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 		if c.qualifier != "" {
 			name, _, _ = strings.Cut(c.qualifier, ".")
 		}
-		if imp, ok := f.ts.imports[name]; ok && (c.line == 0 || !f.shadows(name, c.line, c.col)) && r.tsPackageImport(f.path, imp.source) {
+		if imp, ok := f.ts.Imports[name]; ok && (c.line == 0 || !f.shadows(name, c.line, c.col)) && r.tsPackageImport(f.path, imp.Source) {
 			// A member of an imported value (express().get) is still the
 			// package's.
-			return LibraryCall{Call: written, Lang: "ts", Package: imp.source, Method: c.qualifier != "" && imp.name != "*"}, true
+			return LibraryCall{Call: written, Lang: "ts", Package: imp.Source, Method: c.qualifier != "" && imp.Name != "*"}, true
 		}
 	case f.py != nil:
 		if module, ok := r.pyOutsideModule(c, f); ok {
@@ -221,13 +223,13 @@ func callImports(f *parsedFile, c LibraryCall) map[string]libraryImport {
 	switch {
 	case f.ts != nil:
 		lookup = func(name string) (libraryImport, bool) {
-			imp, ok := f.ts.imports[name]
-			return libraryImport{module: imp.source, name: imp.name}, ok
+			imp, ok := f.ts.Imports[name]
+			return libraryImport{module: imp.Source, name: imp.Name}, ok
 		}
 	case f.py != nil:
 		lookup = func(name string) (libraryImport, bool) {
-			imp, ok := f.py.imported(name)
-			return libraryImport(imp), ok
+			imp, ok := f.py.Imported(name)
+			return libraryImport{module: imp.Module, name: imp.Name}, ok
 		}
 	default:
 		return nil
@@ -264,12 +266,12 @@ func (r *related) typePackage(t ref) string {
 
 	switch {
 	case t.from.ts != nil:
-		if imp, ok := t.from.ts.imports[name]; ok {
-			return imp.source
+		if imp, ok := t.from.ts.Imports[name]; ok {
+			return imp.Source
 		}
 	case t.from.py != nil:
-		if imp, ok := t.from.py.imported(name); ok {
-			return imp.module
+		if imp, ok := t.from.py.Imported(name); ok {
+			return imp.Module
 		}
 	}
 
@@ -437,7 +439,7 @@ func (m *rustModule) addShadow(ms, sc scope, from pos, name string, isTypeMod, i
 // into a call with clean "::"-separated segments (turbofish type
 // arguments unwrapped) and leading "::" preserved in qualifier.
 func readRustPath(n *node, lang *gotreesitter.Language, src []byte) (call, bool) {
-	segs, leading, ok := rustPathSegments(n, lang, src)
+	segs, leading, ok := imports.RustPathSegments(n, lang, src)
 	if !ok || len(segs) < 2 {
 		return call{}, false
 	}
@@ -450,38 +452,6 @@ func readRustPath(n *node, lang *gotreesitter.Language, src []byte) (call, bool)
 		name:      segs[len(segs)-1],
 		path:      true,
 	}, true
-}
-
-// rustPathSegments splits a Rust path node into its identifier segments
-// (unwrapping turbofish generic_type wrappers) and reports whether it
-// starts with "::".
-func rustPathSegments(n *node, lang *gotreesitter.Language, src []byte) (segs []string, leading, ok bool) {
-	if n == nil {
-		return nil, false, false
-	}
-	switch n.Type(lang) {
-	case "identifier", "type_identifier", "self", "super", "crate":
-		return []string{n.Text(src)}, false, true
-	case "generic_type":
-		return rustPathSegments(n.ChildByFieldName("type", lang), lang, src)
-	case "scoped_identifier", "scoped_type_identifier":
-		name := n.ChildByFieldName("name", lang)
-		if name == nil || !isIdent(name.Text(src)) {
-			return nil, false, false
-		}
-		p := n.ChildByFieldName("path", lang)
-		if p == nil {
-			// Leading "::", e.g. ::serde_json.
-			return []string{name.Text(src)}, true, true
-		}
-		ps, lead, ok := rustPathSegments(p, lang, src)
-		if !ok {
-			return nil, false, false
-		}
-		return append(ps, name.Text(src)), lead, true
-	default:
-		return nil, false, false
-	}
 }
 
 // readRustNode records inline mod ranges, use declarations, and shadowing
@@ -551,7 +521,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			rs.addShadow(ms, sc, pos{}, local, true, false)
 			return
 		}
-		if !isIdent(crateName) {
+		if !imports.IsIdent(crateName) {
 			return
 		}
 		rs.addUse(ms, sc, local, []string{crateName}, true)
@@ -714,7 +684,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 		rs.addUse(ms, sc, n.Text(src), segs, leading)
 
 	case "scoped_identifier":
-		ps, lead, ok := rustPathSegments(n, lang, src)
+		ps, lead, ok := imports.RustPathSegments(n, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -740,7 +710,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			}
 			return
 		}
-		ps, lead, ok := rustPathSegments(pathNode, lang, src)
+		ps, lead, ok := imports.RustPathSegments(pathNode, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -767,7 +737,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			readRustUse(rs, ms, sc, list, prefix, true, lang, src)
 			return
 		}
-		ps, lead, ok := rustPathSegments(p, lang, src)
+		ps, lead, ok := imports.RustPathSegments(p, lang, src)
 		if !ok {
 			return
 		}
@@ -783,7 +753,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			if c.IsExtra() {
 				continue
 			}
-			ps, pLead, ok := rustPathSegments(c, lang, src)
+			ps, pLead, ok := imports.RustPathSegments(c, lang, src)
 			if !ok {
 				okPath = false
 			} else {
@@ -937,7 +907,7 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 	}
 
 	for _, s := range segments {
-		if !isIdent(s) {
+		if !imports.IsIdent(s) {
 			return LibraryCall{}, false, false
 		}
 	}

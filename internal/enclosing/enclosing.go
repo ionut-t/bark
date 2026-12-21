@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/odvcencio/gotreesitter"
@@ -387,25 +388,6 @@ func firstNonWhitespaceColumn(lines []string, row uint32) uint32 {
 	return 0
 }
 
-// NewFilePath extracts the new-side path from a `+++ ` diff header line.
-// It handles git-quoted paths (`+++ "b/caf\303\251.go"`) and paths containing
-// spaces, which git ends with a tab. Returns "" for `+++ /dev/null` (deleted
-// file) or unparsable lines.
-func NewFilePath(line string) string {
-	p := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
-	if p == "/dev/null" {
-		return ""
-	}
-	if strings.HasPrefix(p, "\"") {
-		unquoted, err := strconv.Unquote(p)
-		if err != nil {
-			return ""
-		}
-		p = unquoted
-	}
-	return strings.TrimPrefix(p, "b/")
-}
-
 // ModifiedLinesFromDiff parses a unified diff and returns a map of filename -> modified line numbers.
 func ModifiedLinesFromDiff(diffText string) map[string][]int {
 	result := make(map[string][]int)
@@ -442,7 +424,7 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 		// The `+++ ` header names the new-side file. It only appears while
 		// currentLine == -1, so it can never be miscounted as hunk content.
 		if currentLine == -1 && strings.HasPrefix(line, "+++ ") {
-			currentFile = NewFilePath(line)
+			currentFile = diffs.NewFilePath(line)
 			if currentFile == "" {
 				skipFile = true
 			}
@@ -581,7 +563,7 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 	if len(modifiedMap) == 0 {
 		return Context{}, nil
 	}
-	added := addedLines(diffText)
+	added := diffs.AddedLines(diffText)
 	above := deletedAboveLines(diffText)
 
 	// Iterate in sorted order so the generated prompt section is deterministic.
@@ -752,7 +734,7 @@ func keepDensest(files []string, perFile [][]block, budget int) [][]int {
 		parents[f] = parentIndices(blocks)
 		refs[f] = make([]budgetRef, len(blocks))
 		holders[f] = make(map[int][]int)
-		test := isTestPath(files[f])
+		test := diffs.IsTestPath(files[f])
 
 		for i, b := range blocks {
 			lines := b.lines()

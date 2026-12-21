@@ -16,7 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
@@ -79,7 +81,7 @@ const (
 // without a spec, are skipped.
 func Related(ctx context.Context, diff string, repo piece.Repo, opt RelatedOptions) []piece.Piece {
 	r := &related{
-		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, respelled: map[string][]string{},
+		ctx: ctx, repo: repo, diffFiles: diffs.ChangedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, respelled: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
 		packageJSONs: map[string]*manifest.PackageJSON{},
 		ignored:      func(string) bool { return false },
@@ -89,7 +91,7 @@ func Related(ctx context.Context, diff string, repo piece.Repo, opt RelatedOptio
 		r.ignored = ic.IgnoredFiles(ctx)
 	}
 
-	targets := addedLines(diff)
+	targets := diffs.AddedLines(diff)
 	above := deletedAboveLines(diff)
 	modified := ModifiedLinesFromDiff(diff)
 
@@ -643,7 +645,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 	// A one-letter name is looked up only through an import or a local
 	// function's binding: searched for, it would be anything.
 	skip := func(rf ref) bool {
-		if rf.from == nil || !isIdent(rf.from.unalias(rf.c).name) {
+		if rf.from == nil || !imports.IsIdent(rf.from.unalias(rf.c).name) {
 			return true
 		}
 
@@ -842,10 +844,10 @@ type nonASCIIGrepper interface {
 }
 
 // identRunRe matches a run of characters a name may hold.
-var identRunRe = regexp.MustCompile(`[` + identChars + `]+`)
+var identRunRe = regexp.MustCompile(`[` + imports.IdentChars + `]+`)
 
 // escapedIdentRe matches a name JavaScript may write with escapes.
-var escapedIdentRe = regexp.MustCompile(`(?:[$` + identChars + `]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\})+`)
+var escapedIdentRe = regexp.MustCompile(`(?:[$` + imports.IdentChars + `]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\})+`)
 
 // respelledFiles returns the files of a family whose names parse respells
 // (see respell), read, so a search for a name as the language reads it
@@ -887,7 +889,7 @@ func (r *related) respelledFiles(fam string, globs []string) []string {
 // name written with an escape: one a string's escape (\u2014) can't be.
 func escapeRespells(word string) bool {
 	for _, m := range escapedIdentRe.FindAllString(word, -1) {
-		if name, ok := jsUnescape(m); ok && strings.Contains(m, `\u`) && isIdent(name) {
+		if name, ok := imports.JSUnescape(m); ok && strings.Contains(m, `\u`) && imports.IsIdent(name) {
 			return true
 		}
 	}
@@ -1247,7 +1249,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	// The name is the first group: start matches the character before it.
 	pattern := start + `(` + regexp.QuoteMeta(d.name) + `)` + typeArgs(from.spec.family) + `\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
-		pattern += `|<(?:[` + identChars + `$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
+		pattern += `|<(?:[` + imports.IdentChars + `$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
 	}
 
 	callRe := regexp.MustCompile(pattern)
@@ -1317,7 +1319,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 			seen[key] = s
 			sites++
 
-			if isTestPath(p) {
+			if diffs.IsTestPath(p) {
 				test = append(test, s)
 			} else {
 				prod = append(prod, s)
@@ -1806,16 +1808,16 @@ func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
 		return false // a parameter or local of the name
 	}
 
-	imp, ok := f.ts.imports[name]
+	imp, ok := f.ts.Imports[name]
 
-	return ok && r.tsPackageImport(f.path, imp.source)
+	return ok && r.tsPackageImport(f.path, imp.Source)
 }
 
 // dynamicImports reports whether imp, a dynamic import in f, binds d. A
 // module that can't be resolved doesn't: the unknown leaves the call out.
-func (r *related) dynamicImports(f *parsedFile, imp tsImport, d decl) bool {
-	mod := r.resolveModule(f.path, imp.source)
-	return mod != "" && slices.ContainsFunc(r.findExport(mod, imp.name, refCall, map[string]bool{}), d.same)
+func (r *related) dynamicImports(f *parsedFile, imp imports.TSImport, d decl) bool {
+	mod := r.resolveModule(f.path, imp.Source)
+	return mod != "" && slices.ContainsFunc(r.findExport(mod, imp.Name, refCall, map[string]bool{}), d.same)
 }
 
 // isTestFile reports whether p is a test file by filename convention or under
@@ -1823,55 +1825,7 @@ func (r *related) dynamicImports(f *parsedFile, imp tsImport, d decl) bool {
 // test/ or tests/ stay eligible.
 func isTestFile(p string) bool {
 	p = strings.ToLower(p)
-	return isTestBase(path.Base(p)) || hasDir(p, "__tests__")
-}
-
-// isTestPath reports whether p is a test file or sits inside a conventional
-// test directory (test/, tests/, __tests__/). Used for prod-over-test ranking.
-func isTestPath(p string) bool {
-	p = strings.ToLower(p)
-	return isTestBase(path.Base(p)) || hasDir(p, "__tests__", "test", "tests")
-}
-
-func isTestBase(base string) bool {
-	return strings.HasPrefix(base, "test_") ||
-		strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "_test") ||
-		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
-}
-
-func hasDir(p string, names ...string) bool {
-	dir := path.Dir(p)
-	if dir == "." {
-		return false
-	}
-
-	for seg := range strings.SplitSeq(dir, "/") {
-		if slices.Contains(names, seg) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// changedFiles returns the new-side paths the diff touches.
-func changedFiles(diff string) map[string]bool {
-	out := map[string]bool{}
-	inHeader := true
-	for l := range strings.SplitSeq(diff, "\n") {
-		l = strings.TrimSuffix(l, "\r")
-		switch {
-		case strings.HasPrefix(l, "diff --git "):
-			inHeader = true
-		case strings.HasPrefix(l, "@@"):
-			inHeader = false
-		case inHeader && strings.HasPrefix(l, "+++ "):
-			if p := NewFilePath(l); p != "" {
-				out[p] = true
-			}
-		}
-	}
-	return out
+	return diffs.IsTestBase(path.Base(p)) || diffs.HasDir(p, "__tests__")
 }
 
 // deletedAboveLines returns, per file, the new-side lines that only
@@ -1896,7 +1850,7 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 			file, line = "", -1
 			reset()
 		case line == -1 && strings.HasPrefix(l, "+++ "):
-			file = NewFilePath(l)
+			file = diffs.NewFilePath(l)
 			syntax = syntaxOf(file)
 		case strings.HasPrefix(l, "@@ "):
 			line = -1
@@ -2095,41 +2049,6 @@ func annotationOnly(s string, x lexSyntax) bool {
 		}
 	})
 	return closed && !more
-}
-
-// addedLines returns the new-side numbers of the added lines per file,
-// including files the diff adds.
-func addedLines(diff string) map[string]map[int]bool {
-	out := map[string]map[int]bool{}
-	var file string
-	line := -1
-	for l := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(l, "diff --git "):
-			file, line = "", -1
-		case line == -1 && strings.HasPrefix(l, "+++ "):
-			file = NewFilePath(l)
-		case strings.HasPrefix(l, "@@ "):
-			line = -1
-			if parts := strings.Split(l, " "); len(parts) >= 3 {
-				start, _, _ := strings.Cut(strings.TrimPrefix(parts[2], "+"), ",")
-				var n int
-				if _, err := fmt.Sscan(start, &n); err == nil {
-					line = n - 1
-				}
-			}
-		case file == "" || line < 0:
-		case strings.HasPrefix(l, "+"):
-			line++
-			if out[file] == nil {
-				out[file] = map[int]bool{}
-			}
-			out[file][line] = true
-		case strings.HasPrefix(l, " "):
-			line++
-		}
-	}
-	return out
 }
 
 // spec describes what Related looks for in one language.
@@ -2382,9 +2301,12 @@ type parsedFile struct {
 	// P to Project for import { Project as P }.
 	aliases map[string]string
 	// ts is what a TypeScript or JavaScript file imports and exports.
-	ts *tsModule
+	ts *imports.TSModule
+	// tsValues are the identifiers passed as values, by line: arguments,
+	// array elements and property values, such as f in map(f) or { f }.
+	tsValues map[int][]call
 	// py is what a Python file imports.
-	py *pyModule
+	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
 	rs *rustModule
 	// signatures are the lines that start a method signature without a
@@ -2574,10 +2496,11 @@ func parse(p string, src []byte) *parsedFile {
 		}
 	}
 	if sp.family == famJS {
-		f.ts = &tsModule{imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}}
+		f.ts = &imports.TSModule{Imports: map[string]imports.TSImport{}, LocalExports: map[string]string{}}
+		f.tsValues = map[int][]call{}
 	}
 	if sp.family == famPython {
-		f.py = newPyModule()
+		f.py = imports.NewPyModule()
 	}
 	if sp.family == famRust {
 		f.rs = newRustModule()
@@ -2626,7 +2549,7 @@ func parse(p string, src []byte) *parsedFile {
 						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
-					d.setter = t == "method_definition" && hasToken(n, "set", lang)
+					d.setter = t == "method_definition" && imports.HasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 				}
 				f.decls = append(f.decls, d)
@@ -2654,22 +2577,22 @@ func parse(p string, src []byte) *parsedFile {
 		switch t {
 		case "shorthand_property_identifier": // { f }: f's value
 			if f.ts != nil {
-				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+				f.tsValues[row] = append(f.tsValues[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
 			}
 		case "identifier":
 			f.idents[row] = append(f.idents[row], n.Text(src))
 			if f.ts != nil && isTSValue(n, lang) {
-				f.ts.values[row] = append(f.ts.values[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
+				f.tsValues[row] = append(f.tsValues[row], call{name: n.Text(src), kind: refCall, line: row, col: int(n.StartPoint().Column) + 1})
 			}
 			if f.py != nil && isPyValue(n, lang) {
-				f.py.values[row] = append(f.py.values[row], n.Text(src))
+				f.py.Values[row] = append(f.py.Values[row], n.Text(src))
 			}
 		case "import_statement", "export_statement", "import_from_statement":
 			if f.ts != nil && n.Parent() != nil && n.Parent().Type(lang) == "program" {
-				readTSModule(f.ts, n, lang, src)
+				imports.ReadTSModule(f.ts, n, lang, src)
 			}
 			if f.py != nil {
-				readPyImport(f.py, n, lang, src)
+				imports.ReadPyImport(f.py, n, lang, src)
 			}
 		case "aliased_import", "use_as_clause": // Python, Rust
 			name, alias := n.ChildByFieldName("name", lang), n.ChildByFieldName("alias", lang)
@@ -2731,7 +2654,7 @@ func parse(p string, src []byte) *parsedFile {
 		if typeRef(sp.family, n, lang, src, func(c call) {
 			// One letter is enough: it may be an alias (import { Project
 			// as P }); lookupAll drops it if it isn't.
-			if isIdent(c.name) && !sp.builtins[c.name] {
+			if imports.IsIdent(c.name) && !sp.builtins[c.name] {
 				f.types[row] = append(f.types[row], c)
 			}
 		}) {
@@ -2751,9 +2674,9 @@ func parse(p string, src []byte) *parsedFile {
 		f.decls[i].local = d.local && f.boundLocally(d)
 	}
 	if f.ts != nil {
-		for local, imp := range f.ts.imports {
-			if imp.name != "*" && imp.name != "default" && imp.name != local {
-				f.aliases[local] = imp.name
+		for local, imp := range f.ts.Imports {
+			if imp.Name != "*" && imp.Name != "default" && imp.Name != local {
+				f.aliases[local] = imp.Name
 			}
 		}
 	}
@@ -2840,7 +2763,7 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 			return decl{}, false // a field; members records it
 		}
 	}
-	if name == nil || !isIdent(name.Text(src)) {
+	if name == nil || !imports.IsIdent(name.Text(src)) {
 		return decl{}, false
 	}
 	if t == "variable_declarator" {
@@ -2942,7 +2865,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 	}
 
 	if name == n {
-		return call{name: n.Text(src)}, isIdent(n.Text(src))
+		return call{name: n.Text(src)}, imports.IsIdent(n.Text(src))
 	}
 
 	c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
@@ -2953,7 +2876,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 		}
 	}
 
-	return c, isIdent(c.name)
+	return c, imports.IsIdent(c.name)
 }
 
 // nameOf returns the node of the name a call or type use n refers to: n
@@ -2972,47 +2895,7 @@ func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Nod
 	return nil
 }
 
-// identStart and identChars are, for a character class, the characters
-// a name may start with and hold past its first, other than _ and $, as
-// Unicode's ID_Start and ID_Continue have them: letters of any script
-// (café, école), and past the first combining marks, digits, connectors
-// such as _ and the like (caf·e), with JavaScript's join controls (U+200C,
-// U+200D). A JavaScript name may hold $ (flag$, $el), no other language's
-// grammar gives one.
-var (
-	identStart = `\p{L}\p{Nl}` + classOf(unicode.Other_ID_Start)
-	identChars = identStart + `\p{Mn}\p{Mc}\p{Nd}\p{Pc}\x{200C}\x{200D}` + classOf(unicode.Other_ID_Continue)
-	identPat   = `[` + identStart + `_$][` + identChars + `$]*`
-)
-
-var (
-	nameRe  = regexp.MustCompile(`^[` + identStart + `_$][` + identChars + `$]+$`)
-	identRe = regexp.MustCompile(`^` + identPat + `$`)
-)
-
-// classOf returns t's characters as the ranges of a character class.
-func classOf(t *unicode.RangeTable) string {
-	var b strings.Builder
-	add := func(lo, hi, stride uint32) {
-		for c := lo; c <= hi; c += stride {
-			end := c
-			if stride == 1 {
-				end = hi
-			}
-			fmt.Fprintf(&b, `\x{%X}-\x{%X}`, c, end)
-			if stride == 1 {
-				break
-			}
-		}
-	}
-	for _, r := range t.R16 {
-		add(uint32(r.Lo), uint32(r.Hi), uint32(r.Stride))
-	}
-	for _, r := range t.R32 {
-		add(r.Lo, r.Hi, r.Stride)
-	}
-	return b.String()
-}
+var nameRe = regexp.MustCompile(`^[` + imports.IdentStart + `_$][` + imports.IdentChars + `$]+$`)
 
 // typeArgs returns the pattern for what may come between a function's
 // name and its call's parenthesis: space, and Go's type arguments (f[T])
@@ -3021,7 +2904,7 @@ func classOf(t *unicode.RangeTable) string {
 // taken for them; a union or intersection type argument is missed.
 func typeArgs(fam string) string {
 	if fam == famJS {
-		return `\s*(?:<[` + identChars + `$.,\s\[\]<>]*>\s*)?`
+		return `\s*(?:<[` + imports.IdentChars + `$.,\s\[\]<>]*>\s*)?`
 	}
 
 	return `\s*(?:\[[^\]]*\]\s*)?`
@@ -3032,7 +2915,7 @@ func typeArgs(fam string) string {
 // pattern matches the character before the name too. JavaScript's names
 // may hold $: flag is not flag$, and $el is not el.
 func wordBounds(fam string) (start, end string) {
-	chars := identChars
+	chars := imports.IdentChars
 	if fam == famJS {
 		chars += `$`
 	}
@@ -3050,15 +2933,15 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 	var locals []string
 	switch {
 	case f.ts != nil:
-		for local, imp := range f.ts.imports {
+		for local, imp := range f.ts.Imports {
 			// A default import names d whatever its local name.
-			if local != d.name && (imp.name == d.name || imp.name == "default") {
+			if local != d.name && (imp.Name == d.name || imp.Name == "default") {
 				locals = append(locals, local)
 			}
 		}
 	case f.py != nil:
-		for local, imp := range f.py.imports {
-			if local != d.name && imp.name == d.name {
+		for local, imp := range f.py.Imports {
+			if local != d.name && imp.Name == d.name {
 				locals = append(locals, local)
 			}
 		}
@@ -3110,7 +2993,7 @@ func capitalized(s string) bool {
 	return unicode.IsUpper(first)
 }
 
-// identRune reports whether r may be part of a name (see identChars).
+// identRune reports whether r may be part of a name (see imports.IdentChars).
 func identRune(r rune) bool {
 	return r == '$' || r == '\u200c' || r == '\u200d' ||
 		unicode.In(r, unicode.L, unicode.Nl, unicode.Mn, unicode.Mc, unicode.Nd, unicode.Pc, unicode.Other_ID_Start, unicode.Other_ID_Continue)
@@ -3119,9 +3002,6 @@ func identRune(r rune) bool {
 // isName reports whether s is an identifier worth looking up: at least two
 // characters, so a one-letter variable isn't searched for.
 func isName(s string) bool { return nameRe.MatchString(s) }
-
-// isIdent reports whether s is an identifier, one letter included.
-func isIdent(s string) bool { return identRe.MatchString(s) }
 
 // enclosing returns the innermost declaration around line.
 func (f *parsedFile) enclosing(line int) (decl, bool) {

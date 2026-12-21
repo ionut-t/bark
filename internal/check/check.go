@@ -23,6 +23,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
@@ -576,7 +577,7 @@ func addedWhole(diff string, files map[string]string) map[string]bool {
 		case !inHunk && l == "--- /dev/null":
 			isNew = true
 		case !inHunk && strings.HasPrefix(l, "+++ "):
-			file = enclosing.NewFilePath(l)
+			file = diffs.NewFilePath(l)
 		case strings.HasPrefix(l, "@@ "):
 			inHunk = true
 			hunks++
