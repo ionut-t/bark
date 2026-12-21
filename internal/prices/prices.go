@@ -1,8 +1,9 @@
 // Package prices works out what a model call cost from its token usage and
 // a prices file that `bark prices` saves from models.dev. Bark never
 // downloads prices on its own: without a prices file, or for a model the
-// file doesn't list (and for Ollama, which is local, and OpenRouter, which
-// reports cost on each response), there is no cost lookup.
+// file doesn't list (and for Ollama, which is local), there is no cost
+// lookup. OpenRouter reports cost on each response, so its prices are only
+// for estimates (see ListPrice).
 package prices
 
 import (
@@ -65,14 +66,17 @@ type Tier struct {
 }
 
 // providerIDs maps Bark's provider names to models.dev's provider ids.
-// Ollama runs locally and has no prices; OpenRouter reports cost on each
-// response.
+// Ollama runs locally and has no prices.
 var providerIDs = map[string]string{
-	"gemini":    "google",
-	"vertexai":  "google-vertex",
-	"anthropic": "anthropic",
-	"openai":    "openai",
+	"gemini":     "google",
+	"vertexai":   "google-vertex",
+	"anthropic":  "anthropic",
+	"openai":     "openai",
+	"openrouter": "openrouter",
 }
+
+// openRouter is Bark's name for OpenRouter.
+const openRouter = "openrouter"
 
 // Pricing is one model's prices and where they came from.
 type Pricing struct {
@@ -80,18 +84,36 @@ type Pricing struct {
 	// Date is the day the prices were downloaded, and Path the file they
 	// were read from.
 	Date, Path string
+	// Routed says the provider passes calls on to hosts of its choice, whose
+	// prices can differ from the listed one (OpenRouter).
+	Routed bool
 }
 
 // ErrNotListed is returned by For when the prices file has no prices for
 // the model.
 var ErrNotListed = errors.New("no price listed")
 
-// For returns the prices for provider's model from the repo's prices file
-// (RepoPath) or, without one, from cacheDir's. It returns nil and no error
-// when there is no prices file or the provider has no price table (Ollama,
-// OpenRouter). An unreadable file is an error, and so is a model the file
-// doesn't list (wrapping ErrNotListed).
+// For returns the prices to work out what provider's calls cost (see
+// ListPrice). It returns nil and no error for OpenRouter, listed or not:
+// each response says what the call cost.
 func For(cacheDir, provider, model string) (*Pricing, error) {
+	if provider == openRouter {
+		return nil, nil
+	}
+
+	return ListPrice(cacheDir, provider, model)
+}
+
+// ListPrice returns the prices for provider's model from the repo's prices
+// file (RepoPath) or, without one, from cacheDir's. It returns nil and no
+// error when there is no prices file or the provider has no price table
+// (Ollama). An unreadable file is an error, and so is a model the file
+// doesn't list (wrapping ErrNotListed).
+//
+// The model must be listed by its exact name. An OpenRouter suffix such as
+// :nitro changes which hosts are used, so the price of the model without it
+// isn't used instead.
+func ListPrice(cacheDir, provider, model string) (*Pricing, error) {
 	id, ok := providerIDs[provider]
 	if !ok {
 		return nil, nil
@@ -100,11 +122,27 @@ func For(cacheDir, provider, model string) (*Pricing, error) {
 	if err != nil || file == nil {
 		return nil, err
 	}
-	price, ok := file.Providers[id][strings.TrimPrefix(model, "models/")]
+
+	models, ok := file.Providers[id]
+	if !ok {
+		update := "bark prices"
+		if path == RepoPath {
+			update = "bark prices --repo"
+		}
+		return nil, fmt.Errorf("%w for any %s model in %s; run %s to update it", ErrNotListed, provider, path, update)
+	}
+
+	price, ok := models[strings.TrimPrefix(model, "models/")]
 	if !ok {
 		return nil, fmt.Errorf("%w for %s model %s in %s", ErrNotListed, provider, model, path)
 	}
-	return &Pricing{Price: price, Date: file.Date, Path: path}, nil
+
+	return &Pricing{
+		Price:  price,
+		Date:   file.Date,
+		Path:   path,
+		Routed: provider == openRouter,
+	}, nil
 }
 
 // Load reads the first of paths that exists and returns it with its path.

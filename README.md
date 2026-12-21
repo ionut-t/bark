@@ -615,7 +615,7 @@ In the TUI, `ctrl+t` shows the last task's cost, prompt-cache reads and writes, 
 - Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
 - Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.
 - No prices file or Ollama: no cost shown. A model the prices file doesn't list: no cost shown, and a warning saying so.
-- **OpenRouter:** reports each call's cost directly on the response, so no prices file is needed (`bark: cost ...` appears without a `(prices from ...)` date). Dry runs have no call response, so they don't estimate cost for OpenRouter.
+- **OpenRouter:** reports each call's cost itself, so only `--dry-run` needs a prices file. Its estimate uses the list price, which the host OpenRouter picks may not match. `:nitro`, `:floor` and `openrouter/auto` have no list price, so no estimate.
 
 For CI, commit the prices to the repo. Bark reads `.bark/prices.json` before its cache. From the repo's top level:
 

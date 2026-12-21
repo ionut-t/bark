@@ -31,8 +31,8 @@ func TestParseKeepsBarkProvidersPrices(t *testing.T) {
 
 	assert.Equal(t, SourceURL, f.Source)
 	assert.Equal(t, "2026-11-09", f.Date)
-	assert.ElementsMatch(t, []string{"google", "google-vertex", "anthropic", "openai"}, keys(f.Providers))
-	assert.Equal(t, 7, f.Models())
+	assert.ElementsMatch(t, []string{"google", "google-vertex", "anthropic", "openai", "openrouter"}, keys(f.Providers))
+	assert.Equal(t, 8, f.Models())
 
 	google := f.Providers["google"]
 	assert.NotContains(t, google, "gemini-embedding", "a model without prices is left out")
@@ -50,7 +50,7 @@ func TestParseKeepsBarkProvidersPrices(t *testing.T) {
 func TestParseFailsWithoutBarkProviders(t *testing.T) {
 	t.Parallel()
 
-	_, err := Parse([]byte(`{"openrouter":{"models":{"m":{"cost":{"input":1,"output":2}}}}}`), "x", today)
+	_, err := Parse([]byte(`{"mistral":{"models":{"m":{"cost":{"input":1,"output":2}}}}}`), "x", today)
 	require.ErrorContains(t, err, "no prices for Bark's providers in x")
 
 	_, err = Parse([]byte(`<html>`), "x", today)
@@ -72,7 +72,7 @@ func TestFetch(t *testing.T) {
 
 	f, err := Fetch(context.Background(), srv.Client(), srv.URL+"/api.json", today)
 	require.NoError(t, err)
-	assert.Equal(t, 7, f.Models())
+	assert.Equal(t, 8, f.Models())
 
 	_, err = Fetch(context.Background(), srv.Client(), srv.URL+"/missing.json", today)
 	require.ErrorContains(t, err, "404")
@@ -341,7 +341,7 @@ func TestParseLeavesOutModelsThatDontWriteText(t *testing.T) {
 	assert.NotContains(t, f.Providers["openai"], "gpt-image-2")
 	assert.Contains(t, f.Providers["google"], "gemini-3.6-flash", "a model listing its text output is kept")
 	assert.Contains(t, f.Providers["google"], "gemini-3.1-pro-preview", "a model without modalities is kept")
-	assert.Equal(t, 7, f.Models())
+	assert.Equal(t, 8, f.Models())
 }
 
 func TestFormatTokens(t *testing.T) {
@@ -406,4 +406,60 @@ func TestFormatDuration(t *testing.T) {
 	for _, tc := range tests {
 		assert.Equal(t, tc.want, FormatDuration(tc.in))
 	}
+}
+
+// OpenRouter reports what each call cost, so For has no prices for it even
+// when the file lists the model; ListPrice does, for a dry run.
+func TestListPriceOpenRouter(t *testing.T) {
+	storage := t.TempDir()
+	t.Chdir(t.TempDir())
+
+	p, err := ListPrice(storage, "openrouter", "qwen/qwen3-coder")
+	require.NoError(t, err, "no prices file is not an error")
+	assert.Nil(t, p)
+
+	save := func(path string, providers map[string]map[string]Price) {
+		t.Helper()
+		require.NoError(t, Save(path, File{Date: "2026-12-21", Providers: providers}))
+	}
+	cached := filepath.Join(storage, FileName)
+	save(cached, map[string]map[string]Price{
+		"openrouter": {
+			"qwen/qwen3-coder":  {Input: 0.3, Output: 1},
+			"z-ai/glm-5.3:free": {},
+		},
+	})
+
+	p, err = ListPrice(storage, "openrouter", "qwen/qwen3-coder")
+	require.NoError(t, err)
+	require.NotNil(t, p)
+	assert.InDelta(t, 0.3, p.Price.Input, 0)
+	assert.True(t, p.Routed)
+
+	p, err = ListPrice(storage, "openrouter", "z-ai/glm-5.3:free")
+	require.NoError(t, err)
+	assert.NotNil(t, p, "a listed variant has its own price")
+
+	for _, model := range []string{"qwen/qwen3-coder:nitro", "qwen/qwen3-coder:floor", "z-ai/glm-5.3", "openrouter/auto"} {
+		_, err = ListPrice(storage, "openrouter", model)
+		require.ErrorIs(t, err, ErrNotListed, model)
+		assert.ErrorContains(t, err, model)
+	}
+
+	for _, model := range []string{"qwen/qwen3-coder", "not/listed"} {
+		p, err = For(storage, "openrouter", model)
+		require.NoError(t, err, "a real call must not warn about prices")
+		assert.Nil(t, p)
+	}
+
+	// Files saved before Bark kept OpenRouter's prices have none.
+	old := map[string]map[string]Price{"google": {"gemini-3.6-flash": {Input: 1}}}
+	save(cached, old)
+	_, err = ListPrice(storage, "openrouter", "qwen/qwen3-coder")
+	require.ErrorIs(t, err, ErrNotListed)
+	assert.ErrorContains(t, err, "run bark prices to update it")
+
+	save(RepoPath, old)
+	_, err = ListPrice(storage, "openrouter", "qwen/qwen3-coder")
+	assert.ErrorContains(t, err, "run bark prices --repo to update it")
 }

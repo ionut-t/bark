@@ -1893,9 +1893,22 @@ func TestDryRunPricing(t *testing.T) {
 
 	t.Run("openrouter", func(t *testing.T) {
 		cache := isolateProvider(t)
-		pricing, why := dryRunPricing(cfg(config.Data{LLMProvider: "openrouter", LLMModel: "qwen/qwen3-coder"}), cache)
+		data := config.Data{LLMProvider: "openrouter", LLMModel: "qwen/qwen3-coder"}
+
+		pricing, why := dryRunPricing(cfg(data), cache)
 		assert.Nil(t, pricing)
-		assert.Contains(t, why, "OpenRouter")
+		assert.Contains(t, why, "no prices file")
+
+		require.NoError(t, prices.Save(filepath.Join(cache, prices.FileName), prices.File{
+			Date:      "2026-12-21",
+			Providers: map[string]map[string]prices.Price{"openrouter": {"qwen/qwen3-coder": {Rates: prices.Rates{Input: 0.3}}}},
+		}))
+		pricing, why = dryRunPricing(cfg(data), cache)
+		require.NotNil(t, pricing, why)
+
+		var out, log strings.Builder
+		dryRun(&out, &log, "system", "prompt", nil, "", false, pricing, why)
+		assert.Contains(t, log.String(), "(list prices from 2026-12-21; the host OpenRouter picks may charge a different price)")
 	})
 
 	t.Run("no model", func(t *testing.T) {
