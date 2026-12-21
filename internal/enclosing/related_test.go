@@ -3772,3 +3772,53 @@ fn call_repo() {
 
 	assert.Equal(t, []string{"src/repo_caller.rs:3-5 call_repo calls from_str"}, labels(got))
 }
+
+// oldFileRepo reads the files outside the diff from old, like a working
+// tree checked out before the change; NewSideFile reads the new side.
+type oldFileRepo struct {
+	fakeRepo
+	old fakeRepo
+}
+
+func (r oldFileRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
+	return r.old.NewSideFile(ctx, p)
+}
+
+// A Cargo.toml change after the first file of a plain multi-file diff (no
+// `diff --git` lines) is still read from the diff's new side, so the crate it
+// adds is known and its function isn't matched to a repository function.
+func TestRelated_RustCargoTomlChangedInAPlainMultiFileDiff(t *testing.T) {
+	const oldCargo = "[package]\nname = \"app\"\nedition = \"2021\"\n"
+	const newCargo = oldCargo + "\n[dependencies]\nserde_json = \"1.0\"\n"
+	const helper = "pub fn from_str(s: &str) -> &str {\n    s\n}\n"
+	const run = "use serde_json::from_str;\n\nfn run() {\n    from_str(\"a\");\n}\n"
+
+	newSide := fakeRepo{
+		"Cargo.toml":    newCargo,
+		"src/helper.rs": helper,
+		"src/run.rs":    run,
+	}
+	old := fakeRepo{
+		"Cargo.toml":    oldCargo,
+		"src/helper.rs": helper,
+	}
+	diff := "" +
+		"--- a/src/run.rs\n" +
+		"+++ b/src/run.rs\n" +
+		"@@ -0,0 +1,5 @@\n" +
+		"+use serde_json::from_str;\n" +
+		"+\n" +
+		"+fn run() {\n" +
+		"+    from_str(\"a\");\n" +
+		"+}\n" +
+		"--- a/Cargo.toml\n" +
+		"+++ b/Cargo.toml\n" +
+		"@@ -3,0 +4,3 @@\n" +
+		"+\n" +
+		"+[dependencies]\n" +
+		"+serde_json = \"1.0\"\n"
+
+	got := Related(t.Context(), diff, oldFileRepo{fakeRepo: newSide, old: old}, RelatedOptions{MaxLines: 1000})
+
+	assert.Empty(t, labels(got))
+}
