@@ -35,7 +35,12 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "suffix exacto", model: "qwen/qwen3-coder:exacto", want: []string{"openrouter", "ollama"}},
 		{name: "suffix extended", model: "anthropic/claude-sonnet-4.5:extended", want: []string{"openrouter", "ollama"}},
 		{name: "suffix beta", model: "openai/gpt-5:beta", want: []string{"openrouter", "ollama"}},
+		{name: "suffix tee", model: "z-ai/glm-5.3:tee", want: []string{"openrouter", "ollama"}},
 		{name: "chained suffixes", model: "qwen/qwen3-coder:free:nitro", want: []string{"openrouter"}},
+
+		// OpenRouter's "~" aliases exist nowhere else.
+		{name: "latest alias", model: "~anthropic/claude-opus-latest", want: []string{"openrouter"}},
+		{name: "latest alias with suffix", model: "~z-ai/glm-latest:tee", want: []string{"openrouter"}},
 		{name: "case-insensitive and trimmed", model: "  Qwen/Qwen3-Coder:FREE  ", want: []string{"openrouter", "ollama"}},
 
 		// Existing providers preserved.
@@ -80,6 +85,13 @@ func TestProvidersForModel(t *testing.T) {
 		{name: "bare models/", model: "models/", want: nil},
 
 		// Intentionally uninferred: malformed forms.
+		{name: "tilde without vendor", model: "~/x", want: nil},
+		{name: "double tilde", model: "~~a/b", want: nil},
+		{name: "tilde without slash", model: "~a", want: nil},
+		{name: "tilde inside vendor", model: "a~b/c", want: nil},
+		{name: "tilde in model", model: "a/~b", want: nil},
+		{name: "tilde alias with unknown tag", model: "~a/b:8b", want: nil},
+		{name: "tilde multi-slash", model: "~a/b/c", want: nil},
 		{name: "leading slash", model: "/foo", want: nil},
 		{name: "trailing slash", model: "foo/", want: nil},
 		{name: "trailing colon", model: "qwen/qwen3-coder:", want: nil},
