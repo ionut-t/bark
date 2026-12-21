@@ -440,7 +440,7 @@ func TestListPriceOpenRouter(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, p, "a listed variant has its own price")
 
-	for _, model := range []string{"qwen/qwen3-coder:nitro", "qwen/qwen3-coder:floor", "z-ai/glm-5.3", "openrouter/auto"} {
+	for _, model := range []string{"qwen/qwen3-coder:nitro", "qwen/qwen3-coder:floor", "z-ai/glm-5.3", "openrouter/auto", "models/qwen/qwen3-coder"} {
 		_, err = ListPrice(storage, "openrouter", model)
 		require.ErrorIs(t, err, ErrNotListed, model)
 		assert.ErrorContains(t, err, model)

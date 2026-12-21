@@ -132,7 +132,14 @@ func ListPrice(cacheDir, provider, model string) (*Pricing, error) {
 		return nil, fmt.Errorf("%w for any %s model in %s; run %s to update it", ErrNotListed, provider, path, update)
 	}
 
-	price, ok := models[strings.TrimPrefix(model, "models/")]
+	// Gemini's API also takes its model names with a models/ prefix.
+	// OpenRouter gets the name as it is, so it is looked up as it is.
+	name := model
+	if provider != openRouter {
+		name = strings.TrimPrefix(name, "models/")
+	}
+
+	price, ok := models[name]
 	if !ok {
 		return nil, fmt.Errorf("%w for %s model %s in %s", ErrNotListed, provider, model, path)
 	}
