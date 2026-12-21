@@ -24,12 +24,25 @@ func TestCargoLibraryRoot(t *testing.T) {
 			"[target.'cfg(unix)'.dependencies]\nlocal-codec = { path = \"../codec\" }\n\n" +
 			"[target.'cfg(windows)'.dependencies]\ncodec = \"1\"\n\n" +
 			"[build-dependencies]\nbuilder = { path = \"../common\", package = \"my-common\" }\n",
-		"vendor/other-common/Cargo.toml": "[package]\nname = \"other-common\"\n",
-		"crates/codec/Cargo.toml":        "[package]\nname = \"local-codec\"\n\n[lib]\nname = \"codec\"\n",
-		"crates/bin-only/Cargo.toml":     "[package]\nname = \"bin-only\"\nautolib = false\n",
-		"crates/nolib/Cargo.toml":        "[package]\nname = \"nolib\"\nautolib = false\n\n[dependencies]\nnolib = { path = \"../common\", package = \"my-common\" }\n",
-		"crates/abs/Cargo.toml":          "[package]\nname = \"abs\"\n\n[dependencies]\nother = { path = \"/crates/common\" }\ndotted = { path = \"../../..vendor/dotted\" }\n",
-		"..vendor/dotted/Cargo.toml":     "[package]\nname = \"dotted\"\n",
+		"vendor/other-common/Cargo.toml":      "[package]\nname = \"other-common\"\n",
+		"vendor/other-common/src/lib.rs":      "",
+		"crates/common/src/lib.rs":            "",
+		"crates/named/src/lib.rs":             "",
+		"crates/app/src/lib.rs":               "",
+		"crates/codec/src/lib.rs":             "",
+		"..vendor/dotted/src/lib.rs":          "",
+		"crates/binary/Cargo.toml":            "[package]\nname = \"binary\"\n\n[dependencies]\nbinary = { path = \"../common\", package = \"my-common\" }\n",
+		"crates/binary/src/main.rs":           "",
+		"crates/abs/crates/common/Cargo.toml": "[package]\nname = \"abs-common\"\n\n[lib]\nname = \"other\"\n",
+		"crates/abs/crates/common/src/lib.rs": "",
+		"crates/ext/Cargo.toml": "[package]\nname = \"ext\"\n\n[dependencies]\nlocal-codec = { path = \"../codec\" }\n\n" +
+			"[target.'cfg(windows)'.dependencies]\nvendor-codec = { path = \"../../../outside/codec\" }\n",
+		"crates/codec/Cargo.toml":    "[package]\nname = \"local-codec\"\n\n[lib]\nname = \"codec\"\n",
+		"crates/bin-only/Cargo.toml": "[package]\nname = \"bin-only\"\nautolib = false\n",
+		"crates/nolib/Cargo.toml":    "[package]\nname = \"nolib\"\nautolib = false\n\n[dependencies]\nnolib = { path = \"../common\", package = \"my-common\" }\n",
+		"crates/abs/Cargo.toml":      "[package]\nname = \"abs\"\n\n[dependencies]\nother = { path = \"/crates/common\", package = \"abs-common\" }\n",
+		"crates/dots/Cargo.toml":     "[package]\nname = \"dots\"\n\n[dependencies]\ndotted = { path = \"../../..vendor/dotted\" }\n",
+		"..vendor/dotted/Cargo.toml": "[package]\nname = \"dotted\"\n",
 	}
 	tests := []struct {
 		name  string
@@ -49,8 +62,10 @@ func TestCargoLibraryRoot(t *testing.T) {
 		{name: "a path dependency another target binds from a registry", from: "crates/app/src/lib.rs", ident: "codec"},
 		{name: "a dependency with no library", from: "crates/app/src/lib.rs", ident: "bin_only"},
 		{name: "not its own package without a library", from: "crates/nolib/src/main.rs", ident: "nolib", want: "crates/common/src/lib.rs"},
+		{name: "a package with no src/lib.rs", from: "crates/binary/src/main.rs", ident: "binary", want: "crates/common/src/lib.rs"},
+		{name: "a path dependency outside the repository may have any library name", from: "crates/ext/src/lib.rs", ident: "codec"},
 		{name: "an absolute path", from: "crates/abs/src/lib.rs", ident: "other"},
-		{name: "a directory starting with two dots", from: "crates/abs/src/lib.rs", ident: "dotted", want: "..vendor/dotted/src/lib.rs"},
+		{name: "a directory starting with two dots", from: "crates/dots/src/lib.rs", ident: "dotted", want: "..vendor/dotted/src/lib.rs"},
 		{name: "a build script's build-dependency", from: "crates/app/build.rs", ident: "builder", want: "crates/common/src/lib.rs"},
 		{name: "not a build script's normal dependency", from: "crates/app/build.rs", ident: "my_common"},
 	}
@@ -108,6 +123,12 @@ func TestCargoCrateRoots(t *testing.T) {
 			},
 		},
 		{
+			name:  "edition 2015: no discovery of a kind the manifest lists",
+			cargo: "[package]\nname = \"app\"\n\n[[bin]]\nname = \"cli\"\npath = \"tools/cli.rs\"\n",
+			p:     "src/lib.rs",
+			want:  []string{"build.rs", "src/lib.rs", "tools/cli.rs"},
+		},
+		{
 			name:  "no library",
 			cargo: "[package]\nname = \"app\"\nautolib = false\n",
 			p:     "src/main.rs",
@@ -115,14 +136,14 @@ func TestCargoCrateRoots(t *testing.T) {
 		},
 		{
 			name:  "paths the manifest gives",
-			cargo: "[package]\nname = \"app\"\nbuild = \"tools/build.rs\"\n\n[lib]\npath = \"lib/root.rs\"\n\n[[bin]]\nname = \"cli\"\npath = \"cmd/cli.rs\"\n",
+			cargo: "[package]\nname = \"app\"\nedition = \"2021\"\nbuild = \"tools/build.rs\"\n\n[lib]\npath = \"lib/root.rs\"\n\n[[bin]]\nname = \"cli\"\npath = \"cmd/cli.rs\"\n",
 			p:     "lib/a.rs",
 			want:  []string{"cmd/cli.rs", "lib/root.rs", "src/main.rs", "tools/build.rs"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := fakeFiles{"Cargo.toml": tt.cargo}
+			repo := fakeFiles{"Cargo.toml": tt.cargo, "src/lib.rs": ""}
 			c := NewCargo(repo.read, repo.Grep, map[string]bool{})
 
 			pkg, roots := c.CrateRoots(tt.p)

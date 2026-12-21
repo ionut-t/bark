@@ -21,8 +21,9 @@ import (
 // re-export). A crate's name is the library a dependency entry of the
 // caller's package binds to it (see manifest.Cargo.LibraryRoot).
 //
-// Not covered, so unknown: a crate of edition 2015, whose paths follow
-// other rules; a mod with a #[path] or #[cfg_attr] attribute, a file mod
+// Not covered, so unknown: a path in a crate of edition 2015, whose paths
+// follow other rules (a call into one's items is read); a name a module
+// both declares and brings with a use (namespaces or #[cfg] decide); a mod with a #[path] or #[cfg_attr] attribute, a file mod
 // declared inside an inline mod, a module both x.rs and x/mod.rs could be,
 // a name declared twice in a module; a path through a type, or through a
 // use alias of a module past its first segment (pub use crate::alpha as
@@ -145,8 +146,9 @@ func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo 
 // arguments (assert_eq!(a::render(), 1)), which the parse keeps as tokens.
 // A call read from the text is a path call with the path written before
 // the name, or a method call after a dot; one that starts a line after a
-// line ending in :: or a dot continues a path or a chain that isn't read,
-// and is returned as unknown (see rustTextCalls).
+// line ending in :: or a dot (blank lines and comments between) continues
+// a path or a chain that isn't read, and is returned as unknown (see
+// rustTextCalls).
 func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	var out []call
 	for _, c := range f.uses[n] {
@@ -162,9 +164,11 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 
 	line := f.code(n)
 	continued := false
-	if n > 1 {
-		prev := strings.TrimSpace(f.code(n - 1))
-		continued = strings.HasSuffix(prev, "::") || strings.HasSuffix(prev, ".")
+	for l := n - 1; l >= 1; l-- {
+		if prev := strings.TrimSpace(f.code(l)); prev != "" {
+			continued = strings.HasSuffix(prev, "::") || strings.HasSuffix(prev, ".")
+			break
+		}
 	}
 
 	for _, name := range names {
@@ -375,13 +379,6 @@ func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, 
 
 	name := abs[len(abs)-1]
 	g := r.files[at.loc.path]
-	if !r.cargoLookup().AllowsStdRoot(at.loc.path) {
-		return rustLoc{}, "", false // edition 2015
-	}
-
-	if g.rs.rootBinds(at.loc.ms, name, pos{}, true) {
-		return at.loc, name, true // the module's function, whatever a use of the name brings
-	}
 
 	var uses []rustUse
 	for _, u := range g.rs.uses[name] {
@@ -393,8 +390,12 @@ func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, 
 	switch {
 	case len(uses) == 0:
 		return at.loc, name, true
-	case len(uses) > 1:
+	case len(uses) > 1, g.rs.rootBinds(at.loc.ms, name, pos{}, true):
+		// Two uses of the name, or a use beside the module's own item of
+		// it: which one a call means depends on namespaces or #[cfg].
 		return rustLoc{}, "", false
+	case !r.cargoLookup().AllowsStdRoot(at.loc.path):
+		return rustLoc{}, "", false // a use path of edition 2015
 	}
 
 	next, kind := uses[0].segments, rustPathCrate

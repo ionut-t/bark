@@ -12,9 +12,9 @@ import (
 // (autobins = false), src/main.rs and the target under src/bin, tests,
 // examples or benches that p is in (a file, or a directory's main.rs),
 // plus the targets the manifest lists: at their path, or where Cargo
-// infers one from the name. Edition 2015's other discovery defaults
-// aren't followed: Bark leaves those crates' paths unknown. pkg is the
-// package's directory, "" with no package.
+// infers one from the name. In edition 2015 a kind of target the manifest
+// lists isn't discovered unless its switch is set. pkg is the package's
+// directory, "" with no package.
 func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 	pkgDir, m := c.NearestPackage(p)
 	if m == nil {
@@ -22,9 +22,16 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 	}
 
 	join := func(rel string) string { return path.Join(pkgDir, cleanCargoGlob(rel)) }
-	auto := func(b *bool) bool { return b == nil || *b }
+	_, ws, _ := c.WorkspaceRoot(pkgDir, m)
+	modern := IsModernRustEdition(cargoPackageEdition(m, ws))
+	auto := func(b *bool, listed []CargoTarget) bool {
+		if b == nil {
+			return modern || len(listed) == 0
+		}
+		return *b
+	}
 
-	if lib, ok := libraryRoot(pkgDir, m); ok {
+	if lib, ok := c.libraryRoot(pkgDir, m); ok {
 		roots = append(roots, lib)
 	}
 
@@ -57,7 +64,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 			}
 		}
 
-		if !auto(k.auto) {
+		if !auto(k.auto, k.targets) {
 			continue
 		}
 
@@ -97,7 +104,7 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 
 	var found []string
 	buildScript := isCargoBuildScript(pkgDir, pkg, from)
-	if _, hasLib := libraryRoot(pkgDir, pkg); hasLib && !buildScript && libIdent(pkg) == ident {
+	if _, hasLib := c.libraryRoot(pkgDir, pkg); hasLib && !buildScript && libIdent(pkg) == ident {
 		found = append(found, pkgDir)
 	}
 
@@ -129,11 +136,17 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 				}
 			}
 
+			// A dependency Bark can't read may be ident (on another target):
+			// then ident is unknown. A renamed one is its key; a registry's
+			// or git's is taken to be its package's name, as its library's
+			// isn't read; a path's library may have any name.
+			unread := func() bool {
+				return RustCrateIdent(key) == ident || (rel != "" && d.Pkg == "")
+			}
+
 			dir, inRepo := repoDir(base, rel)
 			if !inRepo {
-				// A registry's, git's, or a path outside the repository: if
-				// it may be ident (on another target), ident is unknown.
-				if RustCrateIdent(key) == ident {
+				if unread() {
 					return "", false
 				}
 				continue
@@ -141,13 +154,13 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 
 			dm := c.manifest(dir)
 			if dm == nil || dm.Invalid || dm.Package == nil {
-				if RustCrateIdent(key) == ident {
-					return "", false // a path Bark can't read
+				if unread() {
+					return "", false
 				}
 				continue
 			}
 
-			if _, hasLib := libraryRoot(dir, dm); !hasLib {
+			if _, hasLib := c.libraryRoot(dir, dm); !hasLib {
 				continue // a binary-only package: no crate to name
 			}
 
@@ -168,21 +181,28 @@ func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 		return "", false
 	}
 
-	return libraryRoot(found[0], c.manifest(found[0]))
+	return c.libraryRoot(found[0], c.manifest(found[0]))
 }
 
 // libraryRoot returns the root file of the library of the package m at
-// dir: its [lib] path, or src/lib.rs. ok is false when the package has
-// none (autolib = false, no [lib]).
-func libraryRoot(dir string, m *CargoManifest) (string, bool) {
-	switch {
-	case m.Lib != nil && m.Lib.Path != "":
+// dir: its [lib] path, or src/lib.rs when that file is there. ok is false
+// when the package has none (no src/lib.rs, or autolib = false with no
+// [lib]).
+func (c *Cargo) libraryRoot(dir string, m *CargoManifest) (string, bool) {
+	if m.Lib != nil && m.Lib.Path != "" {
 		return path.Join(dir, cleanCargoGlob(m.Lib.Path)), true
-	case m.Lib != nil || m.Package == nil || m.Package.Autolib == nil || *m.Package.Autolib:
-		return path.Join(dir, "src/lib.rs"), true
 	}
 
-	return "", false
+	if m.Lib == nil && m.Package != nil && m.Package.Autolib != nil && !*m.Package.Autolib {
+		return "", false
+	}
+
+	lib := path.Join(dir, "src/lib.rs")
+	if _, err := c.read(lib); err != nil {
+		return "", false
+	}
+
+	return lib, true
 }
 
 // repoDir returns the directory a dependency's path rel, relative to

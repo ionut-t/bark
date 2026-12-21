@@ -108,6 +108,10 @@ func TestCallers_RustRepositoryPaths(t *testing.T) {
 			name:   "a macro's path continued on the next line",
 			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n        render(), 1);\n}\n",
 		},
+		{
+			name:   "a macro's path continued past a blank line",
+			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n\n        // the call\n        render(), 1);\n}\n",
+		},
 		{name: "a module with a path attribute", caller: "fn caller() -> u8 {\n    crate::gamma::render()\n}\n"},
 		{name: "a path through a missing module", caller: "fn caller() -> u8 {\n    crate::delta::render()\n}\n"},
 	}
@@ -514,16 +518,41 @@ func TestCallers_RustEdition2015IsUnknown(t *testing.T) {
 	assertCallers(t, repo, "src/alpha.rs", "    1", []string{"caller calls render"}, nil)
 }
 
-// A call of a module's function is its, beside a use that brings a
-// module of the name (the type namespace).
-func TestCallers_RustFunctionBesideAModuleAlias(t *testing.T) {
+// A name a module both declares and brings with a use is unknown: a
+// namespace (a module brought) or #[cfg] decides which one a call means.
+func TestCallers_RustItemBesideAUseOfItsName(t *testing.T) {
+	tests := []struct {
+		name string
+		both string
+	}{
+		{name: "a module brought", both: "pub use crate::beta as render;\n\npub fn render() -> u8 {\n    1\n}\n"},
+		{name: "a use on another target", both: "#[cfg(windows)]\npub use crate::beta::render;\n\n#[cfg(unix)]\npub fn render() -> u8 {\n    1\n}\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml":  "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"src/lib.rs":  "mod beta;\nmod both;\nmod app;\n",
+				"src/beta.rs": "pub fn render() -> u8 {\n    2\n}\n",
+				"src/both.rs": tt.both,
+				"src/app.rs":  "fn caller() -> u8 {\n    crate::both::render()\n}\n",
+			}
+
+			assertCallers(t, repo, "src/both.rs", "    1", nil, []string{"caller calls render"})
+		})
+	}
+}
+
+// A call from a crate of a later edition into an edition 2015 library's
+// items is read: only paths written in that library follow its rules.
+func TestCallers_RustCallIntoAnEdition2015Library(t *testing.T) {
 	repo := fakeRepo{
-		"Cargo.toml":  "[package]\nname = \"app\"\nedition = \"2021\"\n",
-		"src/lib.rs":  "mod beta;\nmod both;\nmod app;\n",
-		"src/beta.rs": "pub fn render() -> u8 {\n    2\n}\n",
-		"src/both.rs": "pub use crate::beta as render;\n\npub fn render() -> u8 {\n    1\n}\n",
-		"src/app.rs":  "fn caller() -> u8 {\n    crate::both::render()\n}\n",
+		"Cargo.toml":        "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nlegacy = { path = \"legacy\" }\n",
+		"src/lib.rs":        "mod app;\n",
+		"src/app.rs":        "fn caller() -> u8 {\n    ::legacy::render()\n}\n",
+		"legacy/Cargo.toml": "[package]\nname = \"legacy\"\n",
+		"legacy/src/lib.rs": "pub fn render() -> u8 {\n    1\n}\n",
 	}
 
-	assertCallers(t, repo, "src/both.rs", "    1", []string{"caller calls render"}, nil)
+	assertCallers(t, repo, "legacy/src/lib.rs", "    1", []string{"caller calls render"}, nil)
 }
