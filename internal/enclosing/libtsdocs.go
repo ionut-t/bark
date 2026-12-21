@@ -91,11 +91,6 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 		return piece.Piece{}, false, false
 	}
 
-	f := l.r.file(c.Path, true)
-	if f == nil || f.ts == nil {
-		return piece.Piece{}, false, false
-	}
-
 	l.npmFrom = c.Path
 	entry := l.dtsEntry(c.Path, name, sub)
 	if entry == nil {
@@ -113,15 +108,15 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	switch {
 	case c.Method && c.Type != "":
 		typ := tsIdent(c.Type)
-		if imp, ok := f.ts.imports[c.Type]; ok && imp.source == c.Package && imp.name != "*" {
+		if imp, ok := c.imported(c.Type); ok && imp.module == c.Package && imp.name != "*" {
 			typ = imp.name
 		}
 		types := l.dtsExport(entry, typ, 0)
 		types.module = nil // a namespace isn't a type
 		t = l.dtsMember(types, names[len(names)-1], 0)
 	case len(parts) <= 2:
-		imp, ok := f.ts.imports[parts[0]]
-		if !ok || imp.source != c.Package {
+		imp, ok := c.imported(parts[0])
+		if !ok || imp.module != c.Package {
 			return piece.Piece{}, false, false
 		}
 		target := dtsTarget{module: entry}

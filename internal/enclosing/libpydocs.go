@@ -107,16 +107,12 @@ type pyTarget struct {
 // method from an installed distribution, as a piece, and whether it is a
 // class.
 func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
-	f := l.r.file(c.Path, true)
-	if f == nil || f.py == nil {
-		return piece.Piece{}, false, false
-	}
 	if l.python().site == "" {
 		l.want(c.Path, c.Package, true)
 		// from google.cloud import storage: storage.Client() may be
 		// google-cloud-storage's.
 		if q, _, ok := strings.Cut(c.Call, "."); ok {
-			if imp, ok := f.py.imported(q); ok && imp.name != "" && imp.module == c.Package {
+			if imp, ok := c.imported(q); ok && imp.name != "" && imp.module == c.Package {
 				l.want(c.Path, c.Package+"."+imp.name, true)
 			}
 		}
@@ -129,12 +125,12 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	switch {
 	case c.Method && c.Type != "":
 		cls := c.Type
-		if imp, ok := f.py.imported(cls); ok && imp.name != "" && imp.module == c.Package {
+		if imp, ok := c.imported(cls); ok && imp.name != "" && imp.module == c.Package {
 			cls = imp.name
 		}
 		t = l.pyMember(l.pyExport(c.Path, l.pyLoad(c.Path, c.Package), cls, 0), name)
 	case len(parts) == 1:
-		imp, ok := f.py.imported(name)
+		imp, ok := c.imported(name)
 		if !ok || imp.name == "" || imp.module != c.Package {
 			return piece.Piece{}, false, false
 		}
@@ -142,7 +138,7 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	default:
 		// A qualifier an import binds: from a import b makes b.f a
 		// method call to LibraryCalls, b being a module or a class.
-		t = l.pyQualified(c.Path, f, parts, c.Package)
+		t = l.pyQualified(c, parts)
 	}
 
 	return l.pyDefPiece(t, name)
@@ -150,11 +146,12 @@ func (l *libraryLookup) pyPiece(c LibraryCall) (piece.Piece, bool, bool) {
 
 // pyQualified returns what parts, a qualified call (requests.get,
 // os.path.join, models.User.create), refers to, through the longest
-// qualifier the file f imports, from module.
-func (l *libraryLookup) pyQualified(from string, f *parsedFile, parts []string, module string) pyTarget {
+// qualifier the calling file imports, from c's module.
+func (l *libraryLookup) pyQualified(c LibraryCall, parts []string) pyTarget {
+	from, module := c.Path, c.Package
 	name := parts[len(parts)-1]
 	for k := len(parts) - 1; k >= 1; k-- {
-		imp, ok := f.py.imported(strings.Join(parts[:k], "."))
+		imp, ok := c.imported(strings.Join(parts[:k], "."))
 		if !ok {
 			continue
 		}

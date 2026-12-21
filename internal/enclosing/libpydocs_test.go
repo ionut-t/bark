@@ -941,3 +941,95 @@ func TestLibraryPieces_PythonMissesDontUseTheCap(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "requests@2.31.0/requests/api.py", got[0].Path)
 }
+
+// pieceLabels returns the path and label of each piece.
+func pieceLabels(pcs []piece.Piece) []string {
+	var out []string
+	for _, pc := range pcs {
+		out = append(out, pc.Path+" ("+pc.Label+")")
+	}
+	return out
+}
+
+// The calling file's imports decide what a call names: each binding
+// pyPiece looks a call up by.
+func TestLibraryPieces_PythonImportBindings(t *testing.T) {
+	const (
+		get     = "requests@2.31.0/requests/api.py (declaration of get in requests 2.31.0)"
+		poll    = "confluent_kafka@2.3.0/confluent_kafka/consumer.py (declaration of poll in confluent_kafka 2.3.0)"
+		httpErr = "requests@2.31.0/requests/exceptions.py (declaration of HTTPError in requests 2.31.0)"
+	)
+	tests := []struct {
+		name, code, line string
+		want             []string
+	}{
+		{
+			name: "a module imported under an alias",
+			code: "import requests as rq\n\nrq.get(\"u\")\n",
+			line: "rq.get",
+			want: []string{get},
+		},
+		{
+			name: "a submodule imported under an alias",
+			code: "import requests.api as ra\n\nra.get(\"u\")\n",
+			line: "ra.get",
+			want: []string{get},
+		},
+		{
+			name: "a submodule from its package",
+			code: "from requests import api\n\napi.get(\"u\")\n",
+			line: "api.get",
+			want: []string{get},
+		},
+		{
+			name: "a submodule through its package's import",
+			code: "import requests\n\nrequests.exceptions.HTTPError()\n",
+			line: "requests.exceptions",
+			want: []string{httpErr},
+		},
+		{
+			name: "a class's method called on the class",
+			code: "from confluent_kafka import Consumer\n\nConsumer.poll(None)\n",
+			line: "Consumer.poll",
+			want: []string{poll},
+		},
+		{
+			name: "a method of a value of a class imported under an alias",
+			code: "from confluent_kafka import Consumer as KC\n\nc = KC({})\nc.poll(1.0)\n",
+			line: "c.poll",
+			want: []string{poll},
+		},
+		{
+			name: "a method of a value of a class its module qualifies",
+			code: "import confluent_kafka\n\nc = confluent_kafka.Consumer({})\nc.poll(1.0)\n",
+			line: "c.poll",
+			want: []string{poll},
+		},
+		{
+			// The longest qualifier imported is requests.api, from
+			// another module than the call's.
+			name: "a longer qualifier imported from another module",
+			code: "import requests\nimport requests.api\n\nrequests.api.get(\"u\")\n",
+			line: "requests.api.get",
+		},
+		{
+			name: "a name two imports bind",
+			code: "from requests import get\n\n\ndef run(u):\n    from requests import post as get\n    return get(u)\n",
+			line: "return get(u)",
+		},
+		{
+			name: "a class's method through a submodule",
+			code: "from confluent_kafka import consumer\n\nconsumer.Consumer.poll(None)\n",
+			line: "consumer.Consumer.poll",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, _, repo := pyLibrary(t)
+
+			got := pyLibraryPieces(t, root, repo, tt.code, tt.line, "")
+
+			assert.Equal(t, tt.want, pieceLabels(got))
+		})
+	}
+}
