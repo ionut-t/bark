@@ -868,9 +868,9 @@ func (r *related) rustExcludedFromRelated(f *parsedFile, c call) bool {
 // Related leaves out.
 func (r *related) rustIsExcludedRoot(from, root string) bool {
 	if rustStdRelatedCrates[root] {
-		return r.cargoAllowsStdRoot(from)
+		return r.cargoLookup().AllowsStdRoot(from)
 	}
-	_, ok := r.cargoCrate(from, root)
+	_, ok := r.cargoLookup().Crate(from, root)
 	return ok
 }
 
@@ -985,11 +985,11 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc LibraryCall, exact,
 		return LibraryCall{}, false, false
 	}
 
-	if rustStdCrates[crateIdent] {
-		return LibraryCall{}, false, rustStdRelatedCrates[crateIdent] && r.cargoAllowsStdRoot(f.path)
+	if manifest.RustStdCrates[crateIdent] {
+		return LibraryCall{}, false, rustStdRelatedCrates[crateIdent] && r.cargoLookup().AllowsStdRoot(f.path)
 	}
 
-	pkg, ok := r.cargoCrate(f.path, crateIdent)
+	pkg, ok := r.cargoLookup().Crate(f.path, crateIdent)
 	if !ok {
 		return LibraryCall{}, false, false
 	}
