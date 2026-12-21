@@ -10,6 +10,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
 
@@ -263,10 +264,10 @@ func (r *related) goCallerPieces(
 // goLibraryCalls returns the calls on lines of the Go file p of
 // functions from outside the repository (see
 // golang.Checker.LibraryCalls).
-func goLibraryCalls(g *golang.Checker, p string, lines map[int]bool) []LibraryCall {
-	var out []LibraryCall
+func goLibraryCalls(g *golang.Checker, p string, lines map[int]bool) []library.Call {
+	var out []library.Call
 	for _, lc := range g.LibraryCalls(p, lines) {
-		out = append(out, LibraryCall{
+		out = append(out, library.Call{
 			Path:    p,
 			Line:    lc.Line,
 			Call:    lc.Call,

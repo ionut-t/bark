@@ -1,4 +1,4 @@
-package enclosing
+package library
 
 import (
 	"encoding/json"
@@ -15,6 +15,14 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/pelletier/go-toml/v2"
 )
+
+func set(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
 
 // Lockfiles: which versions of npm and Python packages the head of the
 // change pins. Library code read from node_modules or a Python
@@ -290,7 +298,7 @@ func (l *libraryLookup) requirementsFiles(dir string, names []string) []string {
 		}
 	}
 	for _, w := range slices.Sorted(maps.Keys(words)) {
-		for _, p := range l.r.grepFold(w, []string{"*requirements*.txt"}) {
+		for _, p := range l.r.GrepFold(w, []string{"*requirements*.txt"}) {
 			if isRequirements(p) && (path.Dir(p) == dir || path.Dir(p) == path.Join(dir, "requirements")) && !slices.Contains(files, p) {
 				files = append(files, p)
 			}
@@ -307,7 +315,7 @@ func (l *libraryLookup) lockPins(p string) (manifest.Pins, bool) {
 	}
 	l.locks[p] = nil
 
-	src, err := l.r.read(p)
+	src, err := l.r.Read(p)
 	if err != nil {
 		return nil, false
 	}
@@ -397,7 +405,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			continue
 		}
 
-		src, err := l.r.read(p)
+		src, err := l.r.Read(p)
 		if err != nil {
 			known = false
 			continue
@@ -448,7 +456,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			}
 			oldSrc, ok = reverseApplyHunks(nil, sec.hunks)
 		case sec.isNew:
-			src, err := l.r.read(sec.newPath)
+			src, err := l.r.Read(sec.newPath)
 			if err != nil {
 				known = false
 				continue
@@ -456,7 +464,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			newSrc = src
 			ok = true
 		default:
-			src, err := l.r.read(sec.newPath)
+			src, err := l.r.Read(sec.newPath)
 			if err != nil {
 				known = false
 				continue
@@ -489,7 +497,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		if !isDependencyFile(mv.To) && (mv.Copy || !isDependencyFile(mv.From)) {
 			continue
 		}
-		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.To)
+		src, err := l.repo.NewSideFile(l.ctx, mv.To)
 		if err != nil {
 			known = false
 			continue
@@ -1326,7 +1334,7 @@ func (l *libraryLookup) loadCargoLock(p string) *manifest.CargoLock {
 	}
 	l.cargoLocks[p] = nil
 
-	src, err := l.r.read(p)
+	src, err := l.r.Read(p)
 	if err != nil {
 		return nil
 	}
@@ -1365,7 +1373,7 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 
 	for _, d := range dirs {
 		for _, cfg := range []string{".cargo/config", ".cargo/config.toml"} {
-			src, err := l.r.read(path.Join(d, cfg))
+			src, err := l.r.Read(path.Join(d, cfg))
 			if err != nil {
 				continue
 			}
@@ -1396,12 +1404,12 @@ func (l *libraryLookup) cargoVendored(startDir, wsDir string) bool {
 // cargoLockFor returns the Cargo.lock governing from, the parsed lockfile,
 // and the unique local [[package]] entry for from's crate.
 func (l *libraryLookup) cargoLockFor(from string) (lockPath string, lock *manifest.CargoLock, rootPkg *manifest.CargoLockPkg) {
-	pkgDir, pkg := l.r.cargoLookup().NearestPackage(from)
+	pkgDir, pkg := l.r.Cargo().NearestPackage(from)
 	if pkg == nil || pkg.Package == nil || pkg.Package.Name == "" {
 		return "", nil, nil
 	}
 
-	wsDir, _, hasWS := l.r.cargoLookup().WorkspaceRoot(pkgDir, pkg)
+	wsDir, _, hasWS := l.r.Cargo().WorkspaceRoot(pkgDir, pkg)
 	if l.cargoVendored(pkgDir, wsDir) {
 		return "", nil, nil
 	}

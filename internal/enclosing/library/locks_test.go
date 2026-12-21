@@ -1,6 +1,7 @@
-package enclosing
+package library
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,30 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func addDiff(repo fakeRepo, p string, first, last int) string {
+	lines := strings.Split(repo[p], "\n")
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,0 +%d,%d @@\n", p, p, p, p, first-1, first, last-first+1)
+	for _, l := range lines[first-1 : last] {
+		b.WriteString("+")
+		b.WriteString(l)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// lineOf returns the 1-based line of the first line containing s.
+func lineOf(t *testing.T, content, s string) int {
+	t.Helper()
+	for i, l := range strings.Split(content, "\n") {
+		if strings.Contains(l, s) {
+			return i + 1
+		}
+	}
+	t.Fatalf("%q not found", s)
+	return 0
+}
 
 func TestLockPins(t *testing.T) {
 	tests := []struct {
@@ -99,7 +124,8 @@ func TestLockPins(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]manifest.Pins{}}
+			repo := fakeRepo{tt.file: tt.src}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, locks: map[string]manifest.Pins{}}
 
 			got, ok := l.lockPins(tt.file)
 
@@ -120,7 +146,7 @@ func TestPinned_NearestLockfile(t *testing.T) {
 		"src/x.ts":                   "",
 		"services/worker/handler.py": "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
+	l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
 	assert.False(t, l.pinned("apps/web/src/x.ts", "zod", "3.22.4", false))
@@ -142,7 +168,7 @@ func TestPinned_ShrinkwrapWinsOverPackageLock(t *testing.T) {
 		"src/x.ts":                   "",
 		"apps/web/src/x.ts":          "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
+	l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("src/x.ts", "zod", "3.20.0", false))
 	assert.False(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
@@ -168,7 +194,7 @@ func TestPinned_RequirementsFiles(t *testing.T) {
 		"other/dev-requirements.txt":   "black==24.1.0\n",
 		"other/x.py":                   "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
+	l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("app/x.py", "requests", "2.31.0", true))
 	assert.True(t, l.pinned("app/x.py", "pytest", "8.0.0", true))
@@ -211,7 +237,7 @@ func TestChangedPackages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{tt.file: tt.src}
 			n := lineOf(t, tt.src, tt.line)
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 			got, ok := l.changedPackages(addDiff(repo, tt.file, n, n))
 
@@ -233,7 +259,7 @@ func TestChangedPackages_DeletedLockfile(t *testing.T) {
 	diff := "diff --git a/apps/web/package-lock.json b/apps/web/package-lock.json\ndeleted file mode 100644\n--- a/apps/web/package-lock.json\n+++ /dev/null\n@@ -1,7 +0,0 @@\n" +
 		"-{\n-  \"packages\": {\n-    \"node_modules/zod\": {\n-      \"version\": \"3.22.4\"\n-    }\n-  }\n-}\n" +
 		"diff --git a/src/zod.ts b/src/zod.ts\n--- a/src/zod.ts\n+++ b/src/zod.ts\n@@ -1,1 +1,0 @@\n-export const dayjs = 1;\n"
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+	l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 	got, ok := l.changedPackages(diff)
 
@@ -247,7 +273,7 @@ func TestChangedPackages_DeletedLockfile(t *testing.T) {
 func TestChangedPackages_RenamedLockfile(t *testing.T) {
 	repo := fakeRepo{"apps/other/package-lock.json": "{\n  \"packages\": {\n    \"node_modules/zod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n"}
 	diff := "diff --git a/apps/web/package-lock.json b/apps/other/package-lock.json\nsimilarity index 100%\nrename from apps/web/package-lock.json\nrename to apps/other/package-lock.json\n"
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+	l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
 
 	got, ok := l.changedPackages(diff)
 
@@ -259,7 +285,7 @@ func TestChangedPackages_RenamedLockfile(t *testing.T) {
 func TestChangedPackages_LockfileCopiedAside(t *testing.T) {
 	repo := fakeRepo{"package-lock.json.bak": "{\n  \"packages\": {\n    \"node_modules/zod\": {\n      \"version\": \"3.22.4\"\n    }\n  }\n}\n"}
 	diff := "diff --git a/package-lock.json b/package-lock.json.bak\nsimilarity index 100%\ncopy from package-lock.json\ncopy to package-lock.json.bak\n"
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+	l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
 
 	got, ok := l.changedPackages(diff)
 
@@ -271,7 +297,7 @@ func TestChangedPackages_LockfileCopiedAside(t *testing.T) {
 func TestChangedPackages_EditedLockfileCopy(t *testing.T) {
 	repo := fakeRepo{"package-lock.json.bak": "{}\n"}
 	diff := "diff --git a/package-lock.json b/package-lock.json.bak\nsimilarity index 90%\ncopy from package-lock.json\ncopy to package-lock.json.bak\n--- a/package-lock.json\n+++ b/package-lock.json.bak\n@@ -1,1 +1,1 @@\n-    \"node_modules/zod\": {\n+    \"node_modules/other\": {\n"
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+	l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
 
 	got, ok := l.changedPackages(diff)
 
@@ -283,7 +309,7 @@ func TestChangedPackages_EditedLockfileCopy(t *testing.T) {
 func TestChangedPackages_UnreadableFile(t *testing.T) {
 	repo := fakeRepo{}
 	diff := "diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,0 +2,1 @@\n+      \"integrity\": \"sha512-x\"\n"
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), diff, repo)}
+	l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
 
 	_, ok := l.changedPackages(diff)
 
@@ -369,7 +395,8 @@ func TestLockHashes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]manifest.Pins{}}
+			repo := fakeRepo{tt.file: tt.src}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, locks: map[string]manifest.Pins{}}
 
 			_, ok := l.lockPins(tt.file)
 
@@ -609,7 +636,7 @@ version = "0.9.0"
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{tt.file: tt.src}
 			n := lineOf(t, tt.src, tt.line)
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 			got, ok := l.changedPackages(addDiff(repo, tt.file, n, n))
 
@@ -695,7 +722,7 @@ func TestChangedPackages_CargoEscapedTOMLUnknown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := fakeRepo{tc.file: tc.src}
 			n := lineOf(t, tc.src, tc.line)
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 			got, ok := l.changedPackages(addDiff(repo, tc.file, n, n))
 			assert.True(t, ok)
@@ -709,7 +736,7 @@ func TestChangedPackages_CargoEscapedTOMLUnknown(t *testing.T) {
 		src := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[target.\"cfg(target_os = \\\"windows\\\")\".dependencies]\nalpha = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": src}
 		n := lineOf(t, src, `alpha = "1.2.3"`)
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
 		assert.True(t, ok)
@@ -783,7 +810,7 @@ func TestChangedPackages_CargoDottedKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{"Cargo.toml": tt.src}
 			n := lineOf(t, tt.src, tt.line)
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 			got, ok := l.changedPackages(addDiff(repo, "Cargo.toml", n, n))
 
@@ -803,7 +830,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.3\" }\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,1 +6,1 @@\n-a = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.2\" }\n+a = { \"\\u0070ackage\" = \"\\u0061lpha\", version = \"1.2.3\" }\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -815,7 +842,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "dependencies.a.package = \"alpha\"\ndependencies.a.version = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,2 +1,2 @@\n dependencies.a.package = \"alpha\"\n-dependencies.a.version = \"1.2.2\"\n+dependencies.a.version = \"1.2.3\"\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -827,7 +854,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[workspace]\nmembers = []\ndependencies.a.package = \"alpha\"\ndependencies.a.version = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -3,2 +3,2 @@\n dependencies.a.package = \"alpha\"\n-dependencies.a.version = \"1.2.2\"\n+dependencies.a.version = \"1.2.3\"\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -839,7 +866,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "version = 3\n\n[[package]]\nname = \"\"\"alpha\"\"\"\nversion = \"1.2.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
 		repo := fakeRepo{"Cargo.lock": newSrc}
 		diff := "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -4,2 +4,2 @@\n name = \"\"\"alpha\"\"\"\n-version = \"1.2.2\"\n+version = \"1.2.3\"\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -850,7 +877,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na.package = \"alpha\"\na.version = \"1.2.3\"\na.features = [\n    \"one\",\n    \"two\",\n]\nbeta = \"0.5.0\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -9,3 +9,3 @@\n     \"one\",\n-    \"old\",\n+    \"two\",\n ]\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -863,7 +890,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\na = { package = \"alpha\", version = \"1.2.3\" }\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\nnew file mode 100644\n--- /dev/null\n+++ b/Cargo.toml\n@@ -0,0 +1,6 @@\n+[package]\n+name = \"app\"\n+edition = \"2021\"\n+\n+[dependencies]\n+a = { package = \"alpha\", version = \"1.2.3\" }\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -875,7 +902,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -5,2 +5,2 @@\n [wrong-context]\n-alpha = \"1.2.2\"\n+alpha = \"1.2.3\"\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -885,7 +912,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		newSrc := "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nalpha = \"1.2.3\"\n"
 		repo := fakeRepo{"Cargo.toml": newSrc}
 		diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -6,1 +6,1 @@\n-alpha = [\n+alpha = \"1.2.3\"\n"
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -928,7 +955,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`+dependencies = ["foo 2.0.0"]`,
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -950,7 +977,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 				newSrc := "[package]\nname = \"app\"\nedition = \"2018\"\n\n" + tc.table + "\nalpha = \"2.0.0\"\n"
 				repo := fakeRepo{"Cargo.toml": newSrc}
 				diff := "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -5,2 +5,2 @@\n " + tc.table + "\n-alpha = \"1.0.0\"\n+alpha = \"2.0.0\"\n"
-				l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+				l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 				got, ok := l.changedPackages(diff)
 				assert.True(t, ok)
@@ -972,7 +999,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`-version = "1.0.0"`,
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -991,7 +1018,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`+"foo:1.2.3" = { git = "https://example.com/foo.git", rev = "bbb" }`,
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -1019,7 +1046,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`+"checksum foo 1.2.3 (registry+https://github.com/rust-lang/crates.io-index)" = "newsum"`,
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -1071,7 +1098,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`-dependencies = ["bar"]`,
 			`+dependencies = ["foo"]`,
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		got, ok := l.changedPackages(diff)
 		assert.True(t, ok)
@@ -1164,7 +1191,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				repo := fakeRepo{"Cargo.toml": tc.newSrc}
-				l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+				l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 				_, ok := l.changedPackages(tc.diff)
 				assert.False(t, ok)
@@ -1185,7 +1212,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			`-version = "1.0.0"`,
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -1200,7 +1227,7 @@ func TestChangedPackages_CargoDecodeAndCompare(t *testing.T) {
 			"+++ /dev/null",
 			"",
 		}, "\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo)}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
 
 		_, ok := l.changedPackages(diff)
 		assert.False(t, ok)
@@ -1301,7 +1328,9 @@ version = "0.1.0"
 		"Cargo.lock": lockSrc,
 	}
 	l := &libraryLookup{
-		r:          newLibraryLookup(t.Context(), "", repo),
+		r:          newTestCore(t.Context(), "", repo),
+		ctx:        t.Context(),
+		repo:       repo,
 		cargoLocks: map[string]*manifest.CargoLock{},
 	}
 
@@ -1345,7 +1374,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":            "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
 			"crates/app/Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("crates/app/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)
@@ -1359,7 +1388,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"ws/Cargo.lock":       "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"sparse+https://index.crates.io/\"\n",
 			"apps/app/Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"../../ws\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("apps/app/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)
@@ -1372,7 +1401,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":         "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
 			".cargo/config.toml": "[source.crates-io]\nreplace-with = \"vendored-sources\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1383,7 +1412,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":    "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
 			".cargo/config": "[source.crates-io]\nreplace-with = \"vendor\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1395,7 +1424,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			".cargo/config":      "[net]\noffline = true\n",
 			".cargo/config.toml": "[source.crates-io]\nreplace-with = \"vendor\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -1409,7 +1438,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			{"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n", "Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"app\"\nversion = \"0.2.0\"\n"},
 		}
 		for _, repo := range cases {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 			_, lock, root := l.cargoLockFor("src/lib.rs")
 			assert.True(t, lock == nil || root == nil)
 		}
@@ -1425,7 +1454,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("config.toml replaces crates-io", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendored-sources\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1433,7 +1462,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("legacy config replaces crates-io", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[source.crates-io]\nreplace-with = \"mirror\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1441,7 +1470,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("malformed config.toml disables lookup", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1449,7 +1478,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("config.toml without replacement allows lookup", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[net]\noffline = true\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -1459,7 +1488,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendor\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -1469,7 +1498,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", baseRepo), ctx: t.Context(), repo: baseRepo, cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -1483,7 +1512,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"Cargo.lock":     "version = 3\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sub\"\nversion = \"0.1.0\"\n",
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1495,7 +1524,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 			"sub/Cargo.lock": "[[[broken",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -1507,7 +1536,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 			"sub/Cargo.lock": "version = 3\n\n[[package]]\nname = \"sub\"\nversion = \"0.2.0\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
+		l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("sub/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)

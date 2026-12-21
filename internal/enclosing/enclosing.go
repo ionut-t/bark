@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
+	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/odvcencio/gotreesitter"
@@ -534,7 +535,7 @@ func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
 	// then get none of it. The review's first pass only: the check never
 	// takes library text as evidence, such as that a thread was fixed.
 	lib := make(chan string, 1)
-	go func() { lib <- FormatLibraryPieces(LibraryPieces(ctx, r.Diff, r)) }()
+	go func() { lib <- library.Format(LibraryPieces(ctx, r.Diff, r)) }()
 
 	c, err := DeclarationsForDiff(ctx, r.Diff, r.NewSideFile)
 	if err != nil {

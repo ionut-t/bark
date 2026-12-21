@@ -1,4 +1,4 @@
-package enclosing
+package library
 
 import (
 	"errors"
@@ -29,9 +29,9 @@ const (
 	// maxRsHops caps how deep a name is followed through pub use re-exports,
 	// globs and cross-crate hops.
 	maxRsHops = 8
-	// maxRsFiles caps how many crate .rs file reads (including probe misses)
+	// MaxRsFiles caps how many crate .rs file reads (including probe misses)
 	// one review performs.
-	maxRsFiles = 200
+	MaxRsFiles = 200
 	// maxRsMods caps how many logical module mounts one review builds, so
 	// repeated #[path] mounts of cached files cannot grow exponentially.
 	maxRsMods = 400
@@ -40,7 +40,7 @@ const (
 	// cratesIOGitIndexLegacyDir and cratesIOGitIndexModernDir are Cargo's
 	// fixed registry/src directory names for the Git-based crates.io index.
 	cratesIOGitIndexLegacyDir = "github.com-1ecc6299db9ec823"
-	cratesIOGitIndexModernDir = "github.com-25cdd57fae9f0462"
+	CratesIOGitIndexModernDir = "github.com-25cdd57fae9f0462"
 )
 
 type rsPassMacroKind uint8
@@ -259,12 +259,12 @@ type rsVisitKey struct {
 
 // rsPiece returns the declaration and doc comments for a Rust LibraryCall,
 // and whether the shown item is a type or trait.
-func (l *libraryLookup) rsPiece(c LibraryCall) (piece.Piece, bool, bool) {
-	if l.cargoHome == "" || c.Package == "" || c.rustPath == "" {
+func (l *libraryLookup) rsPiece(c Call) (piece.Piece, bool, bool) {
+	if l.cargoHome == "" || c.Package == "" || c.RustPath == "" {
 		return piece.Piece{}, false, false
 	}
 
-	segs := strings.Split(c.rustPath, "::")
+	segs := strings.Split(c.RustPath, "::")
 	for _, s := range segs {
 		if !imports.IsIdent(s) {
 			return piece.Piece{}, false, false
@@ -293,7 +293,7 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 
 	visiting := map[rsVisitKey]bool{}
 	wantNS := rsNSValue
-	if c.rustStructLit {
+	if c.RustStructLit {
 		wantNS = rsNSType
 	}
 	targets, unknown := l.resolveRsPath(rootMod, segs, true, wantNS, 0, visiting)
@@ -305,7 +305,7 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	}
 	if len(targets) == 1 {
 		t := targets[0]
-		if c.rustStructLit {
+		if c.RustStructLit {
 			if !t.fromEnumGlob && (t.resolvedMod != nil || (t.decl.kind != "struct_item" && t.decl.kind != "union_item" && t.decl.kind != "type_item")) {
 				return piece.Piece{}, false, false
 			}
@@ -340,12 +340,12 @@ func (l *libraryLookup) rsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 			return l.renderRsDecl(tt.decl, tt.decl.name, c.Package, true)
 		}
 	case "trait_item":
-		if !c.rustStructLit && hasTraitMethod(tt.decl.node, tt.decl.src, memberName) {
+		if !c.RustStructLit && hasTraitMethod(tt.decl.node, tt.decl.src, memberName) {
 			return l.renderRsDecl(tt.decl, tt.decl.name, c.Package, true)
 		}
 	}
 
-	if c.rustStructLit {
+	if c.RustStructLit {
 		return piece.Piece{}, false, false
 	}
 	switch tt.decl.kind {
@@ -653,7 +653,7 @@ func (l *libraryLookup) loadRsCrate(lock *manifest.CargoLock, lockPkg *manifest.
 	var realDir string
 	if entries, err := os.ReadDir(regSrc); err == nil {
 		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexLegacyDir && e.Name() != cratesIOGitIndexModernDir {
+			if !strings.HasPrefix(e.Name(), "index.crates.io-") && e.Name() != cratesIOGitIndexLegacyDir && e.Name() != CratesIOGitIndexModernDir {
 				continue
 			}
 			idxDir, ok := insideDir(regSrc, filepath.Join(regSrc, e.Name()))
@@ -817,7 +817,7 @@ func (l *libraryLookup) loadRsParsedFile(cr *rsCrate, rel string) (pf *rsParsedF
 		return cached, cached != nil, false
 	}
 
-	if l.rsFilesRead >= maxRsFiles {
+	if l.rsFilesRead >= MaxRsFiles {
 		return nil, false, true
 	}
 	l.rsFilesRead++
@@ -3127,9 +3127,9 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		return int(b.end - a.end)
 	})
 
-	budget := maxLibraryPieceLines
+	budget := MaxPieceLines
 	if isType {
-		budget = maxLibraryTypeLines
+		budget = MaxTypeLines
 	}
 
 	var (
@@ -3227,7 +3227,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		i = end
 	}
 	lines = append(lines, declLines[:declKept]...)
-	if len(lines) == 0 || tooLong(lines) {
+	if len(lines) == 0 || piece.TooLong(lines) {
 		return piece.Piece{}, false, false
 	}
 
@@ -3589,7 +3589,7 @@ func longRsIdent(n *node, src []byte, to uint32, repls []rsByteEdit) bool {
 		if inStripped(id.StartByte()) {
 			continue
 		}
-		if len(id.Text(src)) > maxLibraryIdent {
+		if len(id.Text(src)) > MaxIdent {
 			return true
 		}
 	}
