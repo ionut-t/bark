@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 	"github.com/pelletier/go-toml/v2"
@@ -74,8 +75,8 @@ type rsCrate struct {
 	dir       string
 	root      string
 	edition   string
-	lock      *cargoLock
-	lockPkg   *cargoLockPkg
+	lock      *manifest.CargoLock
+	lockPkg   *manifest.CargoLockPkg
 	selfNames map[string]bool
 	// deps maps rustCrateIdent(key) -> Cargo package name; "" marks a
 	// conflicting or non-crates.io dependency.
@@ -634,7 +635,7 @@ func (l *libraryLookup) findInherentMethods(target rsDecl, method string) ([]rsD
 
 // loadRsCrate locates lockPkg in $CARGO_HOME/registry/src/index.crates.io-*,
 // verifies .cargo-ok and Cargo.toml, and caches the result.
-func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsCrate {
+func (l *libraryLookup) loadRsCrate(lock *manifest.CargoLock, lockPkg *manifest.CargoLockPkg) *rsCrate {
 	key := fmt.Sprintf("%p\x00%s@%s", lock, lockPkg.Name, lockPkg.Version)
 	if cached, ok := l.rsCrates[key]; ok {
 		return cached
@@ -737,12 +738,12 @@ func (l *libraryLookup) loadRsCrate(lock *cargoLock, lockPkg *cargoLockPkg) *rsC
 		addDeps := func(deps map[string]any) {
 			for k, raw := range deps {
 				ident := rustCrateIdent(k)
-				d := parseCargoDep(raw)
+				d := manifest.ParseCargoDep(raw)
 				pkgName := k
-				if d.pkg != "" {
-					pkgName = d.pkg
+				if d.Pkg != "" {
+					pkgName = d.Pkg
 				}
-				if !d.ok || d.nonCratesIO {
+				if !d.OK || d.NonCratesIO {
 					cr.deps[ident] = ""
 					continue
 				}
@@ -2417,7 +2418,7 @@ func (l *libraryLookup) hasCrossCrate(cr *rsCrate, ident string) bool {
 		return false
 	}
 	for _, entry := range cr.lockPkg.Dependencies {
-		name, _, _ := parseCargoLockDep(entry)
+		name, _, _ := manifest.ParseCargoLockDep(entry)
 		if rustCrateIdent(name) == ident {
 			return true
 		}
@@ -2443,7 +2444,7 @@ func (l *libraryLookup) resolveCrossCrate(cr *rsCrate, ident string) (*rsCrate, 
 	} else if cr.lockPkg != nil {
 		var matches []string
 		for _, entry := range cr.lockPkg.Dependencies {
-			name, _, _ := parseCargoLockDep(entry)
+			name, _, _ := manifest.ParseCargoLockDep(entry)
 			if rustCrateIdent(name) == ident && !slices.Contains(matches, name) {
 				matches = append(matches, name)
 			}
@@ -2464,7 +2465,7 @@ func (l *libraryLookup) resolveCrossCrate(cr *rsCrate, ident string) (*rsCrate, 
 	}
 	hasEdge := false
 	for _, entry := range cr.lockPkg.Dependencies {
-		name, _, _ := parseCargoLockDep(entry)
+		name, _, _ := manifest.ParseCargoLockDep(entry)
 		if name == pkgName {
 			hasEdge = true
 			break

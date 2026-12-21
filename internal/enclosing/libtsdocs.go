@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -45,7 +46,7 @@ type npmPackage struct {
 	name, version string
 	// dir is its directory, symlinks resolved.
 	dir string
-	pj  *packageJSON
+	pj  *manifest.PackageJSON
 }
 
 // dtsFile is a parsed declaration file of an installed package.
@@ -340,7 +341,7 @@ func (l *libraryLookup) dtsEntry(from, name, sub string) *dtsFile {
 // itself, types, typings or main's .d.ts.
 func (l *libraryLookup) packageTypes(pkg *npmPackage, sub string) *dtsFile {
 	var targets []string
-	if target, star, ok := exportsEntry(pkg.pj.exports, sub); ok {
+	if target, star, ok := exportsEntry(pkg.pj.ExportsOrdered, sub); ok {
 		targets = append(conditionTargets(target, star, importConditions), conditionTargets(target, star, requireConditions)...)
 	} else if sub == "." {
 		for _, t := range []string{pkg.pj.Types, pkg.pj.Typings, pkg.pj.Main, "index"} {
@@ -442,7 +443,7 @@ func (l *libraryLookup) npmPackageAt(dir, name string) *npmPackage {
 	if !ok {
 		return nil
 	}
-	pj := &packageJSON{}
+	pj := &manifest.PackageJSON{}
 	if json.Unmarshal(src, pj) != nil || pj.Name != name || pj.Version == "" || len(pj.Version) > 100 {
 		return nil
 	}
@@ -450,7 +451,7 @@ func (l *libraryLookup) npmPackageAt(dir, name string) *npmPackage {
 	if err != nil {
 		return nil
 	}
-	pj.exports = exports
+	pj.ExportsOrdered = exports
 
 	pkg := &npmPackage{name: name, version: pj.Version, dir: real, pj: pj}
 	l.npmPkgs[dir] = pkg
@@ -834,13 +835,13 @@ func (l *libraryLookup) npmFromPackage(from *npmPackage, name string) *npmPackag
 			return nil
 		}
 		candRel, err := filepath.Rel(realRoot, cand)
-		if err != nil || !l.npmPinned(l.npmFrom, startDir, filepath.ToSlash(candRel), from.name+"@"+npmVersion(from.version), name, pkg.version) {
+		if err != nil || !l.npmPinned(l.npmFrom, startDir, filepath.ToSlash(candRel), from.name+"@"+manifest.NPMVersion(from.version), name, pkg.version) {
 			return nil
 		}
 		return pkg
 	}
 
-	l.wantNpmFrom(l.npmFrom, startDir, from.name+"@"+npmVersion(from.version), name)
+	l.wantNpmFrom(l.npmFrom, startDir, from.name+"@"+manifest.NPMVersion(from.version), name)
 	return nil
 }
 

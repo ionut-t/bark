@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -397,11 +398,11 @@ func (l *libraryLookup) pyDistributions(from, module string) []string {
 	}
 	var names []string
 	for i := len(parts); i > 0; i-- {
-		names = append(names, pinName(strings.Join(parts[:i], "-"), true))
+		names = append(names, manifest.PinName(strings.Join(parts[:i], "-"), true))
 	}
 
 	found := map[string][]string{}
-	l.nearestPins(from, true, names, func(_ string, ps pins) bool {
+	l.nearestPins(from, true, names, func(_ string, ps manifest.Pins) bool {
 		for k, vs := range ps {
 			for _, v := range vs {
 				if !slices.Contains(found[k], v) {
@@ -417,7 +418,7 @@ func (l *libraryLookup) pyDistributions(from, module string) []string {
 	installed := map[string]bool{}
 	for _, d := range l.python().owners {
 		if d != nil {
-			installed[pinName(d.name, true)+"=="+d.version] = true
+			installed[manifest.PinName(d.name, true)+"=="+d.version] = true
 		}
 	}
 
@@ -433,11 +434,11 @@ func (l *libraryLookup) pyDistributions(from, module string) []string {
 			continue
 		}
 		var all []string
-		l.nearestPins(from, true, names, func(p string, _ pins) bool {
+		l.nearestPins(from, true, names, func(p string, _ manifest.Pins) bool {
 			all = append(all, l.lockHashes[p][k+"=="+vs[0]]...)
 			return false
 		})
-		out = append(out, strings.Join(append([]string{k + "==" + vs[0]}, strongHashes(slices.Compact(slices.Sorted(slices.Values(all))), pyHash)...), " "))
+		out = append(out, strings.Join(append([]string{k + "==" + vs[0]}, strongHashes(slices.Compact(slices.Sorted(slices.Values(all))), manifest.PyHash)...), " "))
 	}
 	return out
 }
@@ -840,7 +841,7 @@ func (l *libraryLookup) pyDefPiece(t pyTarget, name string) (Piece, bool, bool) 
 	}
 
 	lang := pyLanguage()
-	withDoc := !l.pkgChanged(pinName(t.file.dist.name, true))
+	withDoc := !l.pkgChanged(manifest.PinName(t.file.dist.name, true))
 	isType := false
 	var lines []string
 	start, end := 0, 0

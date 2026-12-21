@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -50,7 +51,7 @@ func newLibraryLookup(ctx context.Context, diff string, repo Repo) *related {
 	return &related{
 		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
-		packageJSONs: map[string]*packageJSON{},
+		packageJSONs: map[string]*manifest.PackageJSON{},
 		ignored:      func(string) bool { return false },
 	}
 }

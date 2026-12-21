@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -100,7 +101,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	r := &related{
 		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, respelled: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
-		packageJSONs: map[string]*packageJSON{},
+		packageJSONs: map[string]*manifest.PackageJSON{},
 		ignored:      func(string) bool { return false },
 	}
 
@@ -786,14 +787,14 @@ type related struct {
 	// workspace maps the repository's package names to their directories
 	// (see workspacePackages); registryDeps its dependencies by whether
 	// every package.json declaring one gets it from a registry.
-	packageJSONs map[string]*packageJSON
+	packageJSONs map[string]*manifest.PackageJSON
 	workspace    map[string][]string
 	registryDeps map[string]bool
 	// cargoManifests caches parsed Cargo.toml files by directory (nil:
 	// none); cargoDeps caches resolved crates.io dependencies (Rust ident
 	// -> Cargo.toml crate name) by package directory; cargoMembers caches
 	// workspace member crate idents by workspace root directory.
-	cargoManifests map[string]*cargoManifest
+	cargoManifests map[string]*manifest.CargoManifest
 	cargoDeps      map[string]map[string]string
 	cargoMembers   map[string]map[string]bool
 	// ignored reports whether .barkignore leaves a file out; see
