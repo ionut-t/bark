@@ -205,6 +205,9 @@ func TestCargoLibraryRootUnreadable(t *testing.T) {
 			}
 			c := NewCargo(read, tt.files.Grep, map[string]bool{})
 
+			_, roots := c.CrateRoots("broken/src/a.rs")
+			assert.NotContains(t, roots, "", "an unread library isn't a crate root")
+
 			root, ok := c.LibraryRoot("src/lib.rs", "codec")
 			again, _ := c.LibraryRoot("src/lib.rs", "codec")
 

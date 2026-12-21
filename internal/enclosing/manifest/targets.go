@@ -33,7 +33,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		return *b
 	}
 
-	if lib, has := c.libraryRoot(pkgDir, m); has != libNone {
+	if lib, has := c.libraryRoot(pkgDir, m); has == libFound {
 		roots = append(roots, lib)
 	}
 

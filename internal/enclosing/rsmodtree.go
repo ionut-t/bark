@@ -178,7 +178,7 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 			}
 
 			// crate::beta::\n alpha::render(): the path starts on a line above.
-			if continued && strings.TrimRight(line[:c.col-1], pathChars) == "" {
+			if continued && strings.TrimRightFunc(line[:c.col-1], isPathOrSpace) == "" {
 				c.qualifier, c.path = "?", false
 			}
 			out = append(out, c)
@@ -188,9 +188,18 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	return out
 }
 
-// pathChars are the bytes a path written before a call's name is made
-// of, with the spaces around it.
-const pathChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_: \t"
+// isPathOrSpace reports whether r may be in a path written before a
+// call's name (an ASCII identifier's byte or a colon), or whitespace to
+// Rust (Pattern_White_Space: a form feed or U+2028 too). Paths with
+// non-ASCII identifiers aren't read.
+func isPathOrSpace(r rune) bool {
+	switch {
+	case r == '_' || r == ':', r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		return true
+	}
+
+	return strings.ContainsRune(" \t\n\v\f\r\u0085\u200e\u200f\u2028\u2029", r)
+}
 
 // macrosOn returns the token trees of macro invocations (see macroArgs)
 // on line n.
