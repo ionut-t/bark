@@ -237,10 +237,12 @@ func callImports(f *parsedFile, c LibraryCall) map[string]libraryImport {
 	if c.Type != "" {
 		names = append(names, c.Type)
 	}
-	parts := strings.Split(c.Call, ".")
-	for k := 1; k <= len(parts); k++ {
-		names = append(names, strings.Join(parts[:k], "."))
+	for i := range len(c.Call) {
+		if c.Call[i] == '.' {
+			names = append(names, c.Call[:i])
+		}
 	}
+	names = append(names, c.Call)
 
 	out := map[string]libraryImport{}
 	for _, name := range names {
