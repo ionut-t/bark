@@ -1519,14 +1519,20 @@ func dryRun(out, log io.Writer, system, promptText string, cut *git.DiffCut, dro
 		_, _ = fmt.Fprintf(log, "bark: dry run: no cost estimate: %s\n", why)
 		return
 	}
+
+	from := "prices from " + pricing.Date
+	if pricing.Routed {
+		from = "list prices from " + pricing.Date + "; the host OpenRouter picks may charge a different price"
+	}
+
 	usd := pricing.Cost(llm.Usage{InputTokens: int64(input)})
-	_, _ = fmt.Fprintf(log, "bark: dry run: that input would cost about %s (prices from %s); %s\n",
-		prices.FormatUSD(usd), pricing.Date, notCounted)
+	_, _ = fmt.Fprintf(log, "bark: dry run: that input would cost about %s (%s); %s\n",
+		prices.FormatUSD(usd), from, notCounted)
 }
 
 // dryRunPricing returns the prices of the model cfg would review with, or
 // nil and why there are none. It needs no credentials: a dry run makes no
-// call.
+// call, so OpenRouter's list prices stand in for the cost it would report.
 func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string) {
 	provider, err := llm_factory.Provider(cfg)
 	if err != nil {
@@ -1538,7 +1544,7 @@ func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string)
 		return nil, err.Error()
 	}
 
-	pricing, err := prices.For(cacheDir, provider, model)
+	pricing, err := prices.ListPrice(cacheDir, provider, model)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -1546,9 +1552,6 @@ func dryRunPricing(cfg config.Config, cacheDir string) (*prices.Pricing, string)
 	if pricing == nil {
 		if provider == "ollama" {
 			return nil, "Ollama runs locally and has no prices"
-		}
-		if provider == "openrouter" {
-			return nil, "OpenRouter reports cost on each call, not from the prices file"
 		}
 		return nil, "no prices file; run bark prices to download one"
 	}

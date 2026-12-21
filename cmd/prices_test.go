@@ -34,13 +34,13 @@ func TestDownloadPricesSavesBarkProviders(t *testing.T) {
 	today := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, downloadPrices(context.Background(), srv.Client(), srv.URL, output, today, &out))
 
-	assert.Equal(t, "Saved prices for 2 models to "+output+"\n", out.String())
+	assert.Equal(t, "Saved prices for 3 models to "+output+"\n", out.String())
 	f, _, err := prices.Load(output)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-11-09", f.Date)
 	assert.Equal(t, srv.URL, f.Source)
 	assert.InDelta(t, 3.75, f.Providers["google"]["gemini-3.6-flash"].Output, 0)
-	assert.NotContains(t, f.Providers, "openrouter")
+	assert.InDelta(t, 1.0, f.Providers["openrouter"]["x"].Input, 0)
 }
 
 func TestDownloadPricesFailureKeepsTheExistingFile(t *testing.T) {
