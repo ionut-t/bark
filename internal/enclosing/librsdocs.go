@@ -685,7 +685,7 @@ func (l *libraryLookup) loadRsCrate(lock *manifest.CargoLock, lockPkg *manifest.
 		edition:   "2015",
 		lock:      lock,
 		lockPkg:   lockPkg,
-		selfNames: map[string]bool{rustCrateIdent(lockPkg.Name): true},
+		selfNames: map[string]bool{manifest.RustCrateIdent(lockPkg.Name): true},
 		deps:      map[string]string{},
 	}
 
@@ -726,7 +726,7 @@ func (l *libraryLookup) loadRsCrate(lock *manifest.CargoLock, lockPkg *manifest.
 		}
 		if m.Lib != nil {
 			if m.Lib.Name != "" {
-				cr.selfNames[rustCrateIdent(m.Lib.Name)] = true
+				cr.selfNames[manifest.RustCrateIdent(m.Lib.Name)] = true
 			}
 			if m.Lib.Path != "" {
 				clean := cleanCrateRelPath(m.Lib.Path)
@@ -739,7 +739,7 @@ func (l *libraryLookup) loadRsCrate(lock *manifest.CargoLock, lockPkg *manifest.
 
 		addDeps := func(deps map[string]any) {
 			for k, raw := range deps {
-				ident := rustCrateIdent(k)
+				ident := manifest.RustCrateIdent(k)
 				d := manifest.ParseCargoDep(raw)
 				pkgName := k
 				if d.Pkg != "" {
@@ -2402,7 +2402,7 @@ func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool, excludeU
 		if len(m.decls[first]) > 0 || hasOtherUse(m, first, excludeUse) {
 			return m, segs, false, true
 		}
-		if isModernRustEdition(m.crate.edition) && l.hasCrossCrate(m.crate, first) {
+		if manifest.IsModernRustEdition(m.crate.edition) && l.hasCrossCrate(m.crate, first) {
 			return nil, segs[1:], true, true
 		}
 		return m, segs, false, true
@@ -2410,7 +2410,7 @@ func (l *libraryLookup) useStart(m *rsMod, segs []string, leading bool, excludeU
 }
 
 func (l *libraryLookup) hasCrossCrate(cr *rsCrate, ident string) bool {
-	if rustStdCrates[ident] {
+	if manifest.RustStdCrates[ident] {
 		return false
 	}
 	if _, ok := cr.deps[ident]; ok {
@@ -2421,7 +2421,7 @@ func (l *libraryLookup) hasCrossCrate(cr *rsCrate, ident string) bool {
 	}
 	for _, entry := range cr.lockPkg.Dependencies {
 		name, _, _ := manifest.ParseCargoLockDep(entry)
-		if rustCrateIdent(name) == ident {
+		if manifest.RustCrateIdent(name) == ident {
 			return true
 		}
 	}
@@ -2434,7 +2434,7 @@ func (l *libraryLookup) hasCrossCrate(cr *rsCrate, ident string) bool {
 // dependency that cannot be loaded from $CARGO_HOME or is non-crates.io
 // (nil, true).
 func (l *libraryLookup) resolveCrossCrate(cr *rsCrate, ident string) (*rsCrate, bool) {
-	if rustStdCrates[ident] {
+	if manifest.RustStdCrates[ident] {
 		return nil, false
 	}
 
@@ -2447,7 +2447,7 @@ func (l *libraryLookup) resolveCrossCrate(cr *rsCrate, ident string) (*rsCrate, 
 		var matches []string
 		for _, entry := range cr.lockPkg.Dependencies {
 			name, _, _ := manifest.ParseCargoLockDep(entry)
-			if rustCrateIdent(name) == ident && !slices.Contains(matches, name) {
+			if manifest.RustCrateIdent(name) == ident && !slices.Contains(matches, name) {
 				matches = append(matches, name)
 			}
 		}

@@ -772,13 +772,8 @@ type related struct {
 	packageJSONs map[string]*manifest.PackageJSON
 	workspace    map[string][]string
 	registryDeps map[string]bool
-	// cargoManifests caches parsed Cargo.toml files by directory (nil:
-	// none); cargoDeps caches resolved crates.io dependencies (Rust ident
-	// -> Cargo.toml crate name) by package directory; cargoMembers caches
-	// workspace member crate idents by workspace root directory.
-	cargoManifests map[string]*manifest.CargoManifest
-	cargoDeps      map[string]map[string]string
-	cargoMembers   map[string]map[string]bool
+	// cargo is the Cargo lookups, made on first use by cargoLookup.
+	cargo *manifest.Cargo
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
@@ -1083,6 +1078,20 @@ func minified(src []byte) bool {
 	}
 
 	return len(src)-newlines > maxAverageLineChars*lines
+}
+
+// cargoLookup returns the Cargo lookups, sharing r's file reads and diff
+// files.
+func (r *related) cargoLookup() *manifest.Cargo {
+	if r.cargo == nil {
+		r.cargo = manifest.NewCargo(
+			r.read,
+			func(w string, g ...string) ([]string, error) { return r.repo.Grep(r.ctx, w, g...) },
+			r.diffFiles,
+		)
+	}
+
+	return r.cargo
 }
 
 // read reads a file that isn't parsed, such as a tsconfig.json, from the
