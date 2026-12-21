@@ -97,7 +97,7 @@ const (
 		"+var z = 3\n" +
 		"diff -ruN old/c.go new/c.go\n" +
 		"--- old/c.go\t2026-12-21 17:40:01.000000000 +0100\n" +
-		"+++ /dev/null\t1970-01-01 01:00:00.000000000 +0100\n" +
+		"+++ new/c.go\t1970-01-01 01:00:00.000000000 +0100\n" +
 		"@@ -1 +0,0 @@\n" +
 		"-package c\n"
 
@@ -203,6 +203,34 @@ func TestChangedFilesHeaders(t *testing.T) {
 			diff: "diff --git \"a/x\\303\\251.go\" b/x\u00e9.go\nold mode 100644\nnew mode 100755\n",
 		},
 		{
+			name: "binary change to a file named like a deletion",
+			diff: "diff --git a/dir and /dev/null b/dir and /dev/null\nindex 1..2 100644\nBinary files a/dir and /dev/null and b/dir and /dev/null differ\n",
+			want: []string{"dir and /dev/null"},
+		},
+		{
+			name: "quoted diff line, name ends in a quote and a space",
+			diff: "diff --git \"a/x\\\" \" \"b/x\\\" \"\nold mode 100644\nnew mode 100755\n",
+			want: []string{"x\" "},
+		},
+		{
+			name: "bad hunk header, then a header pair, then another file",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ nonsense @@\n--- old\n+++ b/fake.go\n" +
+				"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1,2 @@\n a\n+z\n",
+			want: []string{"a.go", "b.go"},
+		},
+		{
+			name: "mode only, then a combined diff",
+			diff: "diff --git a/m.sh b/m.sh\nold mode 100644\nnew mode 100755\n" +
+				"diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,2 -1,2 +1,3 @@@\n  a\n++b\n",
+			want: []string{"m.sh", "c.go"},
+		},
+		{
+			name: "mode only, then a --combined diff",
+			diff: "diff --git a/m.sh b/m.sh\nold mode 100644\nnew mode 100755\n" +
+				"diff --combined c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,2 -1,2 +1,3 @@@\n  a\n++b\n",
+			want: []string{"m.sh", "c.go"},
+		},
+		{
 			name: "git diff with added, modified and deleted files",
 			diff: "diff --git a/add.go b/add.go\nnew file mode 100644\n--- /dev/null\n+++ b/add.go\n@@ -0,0 +1 @@\n+x\n" +
 				"diff --git a/mod.go b/mod.go\n--- a/mod.go\n+++ b/mod.go\n@@ -1 +1 @@\n-x\n+y\n" +
@@ -227,7 +255,7 @@ func TestChangedFilesHeaders(t *testing.T) {
 		{
 			name: "plain diff with timestamps",
 			diff: plainTimestamped,
-			want: []string{"new/a.go", "new/b.go"},
+			want: []string{"new/a.go", "new/b.go", "new/c.go"},
 		},
 		{
 			name: "plain diff, two hunks in the first file",
@@ -308,6 +336,33 @@ func TestAddedLinesSections(t *testing.T) {
 			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ nonsense @@\n+x\n+++ b/fake.go\n+y\n" +
 				"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1,2 @@\n a\n+z\n",
 			want: map[string]map[int]bool{"b.go": {2: true}},
+		},
+		{
+			name: "bad hunk header, then a header pair, then another file",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ nonsense @@\n--- old\n+++ b/fake.go\n@@ -1 +1,2 @@\n a\n+y\n" +
+				"diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1,2 @@\n a\n+z\n",
+			want: map[string]map[int]bool{"b.go": {2: true}},
+		},
+		{
+			name: "combined diff gets no added lines",
+			diff: "diff --git a/m.sh b/m.sh\nold mode 100644\nnew mode 100755\n" +
+				"diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,2 -1,2 +1,3 @@@\n  a\n++b\n",
+			want: map[string]map[int]bool{},
+		},
+		{
+			name: "text after the closing @@ of a hunk header",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@junk\n a\n+x\n",
+			want: map[string]map[int]bool{},
+		},
+		{
+			name: "function name after the closing @@",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@ func f()\n a\n+x\n",
+			want: map[string]map[int]bool{"a.go": {2: true}},
+		},
+		{
+			name: "plain diff of an emptied file keeps no added lines",
+			diff: plainTimestamped[strings.Index(plainTimestamped, "diff -ruN old/c.go"):],
+			want: map[string]map[int]bool{},
 		},
 		{
 			name: "deleted file",

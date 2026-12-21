@@ -11,6 +11,8 @@
 //     certain: equal a/ and b/ halves, both quoted or neither. Otherwise
 //     the path has to come from a `+++` or `rename to` / `copy to` header,
 //     and a file with none of them is left out;
+//   - a plain diff made with -N can't tell a deleted file from an emptied
+//     one, so the file's path stays;
 //   - a plain diff's `+++` path loses a trailing timestamp, and a leading b/
 //     as git's does, but keeps every other prefix: a new/ directory stays.
 package diffs
@@ -136,7 +138,7 @@ func MovedFiles(diff string) []Move {
 
 // hunkHeader matches a unified hunk header. It doesn't match the combined
 // diff form `@@@ -a -b +c @@@`.
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)`)
 
 // parseHunk reads a hunk header's new start and its old and new line counts,
 // which are 1 when omitted.
@@ -176,6 +178,10 @@ type section struct {
 	deleted bool
 	sawHunk bool
 	sawPlus bool
+
+	// combined is a `diff --cc` or `diff --combined` section, whose lines
+	// are not credited.
+	combined bool
 
 	added []int
 	moves []Move
@@ -223,18 +229,23 @@ func gitLinePath(rest string) string {
 }
 
 // quotedGitLinePath handles a `diff --git "a/X" "b/X"` line with both halves
-// quoted. A quote inside a C-quoted path is written \", so `" "` only occurs
-// at the separator.
+// quoted: one quoted string, one space, and one quoted string that is the
+// rest of the line.
 func quotedGitLinePath(rest string) string {
-	i := strings.Index(rest, `" "`)
-	if i < 0 {
+	first, err := strconv.QuotedPrefix(rest)
+	if err != nil || !strings.HasPrefix(rest[len(first):], " ") {
 		return ""
 	}
 
-	a, b := unquote(rest[:i+1]), unquote(rest[i+2:])
+	second := rest[len(first)+1:]
+	if q, err := strconv.QuotedPrefix(second); err != nil || q != second {
+		return ""
+	}
+
+	a, b := unquote(first), unquote(second)
 	x, ok := strings.CutPrefix(a, "a/")
 	y, ok2 := strings.CutPrefix(b, "b/")
-	if a == "" || b == "" || !ok || !ok2 || x != y || x == "" {
+	if !ok || !ok2 || x != y || x == "" {
 		return ""
 	}
 
@@ -251,9 +262,8 @@ func sections(diff string) []*section {
 	var newLine, oldLeft, newLeft int
 	lost := false
 
-	lines := strings.Split(diff, "\n")
-	for i := range lines {
-		l := strings.TrimSuffix(lines[i], "\r")
+	for l := range strings.SplitSeq(diff, "\n") {
+		l = strings.TrimSuffix(l, "\r")
 
 		if oldLeft > 0 || newLeft > 0 {
 			switch {
@@ -282,8 +292,9 @@ func sections(diff string) []*section {
 		}
 
 		if lost {
-			isPair := strings.HasPrefix(l, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")
-			if !strings.HasPrefix(l, "diff --git ") && !isPair {
+			// Start again at the next diff line: `diff --git`, `diff --cc`
+			// or a plain diff's `diff -ruN old new`.
+			if !strings.HasPrefix(l, "diff ") {
 				continue
 			}
 			lost = false
@@ -292,6 +303,9 @@ func sections(diff string) []*section {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			cur = &section{gitPath: gitLinePath(strings.TrimPrefix(l, "diff --git "))}
+			out = append(out, cur)
+		case strings.HasPrefix(l, "diff --cc "), strings.HasPrefix(l, "diff --combined "):
+			cur = &section{combined: true}
 			out = append(out, cur)
 		case strings.HasPrefix(l, "--- "):
 			// In a git diff this follows the `diff --git` line; in a plain
@@ -310,6 +324,11 @@ func sections(diff string) []*section {
 		case cur == nil:
 		case strings.HasPrefix(l, "@@"):
 			cur.sawHunk = true
+			if cur.combined {
+				lost = true
+
+				continue
+			}
 
 			start, oldN, newN, ok := parseHunk(l)
 			if !ok {
@@ -320,8 +339,6 @@ func sections(diff string) []*section {
 			}
 			newLine, oldLeft, newLeft = start, oldN, newN
 		case strings.HasPrefix(l, "deleted file mode"):
-			cur.deleted = true
-		case strings.HasPrefix(l, "Binary files ") && strings.HasSuffix(l, " and /dev/null differ"):
 			cur.deleted = true
 		case strings.HasPrefix(l, "rename from "):
 			cur.from, cur.copied = unquote(strings.TrimPrefix(l, "rename from ")), false
