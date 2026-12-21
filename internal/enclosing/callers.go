@@ -29,6 +29,14 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	if !d.local {
 		paths = r.grep(d.name, from.spec.globs)
 	}
+
+	// A default import may give d any name: the files importing its
+	// module are searched too, importAliases telling which import it.
+	for _, p := range r.defaultImporters(d, from) {
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
 	wide := false
 
 	if len(paths) == 0 {
@@ -44,6 +52,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	}
 
 	callRe := regexp.MustCompile(pattern)
+
 	var prod, test []*callSite
 	sites := 0
 	for _, p := range paths {
@@ -67,12 +76,25 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
-			// In JavaScript the parsed line must call or render the name:
-			// the pattern also matches tag prefixes (<Badge.Icon />,
-			// <Badge-icon />), type arguments (Array<Badge>), comparisons
-			// and one-line method definitions (api = { fixtures() {} }).
-			named := (callRe.MatchString(line) && (f.spec.family != famJS || f.callsName(n, d.name))) ||
-				(aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
+			// The pattern misses a Rust turbofish (render::<u8>()) and a
+			// call whose ( is on the next line, which the parse finds; the
+			// parse misses calls in a Rust macro's arguments (print!,
+			// assert!), which the pattern finds, so either will do. In
+			// JavaScript the parse decides: the pattern also matches tag
+			// prefixes (<Badge.Icon />, <Badge-icon />), type arguments
+			// (Array<Badge>), comparisons and one-line method definitions
+			// (api = { fixtures() {} }).
+			parsed := f.callsName(n, d.name) || f.usesAlias(n, aliases)
+			var named bool
+			switch {
+			case f.ts != nil:
+				named = parsed
+			case f.py != nil || f.rs != nil:
+				named = parsed || callRe.MatchString(line)
+			default:
+				named = callRe.MatchString(line) || (aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
+			}
+
 			if !named || f.signatures[n] {
 				continue // no call of d's name, or a declaration's signature
 			}
@@ -97,7 +119,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 				enc, key = decl{name: path.Base(p), start: 1, end: len(f.lines)}, 0
 			} else if enc.name == d.name && enc.start == n {
 				continue
-			} else if fd, ok := enc.fieldAt(n); ok {
+			} else if fd, ok := enc.fieldAt(n, callPositions(f, n, d.name, aliases)); ok {
 				enc, key = fd, fd.start // an NgRx effect: the field calls d
 			}
 
@@ -119,7 +141,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	}
 	// A component's template calls its methods by bare name.
 	if tf, enc, lines, ok := r.templateCaller(d); ok {
-		prod = append([]*callSite{{enc: enc, f: tf, lines: lines, file: true}}, prod...) // its own file's first
+		prod = append([]*callSite{{enc: enc, f: tf, lines: lines, file: true, proven: true}}, prod...) // its own file's first
 		sites++
 	}
 
@@ -147,6 +169,9 @@ type callSite struct {
 	file bool
 	// through is the interface a Go call is made through, if any.
 	through string
+	// proven reports a caller found by what reaches d, not by its name:
+	// a component's template. It is kept past maxCallSites.
+	proven bool
 }
 
 // takeTurns returns the pieces of each list, the first of each list first,
@@ -228,7 +253,7 @@ func (r *related) orderedCallers(
 	var out []callerPiece
 	for _, s := range sites {
 		n := s.lines[0]
-		if over {
+		if over && !s.proven {
 			i := slices.IndexFunc(s.lines, func(n int) bool {
 				return r.reaches(s.f, n, d, s.aliases)
 			})
@@ -468,10 +493,29 @@ func (r *related) wideGrep(d decl, from *parsedFile) []string {
 
 // reaches reports whether line n of f provably calls d: a TypeScript or
 // Python top-level function's call that f's imports resolve to d, or that
-// is bare in d's own file. Methods, and calls Bark can't follow (CommonJS
-// require, a star import), don't.
+// is bare in d's own file; a TypeScript or Python method's call on a
+// receiver whose type finds d first (see methodReaches); a Rust top-level
+// module function's call whose repository path leads to d (see
+// rustPathReaches).
+// Calls Bark can't follow (CommonJS require, a star import) don't.
 func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
-	if (f.ts == nil && f.py == nil) || !d.callable || d.owner != "" || !d.topLevel {
+	switch {
+	case !d.callable:
+		return false
+
+	case f.rs != nil:
+		return r.rustModuleFn(d) && slices.ContainsFunc(f.rustCallsOf(n, d.name), func(c call) bool {
+			reaches, _ := r.rustPathReaches(f, c, d)
+			return reaches
+		})
+
+	case f.ts == nil && f.py == nil:
+		return false
+
+	case d.owner != "":
+		return r.methodReaches(f, n, d)
+
+	case !d.topLevel:
 		return false
 	}
 
@@ -491,6 +535,94 @@ func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
 		if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
 			return true
 		}
+	}
+
+	return false
+}
+
+// callPositions returns where the calls of name, or of one of aliases, on
+// line n of f start.
+func callPositions(f *parsedFile, n int, name string, aliases []string) []pos {
+	var out []pos
+	for _, c := range f.uses[n] {
+		if c.line > 0 && (c.name == name || slices.Contains(aliases, c.name)) {
+			out = append(out, pos{c.line, c.col})
+		}
+	}
+
+	return out
+}
+
+// defaultImporters returns, when d is its TypeScript module's default
+// export, the files naming the module's file (import Status from
+// './badge'), as far as grep keeps them (see capGrep). An import of a
+// directory's index (from '.') or through a path alias naming another
+// word isn't found.
+func (r *related) defaultImporters(d decl, from *parsedFile) []string {
+	if from.ts == nil || !d.callable || !d.topLevel || d.owner != "" || d.local {
+		return nil
+	}
+
+	if !slices.ContainsFunc(r.findExport(d.path, "default", refCall, map[string]bool{}), d.same) {
+		return nil
+	}
+
+	stem := strings.TrimSuffix(path.Base(d.path), path.Ext(d.path))
+	if stem == "index" {
+		stem = path.Base(path.Dir(d.path))
+	}
+
+	if stem == d.name || stem == "." || stem == "/" {
+		return nil // grep already found them
+	}
+
+	return r.grep(stem, from.spec.globs)
+}
+
+// methodReaches reports whether line n of f calls the TypeScript or
+// Python method d on a value whose type, as far as can be told, finds d
+// first: this.refresh() in d's class, or a value of a subclass that
+// doesn't override it.
+func (r *related) methodReaches(f *parsedFile, n int, d decl) bool {
+	for _, c := range f.uses[n] {
+		if c.name != d.name || !r.methodCall(f, c, c.line) {
+			continue
+		}
+
+		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
+		if rc.known && !rc.open && slices.ContainsFunc(rc.chains, func(ch chain) bool { return ch.findsFirst(d) }) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// findsFirst reports whether the nearest type of ch declaring d's name is
+// d's type, and the only one at its depth. A nearer open supertype, a
+// depth past which nearer methods don't hide farther ones, or a supertype
+// that couldn't be told (partial) leaves it unknown.
+func (ch chain) findsFirst(d decl) bool {
+	for depth, level := range ch.levels {
+		if depth == ch.openAt {
+			return false
+		}
+
+		var declaring []decl
+		for _, o := range level {
+			if len(o.members[d.name]) > 0 {
+				declaring = append(declaring, o)
+			}
+		}
+
+		if len(declaring) == 0 {
+			continue
+		}
+
+		return len(declaring) == 1 &&
+			declaring[0].declares(d) &&
+			(ch.noHidingAt < 0 || depth < ch.noHidingAt) &&
+			(depth == 0 || !ch.partial)
 	}
 
 	return false
@@ -522,18 +654,28 @@ func closeness(d, p string) int {
 // name a function or block binds there is that local's, or, destructured
 // from a dynamic import, that module's. In Python, a function's own import
 // of the name is followed (resolveImport), and any other binding there (a
-// parameter, a local, the name bound twice) is another value.
+// parameter, a local, the name bound twice) is another value. A Rust call
+// is another function's when it is a method call, a library's, or when its
+// path is the repository's and doesn't lead to d (see rustPathReaches).
 func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
-	if f.rs != nil && d.callable && d.owner == "" && d.topLevel {
+	if f.rs != nil && r.rustModuleFn(d) {
 		seen := false
-		for _, c := range f.uses[n] {
-			if c.name != d.name {
+		for _, c := range f.rustCallsOf(n, d.name) {
+			seen = true
+
+			if c.qualifier != "" && !c.path {
+				continue // x.render(): method syntax never calls a free function
+			}
+
+			if r.rustExcludedFromRelated(f, c) {
 				continue
 			}
-			seen = true
-			if !r.rustExcludedFromRelated(f, c) {
-				return false
+
+			if reaches, repo := r.rustPathReaches(f, c, d); repo && !reaches {
+				continue
 			}
+
+			return false
 		}
 		return seen
 	}

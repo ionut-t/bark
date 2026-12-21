@@ -980,21 +980,33 @@ func (f *parsedFile) enclosing(line int) (decl, bool) {
 
 // fieldAt returns, when t is a type, its field whose declaration holds
 // line (a TypeScript field's value, a Python class attribute's), as a
-// declaration of its own.
-func (t decl) fieldAt(line int) (decl, bool) {
+// declaration of its own. Of fields sharing the line, the one holding a
+// call at calls is; none when that can't be told.
+func (t decl) fieldAt(line int, calls []pos) (decl, bool) {
 	if !t.isType {
 		return decl{}, false
 	}
 
+	var onLine []decl
 	for name, ms := range t.members {
 		for _, m := range ms {
-			if !m.method && !m.signature && m.start <= line && line <= m.end {
-				return decl{path: t.path, name: name, start: m.start, end: m.end}, true
+			if m.method || m.signature || line < m.start || m.end < line {
+				continue
 			}
+
+			fd := decl{path: t.path, name: name, start: m.start, end: m.end}
+			if m.at.line > 0 && slices.ContainsFunc(calls, (scope{m.at, m.endAt}).contains) {
+				return fd, true // fields don't overlap: only one holds it
+			}
+			onLine = append(onLine, fd)
 		}
 	}
 
-	return decl{}, false
+	if len(onLine) != 1 {
+		return decl{}, false
+	}
+
+	return onLine[0], true
 }
 
 // enclosingType returns the innermost type declaration around line, for a

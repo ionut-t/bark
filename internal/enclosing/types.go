@@ -33,7 +33,10 @@ type span struct{ start, end int }
 // (pydantic's field_validator), with the types its declaration names.
 type member struct {
 	span
-	types []call
+	// at and endAt are where the member's node starts and ends, when
+	// known: which of two fields on one line holds a call.
+	at, endAt pos
+	types     []call
 	// method reports whether the member is a TypeScript method with a
 	// body: unlike a field or a signature (abstract, or an interface's),
 	// it can't hold a function declared elsewhere.
@@ -540,7 +543,13 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 			return
 		}
 
-		out[name] = append(out[name], member{span: span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1}, types: types, method: method})
+		out[name] = append(out[name], member{
+			span:   span{int(at.StartPoint().Row) + 1, int(at.EndPoint().Row) + 1},
+			at:     startPos(at),
+			endAt:  endPos(at),
+			types:  types,
+			method: method,
+		})
 	}
 
 	add := func(name string, at *node, types []call) { addKind(name, at, types, false) }

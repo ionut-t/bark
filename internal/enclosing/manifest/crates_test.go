@@ -855,3 +855,41 @@ func TestCargoExcluded_GlobAncestor(t *testing.T) {
 	assert.False(t, cargoExcluded("crates/app", []string{"?"}))
 	assert.True(t, cargoExcluded("a/app", []string{"?"}))
 }
+
+func TestCargoWorkspaceCrate(t *testing.T) {
+	ws := fakeFiles{
+		"Cargo.toml":               "[workspace]\nmembers = [\"crates/*\"]\n",
+		"crates/common/Cargo.toml": "[package]\nname = \"my-common\"\n",
+		"crates/app/Cargo.toml":    "[package]\nname = \"app\"\n\n[lib]\nname = \"app_lib\"\n",
+		"crates/dup1/Cargo.toml":   "[package]\nname = \"dup\"\n",
+		"crates/dup2/Cargo.toml":   "[package]\nname = \"dup\"\n",
+	}
+	single := fakeFiles{"Cargo.toml": "[package]\nname = \"solo-crate\"\n"}
+	tests := []struct {
+		name  string
+		repo  fakeFiles
+		from  string
+		ident string
+		want  string // "" when not a workspace crate
+	}{
+		{name: "a member, by its package name", repo: ws, from: "crates/app/src/lib.rs", ident: "my_common", want: "crates/common"},
+		{name: "a member, by its lib name", repo: ws, from: "crates/common/src/lib.rs", ident: "app_lib", want: "crates/app"},
+		{name: "its own package", repo: ws, from: "crates/common/tests/it.rs", ident: "my_common", want: "crates/common"},
+		{name: "two members of one name", repo: ws, from: "crates/app/src/lib.rs", ident: "dup"},
+		{name: "not a member", repo: ws, from: "crates/app/src/lib.rs", ident: "serde"},
+		{name: "a package outside a workspace", repo: single, from: "tests/it.rs", ident: "solo_crate", want: "."},
+		{name: "another crate outside a workspace", repo: single, from: "src/lib.rs", ident: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewCargo(tt.repo.read, tt.repo.Grep, map[string]bool{})
+
+			dir, ok := c.WorkspaceCrate(tt.from, tt.ident)
+
+			assert.Equal(t, tt.want != "", ok)
+			if ok {
+				assert.Equal(t, tt.want, dir)
+			}
+		})
+	}
+}
