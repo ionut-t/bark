@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 )
 
 // Library code: the declarations and doc comments of the functions and
@@ -172,10 +173,10 @@ func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 	for _, w := range l.wants {
 		if !w.python {
 			t, ok := l.npmInstallDir(w)
-			if !ok || !npmName.MatchString(w.name) || !npmPlainVersion.MatchString(npmVersion(t.version)) {
+			if !ok || !npmName.MatchString(w.name) || !npmPlainVersion.MatchString(manifest.NPMVersion(t.version)) {
 				continue
 			}
-			parts := []string{"npm", w.name + "@" + npmVersion(t.version)}
+			parts := []string{"npm", w.name + "@" + manifest.NPMVersion(t.version)}
 			if t.dir != "." {
 				if !validNpmRelDir(t.dir) {
 					continue
@@ -191,7 +192,7 @@ func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 	}
 	for _, cw := range l.crateWants {
 		h := "sha256:" + cw.checksum
-		if !validCargoCrate(cw.name, cw.version) || !pyHash.MatchString(h) {
+		if !validCargoCrate(cw.name, cw.version) || !manifest.PyHash.MatchString(h) {
 			continue
 		}
 		add("crate " + cw.name + "@" + cw.version + " " + h)
@@ -204,12 +205,9 @@ func LibraryPackages(ctx context.Context, diff string, repo Repo) []string {
 // maxLibraryPackages caps LibraryPackages' list: a pass's installs.
 const maxLibraryPackages = 60
 
-// npmIntegrity and pyHash are the hashes LibraryPackages hands on: npm's
-// sha512 integrity, a Python file's sha256.
-var (
-	npmIntegrity = regexp.MustCompile(`^(sha512-[A-Za-z0-9+/]{86}==|yarn:([0-9]+c[0-9]+/)?[0-9a-f]{128})$`)
-	pyHash       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-)
+// npmIntegrity and manifest.PyHash are the hashes LibraryPackages hands
+// on: npm's sha512 integrity, a Python file's sha256.
+var npmIntegrity = regexp.MustCompile(`^(sha512-[A-Za-z0-9+/]{86}==|yarn:([0-9]+c[0-9]+/)?[0-9a-f]{128})$`)
 
 // maxPackageHashes caps a package's hashes: a uv.lock lists a wheel per
 // platform.
@@ -379,8 +377,8 @@ func touchesInstalled(diff string) bool {
 func newLibrary(r *related, diff, root string) *libraryLookup {
 	l := &libraryLookup{
 		r: r, cache: goModCache(), changed: goModChangedPaths(diff), private: goPrivatePatterns(), pkgs: map[string]*libraryPackage{},
-		root: root, locks: map[string]pins{}, lockHashes: map[string]hashes{}, lockPaths: map[string]lockPathPins{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
-		cargoHome: cargoHomeDir(), cargoLocks: map[string]*cargoLock{}, rsCrates: map[string]*rsCrate{}, rsFiles: map[string]*rsParsedFile{},
+		root: root, locks: map[string]manifest.Pins{}, lockHashes: map[string]manifest.Hashes{}, lockPaths: map[string]manifest.LockPathPins{}, npmPkgs: map[string]*npmPackage{}, dtsFiles: map[string]*dtsFile{},
+		cargoHome: cargoHomeDir(), cargoLocks: map[string]*manifest.CargoLock{}, rsCrates: map[string]*rsCrate{}, rsFiles: map[string]*rsParsedFile{},
 	}
 
 	var known bool
@@ -426,11 +424,11 @@ func (l *libraryLookup) modules(dir, imp, typ, name string) []string {
 	var out []string
 	for range maxAliasHops + 1 {
 		req, ok := l.r.goRequirement(dir, imp)
-		if !ok || l.isPrivate(req.module) || l.isPrivate(req.path) ||
-			!validModulePath(req.path) || !validVersion(req.version) {
+		if !ok || l.isPrivate(req.Module) || l.isPrivate(req.Path) ||
+			!validModulePath(req.Path) || !validVersion(req.Version) {
 			return out
 		}
-		out = append(out, req.path+"@"+req.version)
+		out = append(out, req.Path+"@"+req.Version)
 
 		if typ == "" || l.cache == "" {
 			return out
@@ -495,11 +493,11 @@ type libraryLookup struct {
 	changedPkgs map[string]bool
 	allChanged  bool
 	// locks caches lockfiles' pins by path; nil: no lockfile there.
-	locks map[string]pins
+	locks map[string]manifest.Pins
 	// lockHashes are the lockfiles' integrity hashes, by path.
-	lockHashes map[string]hashes
+	lockHashes map[string]manifest.Hashes
 	// lockPaths are the npm lockfiles' install-path pins, by path.
-	lockPaths map[string]lockPathPins
+	lockPaths map[string]manifest.LockPathPins
 	// npmPkgs caches installed npm packages by directory, and dtsFiles
 	// their parsed declaration files; nil: none to read.
 	npmPkgs  map[string]*npmPackage
@@ -517,7 +515,7 @@ type libraryLookup struct {
 
 	// cargoHome is $CARGO_HOME (or ~/.cargo), "" if invalid.
 	cargoHome   string
-	cargoLocks  map[string]*cargoLock
+	cargoLocks  map[string]*manifest.CargoLock
 	rsCrates    map[string]*rsCrate
 	rsFiles     map[string]*rsParsedFile
 	rsFilesRead int
@@ -581,19 +579,13 @@ type libraryPackage struct {
 	src map[string][]byte
 }
 
-// goRequire is a module go.mod requires: the path imports name it by, and
-// the module and version that run (a replace's, if any).
-type goRequire struct {
-	module, path, version string
-}
-
 // piece returns the declaration of name in the package imp, a method of
 // typ when typ isn't "", as dir's go.mod requires it, and whether it
 // declares a type.
 func (l *libraryLookup) piece(dir, imp, typ, name string) (Piece, bool, bool) {
 	for range maxAliasHops + 1 {
 		req, ok := l.r.goRequirement(dir, imp)
-		if !ok || l.isPrivate(req.module) || l.isPrivate(req.path) {
+		if !ok || l.isPrivate(req.Module) || l.isPrivate(req.Path) {
 			return Piece{}, false, false
 		}
 
@@ -640,12 +632,12 @@ type libraryDecl struct {
 // declPiece renders d, found in pkg for name, as a piece: its doc comment
 // and declaration, never a body, or the declaration alone when the change
 // adds or re-pins its module.
-func (l *libraryLookup) declPiece(pkg *libraryPackage, req goRequire, imp string, d libraryDecl, name string) (Piece, bool) {
+func (l *libraryLookup) declPiece(pkg *libraryPackage, req manifest.GoRequire, imp string, d libraryDecl, name string) (Piece, bool) {
 	if d.node == nil || longIdent(d.node) {
 		return Piece{}, false
 	}
 
-	withDoc := !l.allChanged && !l.changed[req.module] && !l.changed[req.path]
+	withDoc := !l.allChanged && !l.changed[req.Module] && !l.changed[req.Path]
 	var lines []string
 	// Positions as in the file on disk: a //line directive doesn't move
 	// them.
@@ -668,17 +660,17 @@ func (l *libraryLookup) declPiece(pkg *libraryPackage, req goRequire, imp string
 		lines = lines[:limit]
 	}
 
-	version := req.version
-	label := "declaration of " + name + " in " + req.module + " " + version
-	if req.path != req.module {
-		label = "declaration of " + name + " in " + req.module + " (replaced by " + req.path + " " + version + ")"
+	version := req.Version
+	label := "declaration of " + name + " in " + req.Module + " " + version
+	if req.Path != req.Module {
+		label = "declaration of " + name + " in " + req.Module + " (replaced by " + req.Path + " " + version + ")"
 	}
 	if !withDoc {
 		label += "; doc comment left out: this change adds or re-pins the module"
 	}
 
-	rel := strings.TrimPrefix(imp, req.module)
-	file := path.Join(req.path+"@"+version+rel, filepath.Base(start.Filename))
+	rel := strings.TrimPrefix(imp, req.Module)
+	file := path.Join(req.Path+"@"+version+rel, filepath.Base(start.Filename))
 
 	return Piece{Path: file, Start: start.Line, End: start.Line + len(lines) - 1, Label: label, Lines: lines}, true
 }
@@ -924,14 +916,14 @@ func fileImport(f *ast.File, name string) (string, bool) {
 // module req: only for a module path, version and package path that pass
 // Go's syntax rules, and only a directory inside the cache once symlinks
 // are resolved.
-func (l *libraryLookup) packageDir(req goRequire, imp string) (string, bool) {
-	sub := strings.TrimPrefix(strings.TrimPrefix(imp, req.module), "/")
-	if !validModulePath(req.path) || !validVersion(req.version) || (sub != "" && !validPathElements(sub)) {
+func (l *libraryLookup) packageDir(req manifest.GoRequire, imp string) (string, bool) {
+	sub := strings.TrimPrefix(strings.TrimPrefix(imp, req.Module), "/")
+	if !validModulePath(req.Path) || !validVersion(req.Version) || (sub != "" && !validPathElements(sub)) {
 		return "", false
 	}
 
-	mod, ok1 := escapeModulePath(req.path)
-	ver, ok2 := escapeModulePath(req.version)
+	mod, ok1 := escapeModulePath(req.Path)
+	ver, ok2 := escapeModulePath(req.Version)
 	if !ok1 || !ok2 {
 		return "", false
 	}
@@ -1151,7 +1143,7 @@ func (l *libraryLookup) markMovedGoMods(diff string) bool {
 // that holds the package imp: the longest required module path imp is in,
 // with the module and version that run, after a replace directive. A
 // replace by a local directory, or a module not required, reports false.
-func (r *related) goRequirement(dir, imp string) (goRequire, bool) {
+func (r *related) goRequirement(dir, imp string) (manifest.GoRequire, bool) {
 	if r.goMods == nil {
 		r.goMods = map[string]golang.GoMod{}
 	}
@@ -1165,45 +1157,10 @@ func (r *related) goRequirement(dir, imp string) (goRequire, bool) {
 	}
 
 	if m.Dir == "" {
-		return goRequire{}, false
+		return manifest.GoRequire{}, false
 	}
 
-	return goModRequirementFrom(m, imp)
-}
-
-// goModRequirement is goRequirement for the go.mod src.
-func goModRequirement(src []byte, imp string) (goRequire, bool) {
-	return goModRequirementFrom(golang.ParseGoMod(src), imp)
-}
-
-func goModRequirementFrom(m golang.GoMod, imp string) (goRequire, bool) {
-	mod := ""
-	for p := range m.Requires {
-		if (imp == p || strings.HasPrefix(imp, p+"/")) && len(p) > len(mod) {
-			mod = p
-		}
-	}
-
-	if mod == "" {
-		return goRequire{}, false
-	}
-
-	version := m.Requires[mod]
-	target, ok := m.Replaces[mod+" "+version]
-	if !ok {
-		target, ok = m.Replaces[mod]
-	}
-
-	if !ok {
-		return goRequire{module: mod, path: mod, version: version}, true
-	}
-
-	t := strings.Fields(target)
-	if len(t) != 2 || strings.HasPrefix(t[0], ".") || strings.HasPrefix(t[0], "/") {
-		return goRequire{}, false // a local directory: what runs can't be told
-	}
-
-	return goRequire{module: mod, path: t[0], version: t[1]}, true
+	return manifest.GoModRequirement(m, imp)
 }
 
 var (

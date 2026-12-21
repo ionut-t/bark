@@ -2,7 +2,6 @@ package enclosing
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -391,20 +390,6 @@ func TestJSUnescape(t *testing.T) {
 		_, ok := jsUnescape(in)
 		assert.False(t, ok, in)
 	}
-}
-
-func TestStripJSONC(t *testing.T) {
-	src := `{
-  // a comment
-  "a": "http://x/*not a comment*/", /* a block
-  comment */ "b": [1, 2,],
-  "c": "quote \" // still a string", // a comma before a comment
-}`
-
-	var got map[string]any
-	require.NoError(t, json.Unmarshal(stripJSONC([]byte(src)), &got))
-
-	assert.Equal(t, map[string]any{"a": "http://x/*not a comment*/", "b": []any{1.0, 2.0}, "c": "quote \" // still a string"}, got)
 }
 
 // wsRepo is a pnpm workspace without tsconfig paths: packages/app imports

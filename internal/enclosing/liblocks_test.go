@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -12,93 +13,93 @@ import (
 func TestLockPins(t *testing.T) {
 	tests := []struct {
 		name, file, src string
-		want            pins
+		want            manifest.Pins
 	}{
 		{
 			name: "package-lock.json, version 3", file: "package-lock.json",
 			src:  `{"lockfileVersion": 3, "packages": {"": {"name": "app"}, "node_modules/zod": {"version": "3.22.4"}, "node_modules/a/node_modules/zod": {"version": "3.20.0"}, "node_modules/@node_modules/tool": {"version": "1.2.3"}, "packages/ui": {"version": "1.0.0"}, "my_node_modules/fake": {"version": "9.0.0"}}}`,
-			want: pins{"zod": {"3.20.0", "3.22.4"}, "@node_modules/tool": {"1.2.3"}},
+			want: manifest.Pins{"zod": {"3.20.0", "3.22.4"}, "@node_modules/tool": {"1.2.3"}},
 		},
 		{
 			name: "package-lock.json, version 1", file: "package-lock.json",
 			src:  `{"lockfileVersion": 1, "dependencies": {"@scope/a": {"version": "1.0.0", "dependencies": {"zod": {"version": "3.0.0"}}}}}`,
-			want: pins{"@scope/a": {"1.0.0"}, "zod": {"3.0.0"}},
+			want: manifest.Pins{"@scope/a": {"1.0.0"}, "zod": {"3.0.0"}},
 		},
 		{
 			name: "pnpm-lock.yaml, version 9", file: "pnpm-lock.yaml",
 			src:  "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      zod:\n        specifier: ^3.22.0\n        version: 3.22.4\n\npackages:\n  zod@3.22.4:\n    resolution: {integrity: sha512-x}\n  '@scope/a@1.0.0':\n    resolution: {integrity: sha512-y}\n\nsnapshots:\n  react-dom@18.2.0(react@18.2.0):\n    dependencies: {}\n",
-			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}, "react-dom": {"18.2.0"}},
+			want: manifest.Pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}, "react-dom": {"18.2.0"}},
 		},
 		{
 			name: "pnpm-lock.yaml, versions 5 and 6", file: "pnpm-lock.yaml",
 			src:  "packages:\n  /zod@3.22.4:\n    resolution: {}\n  /@scope/a/1.0.0_react@18.2.0:\n    resolution: {}\n",
-			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
+			want: manifest.Pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
 		},
 		{
 			name: "yarn.lock, version 1", file: "yarn.lock",
 			src:  "# yarn lockfile v1\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\":\n  version \"7.22.5\"\n  resolved \"https://x\"\n\nzod@^3.22.0:\n  version \"3.22.4\"\n",
-			want: pins{"@babel/core": {"7.22.5"}, "zod": {"3.22.4"}},
+			want: manifest.Pins{"@babel/core": {"7.22.5"}, "zod": {"3.22.4"}},
 		},
 		{
 			name: "yarn.lock, berry", file: "yarn.lock",
 			src:  "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  resolution: \"zod@npm:3.22.4\"\n",
-			want: pins{"zod": {"3.22.4"}},
+			want: manifest.Pins{"zod": {"3.22.4"}},
 		},
 		{
 			// Dependencies named version: the package's own field only.
 			name: "yarn.lock, a dependency named version", file: "yarn.lock",
 			src:  "\"a@npm:^1.0.0\":\n  version: 1.0.0\n  dependencies:\n    version: \"npm:^2.0.0\"\n\nb@^1.0.0:\n  version \"1.0.0\"\n  dependencies:\n    version \"^2.0.0\"\n",
-			want: pins{"a": {"1.0.0"}, "b": {"1.0.0"}},
+			want: manifest.Pins{"a": {"1.0.0"}, "b": {"1.0.0"}},
 		},
 		{
 			name: "yarn.lock, single-quoted version and header", file: "yarn.lock",
 			src:  "__metadata:\n  version: 8\n\n'zod@npm:^3.22.0':\n  version: '3.22.4'\n  checksum: '10c0/abc'\n\n'@babel/core@npm:^7.0.0, @babel/core@npm:^7.1.0':\n  version: '7.22.5'\n",
-			want: pins{"zod": {"3.22.4"}, "@babel/core": {"7.22.5"}},
+			want: manifest.Pins{"zod": {"3.22.4"}, "@babel/core": {"7.22.5"}},
 		},
 		{
 			name: "yarn.lock, patch protocol and tab indentation", file: "yarn.lock",
 			src:  "\"zod@patch:zod@npm%3A3.22.4#./fix.patch\": # comment, fake@1.0.0\n\tversion: # next line\n\t\t'3.22.4'\n\tdependencies:\n\t\tversion: \"npm:^9.0.0\"\n\n\"@scope/a@patch:@scope/a@npm%3A1.0.0#./fix.patch\":\n\tversion: '1.0.0'\n",
-			want: pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
+			want: manifest.Pins{"zod": {"3.22.4"}, "@scope/a": {"1.0.0"}},
 		},
 		{
 			name: "yarn.lock, aliases are not recorded as pins for the alias name", file: "yarn.lock",
 			src:  "\"my-zod@npm:zod@^3.22.0\":\n  version \"3.22.4\"\n\n\"my-scoped@npm:@scope/real@^1.0.0\":\n  version: 1.0.0\n  resolution: \"@scope/real@npm:1.0.0\"\n\n\"alias-and-real@npm:real@^2.0.0\", \"real@^2.0.0\":\n  version \"2.0.0\"\n\n\"other@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"different@npm:1.0.0\"\n",
-			want: pins{"real": {"2.0.0"}},
+			want: manifest.Pins{"real": {"2.0.0"}},
 		},
 		{
 			name: "bun.lock", file: "bun.lock",
 			src:  "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": { \"\": { \"dependencies\": { \"zod\": \"^3.22.0\", }, }, },\n  \"packages\": {\n    \"zod\": [\"zod@3.22.4\", \"\", {}, \"sha512-x\"],\n    \"@scope/a\": [\"@scope/a@1.0.0\", \"\", {}, \"sha512-y\"],\n    \"@scope/a/zod\": [\"zod@3.20.0\", \"\", {}, \"sha512-z\"],\n  },\n}\n",
-			want: pins{"zod": {"3.20.0", "3.22.4"}, "@scope/a": {"1.0.0"}},
+			want: manifest.Pins{"zod": {"3.20.0", "3.22.4"}, "@scope/a": {"1.0.0"}},
 		},
 		{
 			name: "requirements-dev.txt", file: "requirements-dev.txt",
 			src:  "pytest==8.0.0\n",
-			want: pins{"pytest": {"8.0.0"}},
+			want: manifest.Pins{"pytest": {"8.0.0"}},
 		},
 		{
 			name: "uv.lock", file: "uv.lock",
 			src:  "version = 1\n\n[[package]]\nname = \"Confluent_Kafka\"\nversion = \"2.3.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[[package.wheels]]\nurl = \"x\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n",
-			want: pins{"confluent-kafka": {"2.3.0"}, "requests": {"2.31.0"}},
+			want: manifest.Pins{"confluent-kafka": {"2.3.0"}, "requests": {"2.31.0"}},
 		},
 		{
 			name: "Pipfile.lock", file: "Pipfile.lock",
 			src:  `{"default": {"requests": {"version": "==2.31.0"}}, "develop": {"types_requests": {"version": "==2.31.0.1"}, "loose": {"version": "*"}}}`,
-			want: pins{"requests": {"2.31.0"}, "types-requests": {"2.31.0.1"}},
+			want: manifest.Pins{"requests": {"2.31.0"}, "types-requests": {"2.31.0.1"}},
 		},
 		{
 			name: "requirements.txt", file: "requirements.txt",
 			src:  "# pinned\nrequests==2.31.0 \\\n    --hash=sha256:x\nuvicorn[standard]==0.23.0 ; python_version >= \"3.8\"\nflask>=2\n-r other.txt\n",
-			want: pins{"requests": {"2.31.0"}, "uvicorn": {"0.23.0"}},
+			want: manifest.Pins{"requests": {"2.31.0"}, "uvicorn": {"0.23.0"}},
 		},
 		{
 			name: "requirements.txt, tab-indented options and split lines", file: "requirements.txt",
 			src:  "requests==2.31.0 \\\n\t--hash=sha256:x\nidna==3.6\t--hash=sha256:y\nclick==8.1.\\\n7\nhttpx==0.27.0 ; python_version >= \"3.9\"\t--hash=sha256:z\nattrs==23.2.0\t-C --build-option=foo\n",
-			want: pins{"requests": {"2.31.0"}, "idna": {"3.6"}, "click": {"8.1.7"}, "httpx": {"0.27.0"}, "attrs": {"23.2.0"}},
+			want: manifest.Pins{"requests": {"2.31.0"}, "idna": {"3.6"}, "click": {"8.1.7"}, "httpx": {"0.27.0"}, "attrs": {"23.2.0"}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]pins{}}
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]manifest.Pins{}}
 
 			got, ok := l.lockPins(tt.file)
 
@@ -119,7 +120,7 @@ func TestPinned_NearestLockfile(t *testing.T) {
 		"src/x.ts":                   "",
 		"services/worker/handler.py": "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
 	assert.False(t, l.pinned("apps/web/src/x.ts", "zod", "3.22.4", false))
@@ -141,7 +142,7 @@ func TestPinned_ShrinkwrapWinsOverPackageLock(t *testing.T) {
 		"src/x.ts":                   "",
 		"apps/web/src/x.ts":          "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("src/x.ts", "zod", "3.20.0", false))
 	assert.False(t, l.pinned("src/x.ts", "zod", "3.22.4", false))
@@ -167,7 +168,7 @@ func TestPinned_RequirementsFiles(t *testing.T) {
 		"other/dev-requirements.txt":   "black==24.1.0\n",
 		"other/x.py":                   "",
 	}
-	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]pins{}}
+	l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), locks: map[string]manifest.Pins{}}
 
 	assert.True(t, l.pinned("app/x.py", "requests", "2.31.0", true))
 	assert.True(t, l.pinned("app/x.py", "pytest", "8.0.0", true))
@@ -289,100 +290,86 @@ func TestChangedPackages_UnreadableFile(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestPnpmKey(t *testing.T) {
-	for key, want := range map[string]string{
-		"zod@3.22.4":                     "zod 3.22.4",
-		"/zod@3.22.4":                    "zod 3.22.4",
-		"'@scope/a@1.0.0(react@18.2.0)'": "@scope/a 1.0.0",
-		"/@scope/a/1.0.0_react@18.2.0":   "@scope/a 1.0.0",
-		"/zod/3.22.4":                    "zod 3.22.4",
-	} {
-		name, version, ok := pnpmKey(key)
-		assert.True(t, ok, key)
-		assert.Equal(t, want, strings.Join([]string{name, version}, " "), key)
-	}
-}
-
 func TestLockHashes(t *testing.T) {
 	sha512 := "sha512-" + strings.Repeat("A", 86) + "=="
 	sha256a, sha256b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	tests := []struct {
 		name, file, src string
-		want            hashes
+		want            manifest.Hashes
 	}{
 		{
 			name: "package-lock.json, version 3", file: "package-lock.json",
 			src:  `{"packages": {"node_modules/zod": {"version": "3.22.4", "integrity": "` + sha512 + `"}, "node_modules/@node_modules/tool": {"version": "1.2.3", "integrity": "` + sha512 + `"}, "node_modules/local": {"version": "1.0.0"}}}`,
-			want: hashes{"zod@3.22.4": {sha512}, "@node_modules/tool@1.2.3": {sha512}},
+			want: manifest.Hashes{"zod@3.22.4": {sha512}, "@node_modules/tool@1.2.3": {sha512}},
 		},
 		{
 			name: "package-lock.json, version 1", file: "package-lock.json",
 			src:  `{"dependencies": {"a": {"version": "1.0.0", "integrity": "` + sha512 + ` sha1-x", "dependencies": {"zod": {"version": "3.0.0", "integrity": "sha1-y"}}}}}`,
-			want: hashes{"a@1.0.0": {sha512, "sha1-x"}, "zod@3.0.0": {"sha1-y"}},
+			want: manifest.Hashes{"a@1.0.0": {sha512, "sha1-x"}, "zod@3.0.0": {"sha1-y"}},
 		},
 		{
 			name: "pnpm-lock.yaml", file: "pnpm-lock.yaml",
 			src:  "packages:\n# comment inside packages\n\n  zod@3.22.4:\n    resolution: {integrity: " + sha512 + "}\n    engines: {node: '>=16'}\n\n  '@scope/a@1.0.0':\n    resolution: {tarball: https://x/a.tgz}\n\nsnapshots:\n\n  zod@3.22.4:\n    dependencies:\n      integrity: 1.0.0\n",
-			want: hashes{"zod@3.22.4": {sha512}},
+			want: manifest.Hashes{"zod@3.22.4": {sha512}},
 		},
 		{
 			name: "yarn.lock, version 1", file: "yarn.lock",
 			src:  "zod@^3.22.0, zod@^3.22.4:\n  version \"3.22.4\"\n  resolved \"https://x\"\n  integrity " + sha512 + "\n",
-			want: hashes{"zod@3.22.4": {sha512}},
+			want: manifest.Hashes{"zod@3.22.4": {sha512}},
 		},
 		{
 			// A checksum of yarn's own zip, not the tarball's.
 			name: "yarn.lock, version 2 on", file: "yarn.lock",
 			src:  "__metadata:\n  version: 6\n\n\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  resolution: \"zod@npm:3.22.4\"\n  checksum: abc\n",
-			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+			want: manifest.Hashes{"zod@3.22.4": {"yarn:abc"}},
 		},
 		{
 			name: "yarn.lock, nested fields and a quoted checksum", file: "yarn.lock",
 			src:  "\"zod@npm:^3.22.0\":\n  version: 3.22.4\n  checksum: \"abc\"\n  dependencies:\n    checksum: \"npm:^1.0.0\"\n    integrity: \"npm:^1.0.0\"\n",
-			want: hashes{"zod@3.22.4": {"yarn:abc"}},
+			want: manifest.Hashes{"zod@3.22.4": {"yarn:abc"}},
 		},
 		{
 			name: "yarn.lock, single-quoted version and checksum, reordered fields, multi-hash integrity", file: "yarn.lock",
 			src:  "'zod@npm:^3.22.0':\n  checksum: '10c0/abc'\n  version: '3.22.4'\n\na@^1.0.0:\n  integrity \"" + sha512 + " sha1-x\"\n  version '1.0.0'\n\n\"alias@npm:real@^1.0.0\":\n  version \"1.0.0\"\n  integrity " + sha512 + "\n",
-			want: hashes{"zod@3.22.4": {"yarn:10c0/abc"}, "a@1.0.0": {sha512, "sha1-x"}},
+			want: manifest.Hashes{"zod@3.22.4": {"yarn:10c0/abc"}, "a@1.0.0": {sha512, "sha1-x"}},
 		},
 		{
 			name: "bun.lock", file: "bun.lock",
 			src:  `{"lockfileVersion": 1, "packages": {"zod": ["zod@3.22.4", "", {}, "` + sha512 + `"], "a": ["a@workspace:packages/a"],}}`,
-			want: hashes{"zod@3.22.4": {sha512}},
+			want: manifest.Hashes{"zod@3.22.4": {sha512}},
 		},
 		{
 			name: "uv.lock", file: "uv.lock",
 			src: "[[package]]\nname = \"Requests\"\nversion = \"2.31.0\"\nsdist = { url = \"https://x\", hash = \"" + sha256a + "\", size = 1 }\nwheels = [\n    { url = \"https://y\", hash = \"" + sha256b + "\", size = 1 },\n]\n\n" +
 				"[package.metadata]\nrequires-dist = [{ name = \"x\", hash = \"sha256:" + strings.Repeat("c", 64) + "\" }]\n",
-			want: hashes{"requests==2.31.0": {sha256a, sha256b}},
+			want: manifest.Hashes{"requests==2.31.0": {sha256a, sha256b}},
 		},
 		{
 			name: "poetry.lock", file: "poetry.lock",
 			src:  "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nfiles = [\n    {file = \"requests-2.31.0-py3-none-any.whl\", hash = \"" + sha256a + "\"},\n]\n",
-			want: hashes{"requests==2.31.0": {sha256a}},
+			want: manifest.Hashes{"requests==2.31.0": {sha256a}},
 		},
 		{
 			name: "Pipfile.lock", file: "Pipfile.lock",
 			src:  `{"default": {"requests": {"version": "==2.31.0", "hashes": ["` + sha256a + `"]}}}`,
-			want: hashes{"requests==2.31.0": {sha256a}},
+			want: manifest.Hashes{"requests==2.31.0": {sha256a}},
 		},
 		{
 			name: "requirements.txt with --generate-hashes", file: "requirements.txt",
 			src:  "requests==2.31.0 \\\n    --hash=" + sha256a + " \\\n    --hash=" + sha256b + "\n    # via -r requirements.in\nidna==3.6\n",
-			want: hashes{"requests==2.31.0": {sha256a, sha256b}},
+			want: manifest.Hashes{"requests==2.31.0": {sha256a, sha256b}},
 		},
 		{
 			name: "requirements.txt with tab-indented, quoted, commented, single-space and overlong hashes", file: "requirements.txt",
 			src: "requests==2.31.0 \\\n\t--hash=\"" + sha256a + "\" \\\n\t--hash\t'" + sha256b + "' # --hash=sha256:" + strings.Repeat("c", 64) + "\n" +
 				"httpx==0.27.0 --hash=" + sha256a + " --hash=" + sha256b + "\n" +
 				"idna==3.6\t--hash=" + sha256a + "f\n",
-			want: hashes{"requests==2.31.0": {sha256a, sha256b}, "httpx==0.27.0": {sha256a, sha256b}},
+			want: manifest.Hashes{"requests==2.31.0": {sha256a, sha256b}, "httpx==0.27.0": {sha256a, sha256b}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]pins{}}
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", fakeRepo{tt.file: tt.src}), locks: map[string]manifest.Pins{}}
 
 			_, ok := l.lockPins(tt.file)
 
@@ -2011,13 +1998,6 @@ func TestCargoLock_SourcesAndDeps(t *testing.T) {
 	assert.False(t, isCratesIOSource("git+https://github.com/org/repo.git"))
 	assert.False(t, isCratesIOSource("registry+https://corp.example/index"))
 
-	name, ver, src := parseCargoLockDep("alpha")
-	assert.Equal(t, []string{"alpha", "", ""}, []string{name, ver, src})
-	name, ver, src = parseCargoLockDep("gamma 0.3.4")
-	assert.Equal(t, []string{"gamma", "0.3.4", ""}, []string{name, ver, src})
-	name, ver, src = parseCargoLockDep("alpha 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)")
-	assert.Equal(t, []string{"alpha", "1.0.0", "registry+https://github.com/rust-lang/crates.io-index"}, []string{name, ver, src})
-
 	const cratesIO = "registry+https://github.com/rust-lang/crates.io-index"
 	const sparseIO = "sparse+https://index.crates.io/"
 	const lockSrc = `version = 3
@@ -2106,7 +2086,7 @@ version = "0.1.0"
 	}
 	l := &libraryLookup{
 		r:          newLibraryLookup(t.Context(), "", repo),
-		cargoLocks: map[string]*cargoLock{},
+		cargoLocks: map[string]*manifest.CargoLock{},
 	}
 
 	lockPath, lock, root := l.cargoLockFor("src/lib.rs")
@@ -2149,7 +2129,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":            "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
 			"crates/app/Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("crates/app/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)
@@ -2163,7 +2143,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"ws/Cargo.lock":       "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"alpha\"]\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsource = \"sparse+https://index.crates.io/\"\n",
 			"apps/app/Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"../../ws\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("apps/app/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)
@@ -2176,7 +2156,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":         "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
 			".cargo/config.toml": "[source.crates-io]\nreplace-with = \"vendored-sources\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2187,7 +2167,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			"Cargo.lock":    "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
 			".cargo/config": "[source.crates-io]\nreplace-with = \"vendor\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2199,7 +2179,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			".cargo/config":      "[net]\noffline = true\n",
 			".cargo/config.toml": "[source.crates-io]\nreplace-with = \"vendor\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -2213,7 +2193,7 @@ func TestCargoLock_WorkspaceAndVendoredAndInvalid(t *testing.T) {
 			{"Cargo.toml": "[package]\nname = \"app\"\nedition = \"2021\"\n", "Cargo.lock": "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"app\"\nversion = \"0.2.0\"\n"},
 		}
 		for _, repo := range cases {
-			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+			l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 			_, lock, root := l.cargoLockFor("src/lib.rs")
 			assert.True(t, lock == nil || root == nil)
 		}
@@ -2229,7 +2209,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("config.toml replaces crates-io", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendored-sources\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2237,7 +2217,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("legacy config replaces crates-io", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[source.crates-io]\nreplace-with = \"mirror\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2245,7 +2225,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("malformed config.toml disables lookup", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2253,7 +2233,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 	t.Run("config.toml without replacement allows lookup", func(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[net]\noffline = true\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -2263,7 +2243,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io]\nreplace-with = \"vendor\"\n")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -2273,7 +2253,7 @@ func TestCargoLock_CargoHomeSourceReplacement(t *testing.T) {
 		home := t.TempDir()
 		writeCacheFile(t, filepath.Join(home, "config"), "[net]\noffline = true\n")
 		writeCacheFile(t, filepath.Join(home, "config.toml"), "[source.crates-io\nbroken")
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", baseRepo), cargoHome: home, cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, _ := l.cargoLockFor("src/lib.rs")
 		require.NotNil(t, lock)
 		assert.Equal(t, "Cargo.lock", lockPath)
@@ -2287,7 +2267,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"Cargo.lock":     "version = 3\n\n[[package]]\nname = \"root\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sub\"\nversion = \"0.1.0\"\n",
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2299,7 +2279,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 			"sub/Cargo.lock": "[[[broken",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		_, lock, _ := l.cargoLockFor("sub/src/lib.rs")
 		assert.Nil(t, lock)
 	})
@@ -2311,7 +2291,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 			"sub/Cargo.toml": "[package]\nname = \"sub\"\nedition = \"2021\"\n",
 			"sub/Cargo.lock": "version = 3\n\n[[package]]\nname = \"sub\"\nversion = \"0.2.0\"\n",
 		}
-		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*cargoLock{}}
+		l := &libraryLookup{r: newLibraryLookup(t.Context(), "", repo), cargoLocks: map[string]*manifest.CargoLock{}}
 		lockPath, lock, root := l.cargoLockFor("sub/src/lib.rs")
 		require.NotNil(t, lock)
 		require.NotNil(t, root)

@@ -12,6 +12,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"go.yaml.in/yaml/v3"
 )
@@ -636,48 +637,21 @@ var nodeBuiltins = set("assert", "async_hooks", "buffer", "child_process", "clus
 	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
 	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
 
-// packageJSON is what module resolution reads from a package.json.
-type packageJSON struct {
-	Name, Version                string
-	Types, Typings, Main, Module string
-	Exports                      json.RawMessage
-	Workspaces                   json.RawMessage
-	Dependencies                 map[string]string
-	DevDependencies              map[string]string
-	PeerDependencies             map[string]string
-	OptionalDependencies         map[string]string
-	// exports is Exports decoded with objects in order (see decodeOrdered).
-	exports any
-	// invalid is set when the file can't be parsed.
-	invalid bool
-}
-
-// dependency returns the version spec pj gives the package name, if it
-// declares it. optionalDependencies override dependencies, as in npm.
-func (pj *packageJSON) dependency(name string) (string, bool) {
-	for _, deps := range []map[string]string{pj.OptionalDependencies, pj.Dependencies, pj.DevDependencies, pj.PeerDependencies} {
-		if spec, ok := deps[name]; ok {
-			return spec, true
-		}
-	}
-	return "", false
-}
-
 // packageJSON reads dir's package.json, or returns nil without one.
-func (r *related) packageJSON(dir string) *packageJSON {
+func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 	if pj, ok := r.packageJSONs[dir]; ok {
 		return pj
 	}
-	var pj *packageJSON
+	var pj *manifest.PackageJSON
 	if src, err := r.read(path.Join(dir, "package.json")); err == nil {
-		pj = &packageJSON{}
+		pj = &manifest.PackageJSON{}
 		var err error
 		if err = json.Unmarshal(src, pj); err == nil {
-			pj.exports, err = decodeOrdered(pj.Exports)
+			pj.ExportsOrdered, err = decodeOrdered(pj.Exports)
 		}
 
 		if err != nil {
-			pj = &packageJSON{invalid: true}
+			pj = &manifest.PackageJSON{Invalid: true}
 		}
 	}
 
@@ -783,12 +757,12 @@ func (r *related) nearestDependency(dir, name string) (string, string, bool) {
 		pj := r.packageJSON(d)
 		switch {
 		case pj == nil:
-		case pj.invalid:
+		case pj.Invalid:
 			return "", "", false // can't tell what it declares
 		case pj.Name == name:
 			return "", "", false // the package importing itself
 		default:
-			if spec, ok := pj.dependency(name); ok {
+			if spec, ok := pj.Dependency(name); ok {
 				return d, spec, true
 			}
 		}
@@ -865,7 +839,7 @@ func (r *related) packageDir(dir, target string) string {
 		return ""
 	}
 
-	if pj := r.packageJSON(p); pj == nil || pj.invalid {
+	if pj := r.packageJSON(p); pj == nil || pj.Invalid {
 		return ""
 	}
 
@@ -883,8 +857,8 @@ func (r *related) workspaceRoot(dir string) (string, []string, bool) {
 			return d, globs, ok
 		}
 
-		if pj := r.packageJSON(d); pj != nil && (pj.invalid || len(pj.Workspaces) > 0) {
-			if pj.invalid {
+		if pj := r.packageJSON(d); pj != nil && (pj.Invalid || len(pj.Workspaces) > 0) {
+			if pj.Invalid {
 				return "", nil, false
 			}
 
@@ -1134,7 +1108,7 @@ func globSegments(glob string) []string {
 // unknown kind, an entry that differs by kind.
 func (r *related) packageEntry(dir, sub, kind string) string {
 	pkg := r.packageJSON(dir)
-	if target, star, ok := exportsEntry(pkg.exports, sub); ok {
+	if target, star, ok := exportsEntry(pkg.ExportsOrdered, sub); ok {
 		switch kind {
 		case "import":
 			return r.firstFile(dir, conditionTargets(target, star, importConditions))
@@ -1537,7 +1511,7 @@ func (r *related) loadTsconfig(p string, depth int) (tsPaths, bool) {
 			Paths   map[string][]string `json:"paths"`
 		} `json:"compilerOptions"`
 	}
-	if json.Unmarshal(stripJSONC(src), &cfg) != nil {
+	if json.Unmarshal(manifest.StripJSONC(src), &cfg) != nil {
 		return tsPaths{}, false
 	}
 	var out tsPaths
@@ -1585,7 +1559,7 @@ func (r *related) loadTsconfig(p string, depth int) (tsPaths, bool) {
 // pathsOrder returns the patterns of a tsconfig's compilerOptions.paths in
 // the order written.
 func pathsOrder(src []byte) []string {
-	v, err := decodeOrdered(stripJSONC(src))
+	v, err := decodeOrdered(manifest.StripJSONC(src))
 	if err != nil {
 		return nil
 	}
@@ -1607,73 +1581,4 @@ func pathsOrder(src []byte) []string {
 	}
 
 	return out
-}
-
-// stripJSONC removes the comments and trailing commas tsconfig files allow.
-func stripJSONC(src []byte) []byte {
-	return dropTrailingCommas(dropComments(src))
-}
-
-// scanJSON calls f for each byte outside strings with its index, and
-// copies the rest; f returns how many bytes it consumed and what to write
-// instead.
-func scanJSON(src []byte, f func(i int) (n int, out []byte)) []byte {
-	var b []byte
-	inStr := false
-	for i := 0; i < len(src); i++ {
-		c := src[i]
-		switch {
-		case inStr:
-			b = append(b, c)
-			if c == '\\' && i+1 < len(src) {
-				i++
-				b = append(b, src[i])
-			} else if c == '"' {
-				inStr = false
-			}
-		case c == '"':
-			inStr = true
-			b = append(b, c)
-		default:
-			n, out := f(i)
-			b = append(b, out...)
-			i += n - 1
-		}
-	}
-	return b
-}
-
-func dropComments(src []byte) []byte {
-	return scanJSON(src, func(i int) (int, []byte) {
-		switch {
-		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
-			j := i
-			for j < len(src) && src[j] != '\n' {
-				j++
-			}
-			return j - i, nil
-		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
-			j := i + 2
-			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
-				j++
-			}
-			return min(j+2, len(src)) - i, []byte{' '}
-		}
-		return 1, src[i : i+1]
-	})
-}
-
-func dropTrailingCommas(src []byte) []byte {
-	return scanJSON(src, func(i int) (int, []byte) {
-		if src[i] == ',' {
-			j := i + 1
-			for j < len(src) && strings.ContainsRune(" \t\r\n", rune(src[j])) {
-				j++
-			}
-			if j < len(src) && (src[j] == '}' || src[j] == ']') {
-				return 1, nil
-			}
-		}
-		return 1, src[i : i+1]
-	})
 }
