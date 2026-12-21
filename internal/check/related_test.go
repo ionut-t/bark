@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/stretchr/testify/assert"
 )
 
-var logPiece = enclosing.Piece{
+var logPiece = piece.Piece{
 	Path: "log/log.go", Start: 10, End: 14, Label: "definition of Write",
 	Lines: []string{"func (l *Log) Write(s string) {", "\tif l == nil {", "\t\treturn", "\t}", "}"},
 }
@@ -22,7 +22,7 @@ func TestPromptIncludesRelatedCode(t *testing.T) {
 	t.Parallel()
 
 	in := input()
-	in.Related = []enclosing.Piece{logPiece}
+	in.Related = []piece.Piece{logPiece}
 	got := Prompt(in, []findings.Finding{{File: "a.go", Line: 4, Title: "t", Body: "b"}})
 
 	rel := strings.Index(got, "## Related code")
@@ -44,11 +44,11 @@ func TestApplyEvidenceFromRelatedCode(t *testing.T) {
 	assert.False(t, without[0].Kept, "evidence from code the check wasn't shown")
 
 	in := input()
-	in.Related = []enclosing.Piece{logPiece}
+	in.Related = []piece.Piece{logPiece}
 	assert.True(t, Apply(in, fs, keep)[0].Kept)
 }
 
-// repo is an in-memory enclosing.Repo.
+// repo is an in-memory piece.Repo.
 type repo map[string]string
 
 func (r repo) NewSideFile(_ context.Context, p string) ([]byte, error) {

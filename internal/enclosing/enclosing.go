@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
@@ -502,7 +503,7 @@ type Context struct {
 	// never takes it as evidence.
 	Code []string
 	// Related is the related code Text shows (see Related).
-	Related []Piece
+	Related []piece.Piece
 	Dropped []Dropped
 }
 

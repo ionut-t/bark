@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -43,11 +44,11 @@ type LibraryCall struct {
 // of functions from outside the repository, by the tests Related uses to
 // leave them out (see packageImport, pyOutsideModule and inRepo). A call
 // whose receiver's type can't be told isn't one.
-func LibraryCalls(ctx context.Context, diff string, repo Repo) []LibraryCall {
+func LibraryCalls(ctx context.Context, diff string, repo piece.Repo) []LibraryCall {
 	return newLibraryLookup(ctx, diff, repo).libraryCalls(diff)
 }
 
-func newLibraryLookup(ctx context.Context, diff string, repo Repo) *related {
+func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *related {
 	return &related{
 		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},

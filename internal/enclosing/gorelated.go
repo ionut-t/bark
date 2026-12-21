@@ -9,14 +9,15 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
 
 // Go related code comes from go/types (see package golang), not from
 // names. This file maps what the checker finds, positions, onto Bark's
 // declarations and pieces.
 
-// fileLister is a Repo that can list its files, which type-checking a Go
-// package needs: git.ReviewDiff implements it. A Repo that can't gets no
+// fileLister is a piece.Repo that can list its files, which type-checking a Go
+// package needs: git.ReviewDiff implements it. A piece.Repo that can't gets no
 // Go related code.
 type fileLister interface {
 	// ListFiles returns the text files matching the glob patterns, in
@@ -211,7 +212,7 @@ func (r *related) goCallerPieces(
 	d decl,
 	files []string,
 	skip func(p string, start, end int) bool,
-	merge func(pc Piece, callee string) bool,
+	merge func(pc piece.Piece, callee string) bool,
 ) []callerPiece {
 	var prod, test []*callSite
 	seen := map[string]*callSite{}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,14 +41,14 @@ func writeCrate(t *testing.T, home, indexDir, name, version string, files map[st
 }
 
 // rsLibraryPieces runs LibraryPieces for a diff adding the line matching match in path.
-func rsLibraryPieces(t *testing.T, repo fakeRepo, p, code, match, extraDiff string) []Piece {
+func rsLibraryPieces(t *testing.T, repo fakeRepo, p, code, match, extraDiff string) []piece.Piece {
 	t.Helper()
 	repo[p] = code
 	n := lineOf(t, code, match)
 	return LibraryPieces(t.Context(), addDiff(repo, p, n, n)+extraDiff, repo)
 }
 
-func pieceDump(pc Piece) []string {
+func pieceDump(pc piece.Piece) []string {
 	return append([]string{pc.Path + " (" + pc.Label + ")"}, pc.Lines...)
 }
 

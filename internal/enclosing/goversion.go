@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 )
 
@@ -42,7 +43,7 @@ func AddGoVersionNote(ctx context.Context, r *git.ReviewDiff) {
 // of the go.mod nearest above each Go file changed by diff, or "" when no Go
 // files changed or no go.mod with a go directive can be read. When maxReads is
 // greater than 0, at most that many distinct directories are probed.
-func GoVersionNote(ctx context.Context, repo Repo, diff string, maxReads int) string {
+func GoVersionNote(ctx context.Context, repo piece.Repo, diff string, maxReads int) string {
 	if repo == nil {
 		return ""
 	}

@@ -18,30 +18,10 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
-
-// Repo is the version of a repository a review belongs to.
-// git.ReviewDiff implements it.
-type Repo interface {
-	// NewSideFile reads a file as it is on the new side of the diff.
-	NewSideFile(ctx context.Context, path string) ([]byte, error)
-	// RepoFile reads a file the diff doesn't change.
-	RepoFile(ctx context.Context, path string) ([]byte, error)
-	// Grep returns the files that contain word as a whole word among the
-	// files matching the glob patterns.
-	Grep(ctx context.Context, word string, globs ...string) ([]string, error)
-}
-
-// Piece is a range of lines from one file, 1-based and inclusive.
-type Piece struct {
-	Path       string
-	Start, End int
-	// Label says why the piece is shown, e.g. "definition of Write".
-	Label string
-	Lines []string
-}
 
 // RelatedOptions limits and targets Related.
 type RelatedOptions struct {
@@ -97,7 +77,7 @@ const (
 // Pieces from files the diff changes are read from the new side, so their
 // line numbers match the diff's. Files that can't be read, and languages
 // without a spec, are skipped.
-func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []Piece {
+func Related(ctx context.Context, diff string, repo piece.Repo, opt RelatedOptions) []piece.Piece {
 	r := &related{
 		ctx: ctx, repo: repo, diffFiles: changedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, respelled: map[string][]string{},
 		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
@@ -156,7 +136,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 
 	// A caller already a piece says it calls one more changed function.
 	also := map[string][]string{}
-	merge := func(pc Piece, callee string) bool {
+	merge := func(pc piece.Piece, callee string) bool {
 		key := fmt.Sprintf("%s:%d", pc.Path, pc.Start)
 		if !have[key] {
 			return false
@@ -169,7 +149,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		return true
 	}
 
-	add := func(out *[]Piece, pc Piece) {
+	add := func(out *[]piece.Piece, pc piece.Piece) {
 		have[fmt.Sprintf("%s:%d", pc.Path, pc.Start)] = true
 		*out = append(*out, pc)
 	}
@@ -180,8 +160,8 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	var changed []decl
 	seenChanged := map[string]bool{}
 	var types, calls []ref
-	var pending []selfUse // fields read through a Rust receiver
-	var fields []Piece    // derived TypeScript fields read through this
+	var pending []selfUse    // fields read through a Rust receiver
+	var fields []piece.Piece // derived TypeScript fields read through this
 	accessed := map[string]bool{}
 	// through are the members the change reads with what their object
 	// names last: Base.Name for s.Base.Name.
@@ -304,7 +284,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 				if cls, ok := f.enclosingType(l); ok {
 					for _, m := range cls.members[field] {
 						if m.derived {
-							fields = append(fields, Piece{Path: f.path, Start: m.start, End: min(m.end, m.start+maxDefinitionLines-1), Label: "definition of " + field})
+							fields = append(fields, piece.Piece{Path: f.path, Start: m.start, End: min(m.end, m.start+maxDefinitionLines-1), Label: "definition of " + field})
 						}
 
 						for _, c := range m.types {
@@ -349,7 +329,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		}
 	}
 
-	var typeDefs, callDefs, deeper []Piece
+	var typeDefs, callDefs, deeper []piece.Piece
 	var next []ref
 	var nextIsType []bool
 	// nextSubs are the subtypes whose signature brought each next type
@@ -379,7 +359,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 		}
 	}
 
-	addDefs := func(out *[]Piece, ds []decl, sub *decl) {
+	addDefs := func(out *[]piece.Piece, ds []decl, sub *decl) {
 		for _, d := range ds {
 			if skip(d.path, d.start, d.end) {
 				continue
@@ -419,7 +399,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 	// addGo adds the pieces of Go definitions, labelled "T.M implements
 	// I.M" for an implementation.
-	addGo := func(out *[]Piece, defs []goDef) {
+	addGo := func(out *[]piece.Piece, defs []goDef) {
 		for _, gd := range defs {
 			d := gd.d
 			if skip(d.path, d.start, d.end) {
@@ -461,7 +441,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	}
 	addGo(&deeper, gdefs.deeper)
 
-	var callers []Piece
+	var callers []piece.Piece
 	sort.Slice(changed, func(i, j int) bool {
 		if changed[i].path != changed[j].path {
 			return changed[i].path < changed[j].path
@@ -473,7 +453,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 	// closest caller before any gets a second. Every direct call comes
 	// before any call through an interface: one declaration's calls
 	// through an interface don't push out another's direct ones.
-	var direct, viaInterface [][]Piece
+	var direct, viaInterface [][]piece.Piece
 	for _, d := range changed {
 		var pieces []callerPiece
 		switch {
@@ -485,7 +465,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 			pieces = r.goCallerPieces(g, d, goCallFiles[d.name], visible, merge)
 		}
 
-		var ds, ts []Piece
+		var ds, ts []piece.Piece
 		for _, c := range pieces {
 			if c.through {
 				add(&ts, c.Piece)
@@ -502,7 +482,7 @@ func Related(ctx context.Context, diff string, repo Repo, opt RelatedOptions) []
 
 	// Types the change uses first, then the functions it calls, the types
 	// those use, and the code that calls the change.
-	var out []Piece
+	var out []piece.Piece
 	budget := opt.MaxLines
 	for _, pc := range slices.Concat(typeDefs, callDefs, deeper, callers) {
 		n := pc.End - pc.Start + 1
@@ -610,11 +590,11 @@ func (u selfUse) owners(found []decl) []decl {
 // longer than maxDefinitionLines, the members of it the change uses (the
 // field it reads in a long interface, and the field's validators), or else
 // its first maxDefinitionLines lines.
-func definitionPieces(d decl, accessed map[string]bool) []Piece {
-	pc := Piece{Path: d.path, Start: d.start, End: d.end, Label: "definition of " + d.name}
+func definitionPieces(d decl, accessed map[string]bool) []piece.Piece {
+	pc := piece.Piece{Path: d.path, Start: d.start, End: d.end, Label: "definition of " + d.name}
 	n := d.end - d.start + 1
 	if n <= maxDefinitionLines {
-		return []Piece{pc}
+		return []piece.Piece{pc}
 	}
 	// A range may declare several names (width, height int): one piece
 	// for it, naming them all in order, so the label is the same each run.
@@ -627,10 +607,10 @@ func definitionPieces(d decl, accessed map[string]bool) []Piece {
 			names[m.span] = append(names[m.span], name)
 		}
 	}
-	var out []Piece
+	var out []piece.Piece
 	for s, ns := range names {
 		slices.Sort(ns)
-		out = append(out, Piece{Path: d.path, Start: s.start, End: min(s.end, s.start+maxDefinitionLines-1), Label: fmt.Sprintf("%s in %s, lines %d-%d", strings.Join(ns, ", "), d.name, d.start, d.end)})
+		out = append(out, piece.Piece{Path: d.path, Start: s.start, End: min(s.end, s.start+maxDefinitionLines-1), Label: fmt.Sprintf("%s in %s, lines %d-%d", strings.Join(ns, ", "), d.name, d.start, d.end)})
 	}
 	if len(out) > 0 {
 		sort.Slice(out, func(i, j int) bool {
@@ -646,7 +626,7 @@ func definitionPieces(d decl, accessed map[string]bool) []Piece {
 	}
 	pc.End = d.start + maxDefinitionLines - 1
 	pc.Label += fmt.Sprintf(" (first %d of %d lines)", maxDefinitionLines, n)
-	return []Piece{pc}
+	return []piece.Piece{pc}
 }
 
 // lookupAll finds the declarations each ref may refer to. Names not found
@@ -747,7 +727,7 @@ func sortedLines(lines map[int]bool) []int {
 }
 
 // FormatRelated renders pieces as a prompt section, with line numbers.
-func FormatRelated(pieces []Piece) string {
+func FormatRelated(pieces []piece.Piece) string {
 	if len(pieces) == 0 {
 		return ""
 	}
@@ -765,7 +745,7 @@ func FormatRelated(pieces []Piece) string {
 
 type related struct {
 	ctx       context.Context
-	repo      Repo
+	repo      piece.Repo
 	diffFiles map[string]bool
 	files     map[string]*parsedFile
 	// greps caches grep results by name and globs; a diff calls the same
@@ -848,14 +828,14 @@ func (r *related) grep(word string, globs []string) []string {
 	return capped
 }
 
-// escapeGrepper is a Repo that can find the files holding a word
+// escapeGrepper is a piece.Repo that can find the files holding a word
 // JavaScript files may write with escapes, a run of word characters, $,
 // \, { and } that holds \u, that keep accepts.
 type escapeGrepper interface {
 	GrepEscapedWords(ctx context.Context, keep func(word string) bool, globs ...string) ([]string, error)
 }
 
-// nonASCIIGrepper is a Repo that can find the files holding a run of word
+// nonASCIIGrepper is a piece.Repo that can find the files holding a run of word
 // characters that holds one outside ASCII that keep accepts.
 type nonASCIIGrepper interface {
 	GrepNonASCIIWords(ctx context.Context, keep func(word string) bool, globs ...string) ([]string, error)
@@ -948,7 +928,7 @@ func (r *related) withRespelled(word string, globs []string, paths []string) []s
 	return paths
 }
 
-// foldGrepper is a Repo that can search ignoring case.
+// foldGrepper is a piece.Repo that can search ignoring case.
 type foldGrepper interface {
 	GrepFold(ctx context.Context, word string, globs ...string) ([]string, error)
 }
@@ -972,13 +952,14 @@ func (r *related) grepFold(word string, globs []string) []string {
 	return paths
 }
 
-// wordGrepper is a Repo that can search for many words in one go.
+// wordGrepper is a piece.Repo that can search for many words in one go.
 type wordGrepper interface {
 	GrepWords(ctx context.Context, words []string, globs ...string) (map[string][]string, error)
 }
 
-// ignoreChecker is a Repo that knows which files .barkignore leaves out of
-// the diff, such as generated or vendored code. git.ReviewDiff implements it.
+// ignoreChecker is a piece.Repo that knows which files .barkignore leaves
+// out of the diff, such as generated or vendored code. git.ReviewDiff
+// implements it.
 type ignoreChecker interface {
 	IgnoredFiles(ctx context.Context) func(path string) bool
 }
@@ -1249,7 +1230,7 @@ func (r *related) pick(c call, from *parsedFile, cands []decl) ([]decl, bool) {
 // With more than maxCallSites call sites, or d's name in more than
 // maxGrepFiles files (see wideGrep), only callers whose call reaches d (see
 // reaches) are kept.
-func (r *related) callers(d decl, skip func(p string, start, end int) bool, merge func(pc Piece, callee string) bool) []Piece {
+func (r *related) callers(d decl, skip func(p string, start, end int) bool, merge func(pc piece.Piece, callee string) bool) []piece.Piece {
 	from := r.files[d.path]
 	paths := []string{d.path} // a local function's callers are in its scope
 	if !d.local {
@@ -1353,7 +1334,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	// packages (Intl.NumberFormat's format, prettier's), however few.
 	over := sites > maxCallSites || wide
 
-	var out []Piece
+	var out []piece.Piece
 	for _, c := range r.callerPieces(d, prod, test, over, skip, merge) {
 		out = append(out, c.Piece)
 	}
@@ -1377,8 +1358,8 @@ type callSite struct {
 
 // takeTurns returns the pieces of each list, the first of each list first,
 // then the second of each, and so on.
-func takeTurns(each [][]Piece) []Piece {
-	var out []Piece
+func takeTurns(each [][]piece.Piece) []piece.Piece {
+	var out []piece.Piece
 	for rank, more := 0, true; more; rank++ {
 		more = false
 		for _, ps := range each {
@@ -1395,7 +1376,7 @@ func takeTurns(each [][]Piece) []Piece {
 // callerPiece is a caller's piece, and whether it calls through an
 // interface.
 type callerPiece struct {
-	Piece
+	piece.Piece
 	through bool
 }
 
@@ -1409,7 +1390,7 @@ func (r *related) callerPieces(
 	prod, test []*callSite,
 	over bool,
 	skip func(p string, start, end int) bool,
-	merge func(pc Piece, callee string) bool,
+	merge func(pc piece.Piece, callee string) bool,
 ) []callerPiece {
 	out := r.orderedCallers(d, prod, over, skip, merge)
 
@@ -1449,7 +1430,7 @@ func (r *related) orderedCallers(
 	sites []*callSite,
 	over bool,
 	skip func(p string, start, end int) bool,
-	merge func(pc Piece, callee string) bool,
+	merge func(pc piece.Piece, callee string) bool,
 ) []callerPiece {
 	var out []callerPiece
 	for _, s := range sites {
@@ -1488,9 +1469,9 @@ func (r *related) orderedCallers(
 
 // callerPieceAt returns the piece of the caller s of d, calling it on line
 // n: the whole caller, or the lines around the call of a long one.
-func callerPieceAt(s *callSite, d decl, n int) Piece {
+func callerPieceAt(s *callSite, d decl, n int) piece.Piece {
 	enc := s.enc
-	pc := Piece{
+	pc := piece.Piece{
 		Path:  s.f.path,
 		Start: enc.start,
 		End:   enc.end,
