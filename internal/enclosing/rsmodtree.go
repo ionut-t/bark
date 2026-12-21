@@ -11,22 +11,26 @@ import (
 
 // Which module of its crate a Rust file is, and where a repository path
 // leads (crate::a::f, self::f, super::a::f, a::f through a module the
-// caller declares, a workspace crate's path such as other_crate::a::f, or
-// a use of one), for callers (see rustPathReaches).
+// caller declares, a repository crate's path such as other_crate::a::f,
+// or a use of one), for callers (see rustPathReaches).
 //
-// A file's module is found from its package's crate roots by Cargo's
-// conventions (src/lib.rs, src/main.rs, build.rs, and the targets under
-// src/bin, tests, examples and benches: a file, or a directory's
-// main.rs), following each mod x; to x.rs or x/mod.rs, and checking that
-// the chain of mod items reaches the file. A path's last module is read
-// for a pub use of the name, which is followed (a re-export).
+// A file's module is found from its package's crate roots (see
+// manifest.Cargo.CrateRoots), following each mod x; to x.rs or x/mod.rs,
+// and checking that the chain of mod items reaches the file. A path's last
+// module is read for a pub use of the name, which is followed (a
+// re-export). A crate's name is the library a dependency entry of the
+// caller's package binds to it (see manifest.Cargo.LibraryRoot).
 //
-// Not covered, so unknown: a [lib] or [[bin]] path set in Cargo.toml, a
-// mod with a #[path] or #[cfg_attr] attribute, a workspace crate renamed
-// in a dependency entry (other = { package = "other-crate" }), a file mod declared inside
-// an inline mod, a module both x.rs and x/mod.rs could be, a name
-// declared twice in a module, a path through a type or a use alias of a
-// module past the first segment, and a glob re-export (pub use a::*).
+// Not covered, so unknown: a crate of edition 2015, whose paths follow
+// other rules; a mod with a #[path] or #[cfg_attr] attribute, a file mod
+// declared inside an inline mod, a module both x.rs and x/mod.rs could be,
+// a name declared twice in a module; a path through a type, or through a
+// use alias of a module past its first segment (pub use crate::alpha as
+// api; crate::api::f); a glob re-export (pub use a::*); and a module of a
+// flat target that isn't in the target's directory (tests/helpers/mod.rs
+// of tests/smoke.rs). Callers are searched for by the function's name and
+// the use aliases of their own file: one through a renamed re-export
+// elsewhere (pub use a::render as draw) isn't found.
 
 // rustLoc is a module: its file, and the inline mod in it (zero for the
 // file's own).
@@ -71,8 +75,8 @@ var rustPathRoots = set("crate", "self", "super")
 // of. A path that can't be followed doesn't reach d; nor does a method or
 // a struct literal, which a free function's name can't be.
 func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo bool) {
-	if f.rs == nil {
-		return false, false
+	if f.rs == nil || !r.cargoLookup().AllowsStdRoot(f.path) {
+		return false, false // edition 2015: crate-relative paths
 	}
 
 	if c.structLit || (c.qualifier != "" && !c.path) {
@@ -140,7 +144,9 @@ func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo 
 // ones, struct literals aside, and those read from the text of a macro's
 // arguments (assert_eq!(a::render(), 1)), which the parse keeps as tokens.
 // A call read from the text is a path call with the path written before
-// the name, or a method call after a dot.
+// the name, or a method call after a dot; one that starts a line after a
+// line ending in :: or a dot continues a path or a chain that isn't read,
+// and is returned as unknown (see rustTextCalls).
 func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	var out []call
 	for _, c := range f.uses[n] {
@@ -149,21 +155,48 @@ func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 		}
 	}
 
-	if n < 1 || n > len(f.lines) || !slices.ContainsFunc(f.rs.macroArgs, func(s scope) bool {
-		return s.start.line <= n && n <= s.end.line
-	}) {
+	macros := f.rs.macrosOn(n)
+	if len(macros) == 0 || n > len(f.lines) {
 		return out
 	}
 
+	line := f.code(n)
+	continued := false
+	if n > 1 {
+		prev := strings.TrimSpace(f.code(n - 1))
+		continued = strings.HasSuffix(prev, "::") || strings.HasSuffix(prev, ".")
+	}
+
 	for _, name := range names {
-		for _, c := range rustTextCalls(f.code(n), n, name) {
-			if slices.ContainsFunc(f.rs.macroArgs, func(s scope) bool { return s.contains(pos{c.line, c.col}) }) {
-				out = append(out, c)
+		for _, c := range rustTextCalls(line, n, name) {
+			if !slices.ContainsFunc(macros, func(s scope) bool { return s.contains(pos{c.line, c.col}) }) {
+				continue
 			}
+
+			if continued && c.qualifier == "" && strings.TrimSpace(line[:c.col-1]) == "" {
+				c.qualifier = "?" // crate::beta::\n render(): the path is on the line above
+			}
+			out = append(out, c)
 		}
 	}
 
 	return out
+}
+
+// macrosOn returns the token trees of macro invocations (see macroArgs)
+// on line n.
+func (m *rustModule) macrosOn(n int) []scope {
+	return m.macroLines[n]
+}
+
+// indexMacros indexes macroArgs by line, once the file is parsed.
+func (m *rustModule) indexMacros() {
+	m.macroLines = map[int][]scope{}
+	for _, s := range m.macroArgs {
+		for l := s.start.line; l <= s.end.line; l++ {
+			m.macroLines[l] = append(m.macroLines[l], s)
+		}
+	}
 }
 
 // rustTextCallRe matches a call in Rust text: an optional dot before it
@@ -189,9 +222,10 @@ func rustTextCalls(line string, n int, name string) []call {
 
 		c := call{name: name, line: n, col: m[0] + 1}
 		before := strings.TrimRight(line[:m[4]], " \t")
+		generic := strings.HasPrefix(line[m[4]:m[5]], "::") && strings.HasSuffix(before, ">")
 		switch {
-		case m[2] >= 0, strings.HasSuffix(before, ">"), strings.HasSuffix(before, "#"):
-			c.qualifier = "?" // a method call, or a path that isn't read
+		case m[2] >= 0, generic, strings.HasSuffix(before, "#"):
+			c.qualifier = "?" // a method call, or a path that isn't read: a::<T>::f, r#f
 		case m[5] > m[4]:
 			c.qualifier = strings.TrimSuffix(strings.Join(strings.Fields(line[m[4]:m[5]]), ""), "::")
 			c.path = true
@@ -341,6 +375,13 @@ func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, 
 
 	name := abs[len(abs)-1]
 	g := r.files[at.loc.path]
+	if !r.cargoLookup().AllowsStdRoot(at.loc.path) {
+		return rustLoc{}, "", false // edition 2015
+	}
+
+	if g.rs.rootBinds(at.loc.ms, name, pos{}, true) {
+		return at.loc, name, true // the module's function, whatever a use of the name brings
+	}
 
 	var uses []rustUse
 	for _, u := range g.rs.uses[name] {

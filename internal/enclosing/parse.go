@@ -633,6 +633,9 @@ func parse(p string, src []byte) *parsedFile {
 	}
 	visit(tree.RootNode())
 	f.resolveNonlocals()
+	if f.rs != nil {
+		f.rs.indexMacros()
+	}
 	for i, d := range f.decls {
 		f.decls[i].local = d.local && f.boundLocally(d)
 	}

@@ -59,6 +59,8 @@ type rustModule struct {
 	// macro invocations, which the parse doesn't read into calls.
 	mods      map[scope]map[string]rustMod
 	macroArgs []scope
+	// macroLines indexes macroArgs by line (see macrosOn).
+	macroLines map[int][]scope
 }
 
 // rustMod is a mod item: an inline one's scope, or a file one (mod x;),

@@ -99,6 +99,15 @@ func TestCallers_RustRepositoryPaths(t *testing.T) {
 		},
 		{name: "a spaced path in a macro", caller: "fn caller() {\n    assert_eq!(crate :: beta :: render(), 1);\n}\n"},
 		{name: "the function's spaced path in a macro", caller: "fn caller() {\n    assert_eq!(crate :: alpha :: render(), 1);\n}\n", want: true},
+		{
+			name:   "a comparison before a macro's call",
+			caller: "use crate::alpha::render;\n\nfn caller(limit: u8) {\n    assert!(limit > render());\n}\n",
+			want:   true,
+		},
+		{
+			name:   "a macro's path continued on the next line",
+			caller: "use crate::alpha::render;\n\nfn caller() {\n    assert_eq!(crate::beta::\n        render(), 1);\n}\n",
+		},
 		{name: "a module with a path attribute", caller: "fn caller() -> u8 {\n    crate::gamma::render()\n}\n"},
 		{name: "a path through a missing module", caller: "fn caller() -> u8 {\n    crate::delta::render()\n}\n"},
 	}
@@ -209,6 +218,18 @@ func TestCallers_RustModuleLayouts(t *testing.T) {
 				"src/ui/alpha.rs": render,
 			},
 			changed: "src/ui/alpha.rs",
+		},
+		{
+			name:  "a binary the manifest names without a path",
+			cargo: cargo + "autobins = false\n\n[[bin]]\nname = \"tool\"\n",
+			repo: fakeRepo{
+				"src/bin/tool.rs":     "mod ui;\nmod app;\n\nfn main() {}\n",
+				"src/bin/ui.rs":       "pub mod alpha;\n",
+				"src/bin/ui/alpha.rs": render,
+			},
+			changed: "src/bin/ui/alpha.rs",
+			at:      "src/bin/app.rs",
+			want:    true,
 		},
 		{
 			name:  "a library at a path the manifest gives",
@@ -476,4 +497,33 @@ func fnLines(t *testing.T, content, decl string) (int, int) {
 
 	t.Fatalf("no end of %q", decl)
 	return 0, 0
+}
+
+// A crate of edition 2015 resolves paths by other rules (a use path is
+// the crate root's): its calls are left to their names, as without the
+// resolver. Read by 2018's rules, alpha here would be app's own module.
+func TestCallers_RustEdition2015IsUnknown(t *testing.T) {
+	repo := fakeRepo{
+		"Cargo.toml":   "[package]\nname = \"app\"\n",
+		"src/lib.rs":   "mod alpha;\nmod app;\n",
+		"src/alpha.rs": "pub fn render() -> u8 {\n    1\n}\n",
+		"src/app.rs": "mod alpha {\n    pub fn other() -> u8 {\n        3\n    }\n}\n\n" +
+			"use alpha::render;\n\nfn caller() -> u8 {\n    render()\n}\n",
+	}
+
+	assertCallers(t, repo, "src/alpha.rs", "    1", []string{"caller calls render"}, nil)
+}
+
+// A call of a module's function is its, beside a use that brings a
+// module of the name (the type namespace).
+func TestCallers_RustFunctionBesideAModuleAlias(t *testing.T) {
+	repo := fakeRepo{
+		"Cargo.toml":  "[package]\nname = \"app\"\nedition = \"2021\"\n",
+		"src/lib.rs":  "mod beta;\nmod both;\nmod app;\n",
+		"src/beta.rs": "pub fn render() -> u8 {\n    2\n}\n",
+		"src/both.rs": "pub use crate::beta as render;\n\npub fn render() -> u8 {\n    1\n}\n",
+		"src/app.rs":  "fn caller() -> u8 {\n    crate::both::render()\n}\n",
+	}
+
+	assertCallers(t, repo, "src/both.rs", "    1", []string{"caller calls render"}, nil)
 }
