@@ -148,7 +148,10 @@ func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo 
 // the name, or a method call after a dot; one that starts a line after a
 // line ending in :: or a dot (blank lines and comments between) continues
 // a path or a chain that isn't read, and is returned as unknown (see
-// rustTextCalls).
+// rustTextCalls). Not covered: a macro that doesn't evaluate its
+// arguments (stringify!, a macro_rules! that drops them), whose calls are
+// read as calls; and a line ending in a float literal's dot (1.), read as
+// a chain's.
 func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	var out []call
 	for _, c := range f.uses[n] {
