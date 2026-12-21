@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
+
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 )
 
 // Rust receivers: Related matches a Rust call to repository methods only
@@ -309,7 +311,7 @@ func rustFieldType(f *parsedFile, n *node, self string, generics map[string]bool
 	}
 
 	if n.Type(lang) == "type_identifier" && n.Text(src) == "Self" {
-		return rustType{name: self, at: startPos(n)}, isIdent(self)
+		return rustType{name: self, at: startPos(n)}, imports.IsIdent(self)
 	}
 
 	ty, ok := rustTypeOf(f, n, nil, lang, src)
@@ -425,7 +427,7 @@ func rustTypeOf(f *parsedFile, n, impl *node, lang *gotreesitter.Language, src [
 		if rustGeneric(f, n, name, lang, src) {
 			return rustType{}, false
 		}
-		return rustType{name: name, at: startPos(n)}, isIdent(name)
+		return rustType{name: name, at: startPos(n)}, imports.IsIdent(name)
 
 	case "scoped_type_identifier":
 		c, ok := readRustPath(n, lang, src)
@@ -463,7 +465,7 @@ func rustValueType(f *parsedFile, v, impl *node, lang *gotreesitter.Language, sr
 		}
 
 		name, path := fn.ChildByFieldName("name", lang), fn.ChildByFieldName("path", lang)
-		if name == nil || path == nil || !isIdent(name.Text(src)) {
+		if name == nil || path == nil || !imports.IsIdent(name.Text(src)) {
 			return rustType{}, false
 		}
 
@@ -477,7 +479,7 @@ func rustValueType(f *parsedFile, v, impl *node, lang *gotreesitter.Language, sr
 					ty, ok = rustTypeOf(f, impl.ChildByFieldName("type", lang), nil, lang, src)
 				}
 			} else if !rustGeneric(f, path, text, lang, src) {
-				ty, ok = rustType{name: text, at: startPos(path)}, isIdent(text)
+				ty, ok = rustType{name: text, at: startPos(path)}, imports.IsIdent(text)
 			}
 		case "generic_type": // Shell::<u8>::new()
 			ty, ok = rustTypeOf(f, path, impl, lang, src)
@@ -661,7 +663,7 @@ func (r *related) rustMethodOf(d decl, typ string) bool {
 	// name the path reaches is the repository's one.
 	name := typ
 	if root := d.ownerRoot; root != "" {
-		if root == "Self" || !isIdent(root) {
+		if root == "Self" || !imports.IsIdent(root) {
 			return false
 		}
 		if rustRepoPrefixes[root] {
@@ -740,7 +742,7 @@ func (r *related) rustReceiverType(f *parsedFile, c call) (string, bool) {
 	// A receiver with a call, an index or a tuple field (self.0) in it
 	// has no chain: it is unknown.
 	chain := strings.Split(c.chain, ".")
-	if c.line == 0 || c.chain == "" || slices.ContainsFunc(chain, func(s string) bool { return !isIdent(s) }) {
+	if c.line == 0 || c.chain == "" || slices.ContainsFunc(chain, func(s string) bool { return !imports.IsIdent(s) }) {
 		return "", false
 	}
 
@@ -914,7 +916,7 @@ func (r *related) rustResolveType(f *parsedFile, ty rustType) (string, bool) {
 	}
 
 	c := call{qualifier: ty.qualifier, name: ty.name, path: ty.qualifier != "", structLit: true, line: ty.at.line, col: ty.at.col}
-	if _, _, excluded := r.resolveRustCall(f, c); excluded || !isIdent(name) {
+	if _, _, excluded := r.resolveRustCall(f, c); excluded || !imports.IsIdent(name) {
 		return "", false
 	}
 

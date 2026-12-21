@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
@@ -76,7 +77,7 @@ type pyLibFile struct {
 	module, rel string
 	pkg, nsInit bool
 	src         []byte
-	mod         *pyModule
+	mod         *imports.PyModule
 	// defs are its top-level functions and classes by name: the
 	// statement (a decorated_definition, or the definition itself).
 	defs map[string][]*node
@@ -88,10 +89,10 @@ type pyLibFile struct {
 // hasBinding reports whether f binds name at module scope (as a
 // definition, import, or top-level assignment).
 func (f *pyLibFile) hasBinding(name string) bool {
-	if len(f.defs[name]) > 0 || f.bindings[name] || f.mod.rebound[name] {
+	if len(f.defs[name]) > 0 || f.bindings[name] || f.mod.Rebound[name] {
 		return true
 	}
-	_, imported := f.mod.imported(name)
+	_, imported := f.mod.Imported(name)
 	return imported
 }
 
@@ -228,38 +229,38 @@ func (l *libraryLookup) pyExportCollect(from string, f *pyLibFile, name string, 
 	}
 
 	defs := f.defs[name]
-	imp, imported := f.mod.imported(name)
+	imp, imported := f.mod.Imported(name)
 	switch {
-	case len(defs) > 0 && (imported || f.mod.rebound[name]):
+	case len(defs) > 0 && (imported || f.mod.Rebound[name]):
 		return pyTarget{}
 	case len(defs) > 0:
 		return pyTarget{file: f, defs: defs}
 	case imported:
-		module := f.absolute(imp.module)
+		module := f.absolute(imp.Module)
 		if module == "" {
 			return pyTarget{}
 		}
-		if imp.name == "" { // import x.y as name
+		if imp.Name == "" { // import x.y as name
 			if m := l.pyProbe(from, module); m != nil {
 				return pyTarget{module: m}
 			}
 			*wants = append(*wants, module)
 			return pyTarget{}
 		}
-		if m := l.pyProbe(from, module+"."+imp.name); m != nil {
+		if m := l.pyProbe(from, module+"."+imp.Name); m != nil {
 			return pyTarget{module: m}
 		}
 		parent := l.pyProbe(from, module)
 		if parent == nil {
-			*wants = append(*wants, module, module+"."+imp.name)
+			*wants = append(*wants, module, module+"."+imp.Name)
 			return pyTarget{}
 		}
 		if parent == f {
 			return pyTarget{}
 		}
-		t := l.pyExportCollect(from, parent, imp.name, depth+1, wants)
-		if len(t.defs) == 0 && t.module == nil && parent.nsInit && !parent.hasBinding(imp.name) {
-			*wants = append(*wants, module+"."+imp.name)
+		t := l.pyExportCollect(from, parent, imp.Name, depth+1, wants)
+		if len(t.defs) == 0 && t.module == nil && parent.nsInit && !parent.hasBinding(imp.Name) {
+			*wants = append(*wants, module+"."+imp.Name)
 		}
 		return t
 	}
@@ -267,7 +268,7 @@ func (l *libraryLookup) pyExportCollect(from string, f *pyLibFile, name string, 
 	if strings.HasPrefix(name, "_") {
 		return pyTarget{}
 	}
-	for _, s := range f.mod.starImports {
+	for _, s := range f.mod.StarImports {
 		mod := f.absolute(s)
 		if mod == "" {
 			continue
@@ -483,11 +484,11 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 
 	f := &pyLibFile{
 		dist: dist, module: module, rel: rel, pkg: pkg, nsInit: nsInit,
-		src: src, mod: newPyModule(), defs: pyBodyDefs(root, src), bindings: bindings,
+		src: src, mod: imports.NewPyModule(), defs: pyBodyDefs(root, src), bindings: bindings,
 	}
 
 	for i := 0; i < root.NamedChildCount(); i++ {
-		readPyImport(f.mod, root.NamedChild(i), lang, src)
+		imports.ReadPyImport(f.mod, root.NamedChild(i), lang, src)
 	}
 
 	env.files[rel] = f
@@ -507,7 +508,7 @@ func (l *libraryLookup) pyParse(env *pyEnv, rel, module string) *pyLibFile {
 // ep). stub is whether root is a .pyi file (see pyTopBindings).
 func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 	lang := pyLanguage()
-	imports := newPyModule()
+	mod := imports.NewPyModule()
 	var extends, declares []*node
 	var walk func(n *node)
 	walk = func(n *node) {
@@ -518,7 +519,7 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 		case "function_definition", "class_definition", "lambda":
 			return
 		case "import_statement", "import_from_statement":
-			readPyImport(imports, n, lang, src)
+			imports.ReadPyImport(mod, n, lang, src)
 			return
 		case "assignment":
 			// a = b = value: any target may be __path__.
@@ -546,12 +547,12 @@ func pyNamespaceInit(root *node, src []byte, stub bool) bool {
 
 	assigned := pyTopBindings(root, src, stub, false)
 	for _, c := range extends {
-		if namespaceCallee(c, imports, assigned, lang, src) == "pkgutil.extend_path" && pyArgs(c, lang, src, "__path__", "__name__") {
+		if namespaceCallee(c, mod, assigned, lang, src) == "pkgutil.extend_path" && pyArgs(c, lang, src, "__path__", "__name__") {
 			return true
 		}
 	}
 	for _, c := range declares {
-		if namespaceCallee(c, imports, assigned, lang, src) == "pkg_resources.declare_namespace" && pyArgs(c, lang, src, "__name__") {
+		if namespaceCallee(c, mod, assigned, lang, src) == "pkg_resources.declare_namespace" && pyArgs(c, lang, src, "__name__") {
 			return true
 		}
 	}
@@ -594,15 +595,15 @@ func isASCII(s string) bool {
 // imports (f, mod.f, __import__("mod").f): "" when its name isn't one
 // imported, or is one assigned, a set of names root also binds otherwise
 // (__import__ too, the builtin unless the module binds it).
-func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang *gotreesitter.Language, src []byte) string {
+func namespaceCallee(c *node, mod *imports.PyModule, assigned map[string]bool, lang *gotreesitter.Language, src []byte) string {
 	fn := c.ChildByFieldName("function", lang)
 	if fn == nil {
 		return ""
 	}
 	switch fn.Type(lang) {
 	case "identifier":
-		if imp, ok := imports.imported(fn.Text(src)); ok && imp.name != "" && !assigned[fn.Text(src)] {
-			return imp.module + "." + imp.name
+		if imp, ok := mod.Imported(fn.Text(src)); ok && imp.Name != "" && !assigned[fn.Text(src)] {
+			return imp.Module + "." + imp.Name
 		}
 	case "attribute":
 		obj, attr := fn.ChildByFieldName("object", lang), fn.ChildByFieldName("attribute", lang)
@@ -611,14 +612,14 @@ func namespaceCallee(c *node, imports *pyModule, assigned map[string]bool, lang 
 		}
 		switch obj.Type(lang) {
 		case "identifier":
-			if imp, ok := imports.imported(obj.Text(src)); ok && imp.name == "" && !assigned[obj.Text(src)] {
-				return imp.module + "." + attr.Text(src)
+			if imp, ok := mod.Imported(obj.Text(src)); ok && imp.Name == "" && !assigned[obj.Text(src)] {
+				return imp.Module + "." + attr.Text(src)
 			}
 		case "call":
 			if assigned["__import__"] {
 				return ""
 			}
-			for local := range imports.imports {
+			for local := range mod.Imports {
 				if first, _, _ := strings.Cut(local, "."); first == "__import__" { // import __import__.x too
 					return ""
 				}
@@ -675,11 +676,11 @@ func dunderImportModule(c *node, lang *gotreesitter.Language, src []byte) string
 // annotations, bases) included, never inside functions' or classes' bodies:
 // assignment, for, with/except … as, match capture and := targets (not a
 // comprehension's own variables),
-// function and class names (decorated ones too) and, when imports, names
+// function and class names (decorated ones too) and, when withImports, names
 // imports bind (import a.b binds a). An annotation without a value
 // (name: T) binds nothing in a .py file; in a stub (stub, a .pyi file) it
 // declares the name.
-func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
+func pyTopBindings(root *node, src []byte, stub, withImports bool) map[string]bool {
 	lang := pyLanguage()
 	out := map[string]bool{}
 	var addTarget func(n *node)
@@ -744,13 +745,13 @@ func pyTopBindings(root *node, src []byte, stub, imports bool) map[string]bool {
 			walk(n.ChildByFieldName("parameters", lang))
 			return
 		case "import_statement", "import_from_statement":
-			if imports {
+			if withImports {
 				// import a.b binds a.
-				bind := func(local string, _ pyImport) {
+				bind := func(local string, _ imports.PyImport) {
 					first, _, _ := strings.Cut(local, ".")
 					out[first] = true
 				}
-				pyImports(n, lang, src, bind, func(string) {})
+				imports.PyImports(n, lang, src, bind, func(string) {})
 			}
 			return
 		case "for_statement":
@@ -966,7 +967,7 @@ func pyDefLines(s *node, src []byte, withDoc bool) (int, int, []string) {
 
 	var cut [][2]uint32
 	if !withDoc {
-		for _, c := range descendants(s, lang, "comment") {
+		for _, c := range imports.Descendants(s, lang, "comment") {
 			if c.StartByte() >= from && c.EndByte() <= to {
 				cut = append(cut, [2]uint32{c.StartByte(), c.EndByte()})
 			}
@@ -1020,7 +1021,7 @@ func longPyIdent(n *node, src []byte) bool {
 	if body := pyDefinition(n).ChildByFieldName("body", pyLanguage()); body != nil {
 		bodyFrom, bodyTo = body.StartByte(), body.EndByte()
 	}
-	for _, id := range descendants(n, pyLanguage(), "identifier") {
+	for _, id := range imports.Descendants(n, pyLanguage(), "identifier") {
 		if id.StartByte() >= bodyFrom && id.EndByte() <= bodyTo && bodyTo > 0 {
 			continue
 		}

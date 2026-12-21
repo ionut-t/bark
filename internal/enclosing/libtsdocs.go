@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/odvcencio/gotreesitter"
@@ -56,7 +57,7 @@ type dtsFile struct {
 	// rel is its path in the package.
 	rel  string
 	src  []byte
-	mod  *tsModule
+	mod  *imports.TSModule
 	root *node
 	// exportEquals is the name export = names, and requires the modules
 	// import X = require("m") binds, by name.
@@ -86,8 +87,8 @@ type dtsTarget struct {
 // method from an npm package, as a piece, and whether they declare
 // types.
 func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
-	name, sub := splitPackage(c.Package)
-	if name == "" || strings.HasPrefix(c.Package, "node:") || nodeBuiltins[name] {
+	name, sub := imports.SplitPackage(c.Package)
+	if name == "" || strings.HasPrefix(c.Package, "node:") || imports.NodeBuiltins[name] {
 		return piece.Piece{}, false, false
 	}
 
@@ -102,12 +103,12 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 	parts := strings.Split(c.Call, ".")
 	names := make([]string, len(parts))
 	for i, p := range parts {
-		names[i] = tsIdent(p)
+		names[i] = imports.TSIdent(p)
 	}
 	var t dtsTarget
 	switch {
 	case c.Method && c.Type != "":
-		typ := tsIdent(c.Type)
+		typ := imports.TSIdent(c.Type)
 		if imp, ok := c.imported(c.Type); ok && imp.module == c.Package && imp.name != "*" {
 			typ = imp.name
 		}
@@ -127,7 +128,7 @@ func (l *libraryLookup) tsPiece(c LibraryCall) (piece.Piece, bool, bool) {
 		// A module without a default export: TypeScript's synthetic
 		// default (allowSyntheticDefaultImports) is the module itself. A
 		// default it declares but that isn't found is unknown.
-		if imp.name == "default" && len(target.decls) == 0 && target.module == nil && !entry.mod.hasDefault && entry.exportEquals == "" {
+		if imp.name == "default" && len(target.decls) == 0 && target.module == nil && !entry.mod.HasDefault && entry.exportEquals == "" {
 			target = dtsTarget{module: entry}
 		}
 
@@ -228,7 +229,7 @@ func dtsLines(d dtsDecl, withDoc bool) (int, int, []string) {
 
 	var cut [][2]uint32
 	if !withDoc {
-		for _, c := range descendants(d.show, lang, "comment") {
+		for _, c := range imports.Descendants(d.show, lang, "comment") {
 			if c.StartByte() >= from && c.EndByte() <= to {
 				cut = append(cut, [2]uint32{c.StartByte(), c.EndByte()})
 			}
@@ -337,8 +338,8 @@ func (l *libraryLookup) dtsEntry(from, name, sub string) *dtsFile {
 // itself, types, typings or main's .d.ts.
 func (l *libraryLookup) packageTypes(pkg *npmPackage, sub string) *dtsFile {
 	var targets []string
-	if target, star, ok := exportsEntry(pkg.pj.ExportsOrdered, sub); ok {
-		targets = append(conditionTargets(target, star, importConditions), conditionTargets(target, star, requireConditions)...)
+	if target, star, ok := imports.ExportsEntry(pkg.pj.ExportsOrdered, sub); ok {
+		targets = append(imports.ConditionTargets(target, star, imports.ImportConditions), imports.ConditionTargets(target, star, imports.RequireConditions)...)
 	} else if sub == "." {
 		for _, t := range []string{pkg.pj.Types, pkg.pj.Typings, pkg.pj.Main, "index"} {
 			if t != "" {
@@ -443,7 +444,7 @@ func (l *libraryLookup) npmPackageAt(dir, name string) *npmPackage {
 	if json.Unmarshal(src, pj) != nil || pj.Name != name || pj.Version == "" || len(pj.Version) > 100 {
 		return nil
 	}
-	exports, err := decodeOrdered(pj.Exports)
+	exports, err := imports.DecodeOrdered(pj.Exports)
 	if err != nil {
 		return nil
 	}
@@ -480,23 +481,23 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 
 	f := &dtsFile{
 		pkg: pkg, rel: rel, src: src, root: tree.RootNode(), requires: map[string]string{},
-		mod: &tsModule{decoded: true, imports: map[string]tsImport{}, localExports: map[string]string{}, values: map[int][]call{}},
+		mod: &imports.TSModule{Decoded: true, Imports: map[string]imports.TSImport{}, LocalExports: map[string]string{}},
 	}
 
 	for i := 0; i < f.root.NamedChildCount(); i++ {
 		n := f.root.NamedChild(i)
 		switch n.Type(lang) {
 		case "import_statement", "export_statement":
-			readTSModule(f.mod, n, lang, src)
-			if req := firstNamed(n, lang, "import_require_clause"); req != nil {
-				id, source := firstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
+			imports.ReadTSModule(f.mod, n, lang, src)
+			if req := imports.FirstNamed(n, lang, "import_require_clause"); req != nil {
+				id, source := imports.FirstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
 				if id != nil && source != nil {
-					f.requires[tsIdent(id.Text(src))] = strings.Trim(source.Text(src), "'\"`")
+					f.requires[imports.TSIdent(id.Text(src))] = strings.Trim(source.Text(src), "'\"`")
 				}
 			}
-			if n.Type(lang) == "export_statement" && hasToken(n, "=", lang) {
-				if id := firstNamed(n, lang, "identifier"); id != nil {
-					f.exportEquals = tsIdent(id.Text(src))
+			if n.Type(lang) == "export_statement" && imports.HasToken(n, "=", lang) {
+				if id := imports.FirstNamed(n, lang, "identifier"); id != nil {
+					f.exportEquals = imports.TSIdent(id.Text(src))
 				}
 			}
 		}
@@ -523,7 +524,7 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 			isExport = true
 			d = d.ChildByFieldName("declaration", lang)
 			if d == nil {
-				d = firstNamed(show, lang, "ambient_declaration")
+				d = imports.FirstNamed(show, lang, "ambient_declaration")
 			}
 		}
 		if d != nil && d.Type(lang) == "ambient_declaration" && d.NamedChildCount() > 0 {
@@ -538,12 +539,12 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 		case "function_signature", "function_declaration", "class_declaration", "abstract_class_declaration",
 			"interface_declaration", "type_alias_declaration", "enum_declaration", "internal_module", "module":
 			if n := d.ChildByFieldName("name", lang); n != nil {
-				names = append(names, tsIdent(n.Text(f.src)))
+				names = append(names, imports.TSIdent(n.Text(f.src)))
 			}
 		case "lexical_declaration", "variable_declaration":
-			for _, v := range descendants(d, lang, "variable_declarator") {
+			for _, v := range imports.Descendants(d, lang, "variable_declarator") {
 				if n := v.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "identifier" {
-					names = append(names, tsIdent(n.Text(f.src)))
+					names = append(names, imports.TSIdent(n.Text(f.src)))
 				}
 			}
 		}
@@ -557,16 +558,6 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 	return decls, exported
 }
 
-// firstNamed returns n's first named child of type t.
-func firstNamed(n *node, lang *gotreesitter.Language, t string) *node {
-	for i := 0; i < n.NamedChildCount(); i++ {
-		if c := n.NamedChild(i); c.Type(lang) == t {
-			return c
-		}
-	}
-	return nil
-}
-
 // dtsExport returns what the module f exports as name ("default" for its
 // default export), following re-exports and imports inside the package.
 func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget {
@@ -576,9 +567,9 @@ func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget 
 
 	if name == "default" {
 		switch {
-		case f.mod.defaultName != "":
-			return l.dtsLocal(f, f.mod.defaultName, depth)
-		case f.mod.hasDefault:
+		case f.mod.DefaultName != "":
+			return l.dtsLocal(f, f.mod.DefaultName, depth)
+		case f.mod.HasDefault:
 			// export { a as default }, with or without from, below; an
 			// anonymous or expression default isn't followed.
 		case f.exportEquals != "":
@@ -592,31 +583,31 @@ func (l *libraryLookup) dtsExport(f *dtsFile, name string, depth int) dtsTarget 
 		return dtsTarget{decls: f.decls[name]}
 	}
 
-	if local, ok := f.mod.localExports[name]; ok {
+	if local, ok := f.mod.LocalExports[name]; ok {
 		return l.dtsLocal(f, local, depth)
 	}
 
-	for _, re := range f.mod.reexports {
-		if re.as != name {
+	for _, re := range f.mod.Reexports {
+		if re.As != name {
 			continue
 		}
 
-		g := l.dtsModule(f, re.source)
-		if re.namespace {
+		g := l.dtsModule(f, re.Source)
+		if re.Namespace {
 			if g == nil {
 				return dtsTarget{}
 			}
 			return dtsTarget{module: g}
 		}
 
-		return l.dtsExport(g, re.name, depth+1)
+		return l.dtsExport(g, re.Name, depth+1)
 	}
 
 	if name == "default" {
 		return dtsTarget{} // export * re-exports no default
 	}
 
-	for _, source := range f.mod.exportAll {
+	for _, source := range f.mod.ExportAll {
 		if t := l.dtsExport(l.dtsModule(f, source), name, depth+1); len(t.decls) > 0 || t.module != nil {
 			return t
 		}
@@ -645,19 +636,19 @@ func (l *libraryLookup) dtsLocal(f *dtsFile, name string, depth int) dtsTarget {
 		return dtsTarget{}
 	}
 
-	imp, ok := f.mod.imports[name]
+	imp, ok := f.mod.Imports[name]
 	if !ok {
 		return dtsTarget{}
 	}
-	g := l.dtsModule(f, imp.source)
-	if imp.name == "*" {
+	g := l.dtsModule(f, imp.Source)
+	if imp.Name == "*" {
 		if g == nil {
 			return dtsTarget{}
 		}
 		return dtsTarget{module: g}
 	}
 
-	return l.dtsExport(g, imp.name, depth+1)
+	return l.dtsExport(g, imp.Name, depth+1)
 }
 
 // dtsMember returns the member name of t: a module's export, a
@@ -680,7 +671,7 @@ func (l *libraryLookup) dtsMember(t dtsTarget, name string, depth int) dtsTarget
 			continue
 		case "lexical_declaration", "variable_declaration":
 			// declare const client: Client: the members of its type.
-			if vs := descendants(d.node, lang, "variable_declarator"); len(vs) == 1 {
+			if vs := imports.Descendants(d.node, lang, "variable_declarator"); len(vs) == 1 {
 				if ann := vs[0].ChildByFieldName("type", lang); ann != nil && ann.NamedChildCount() == 1 {
 					out = append(out, l.dtsTypeMembers(d.file, ann.NamedChild(0), name, depth+1)...)
 				}
@@ -722,9 +713,9 @@ func tsMemberName(n *node, src []byte) string {
 	}
 	switch n.Type(tsLanguage()) {
 	case "property_identifier", "identifier":
-		return tsIdent(n.Text(src))
+		return imports.TSIdent(n.Text(src))
 	case "string":
-		name, _ := tsExportName(n, tsLanguage(), src)
+		name, _ := imports.TSExportName(n, tsLanguage(), src)
 		return name
 	}
 	return ""
@@ -742,7 +733,7 @@ func (l *libraryLookup) dtsTypeMembers(f *dtsFile, t *node, name string, depth i
 	lang := tsLanguage()
 	switch t.Type(lang) {
 	case "type_identifier":
-		return l.dtsMember(l.dtsLocal(f, tsIdent(t.Text(f.src)), depth), name, depth+1).decls
+		return l.dtsMember(l.dtsLocal(f, imports.TSIdent(t.Text(f.src)), depth), name, depth+1).decls
 	case "generic_type":
 		if n := t.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "type_identifier" {
 			return l.dtsTypeMembers(f, n, name, depth)
@@ -786,9 +777,9 @@ func (l *libraryLookup) dtsModule(f *dtsFile, source string) *dtsFile {
 		return l.dtsRelative(f, source)
 	}
 
-	name, sub := splitPackage(source)
+	name, sub := imports.SplitPackage(source)
 	switch {
-	case name == "" || strings.HasPrefix(source, "node:") || nodeBuiltins[name]:
+	case name == "" || strings.HasPrefix(source, "node:") || imports.NodeBuiltins[name]:
 		return nil
 	case name == f.pkg.name:
 		return l.packageTypes(f.pkg, sub)

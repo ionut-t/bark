@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 )
 
 func TestDeclarations_Go(t *testing.T) {
@@ -187,8 +189,8 @@ func TestModifiedLinesFromDiff_PathWithSpaceEndsWithTab(t *testing.T) {
 		" \n"
 
 	assert.Equal(t, map[string][]int{"my file.go": {2}}, ModifiedLinesFromDiff(diffText))
-	assert.Equal(t, map[string]bool{"my file.go": true}, changedFiles(diffText))
-	assert.Equal(t, map[string]map[int]bool{"my file.go": {2: true}}, addedLines(diffText))
+	assert.Equal(t, map[string]bool{"my file.go": true}, diffs.ChangedFiles(diffText))
+	assert.Equal(t, map[string]map[int]bool{"my file.go": {2: true}}, diffs.AddedLines(diffText))
 }
 
 func TestModifiedLinesFromDiff_ConsecutiveDeletionsDeduped(t *testing.T) {
@@ -1125,7 +1127,7 @@ func TestIsTestPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.wantPath, isTestPath(tt.path))
+			assert.Equal(t, tt.wantPath, diffs.IsTestPath(tt.path))
 			assert.Equal(t, tt.wantFile, isTestFile(tt.path))
 		})
 	}

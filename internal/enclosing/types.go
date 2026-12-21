@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
+
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 )
 
 // Type lookups: the types a change uses, the types in the signatures of
@@ -177,7 +179,7 @@ func typeRefs(fam string, n *node, lang *gotreesitter.Language, src []byte) []ca
 	}
 	var out []call
 	add := func(c call) {
-		if isIdent(c.name) {
+		if imports.IsIdent(c.name) {
 			out = append(out, c)
 		}
 	}
@@ -446,12 +448,12 @@ func classesKnown(fam string, ty *node, lang *gotreesitter.Language, src []byte)
 			addQualified(ty.ChildByFieldName("object", lang), ty.ChildByFieldName("attribute", lang), src, func(c call) { out = append(out, c) })
 			return out, len(out) > 0
 		case "string": // a forward reference: "Store", "models.Store"
-			for _, s := range descendants(ty, lang, "string_content") {
+			for _, s := range imports.Descendants(ty, lang, "string_content") {
 				q, name, ok := strings.Cut(s.Text(src), ".")
 				switch {
-				case !ok && isIdent(q):
+				case !ok && imports.IsIdent(q):
 					return []call{{name: q, kind: refType}}, true
-				case ok && isIdent(q) && isIdent(name):
+				case ok && imports.IsIdent(q) && imports.IsIdent(name):
 					return []call{{qualifier: q, name: name, kind: refType}}, true
 				}
 			}
@@ -585,7 +587,7 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 					ps := m.ChildByFieldName("parameters", lang)
 					for j := 0; ps != nil && j < ps.NamedChildCount(); j++ {
 						p := ps.NamedChild(j)
-						if hasChild(p, lang, "accessibility_modifier") {
+						if imports.HasChild(p, lang, "accessibility_modifier") {
 							add(text(p.ChildByFieldName("pattern", lang)), p, typeRefs(fam, p, lang, src))
 							setExact(out, text(p.ChildByFieldName("pattern", lang)), classesOf(fam, p.ChildByFieldName("type", lang), lang, src))
 						}
@@ -638,7 +640,7 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 					if d.Type(lang) != "decorator" {
 						continue
 					}
-					for _, s := range descendants(d, lang, "string_content") {
+					for _, s := range imports.Descendants(d, lang, "string_content") {
 						if isName(s.Text(src)) {
 							add(s.Text(src), m, nil)
 							last(s.Text(src)).validated = true
@@ -681,7 +683,7 @@ func pyInstanceFields(fn *node, lang *gotreesitter.Language, src []byte, add fun
 			}
 		}
 	}
-	for _, a := range descendants(fn.ChildByFieldName("body", lang), lang, "assignment") {
+	for _, a := range imports.Descendants(fn.ChildByFieldName("body", lang), lang, "assignment") {
 		l := a.ChildByFieldName("left", lang)
 		if l == nil || l.Type(lang) != "attribute" {
 			continue
@@ -714,7 +716,7 @@ func derivedValue(v *node, lang *gotreesitter.Language) bool {
 		}
 	}
 
-	return len(descendants(v, lang, "this", "arrow_function", "function_expression")) > 0
+	return len(imports.Descendants(v, lang, "this", "arrow_function", "function_expression")) > 0
 }
 
 // injected returns the classes a TypeScript field's initializer is made
@@ -729,7 +731,7 @@ func injected(v *node, lang *gotreesitter.Language, src []byte) []call {
 			out = append(out, call{name: n.Text(src), kind: refType})
 		}
 	}
-	for _, c := range append(descendants(v, lang, "call_expression", "new_expression"), v) {
+	for _, c := range append(imports.Descendants(v, lang, "call_expression", "new_expression"), v) {
 		switch c.Type(lang) {
 		case "new_expression":
 			capital(c.ChildByFieldName("constructor", lang))
@@ -741,37 +743,6 @@ func injected(v *node, lang *gotreesitter.Language, src []byte) []call {
 			}
 		}
 	}
-	return out
-}
-
-func hasChild(n *node, lang *gotreesitter.Language, t string) bool {
-	for i := 0; i < n.NamedChildCount(); i++ {
-		if n.NamedChild(i).Type(lang) == t {
-			return true
-		}
-	}
-	return false
-}
-
-// descendants returns the nodes of the types below n, outermost first.
-func descendants(n *node, lang *gotreesitter.Language, types ...string) []*node {
-	if n == nil {
-		return nil
-	}
-	var out []*node
-	var walk func(n *node)
-	walk = func(n *node) {
-		for i := 0; i < n.ChildCount(); i++ {
-			c := n.Child(i)
-			for _, t := range types {
-				if c.Type(lang) == t {
-					out = append(out, c)
-				}
-			}
-			walk(c)
-		}
-	}
-	walk(n)
 	return out
 }
 
@@ -931,7 +902,7 @@ func pyValueClass(a *node, lang *gotreesitter.Language, src []byte) []call {
 		return classesOf(famPython, ann, lang, src) // x: Any = Store() isn't known to be a Store
 	}
 	if r := a.ChildByFieldName("right", lang); r != nil && r.Type(lang) == "call" {
-		if c, ok := readCall(r.ChildByFieldName("function", lang), lang, src); ok && (c.qualifier == "" || isIdent(c.qualifier)) {
+		if c, ok := readCall(r.ChildByFieldName("function", lang), lang, src); ok && (c.qualifier == "" || imports.IsIdent(c.qualifier)) {
 			c.kind = refCall
 			return []call{c}
 		}

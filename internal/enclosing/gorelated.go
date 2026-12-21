@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
@@ -249,7 +250,7 @@ func (r *related) goCallerPieces(
 		}
 		seen[key] = s
 
-		if isTestPath(cs.Path) {
+		if diffs.IsTestPath(cs.Path) {
 			test = append(test, s)
 		} else {
 			prod = append(prod, s)

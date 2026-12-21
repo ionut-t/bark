@@ -1,17 +1,13 @@
 package enclosing
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf16"
-	"unicode/utf8"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/odvcencio/gotreesitter"
 	"go.yaml.in/yaml/v3"
@@ -23,41 +19,6 @@ import (
 // name, linked by the importer's package.json) and barrel files (export *
 // from), instead of by grep. That finds the right declaration of a common
 // name like Project, and one imported under an alias.
-
-// tsImport is a name a file imports: the module and the name it exports
-// ("default", or "*" for import * as ns).
-type tsImport struct{ source, name string }
-
-// tsReexport is export { name as as } from 'source', or, if namespace,
-// export * as as from 'source'.
-type tsReexport struct {
-	source, name, as string
-	namespace        bool
-}
-
-// tsModule is what a TypeScript file imports and exports.
-type tsModule struct {
-	// decoded reports whether local names are decoded here (cl\u0069ent
-	// as client), as in a declaration file, whose every name Bark reads
-	// decoded; else as written: a repository file's names were decoded
-	// before it was parsed (see respell).
-	decoded   bool
-	imports   map[string]tsImport // by local name
-	reexports []tsReexport
-	// exportAll are the modules of export * from.
-	exportAll []string
-	// localExports maps export { a as b } (without from) b to a.
-	localExports map[string]string
-	// defaultName is the declaration export default names.
-	defaultName string
-	// hasDefault reports whether the module declares a default export in
-	// any form: export default (of a name, an anonymous declaration or an
-	// expression), export { a as default }, or a re-export as default.
-	hasDefault bool
-	// values are the identifiers passed as values, by line: arguments,
-	// array elements and property values, such as f in map(f) or { f }.
-	values map[int][]call
-}
 
 // isTSValue reports whether n, an identifier, is passed as a value: an
 // argument, an array element or a property's value.
@@ -86,8 +47,8 @@ func (r *related) importedFunctions(f *parsedFile, line int) []ref {
 		return nil
 	}
 	var out []ref
-	for _, c := range f.ts.values[line] {
-		if imp, ok := f.ts.imports[c.name]; !ok || imp.name == "*" || f.shadows(c.name, c.line, c.col) {
+	for _, c := range f.tsValues[line] {
+		if imp, ok := f.ts.Imports[c.name]; !ok || imp.Name == "*" || f.shadows(c.name, c.line, c.col) {
 			continue
 		}
 		ds, _ := r.resolveImport(c, f)
@@ -96,162 +57,6 @@ func (r *related) importedFunctions(f *parsedFile, line int) []ref {
 		}
 	}
 	return out
-}
-
-// readTSModule records n, a top-level import or export statement, in m.
-func readTSModule(m *tsModule, n *node, lang *gotreesitter.Language, src []byte) {
-	t := n.Type(lang)
-	source := ""
-	if s := n.ChildByFieldName("source", lang); s != nil {
-		source = strings.Trim(s.Text(src), "'\"`")
-	}
-	// text returns the local name n spells: decoded, or as written; see
-	// tsModule.decoded.
-	text := func(n *node) string {
-		if n == nil {
-			return ""
-		}
-		if m.decoded {
-			return tsIdent(n.Text(src))
-		}
-		return n.Text(src)
-	}
-	switch t {
-	case "import_statement":
-		if source == "" {
-			return
-		}
-		for _, c := range descendants(n, lang, "import_clause") {
-			for i := 0; i < c.NamedChildCount(); i++ {
-				switch k := c.NamedChild(i); k.Type(lang) {
-				case "identifier":
-					m.imports[text(k)] = tsImport{source, "default"}
-				case "namespace_import":
-					if id := firstCode(k, lang); id != nil {
-						m.imports[text(id)] = tsImport{source, "*"}
-					}
-				case "named_imports":
-					for _, s := range descendants(k, lang, "import_specifier") {
-						nameNode := s.ChildByFieldName("name", lang)
-						name, ok := tsExportName(nameNode, lang, src)
-						if !ok || name == "*" {
-							continue // "*" would read as import * as: unknown
-						}
-
-						alias := text(s.ChildByFieldName("alias", lang))
-						if alias == "" {
-							alias = text(nameNode)
-						}
-						m.imports[alias] = tsImport{source, name}
-					}
-				}
-			}
-		}
-	case "export_statement":
-		isDefault := false
-		for i := 0; i < n.ChildCount(); i++ {
-			if c := n.Child(i); !c.IsNamed() && c.Text(src) == "default" {
-				isDefault = true
-			}
-		}
-		if isDefault {
-			m.hasDefault = true
-			if d := n.ChildByFieldName("declaration", lang); d != nil {
-				m.defaultName = text(d.ChildByFieldName("name", lang))
-			} else if v := n.ChildByFieldName("value", lang); v != nil && v.Type(lang) == "identifier" {
-				m.defaultName = text(v)
-			}
-			return
-		}
-		clauses := descendants(n, lang, "export_clause")
-		switch {
-		case len(clauses) > 0:
-			for _, s := range descendants(clauses[0], lang, "export_specifier") {
-				// The name is a local binding, as written, unless from
-				// names another module's export; as is this module's
-				// export name.
-				nameNode := s.ChildByFieldName("name", lang)
-				exportName, ok := tsExportName(nameNode, lang, src)
-				name := exportName
-				if source == "" {
-					name = text(nameNode)
-					ok = ok && nameNode.Type(lang) != "string"
-				}
-				as, asOK := exportName, ok
-				if a := s.ChildByFieldName("alias", lang); a != nil {
-					as, asOK = tsExportName(a, lang, src)
-				}
-
-				if !ok || !asOK {
-					// A name Bark can't read may be default: never the
-					// module itself as a synthetic default.
-					m.hasDefault = true
-					continue
-				}
-
-				if as == "default" {
-					m.hasDefault = true
-				}
-
-				if source != "" {
-					m.reexports = append(m.reexports, tsReexport{source: source, name: name, as: as})
-				} else {
-					m.localExports[as] = name
-				}
-			}
-		case source == "":
-		case hasChild(n, lang, "namespace_export"):
-			as, ok := tsExportName(firstCode(firstNamed(n, lang, "namespace_export"), lang), lang, src)
-
-			if !ok || as == "default" {
-				m.hasDefault = true
-			}
-
-			if ok {
-				m.reexports = append(m.reexports, tsReexport{source: source, as: as, namespace: true})
-			}
-		default:
-			m.exportAll = append(m.exportAll, source)
-		}
-	}
-}
-
-// tsExportName returns the module export name n spells, its escapes
-// decoded: an identifier (d\u0065fault), or a string literal
-// (export { a as "default" }). It reports false for one that isn't a
-// valid name. A string's escapes are decoded only here: parse decodes
-// only identifiers.
-func tsExportName(n *node, lang *gotreesitter.Language, src []byte) (string, bool) {
-	if n == nil {
-		return "", false
-	}
-
-	if n.Type(lang) != "string" {
-		text := n.Text(src)
-		if !strings.Contains(text, "\\") {
-			return text, true
-		}
-		return jsUnescape(text)
-	}
-
-	text := n.Text(src)
-	if len(text) < 2 {
-		return "", false
-	}
-	return jsUnescape(text[1 : len(text)-1])
-}
-
-// tsIdent returns the name the identifier text spells, its escapes
-// (cl\u0069ent) decoded; text that doesn't decode is returned as it is,
-// to match nothing it doesn't spell.
-func tsIdent(text string) string {
-	if !strings.Contains(text, "\\") {
-		return text
-	}
-	if s, ok := jsUnescape(text); ok {
-		return s
-	}
-	return text
 }
 
 // tsSpelling returns the name the identifier n spells, its escapes
@@ -266,9 +71,9 @@ func tsSpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 	if !strings.Contains(text, `\`) {
 		return "", false, false
 	}
-	name, ok = jsUnescape(text)
+	name, ok = imports.JSUnescape(text)
 	bare := strings.TrimPrefix(name, "#") // a private name
-	if !ok || !isIdent(bare) {
+	if !ok || !imports.IsIdent(bare) {
 		return "", false, false
 	}
 	return name, jsKeywords[bare], true
@@ -285,113 +90,6 @@ var jsKeywords = set("break", "case", "catch", "class", "const", "continue", "de
 	"module", "global", "keyof", "infer", "is", "asserts", "satisfies", "accessor", "override", "out", "unique",
 	"any", "unknown", "never", "object", "symbol", "bigint", "number", "string", "boolean", "constructor", "using")
 
-// firstCode returns n's first named child that isn't a comment, or nil.
-func firstCode(n *node, lang *gotreesitter.Language) *node {
-	if n == nil {
-		return nil
-	}
-	for i := 0; i < n.NamedChildCount(); i++ {
-		if c := n.NamedChild(i); c.Type(lang) != "comment" {
-			return c
-		}
-	}
-	return nil
-}
-
-// jsUnescape decodes the escapes of s, a JavaScript string literal's
-// content in strict mode code (a module). It reports false for a string
-// strict mode rejects (an octal escape, a bad hex escape) and for one
-// with a lone surrogate, which no module export name holds.
-func jsUnescape(s string) (string, bool) {
-	var units []uint16
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		if r != '\\' {
-			units = utf16.AppendRune(units, r)
-			continue
-		}
-		if i >= len(s) {
-			return "", false
-		}
-		r, size = utf8.DecodeRuneInString(s[i:])
-		i += size
-		switch r {
-		case '\n', '\u2028', '\u2029':
-		case '\r':
-			if i < len(s) && s[i] == '\n' {
-				i++
-			}
-		case 'b':
-			units = append(units, '\b')
-		case 'f':
-			units = append(units, '\f')
-		case 'n':
-			units = append(units, '\n')
-		case 'r':
-			units = append(units, '\r')
-		case 't':
-			units = append(units, '\t')
-		case 'v':
-			units = append(units, '\v')
-		case '0':
-			if i < len(s) && s[i] >= '0' && s[i] <= '9' {
-				return "", false
-			}
-			units = append(units, 0)
-		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
-			return "", false
-		case 'x':
-			v, err := strconv.ParseUint(s[i:min(i+2, len(s))], 16, 8)
-			if err != nil || i+2 > len(s) {
-				return "", false
-			}
-			units = append(units, uint16(v))
-			i += 2
-		case 'u':
-			var hex string
-			if strings.HasPrefix(s[i:], "{") {
-				end := strings.IndexByte(s[i:], '}')
-				if end < 2 {
-					return "", false
-				}
-				hex, i = s[i+1:i+end], i+end+1
-			} else {
-				if i+4 > len(s) {
-					return "", false
-				}
-				hex, i = s[i:i+4], i+4
-			}
-			v, err := strconv.ParseUint(hex, 16, 32)
-			if err != nil || v > unicode.MaxRune || strings.ContainsAny(hex, "+-") {
-				return "", false
-			}
-			if v > 0xFFFF {
-				units = utf16.AppendRune(units, rune(v))
-			} else {
-				units = append(units, uint16(v))
-			}
-		default:
-			units = utf16.AppendRune(units, r)
-		}
-	}
-
-	// A lone surrogate: a high one not followed by a low one, or a low one
-	// on its own.
-	for i := 0; i < len(units); i++ {
-		switch u := rune(units[i]); {
-		case u >= 0xD800 && u < 0xDC00:
-			if i+1 >= len(units) || units[i+1] < 0xDC00 || units[i+1] > 0xDFFF {
-				return "", false
-			}
-			i++
-		case u >= 0xDC00 && u <= 0xDFFF:
-			return "", false
-		}
-	}
-	return string(utf16.Decode(units)), true
-}
-
 // maxExportDepth caps how many module and name pairs a lookup visits
 // through re-exports. It counts every file export * fans out to, not the
 // length of a chain: a library's barrel of barrels visits hundreds
@@ -407,7 +105,7 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 		return nil, false
 	}
 	key := from.path + "\x00" + c.qualifier + "\x00" + c.name + "\x00" + string(rune('0'+c.kind))
-	var local *pyImport
+	var local *imports.PyImport
 	if from.py != nil {
 		var shadowed bool
 		local, shadowed = from.pyLocal(c)
@@ -415,7 +113,7 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 			return nil, false // a parameter or local: no import tells
 		}
 		if local != nil {
-			key += "\x00" + local.module + "\x00" + local.name
+			key += "\x00" + local.Module + "\x00" + local.Name
 		}
 	}
 	if res, ok := r.imported[key]; ok {
@@ -426,34 +124,34 @@ func (r *related) resolveImport(c call, from *parsedFile) ([]decl, bool) {
 	return res, res != nil
 }
 
-func (r *related) resolveImportUncached(c call, from *parsedFile, local *pyImport) []decl {
+func (r *related) resolveImportUncached(c call, from *parsedFile, local *imports.PyImport) []decl {
 	if from.py != nil {
 		return r.resolvePyImport(c, from, local)
 	}
 	var source, name string
 	if c.qualifier != "" {
-		imp, ok := from.ts.imports[c.qualifier]
+		imp, ok := from.ts.Imports[c.qualifier]
 		if !ok {
 			return r.objectMembers(exported(from, c.qualifier, refValue), c.name)
 		}
-		if imp.name != "*" {
+		if imp.Name != "*" {
 			// A member of an imported object: api.fixtures().
-			mod := r.resolveModule(from.path, imp.source)
+			mod := r.resolveModule(from.path, imp.Source)
 			if mod == "" {
 				return nil
 			}
-			return r.objectMembers(r.findExport(mod, imp.name, refValue, map[string]bool{}), c.name)
+			return r.objectMembers(r.findExport(mod, imp.Name, refValue, map[string]bool{}), c.name)
 		}
-		source, name = imp.source, c.name
+		source, name = imp.Source, c.name
 	} else {
-		imp, ok := from.ts.imports[c.name]
+		imp, ok := from.ts.Imports[c.name]
 		if !ok {
 			return exported(from, c.name, c.kind)
 		}
-		if imp.name == "*" {
+		if imp.Name == "*" {
 			return nil
 		}
-		source, name = imp.source, imp.name
+		source, name = imp.Source, imp.Name
 	}
 	mod := r.resolveModule(from.path, source)
 	if mod == "" {
@@ -506,9 +204,9 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 	}
 	if name == "default" {
 		switch {
-		case f.ts.defaultName != "":
-			return r.findLocal(p, f, f.ts.defaultName, k, seen)
-		case !f.ts.hasDefault:
+		case f.ts.DefaultName != "":
+			return r.findLocal(p, f, f.ts.DefaultName, k, seen)
+		case !f.ts.HasDefault:
 			return nil
 		}
 		// Else export { a as default }, with or without from, below.
@@ -521,29 +219,29 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 	}
 	// An export list's name (export { Real as Thing }, with or without
 	// from) is Thing whatever else the file calls so.
-	if orig, ok := f.ts.localExports[name]; ok {
+	if orig, ok := f.ts.LocalExports[name]; ok {
 		return r.findLocal(p, f, orig, k, seen)
 	}
-	for _, re := range f.ts.reexports {
-		if re.as == name {
-			if re.namespace {
+	for _, re := range f.ts.Reexports {
+		if re.As == name {
+			if re.Namespace {
 				return nil // a namespace, not a declaration
 			}
-			return follow(re.source, re.name)
+			return follow(re.Source, re.Name)
 		}
 	}
 	if ds := exported(f, name, k); len(ds) > 0 {
 		return ds
 	}
-	if imp, ok := f.ts.imports[name]; ok && imp.name != "*" {
-		return follow(imp.source, imp.name)
+	if imp, ok := f.ts.Imports[name]; ok && imp.Name != "*" {
+		return follow(imp.Source, imp.Name)
 	}
 
 	if name == "default" {
 		return nil // export * re-exports no default
 	}
 
-	for _, src := range f.ts.exportAll {
+	for _, src := range f.ts.ExportAll {
 		if ds := follow(src, name); len(ds) > 0 {
 			return ds
 		}
@@ -559,9 +257,9 @@ func (r *related) findLocal(p string, f *parsedFile, name string, k refKind, see
 		return ds
 	}
 
-	if imp, ok := f.ts.imports[name]; ok && imp.name != "*" {
-		if mod := r.resolveModule(p, imp.source); mod != "" {
-			return r.findExport(mod, imp.name, k, seen)
+	if imp, ok := f.ts.Imports[name]; ok && imp.Name != "*" {
+		if mod := r.resolveModule(p, imp.Source); mod != "" {
+			return r.findExport(mod, imp.Name, k, seen)
 		}
 	}
 
@@ -613,12 +311,12 @@ func (r *related) tsPackageImport(from, source string) bool {
 		return true
 	}
 
-	name, _ := splitPackage(source)
+	name, _ := imports.SplitPackage(source)
 	if name == "" || len(r.workspacePackages()[name]) > 0 {
 		return false
 	}
 
-	if nodeBuiltins[name] {
+	if imports.NodeBuiltins[name] {
 		return true
 	}
 
@@ -630,13 +328,6 @@ func (r *related) tsPackageImport(from, source string) bool {
 	return r.registryDeps[name]
 }
 
-// nodeBuiltins are Node's built-in modules that may be imported without
-// the node: prefix.
-var nodeBuiltins = set("assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
-	"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
-	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
-	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
-
 // packageJSON reads dir's package.json, or returns nil without one.
 func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 	if pj, ok := r.packageJSONs[dir]; ok {
@@ -647,7 +338,7 @@ func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 		pj = &manifest.PackageJSON{}
 		var err error
 		if err = json.Unmarshal(src, pj); err == nil {
-			pj.ExportsOrdered, err = decodeOrdered(pj.Exports)
+			pj.ExportsOrdered, err = imports.DecodeOrdered(pj.Exports)
 		}
 
 		if err != nil {
@@ -719,7 +410,7 @@ func registrySpec(spec string) bool {
 // a file of a workspace package, or "": see linkedPackage and
 // packageEntry.
 func (r *related) workspaceModule(from, source string) string {
-	name, sub := splitPackage(source)
+	name, sub := imports.SplitPackage(source)
 	if name == "" {
 		return ""
 	}
@@ -1108,16 +799,16 @@ func globSegments(glob string) []string {
 // unknown kind, an entry that differs by kind.
 func (r *related) packageEntry(dir, sub, kind string) string {
 	pkg := r.packageJSON(dir)
-	if target, star, ok := exportsEntry(pkg.ExportsOrdered, sub); ok {
+	if target, star, ok := imports.ExportsEntry(pkg.ExportsOrdered, sub); ok {
 		switch kind {
 		case "import":
-			return r.firstFile(dir, conditionTargets(target, star, importConditions))
+			return r.firstFile(dir, imports.ConditionTargets(target, star, imports.ImportConditions))
 		case "require":
-			return r.firstFile(dir, conditionTargets(target, star, requireConditions))
+			return r.firstFile(dir, imports.ConditionTargets(target, star, imports.RequireConditions))
 		}
 
-		esm := r.firstFile(dir, conditionTargets(target, star, importConditions))
-		cjs := r.firstFile(dir, conditionTargets(target, star, requireConditions))
+		esm := r.firstFile(dir, imports.ConditionTargets(target, star, imports.ImportConditions))
+		cjs := r.firstFile(dir, imports.ConditionTargets(target, star, imports.RequireConditions))
 		switch {
 		case esm == "":
 			return cjs
@@ -1225,175 +916,6 @@ func packageTarget(dir, target string) string {
 	}
 
 	return path.Join(dir, rest)
-}
-
-// splitPackage splits a bare module name into the package and the subpath
-// its exports would list: "@org/devkit/testing" is "@org/devkit" and
-// "./testing", "@org/devkit" is "@org/devkit" and ".".
-func splitPackage(source string) (name, sub string) {
-	parts := strings.SplitN(source, "/", 3)
-	n := 1
-
-	if strings.HasPrefix(source, "@") {
-		if len(parts) < 2 {
-			return "", ""
-		}
-		n = 2
-	}
-
-	name = strings.Join(parts[:min(n, len(parts))], "/")
-	if rest := strings.TrimPrefix(source, name); rest != "" {
-		return name, "." + rest
-	}
-
-	return name, "."
-}
-
-// The conditions TypeScript resolves exports with, for an importer that
-// is an ES module and for a CommonJS one.
-var (
-	importConditions  = []string{"types", "import", "node", "default"}
-	requireConditions = []string{"types", "require", "node", "default"}
-)
-
-// exportsEntry returns what a package.json's exports (decoded by
-// decodeOrdered) maps the subpath sub ("." or "./x") to, with the text a
-// pattern's * stands for, and false if there are no exports. A subpath
-// exports leaves out, or maps to null, gives nil. Of the patterns, the
-// longest before the * wins, then the longest, as in TypeScript.
-func exportsEntry(exports any, sub string) (any, string, bool) {
-	if exports == nil {
-		return nil, "", false
-	}
-
-	obj, ok := exports.(jsonObject)
-	isPaths := false
-	for _, m := range obj {
-		isPaths = isPaths || strings.HasPrefix(m.key, ".")
-	}
-
-	if !ok || !isPaths { // conditions or a path for "." alone
-		if sub == "." {
-			return exports, "", true
-		}
-
-		return nil, "", true
-	}
-
-	var best *jsonMember
-	star := ""
-	for i, m := range obj {
-		if m.key == sub && !strings.Contains(m.key, "*") {
-			return m.value, "", true
-		}
-
-		pre, suf, ok := strings.Cut(m.key, "*")
-		if !ok || strings.Contains(suf, "*") || !strings.HasPrefix(sub, pre) || !strings.HasSuffix(sub, suf) || len(sub) < len(pre)+len(suf) {
-			continue
-		}
-
-		if best == nil || len(pre) > strings.Index(best.key, "*") || len(pre) == strings.Index(best.key, "*") && len(m.key) > len(best.key) {
-			best, star = &obj[i], sub[len(pre):len(sub)-len(suf)]
-		}
-	}
-
-	if best == nil {
-		return nil, "", true
-	}
-
-	return best.value, star, true
-}
-
-// conditionTargets returns the paths an exports value can resolve to, in
-// the order TypeScript tries them: a path, each of a list, the matching
-// conditions in the manifest's order. * becomes star.
-func conditionTargets(v any, star string, conds []string) []string {
-	switch t := v.(type) {
-	case string:
-		return []string{strings.ReplaceAll(t, "*", star)}
-	case []any:
-		var out []string
-		for _, x := range t {
-			out = append(out, conditionTargets(x, star, conds)...)
-		}
-
-		return out
-	case jsonObject:
-		var out []string
-		for _, m := range t {
-			if slices.Contains(conds, m.key) {
-				out = append(out, conditionTargets(m.value, star, conds)...)
-			}
-		}
-
-		return out
-	}
-
-	return nil
-}
-
-// jsonObject is a JSON object with its members in order.
-type jsonObject []jsonMember
-
-type jsonMember struct {
-	key   string
-	value any
-}
-
-// decodeOrdered decodes JSON like json.Unmarshal into an any, but objects
-// as jsonObject, in order: exports conditions apply in the order written.
-// Empty input is nil.
-func decodeOrdered(src []byte) (any, error) {
-	if len(bytes.TrimSpace(src)) == 0 {
-		return nil, nil
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(src))
-	var value func() (any, error)
-	value = func() (any, error) {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-
-		switch tok {
-		case json.Delim('{'):
-			var obj jsonObject
-			for dec.More() {
-				k, err := dec.Token()
-				if err != nil {
-					return nil, err
-				}
-
-				v, err := value()
-				if err != nil {
-					return nil, err
-				}
-
-				obj = append(obj, jsonMember{k.(string), v})
-			}
-
-			_, err := dec.Token()
-			return obj, err
-		case json.Delim('['):
-			arr := []any{}
-			for dec.More() {
-				v, err := value()
-				if err != nil {
-					return nil, err
-				}
-
-				arr = append(arr, v)
-			}
-
-			_, err := dec.Token()
-			return arr, err
-		}
-
-		return tok, nil
-	}
-
-	return value()
 }
 
 // moduleFile returns the TypeScript or JavaScript file a module path
@@ -1559,25 +1081,25 @@ func (r *related) loadTsconfig(p string, depth int) (tsPaths, bool) {
 // pathsOrder returns the patterns of a tsconfig's compilerOptions.paths in
 // the order written.
 func pathsOrder(src []byte) []string {
-	v, err := decodeOrdered(manifest.StripJSONC(src))
+	v, err := imports.DecodeOrdered(manifest.StripJSONC(src))
 	if err != nil {
 		return nil
 	}
 
 	member := func(v any, key string) any {
-		obj, _ := v.(jsonObject)
+		obj, _ := v.(imports.JSONObject)
 		for _, m := range obj {
-			if m.key == key {
-				return m.value
+			if m.Key == key {
+				return m.Value
 			}
 		}
 		return nil
 	}
 
-	paths, _ := member(member(v, "compilerOptions"), "paths").(jsonObject)
+	paths, _ := member(member(v, "compilerOptions"), "paths").(imports.JSONObject)
 	var out []string
 	for _, m := range paths {
-		out = append(out, m.key)
+		out = append(out, m.Key)
 	}
 
 	return out

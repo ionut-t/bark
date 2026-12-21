@@ -368,30 +368,6 @@ func TestRelated_TsconfigPathsBase(t *testing.T) {
 	}
 }
 
-func TestJSUnescape(t *testing.T) {
-	for in, want := range map[string]string{
-		`default`:       "default",
-		`def\u0061ult`:  "default",
-		`\u{64}efault`:  "default",
-		`\x64efault`:    "default",
-		`d\efault`:      "default", // a needless escape is the character
-		`\'a\"`:         `'a"`,
-		"de\\\nfault":   "default", // a line continuation
-		"de\\\r\nfault": "default",
-		`\uD83D\uDE00`:  "\U0001F600",
-		`a\0`:           "a\x00",
-		`\t\n`:          "\t\n",
-	} {
-		got, ok := jsUnescape(in)
-		assert.True(t, ok, in)
-		assert.Equal(t, want, got, in)
-	}
-	for _, in := range []string{`\uD800`, `\uDE00a`, `\u{110000}`, `\u12`, `\x6`, `\1`, `\01`, `\08`, `a\`} {
-		_, ok := jsUnescape(in)
-		assert.False(t, ok, in)
-	}
-}
-
 // wsRepo is a pnpm workspace without tsconfig paths: packages/app imports
 // @org/devkit, a workspace package whose entry is a barrel. Other
 // libraries declare a Project of their own, too many for a lookup by name
@@ -789,59 +765,6 @@ func TestRelated_TypeScriptWideBarrels(t *testing.T) {
 	got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
 
 	assert.Equal(t, []string{"src/lib/z/project.ts:1-4 definition of Project"}, labels(got))
-}
-
-func TestSplitPackage(t *testing.T) {
-	for source, want := range map[string][2]string{
-		"@org/devkit":         {"@org/devkit", "."},
-		"@org/devkit/testing": {"@org/devkit", "./testing"},
-		"@org/devkit/a/b":     {"@org/devkit", "./a/b"},
-		"lodash":              {"lodash", "."},
-		"lodash/fp":           {"lodash", "./fp"},
-		"@org":                {"", ""},
-	} {
-		name, sub := splitPackage(source)
-		assert.Equal(t, want, [2]string{name, sub}, source)
-	}
-}
-
-func TestExportsEntry(t *testing.T) {
-	exports, err := decodeOrdered([]byte(`{
-  ".": { "types": "./index.d.ts", "default": "./index.js" },
-  "./a*": "./src/a/*.js",
-  "./ab*-very-long-suffix": "./long/*.js",
-  "./feature/*": "./src/*.ts",
-  "./feature/*.js": "./compat/*.ts",
-  "./lib/*": [{ "import": "./lib/*.mjs" }, "./lib/*.js"],
-  "./internal/*": null
-}`))
-	require.NoError(t, err)
-
-	for sub, want := range map[string][]string{
-		".":                      {"./index.d.ts", "./index.js"},
-		"./abc":                  {"./src/a/bc.js"},
-		"./abx-very-long-suffix": {"./long/x.js"},
-		"./feature/x.js":         {"./compat/x.ts"}, // a tie: the longer key
-		"./lib/x":                {"./lib/x.mjs", "./lib/x.js"},
-		"./internal/x":           nil,
-		"./unlisted":             nil,
-	} {
-		for range 20 { // map order must not matter
-			target, star, ok := exportsEntry(exports, sub)
-			require.True(t, ok, sub)
-			assert.Equal(t, want, conditionTargets(target, star, importConditions), sub)
-		}
-	}
-
-	conds, err := decodeOrdered([]byte(`{ "require": "./a.cjs", "default": "./a.js", "types": "./a.d.ts" }`))
-	require.NoError(t, err)
-	target, star, ok := exportsEntry(conds, ".")
-	require.True(t, ok)
-	assert.Equal(t, []string{"./a.js", "./a.d.ts"}, conditionTargets(target, star, importConditions), "in the manifest's order")
-	assert.Equal(t, []string{"./a.cjs", "./a.js", "./a.d.ts"}, conditionTargets(target, star, requireConditions))
-
-	_, _, ok = exportsEntry(nil, ".")
-	assert.False(t, ok)
 }
 
 func TestPackageTarget(t *testing.T) {

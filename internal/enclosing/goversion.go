@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
@@ -94,11 +95,11 @@ func changedGoDirs(diff string) []string {
 		seen[dir] = true
 	}
 
-	for p := range changedFiles(diff) {
+	for p := range diffs.ChangedFiles(diff) {
 		add(p)
 	}
-	for _, mv := range movedFiles(diff) {
-		add(mv.to)
+	for _, mv := range diffs.MovedFiles(diff) {
+		add(mv.To)
 	}
 
 	if len(seen) == 0 {

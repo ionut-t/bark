@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -409,7 +410,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 	}
 
-	for p, lines := range addedLines(diff) {
+	for p, lines := range diffs.AddedLines(diff) {
 		if !isDependencyFile(p) || isCargoDependencyFile(p) {
 			continue
 		}
@@ -501,12 +502,12 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 	}
 
-	for _, mv := range movedFiles(diff) {
+	for _, mv := range diffs.MovedFiles(diff) {
 		// A copy leaves its source in place.
-		if !isDependencyFile(mv.to) && (mv.copy || !isDependencyFile(mv.from)) {
+		if !isDependencyFile(mv.To) && (mv.Copy || !isDependencyFile(mv.From)) {
 			continue
 		}
-		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.to)
+		src, err := l.r.repo.NewSideFile(l.r.ctx, mv.To)
 		if err != nil {
 			known = false
 			continue
@@ -534,7 +535,7 @@ func deletedLines(diff string) map[string][]string {
 		case copied:
 		case !inHunk && strings.HasPrefix(l, "--- "):
 			// As the new side's header, a/ for b/.
-			file = strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")
+			file = strings.TrimPrefix(diffs.NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/")
 		case strings.HasPrefix(l, "@@ "):
 			inHunk = true
 		case inHunk && file != "" && strings.HasPrefix(l, "-"):
@@ -555,54 +556,10 @@ func deletedFiles(diff string) []string {
 		case strings.HasPrefix(l, "deleted file mode "):
 			deleted = true
 		case deleted && strings.HasPrefix(l, "--- "):
-			if p := strings.TrimPrefix(NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/"); p != "" {
+			if p := strings.TrimPrefix(diffs.NewFilePath("+++ "+strings.TrimPrefix(l, "--- ")), "a/"); p != "" {
 				out = append(out, p)
 			}
 			deleted = false
-		}
-	}
-	return out
-}
-
-// move is a file the diff renames or copies.
-type move struct {
-	from, to string
-	copy     bool
-}
-
-// movedFiles returns the files the diff renames or copies, from git's
-// extended headers ("rename from <path>", "copy to <path>"), whose paths
-// git may quote.
-func movedFiles(diff string) []move {
-	var out []move
-	var from string
-	inHunk, copied := false, false
-	unquote := func(p string) string {
-		if strings.HasPrefix(p, "\"") {
-			u, err := strconv.Unquote(p)
-			if err != nil {
-				return ""
-			}
-			return u
-		}
-		return p
-	}
-	for l := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(l, "diff --git "):
-			from, inHunk = "", false
-		case inHunk:
-		case strings.HasPrefix(l, "@@ "):
-			inHunk = true
-		case strings.HasPrefix(l, "rename from "):
-			from, copied = unquote(strings.TrimPrefix(l, "rename from ")), false
-		case strings.HasPrefix(l, "copy from "):
-			from, copied = unquote(strings.TrimPrefix(l, "copy from ")), true
-		case strings.HasPrefix(l, "rename to "), strings.HasPrefix(l, "copy to "):
-			_, to, _ := strings.Cut(l, " to ")
-			if to = unquote(to); from != "" && to != "" {
-				out = append(out, move{from, to, copied})
-			}
 		}
 	}
 	return out
@@ -755,14 +712,14 @@ func cargoDiffSections(diff string) []cargoDiffSection {
 				if raw == "/dev/null" {
 					cur.isNew = true
 				} else {
-					cur.oldPath = strings.TrimPrefix(NewFilePath("+++ "+raw), "a/")
+					cur.oldPath = strings.TrimPrefix(diffs.NewFilePath("+++ "+raw), "a/")
 				}
 			case strings.HasPrefix(l, "+++ "):
 				raw := strings.TrimPrefix(l, "+++ ")
 				if raw == "/dev/null" {
 					cur.isDeleted = true
 				} else {
-					cur.newPath = NewFilePath(l)
+					cur.newPath = diffs.NewFilePath(l)
 				}
 			case strings.HasPrefix(l, "@@ "):
 				inHunk = true

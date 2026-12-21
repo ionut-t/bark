@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/redact"
 )
@@ -197,7 +197,7 @@ func addedLines(diff string) map[string]corpus {
 			file = ""
 			continue
 		case strings.HasPrefix(l, "+++ "):
-			file = enclosing.NewFilePath(l)
+			file = diffs.NewFilePath(l)
 			continue
 		}
 		t := strings.TrimLeft(l, " ")
