@@ -890,6 +890,10 @@ func wordBounds(fam string) (start, end string) {
 // import { Badge as StatusBadge }, import Badge2 from './badge', from .ui
 // import badge as status_badge.
 func (r *related) importAliases(f *parsedFile, d decl) []string {
+	if f.rs != nil {
+		return f.rustAliases(r, d)
+	}
+
 	if !d.topLevel || d.owner != "" || f.path == d.path {
 		return nil
 	}
@@ -916,6 +920,26 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 			out = append(out, local)
 		}
 	}
+	slices.Sort(out)
+	return out
+}
+
+// rustAliases returns the names Rust use declarations of f bind to
+// something of d's name under another name (use crate::alpha::render as
+// draw), for the Rust function d. Where each leads is left to
+// rustPathReaches.
+func (f *parsedFile) rustAliases(r *related, d decl) []string {
+	if !r.rustModuleFn(d) {
+		return nil
+	}
+
+	var out []string
+	for local, us := range f.rs.uses {
+		if local != d.name && slices.ContainsFunc(us, func(u rustUse) bool { return u.segments[len(u.segments)-1] == d.name }) {
+			out = append(out, local)
+		}
+	}
+
 	slices.Sort(out)
 	return out
 }
@@ -981,13 +1005,13 @@ func (f *parsedFile) enclosing(line int) (decl, bool) {
 // fieldAt returns, when t is a type, its field whose declaration holds
 // line (a TypeScript field's value, a Python class attribute's), as a
 // declaration of its own. Of fields sharing the line, the one holding a
-// call at calls is; none when that can't be told.
+// call at calls is; none when two do, or when that can't be told.
 func (t decl) fieldAt(line int, calls []pos) (decl, bool) {
 	if !t.isType {
 		return decl{}, false
 	}
 
-	var onLine []decl
+	var onLine, holding []decl
 	for name, ms := range t.members {
 		for _, m := range ms {
 			if m.method || m.signature || line < m.start || m.end < line {
@@ -996,17 +1020,20 @@ func (t decl) fieldAt(line int, calls []pos) (decl, bool) {
 
 			fd := decl{path: t.path, name: name, start: m.start, end: m.end}
 			if m.at.line > 0 && slices.ContainsFunc(calls, (scope{m.at, m.endAt}).contains) {
-				return fd, true // fields don't overlap: only one holds it
+				holding = append(holding, fd)
 			}
 			onLine = append(onLine, fd)
 		}
 	}
 
-	if len(onLine) != 1 {
-		return decl{}, false
+	switch {
+	case len(holding) == 1:
+		return holding[0], true
+	case len(holding) == 0 && len(onLine) == 1:
+		return onLine[0], true
 	}
 
-	return onLine[0], true
+	return decl{}, false // two fields call it, or none can be told
 }
 
 // enclosingType returns the innermost type declaration around line, for a

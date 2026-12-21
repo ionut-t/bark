@@ -76,20 +76,22 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 		for i := range f.lines {
 			n := i + 1
 			line := f.code(n)
-			// The pattern misses a Rust turbofish (render::<u8>()) and a
-			// call whose ( is on the next line, which the parse finds; the
-			// parse misses calls in a Rust macro's arguments (print!,
-			// assert!), which the pattern finds, so either will do. In
+			// The pattern misses a call whose ( is on the next line and a
+			// Rust turbofish (render::<u8>()), which the parse finds. In
 			// JavaScript the parse decides: the pattern also matches tag
 			// prefixes (<Badge.Icon />, <Badge-icon />), type arguments
 			// (Array<Badge>), comparisons and one-line method definitions
-			// (api = { fixtures() {} }).
+			// (api = { fixtures() {} }). In Rust, the parsed calls and
+			// those in a macro's arguments do (see rustCallsOf): a struct
+			// literal of the name isn't a call.
 			parsed := f.callsName(n, d.name) || f.usesAlias(n, aliases)
 			var named bool
 			switch {
 			case f.ts != nil:
 				named = parsed
-			case f.py != nil || f.rs != nil:
+			case f.rs != nil:
+				named = len(f.rustCallsOf(n, append([]string{d.name}, aliases...)...)) > 0
+			case f.py != nil:
 				named = parsed || callRe.MatchString(line)
 			default:
 				named = callRe.MatchString(line) || (aliasRe != nil && aliasRe.MatchString(line) && f.usesAlias(n, aliases))
@@ -107,7 +109,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 				continue // another value of a local function's name
 			}
 
-			if r.otherReceiver(f, n, d) || r.otherFunction(f, n, d) {
+			if r.otherReceiver(f, n, d) || r.otherFunction(f, n, d, aliases) {
 				continue // a same-named method or imported function
 			}
 
@@ -504,7 +506,7 @@ func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
 		return false
 
 	case f.rs != nil:
-		return r.rustModuleFn(d) && slices.ContainsFunc(f.rustCallsOf(n, d.name), func(c call) bool {
+		return r.rustModuleFn(d) && slices.ContainsFunc(f.rustCallsOf(n, append([]string{d.name}, aliases...)...), func(c call) bool {
 			reaches, _ := r.rustPathReaches(f, c, d)
 			return reaches
 		})
@@ -567,22 +569,28 @@ func (r *related) defaultImporters(d decl, from *parsedFile) []string {
 		return nil
 	}
 
-	stem := strings.TrimSuffix(path.Base(d.path), path.Ext(d.path))
-	if stem == "index" {
-		stem = path.Base(path.Dir(d.path))
+	// An index is imported by its directory's name, or as ./index.
+	stems := []string{strings.TrimSuffix(path.Base(d.path), path.Ext(d.path))}
+	if stems[0] == "index" {
+		stems = append(stems, path.Base(path.Dir(d.path)))
 	}
 
-	if stem == d.name || stem == "." || stem == "/" {
-		return nil // grep already found them
+	var out []string
+	for _, stem := range stems {
+		if stem != d.name && stem != "." && stem != "/" { // else grep found them
+			out = append(out, r.grep(stem, from.spec.globs)...)
+		}
 	}
 
-	return r.grep(stem, from.spec.globs)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // methodReaches reports whether line n of f calls the TypeScript or
-// Python method d on a value whose type, as far as can be told, finds d
-// first: this.refresh() in d's class, or a value of a subclass that
-// doesn't override it.
+// Python method d on a value each of whose possible types, as far as can
+// be told, finds d first: this.refresh() in d's class, or a value of a
+// subclass that doesn't override it. A value that may be of a type from
+// outside the repository, or of another type of the repository, isn't.
 func (r *related) methodReaches(f *parsedFile, n int, d decl) bool {
 	for _, c := range f.uses[n] {
 		if c.name != d.name || !r.methodCall(f, c, c.line) {
@@ -590,7 +598,7 @@ func (r *related) methodReaches(f *parsedFile, n int, d decl) bool {
 		}
 
 		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
-		if rc.known && !rc.open && slices.ContainsFunc(rc.chains, func(ch chain) bool { return ch.findsFirst(d) }) {
+		if rc.known && !rc.open && !rc.outside && len(rc.chains) > 0 && !slices.ContainsFunc(rc.chains, func(ch chain) bool { return !ch.findsFirst(d) }) {
 			return true
 		}
 	}
@@ -655,12 +663,13 @@ func closeness(d, p string) int {
 // from a dynamic import, that module's. In Python, a function's own import
 // of the name is followed (resolveImport), and any other binding there (a
 // parameter, a local, the name bound twice) is another value. A Rust call
-// is another function's when it is a method call, a library's, or when its
-// path is the repository's and doesn't lead to d (see rustPathReaches).
-func (r *related) otherFunction(f *parsedFile, n int, d decl) bool {
+// (of d's name or a use alias of it) is another function's when it is a
+// method call, a library's, or when where it leads can be told and isn't
+// d (see rustPathReaches).
+func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) bool {
 	if f.rs != nil && r.rustModuleFn(d) {
 		seen := false
-		for _, c := range f.rustCallsOf(n, d.name) {
+		for _, c := range f.rustCallsOf(n, append([]string{d.name}, aliases...)...) {
 			seen = true
 
 			if c.qualifier != "" && !c.path {

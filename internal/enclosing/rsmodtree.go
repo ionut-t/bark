@@ -65,48 +65,70 @@ func (r *related) rustModuleFn(d decl) bool {
 // that name a module relative to the crate or the caller's module.
 var rustPathRoots = set("crate", "self", "super")
 
-// rustPathReaches reports, for c, a Rust call of d's name in f, whether
-// its path is a repository one (repo: see the top of this file) and, if
-// so, whether it leads to d in every crate f is a module of. A path that
-// can't be followed doesn't reach d.
+// rustPathReaches reports, for c, a Rust call in f of d's name or of a
+// use alias of it, whether where it leads can be told (repo: see the top
+// of this file) and, if so, whether it is d in every crate f is a module
+// of. A path that can't be followed doesn't reach d; nor does a method or
+// a struct literal, which a free function's name can't be.
 func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo bool) {
-	if f.rs == nil || (c.qualifier != "" && !c.path) || strings.HasPrefix(c.qualifier, "::") {
+	if f.rs == nil {
 		return false, false
 	}
 
+	if c.structLit || (c.qualifier != "" && !c.path) {
+		return false, true
+	}
+
+	q, leading := strings.CutPrefix(c.qualifier, "::")
 	segs := []string{c.name}
-	if c.qualifier != "" {
-		segs = append(strings.Split(c.qualifier, "::"), c.name)
+	if q != "" {
+		segs = append(strings.Split(q, "::"), c.name)
 	}
 
 	p := pos{c.line, c.col}
 	ms := f.rs.enclosingInlineMod(p)
 
-	segs, kind := f.rustRepoPath(ms, p, segs, len(segs) == 1 && !c.structLit)
-	if kind == rustPathNone {
-		return false, false
-	}
-
-	var claims []rustModPath
-	if kind == rustPathCrate {
-		m, ok := r.rustWorkspaceCrate(f.path, segs[0])
-		if !ok {
-			return false, false // a crate's from outside the repository
-		}
-		claims, segs = []rustModPath{m}, append([]string{"crate"}, segs[1:]...)
-	} else {
-		claims = r.rustModulesOf(f, ms)
+	kind := rustPathCrate
+	if !leading {
+		segs, kind = f.rustRepoPath(ms, p, segs, len(segs) == 1)
 	}
 
 	df := r.files[d.path]
-	if df == nil || df.rs == nil || len(claims) == 0 {
-		return false, true
+	if df == nil || df.rs == nil {
+		return false, kind != rustPathNone
 	}
 	want := rustLoc{d.path, df.rs.enclosingInlineMod(d.at)}
 
+	var claims []rustModPath
+	switch kind {
+	case rustPathNone:
+		return false, false
+
+	case rustPathItem:
+		// The module's own item of the name: d if it is d's module.
+		return rustLoc{f.path, ms} == want && segs[0] == d.name, true
+
+	case rustPathUnbound:
+		return false, true
+
+	case rustPathCrate:
+		m, ok := r.rustLibrary(f.path, segs[0])
+		if !ok || len(segs) < 2 {
+			return false, false // a crate's from outside the repository
+		}
+		claims, segs = []rustModPath{m}, append([]string{"crate"}, segs[1:]...)
+
+	default:
+		claims = r.rustModulesOf(f, ms)
+	}
+
+	if len(claims) == 0 {
+		return false, true
+	}
+
 	for _, m := range claims {
-		loc, ok := r.rustTarget(m, segs, 0)
-		if !ok || loc != want {
+		loc, name, ok := r.rustTarget(m, segs, 0)
+		if !ok || loc != want || name != d.name {
 			return false, true
 		}
 	}
@@ -114,35 +136,48 @@ func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo 
 	return true, true
 }
 
-// rustCallsOf returns the calls of name on line n of f: the parsed ones,
-// or, when there are none, those read from the line's text, as in a
-// macro's arguments (assert_eq!(a::render(), 1)), which the parse keeps as
-// tokens. A call read from the text is a path call with the path written
-// before the name, or a method call after a dot.
-func (f *parsedFile) rustCallsOf(n int, name string) []call {
+// rustCallsOf returns the calls on line n of f of names: the parsed
+// ones, struct literals aside, and those read from the text of a macro's
+// arguments (assert_eq!(a::render(), 1)), which the parse keeps as tokens.
+// A call read from the text is a path call with the path written before
+// the name, or a method call after a dot.
+func (f *parsedFile) rustCallsOf(n int, names ...string) []call {
 	var out []call
 	for _, c := range f.uses[n] {
-		if c.name == name {
+		if slices.Contains(names, c.name) && !c.structLit {
 			out = append(out, c)
 		}
 	}
 
-	if len(out) > 0 || n < 1 || n > len(f.lines) {
+	if n < 1 || n > len(f.lines) || !slices.ContainsFunc(f.rs.macroArgs, func(s scope) bool {
+		return s.start.line <= n && n <= s.end.line
+	}) {
 		return out
 	}
 
-	return rustTextCalls(f.code(n), n, name)
+	for _, name := range names {
+		for _, c := range rustTextCalls(f.code(n), n, name) {
+			if slices.ContainsFunc(f.rs.macroArgs, func(s scope) bool { return s.contains(pos{c.line, c.col}) }) {
+				out = append(out, c)
+			}
+		}
+	}
+
+	return out
 }
 
 // rustTextCallRe matches a call in Rust text: an optional dot before it
-// (a method call), the path before the name, and the name, then (. The
-// name is the third group, filled in by rustTextCalls. Not covered, so not
-// read: generic arguments in the path (a::<T>::f), turbofish calls,
-// raw identifiers (r#f) and a call split across lines.
-const rustTextCallRe = `(\.\s*)?((?:::)?(?:[A-Za-z_][A-Za-z0-9_]*::)*)\b(%s)\s*\(`
+// (a method call), the path before the name, spaces around :: allowed,
+// and the name, then (. The name is the third group, filled in by
+// rustTextCalls. Not read: generic arguments in the path (a::<T>::f) and
+// raw identifiers (r#f), which make the call unknown (see rustTextCalls),
+// and a call split across lines.
+const rustTextCallRe = `(\.\s*)?((?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*)\b(%s)\s*\(`
 
 // rustTextCalls returns the calls of name in line, line n of a Rust file
-// whose parse doesn't hold them (see rustCallsOf).
+// (see rustCallsOf). One whose path can't be read, after a generic
+// argument (a::<T>::f) or a raw identifier, is returned as a method call:
+// no free function's.
 func rustTextCalls(line string, n int, name string) []call {
 	re := regexp.MustCompile(strings.Replace(rustTextCallRe, "%s", regexp.QuoteMeta(name), 1))
 
@@ -153,11 +188,12 @@ func rustTextCalls(line string, n int, name string) []call {
 		}
 
 		c := call{name: name, line: n, col: m[0] + 1}
+		before := strings.TrimRight(line[:m[4]], " \t")
 		switch {
-		case m[2] >= 0:
-			c.qualifier = "?" // a method call on a value: its receiver isn't read
+		case m[2] >= 0, strings.HasSuffix(before, ">"), strings.HasSuffix(before, "#"):
+			c.qualifier = "?" // a method call, or a path that isn't read
 		case m[5] > m[4]:
-			c.qualifier = strings.TrimSuffix(line[m[4]:m[5]], "::")
+			c.qualifier = strings.TrimSuffix(strings.Join(strings.Fields(line[m[4]:m[5]]), ""), "::")
 			c.path = true
 		}
 
@@ -172,16 +208,14 @@ func isIdentByte(b byte) bool {
 	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
-// rustWorkspaceCrate returns the root module of the library of the
-// workspace crate ident names from the file from (see
-// manifest.Cargo.WorkspaceCrate), at its package's src/lib.rs.
-func (r *related) rustWorkspaceCrate(from, ident string) (rustModPath, bool) {
-	dir, ok := r.cargoLookup().WorkspaceCrate(from, ident)
+// rustLibrary returns the root module of the library of the repository
+// crate ident names from the file from (see manifest.Cargo.LibraryRoot).
+func (r *related) rustLibrary(from, ident string) (rustModPath, bool) {
+	root, ok := r.cargoLookup().LibraryRoot(from, ident)
 	if !ok {
 		return rustModPath{}, false
 	}
 
-	root := path.Join(dir, "src/lib.rs")
 	return rustModPath{root: root, loc: rustLoc{path: root}}, true
 }
 
@@ -189,32 +223,34 @@ func (r *related) rustWorkspaceCrate(from, ident string) (rustModPath, bool) {
 type rustPathKind uint8
 
 const (
-	rustPathNone  rustPathKind = iota // unknown, or not a path a module can tell
-	rustPathLocal                     // crate, self, super, or a module the caller declares
-	rustPathCrate                     // a crate's name: the first segment
+	rustPathNone    rustPathKind = iota // unknown: a glob may bind it
+	rustPathLocal                       // crate, self, super, or a module the caller's declares
+	rustPathCrate                       // a crate's name: the first segment
+	rustPathItem                        // a bare name the caller's module declares
+	rustPathUnbound                     // a bare name nothing binds, or a local binds
 )
 
 // rustRepoPath returns segs, a path written in module ms of f at p, with
 // the use declarations its first segment goes through replaced by their
-// paths, and where it then starts: with crate, self, super or a module ms
-// declares (rustPathLocal), or with a name nothing in ms binds, a crate's
-// (rustPathCrate, of more than one segment). A name a local or a glob may
-// bind, or a use of a crate's name alone, is rustPathNone.
+// paths, and where it then starts (see rustPathKind). The nearest binding
+// of the first segment at p decides: a use in a block before the module's
+// item of the name. A bare name is resolved in the value namespace
+// (wantValue), the first segment of a longer path in the type one.
 func (f *parsedFile) rustRepoPath(ms scope, p pos, segs []string, wantValue bool) ([]string, rustPathKind) {
 	if len(segs) == 0 {
 		return nil, rustPathNone
 	}
 
 	first := segs[0]
-	if rustPathRoots[first] || f.rs.declaresMod(ms, first) {
+	if rustPathRoots[first] {
 		return segs, rustPathLocal
 	}
 
-	res, lead, useScope, fromUse, _, ok := f.rs.resolveFirst(ms, first, p, wantValue)
+	res, lead, useScope, fromUse, globBlocked, ok := f.rs.resolveFirst(ms, first, p, wantValue)
 	for hops := 0; ok && fromUse && len(res) > 0; hops++ {
 		segs = append(slices.Clone(res), segs[1:]...)
 		if lead {
-			break // use ::other_crate::f
+			return segs, rustPathCrate // use ::other_crate::f
 		}
 
 		if hops >= maxRustAliasHops || (len(res) == 1 && res[0] == first) {
@@ -222,18 +258,64 @@ func (f *parsedFile) rustRepoPath(ms scope, p pos, segs []string, wantValue bool
 		}
 
 		first = segs[0]
-		if rustPathRoots[first] || f.rs.declaresMod(ms, first) {
+		if rustPathRoots[first] {
 			return segs, rustPathLocal
 		}
 
-		res, lead, useScope, fromUse, _, ok = f.rs.resolveUseAlias(ms, useScope, first)
+		res, lead, useScope, fromUse, globBlocked, ok = f.rs.resolveUseAlias(ms, useScope, first)
+		if !ok && !globBlocked && f.rs.declaresMod(ms, first) && f.rs.rootBinds(ms, first, pos{}, false) {
+			return segs, rustPathLocal // use alpha::render, alpha the module's
+		}
 	}
 
-	if !ok || len(segs) < 2 {
+	value := wantValue && len(segs) == 1
+	switch {
+	case globBlocked:
 		return nil, rustPathNone
+
+	case ok && len(segs) == 1:
+		return segs, rustPathUnbound // neither declared nor imported: not a module function
+
+	case ok:
+		return segs, rustPathCrate
+
+	case !f.rs.rootBinds(ms, first, p, value):
+		if value {
+			return segs, rustPathUnbound // a local, a parameter, a function in a block
+		}
+		return nil, rustPathNone
+
+	case len(segs) == 1:
+		return segs, rustPathItem
+
+	case f.rs.declaresMod(ms, first):
+		return segs, rustPathLocal
 	}
 
-	return segs, rustPathCrate
+	return nil, rustPathNone // a type's path (Shell::new)
+}
+
+// rootBinds reports whether the nearest binding of name at p in module ms,
+// in the value namespace or the type one, is an item at the module's root:
+// nothing in a block or function nearer. p zero is at the module's root.
+func (m *rustModule) rootBinds(ms scope, name string, p pos, wantValue bool) bool {
+	root := false
+	for _, s := range m.shadows[name] {
+		if s.modScope != ms || (wantValue && !s.isValue) || (!wantValue && !s.isTypeMod) {
+			continue
+		}
+
+		if s.scope == ms {
+			root = true
+			continue
+		}
+
+		if p != (pos{}) && rustScopeContains(s.scope, p) && (s.from == (pos{}) || s.from.atOrBefore(p)) {
+			return false
+		}
+	}
+
+	return root
 }
 
 // declaresMod reports whether module ms declares a module name.
@@ -243,17 +325,18 @@ func (m *rustModule) declaresMod(ms scope, name string) bool {
 }
 
 // rustTarget returns the module where segs, a repository path (see
-// rustRepoPath) written in module m, leads: where its last segment is
-// declared, through pub use re-exports.
-func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, bool) {
+// rustRepoPath) written in module m, leads, and the name it is declared
+// under there: its last segment, through pub use re-exports (pub use
+// a::preview as render leads to preview).
+func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, string, bool) {
 	abs, ok := rustAbsolute(m.segs, segs)
 	if !ok || len(abs) == 0 || depth > maxRustAliasHops {
-		return rustLoc{}, false
+		return rustLoc{}, "", false
 	}
 
 	at, ok := r.rustModuleAt(m.root, abs[:len(abs)-1])
 	if !ok {
-		return rustLoc{}, false
+		return rustLoc{}, "", false
 	}
 
 	name := abs[len(abs)-1]
@@ -268,9 +351,9 @@ func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, 
 
 	switch {
 	case len(uses) == 0:
-		return at.loc, true
+		return at.loc, name, true
 	case len(uses) > 1:
-		return rustLoc{}, false
+		return rustLoc{}, "", false
 	}
 
 	next, kind := uses[0].segments, rustPathCrate
@@ -282,13 +365,13 @@ func (r *related) rustTarget(m rustModPath, segs []string, depth int) (rustLoc, 
 	case rustPathLocal:
 		return r.rustTarget(at, next, depth+1)
 	case rustPathCrate:
-		// pub use other_crate::f: a workspace crate's, or another's.
-		if m, ok := r.rustWorkspaceCrate(at.loc.path, next[0]); ok && len(next) > 1 {
-			return r.rustTarget(m, append([]string{"crate"}, next[1:]...), depth+1)
+		// pub use other_crate::f: a repository crate's, or another's.
+		if lib, ok := r.rustLibrary(at.loc.path, next[0]); ok && len(next) > 1 {
+			return r.rustTarget(lib, append([]string{"crate"}, next[1:]...), depth+1)
 		}
 	}
 
-	return rustLoc{}, false
+	return rustLoc{}, "", false
 }
 
 // rustAbsolute returns segs, a repository path written in the module at
@@ -358,8 +441,8 @@ func (r *related) rustFileModules(p string) []rustModPath {
 	}
 
 	var out []rustModPath
-	if pkg, m := r.cargoLookup().NearestPackage(p); m != nil {
-		for _, root := range rustCrateRoots(pkg, p) {
+	if _, roots := r.cargoLookup().CrateRoots(p); len(roots) > 0 {
+		for _, root := range roots {
 			segs, ok := rustFileSegments(root, p)
 			if !ok {
 				continue
@@ -377,32 +460,6 @@ func (r *related) rustFileModules(p string) []rustModPath {
 	r.rsModules[p] = out
 
 	return out
-}
-
-// rustCrateRoots returns the crate roots of the package at pkg that may
-// hold p, by Cargo's conventions.
-func rustCrateRoots(pkg, p string) []string {
-	roots := []string{
-		path.Join(pkg, "src/lib.rs"),
-		path.Join(pkg, "src/main.rs"),
-		path.Join(pkg, "build.rs"),
-	}
-
-	for _, dir := range []string{"src/bin", "tests", "examples", "benches"} {
-		rel, ok := strings.CutPrefix(p, path.Join(pkg, dir)+"/")
-		if !ok {
-			continue
-		}
-
-		first, _, nested := strings.Cut(rel, "/")
-		if nested {
-			roots = append(roots, path.Join(pkg, dir, first, "main.rs"))
-		} else {
-			roots = append(roots, path.Join(pkg, dir, first))
-		}
-	}
-
-	return roots
 }
 
 // rustFileSegments returns the module path p has under the crate root

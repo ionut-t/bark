@@ -1752,12 +1752,13 @@ func TestRelated_MethodSignaturesAreNotCallers(t *testing.T) {
 		{
 			name: "rust trait",
 			repo: fakeRepo{
+				"Cargo.toml":  "[package]\nname = \"app\"\nedition = \"2021\"\n",
 				"src/app.rs":  "pub fn run(x: &str) -> String {\n    x.trim().to_owned()\n}\n",
-				"src/main.rs": "fn main() {\n    run(\"x\");\n}\n",
+				"src/main.rs": "mod app;\n\nuse app::run;\n\nfn main() {\n    run(\"x\");\n}\n",
 				"src/lib.rs":  "pub trait Runner {\n    fn run(x: &str) -> String;\n}\n",
 			},
 			file: "src/app.rs", change: "x.trim()",
-			want: []string{"src/main.rs:1-3 main calls run"},
+			want: []string{"src/main.rs:5-7 main calls run"},
 		},
 	}
 	for _, tt := range tests {
@@ -1830,12 +1831,13 @@ func TestRelated_CommentsAndStringsAreNotCallers(t *testing.T) {
 		{
 			name: "rust",
 			repo: fakeRepo{
+				"Cargo.toml":  "[package]\nname = \"app\"\nedition = \"2021\"\n",
 				"src/app.rs":  "pub fn run(x: &str) -> String {\n    x.trim().to_owned()\n}\n",
-				"src/main.rs": "fn main() {\n    run(\"x\");\n}\n",
-				"src/doc.rs":  "/// run(x) first\nfn doc() -> &'static str {\n    // run(x)\n    /* run(x) */\n    \"run() failed\"\n}\n",
+				"src/main.rs": "mod app;\nmod doc;\n\nuse app::run;\n\nfn main() {\n    run(\"x\");\n}\n",
+				"src/doc.rs":  "use crate::app::run;\n\n/// run(x) first\nfn doc() -> &'static str {\n    // run(x)\n    /* run(x) */\n    \"run() failed\"\n}\n",
 			},
 			file: "src/app.rs", change: "x.trim()",
-			want: []string{"src/main.rs:1-3 main calls run"},
+			want: []string{"src/main.rs:6-8 main calls run"},
 		},
 	}
 	for _, tt := range tests {
@@ -3746,12 +3748,15 @@ fn call_extern_crate() {
     serde_json::from_str("a");
 }
 `
-	const repoCaller = `fn call_repo() {
+	const repoCaller = `use crate::helper::from_str;
+
+fn call_repo() {
     from_str("a");
 }
 `
 	repo := fakeRepo{
 		"Cargo.toml":                 cargo,
+		"src/lib.rs":                 "mod helper;\nmod repo_caller;\n",
 		"src/helper.rs":              helper,
 		"src/lib_caller.rs":          libCaller,
 		"src/used_caller.rs":         usedLibCaller,
@@ -3765,5 +3770,5 @@ fn call_extern_crate() {
 
 	got := findRelated(t, repo, addDiff(repo, "src/helper.rs", line, line), RelatedOptions{})
 
-	assert.Equal(t, []string{"src/repo_caller.rs:1-3 call_repo calls from_str"}, labels(got))
+	assert.Equal(t, []string{"src/repo_caller.rs:3-5 call_repo calls from_str"}, labels(got))
 }

@@ -17,11 +17,10 @@ type Cargo struct {
 	// manifests caches parsed Cargo.toml files by directory (nil:
 	// none); deps caches resolved crates.io dependencies (Rust ident
 	// -> Cargo.toml crate name) by package directory; members caches
-	// workspace member crate idents, with their package directories
-	// ("" when two packages give one), by workspace root directory.
+	// workspace member crate idents by workspace root directory.
 	manifests map[string]*CargoManifest
 	deps      map[string]map[string]string
-	members   map[string]map[string]string
+	members   map[string]map[string]bool
 }
 
 // NewCargo returns the Cargo lookups of a repository: read reads a file
@@ -154,37 +153,30 @@ func (c *Cargo) WorkspaceRoot(pkgDir string, pkg *CargoManifest) (string, *Cargo
 }
 
 // workspaceMembers returns the normalized Rust crate identifiers of
-// every package belonging to the workspace at wsDir, with the package's
-// directory, or "" when two packages give the identifier.
-func (c *Cargo) workspaceMembers(wsDir string, ws *CargoManifest) map[string]string {
+// every package belonging to the workspace at wsDir.
+func (c *Cargo) workspaceMembers(wsDir string, ws *CargoManifest) map[string]bool {
 	if c.members == nil {
-		c.members = map[string]map[string]string{}
+		c.members = map[string]map[string]bool{}
 	}
 	if cached, ok := c.members[wsDir]; ok {
 		return cached
 	}
 
-	members := map[string]string{}
-	add := func(ident, dir string) {
-		if old, ok := members[ident]; ok && old != dir {
-			dir = ""
-		}
-		members[ident] = dir
-	}
-	addNames := func(m *CargoManifest, dir string) {
+	members := map[string]bool{}
+	addNames := func(m *CargoManifest) {
 		if m == nil || m.Invalid {
 			return
 		}
 		if m.Package != nil && m.Package.Name != "" {
-			add(RustCrateIdent(m.Package.Name), dir)
+			members[RustCrateIdent(m.Package.Name)] = true
 		}
 		if m.Lib != nil && m.Lib.Name != "" {
-			add(RustCrateIdent(m.Lib.Name), dir)
+			members[RustCrateIdent(m.Lib.Name)] = true
 		}
 	}
 
 	if ws.Package != nil {
-		addNames(ws, wsDir)
+		addNames(ws)
 	}
 
 	var candidates []string
@@ -215,7 +207,7 @@ func (c *Cargo) workspaceMembers(wsDir string, ws *CargoManifest) map[string]str
 		if !cargoMatchesAny(rel, ws.Workspace.Members) || cargoExcluded(rel, ws.Workspace.Exclude) {
 			continue
 		}
-		addNames(c.manifest(dir), dir)
+		addNames(c.manifest(dir))
 	}
 
 	c.members[wsDir] = members
@@ -608,30 +600,6 @@ func (c *Cargo) crates(from string) map[string]string {
 
 	c.deps[cacheKey] = out
 	return out
-}
-
-// WorkspaceCrate returns the directory of the package whose library the
-// Rust crate identifier ident names from the file from: a member of
-// from's workspace, or from's own package (its tests, benches and
-// binaries use its library by name). ok is false for any other crate, and
-// when two packages give the identifier.
-func (c *Cargo) WorkspaceCrate(from, ident string) (string, bool) {
-	pkgDir, pkg := c.NearestPackage(from)
-	if pkg == nil {
-		return "", false
-	}
-
-	if wsDir, ws, ok := c.WorkspaceRoot(pkgDir, pkg); ok {
-		dir := c.workspaceMembers(wsDir, ws)[ident]
-		return dir, dir != ""
-	}
-
-	own := RustCrateIdent(pkg.Package.Name)
-	if pkg.Lib != nil && pkg.Lib.Name != "" {
-		own = RustCrateIdent(pkg.Lib.Name)
-	}
-
-	return pkgDir, ident == own
 }
 
 // Crate returns the Cargo.toml crate name for the Rust crate

@@ -78,25 +78,48 @@ func TestCallers_RustRepositoryPaths(t *testing.T) {
 		{name: "a method of the name in a macro", caller: "fn caller(x: &X) {\n    assert_eq!(x.render(), 1);\n}\n"},
 		{name: "another module's in a macro", caller: "fn caller() {\n    assert_eq!(crate::beta::render(), 1);\n}\n"},
 		{name: "the function's path in a macro", caller: "fn caller() {\n    assert_eq!(crate::alpha::render(), 1);\n}\n", want: true},
+		{name: "a re-export of another function under the name", caller: "fn caller() -> u8 {\n    crate::facade::render()\n}\n"},
+		{name: "a bare call of the caller module's own function", caller: "fn render() -> u8 {\n    2\n}\n\nfn caller() -> u8 {\n    render()\n}\n"},
+		{name: "a bare call nothing binds", caller: "fn caller() -> u8 {\n    render()\n}\n"},
+		{
+			name:   "a block's use before the module's item of the name",
+			caller: "mod alpha {\n    pub fn render() -> u8 {\n        3\n    }\n}\n\nfn caller() -> u8 {\n    use crate::beta as alpha;\n    alpha::render()\n}\n",
+		},
+		{
+			name:   "a block's use of the function's module",
+			caller: "mod beta {\n    pub fn render() -> u8 {\n        3\n    }\n}\n\nfn caller() -> u8 {\n    use crate::alpha as beta;\n    beta::render()\n}\n",
+			want:   true,
+		},
+		{name: "a use alias of the function", caller: "use crate::alpha::render as draw;\n\nfn caller() -> u8 {\n    draw()\n}\n", want: true},
+		{name: "a use alias of another module's", caller: "use crate::beta::render as draw;\n\nfn caller() -> u8 {\n    draw()\n}\n"},
+		{
+			name:   "a macro's call beside a parsed one",
+			caller: "fn caller() {\n    crate::beta::render(); assert_eq!(crate::alpha::render(), 1);\n}\n",
+			want:   true,
+		},
+		{name: "a spaced path in a macro", caller: "fn caller() {\n    assert_eq!(crate :: beta :: render(), 1);\n}\n"},
+		{name: "the function's spaced path in a macro", caller: "fn caller() {\n    assert_eq!(crate :: alpha :: render(), 1);\n}\n", want: true},
 		{name: "a module with a path attribute", caller: "fn caller() -> u8 {\n    crate::gamma::render()\n}\n"},
 		{name: "a path through a missing module", caller: "fn caller() -> u8 {\n    crate::delta::render()\n}\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
-				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
-				"src/lib.rs":   "mod alpha;\nmod beta;\nmod app;\n#[path = \"other.rs\"]\nmod gamma;\n\npub use alpha::render;\n",
-				"src/alpha.rs": render,
-				"src/beta.rs":  render,
-				"src/other.rs": render,
-				"src/app.rs":   tt.caller,
+				"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"src/lib.rs":    "mod alpha;\nmod beta;\nmod app;\nmod facade;\n#[path = \"other.rs\"]\nmod gamma;\n\npub use alpha::render;\n",
+				"src/alpha.rs":  render + "\npub fn preview() -> u8 {\n    2\n}\n",
+				"src/facade.rs": "pub use crate::alpha::preview as render;\n",
+				"src/beta.rs":   render,
+				"src/other.rs":  render,
+				"src/app.rs":    tt.caller,
 			}
 
 			got := labels(findRelated(t, repo, addDiff(repo, "src/alpha.rs", 2, 2), RelatedOptions{}))
 
 			var want []string
 			if tt.want {
-				want = []string{fmt.Sprintf("src/app.rs:%d-%d caller calls render", lineOf(t, tt.caller, "fn caller"), lineOf(t, tt.caller, "fn caller")+2)}
+				start, end := fnLines(t, tt.caller, "fn caller")
+				want = []string{fmt.Sprintf("src/app.rs:%d-%d caller calls render", start, end)}
 			}
 			assert.Equal(t, want, got)
 		})
@@ -116,6 +139,8 @@ func TestCallers_RustModuleLayouts(t *testing.T) {
 		repo    fakeRepo
 		changed string
 		line    string // the changed line; "1" when empty
+		cargo   string // Cargo.toml, when not cargo
+		at      string // the caller's file, when not src/app.rs
 		want    bool
 	}{
 		{
@@ -176,6 +201,28 @@ func TestCallers_RustModuleLayouts(t *testing.T) {
 			changed: "src/ui/alpha.rs",
 		},
 		{
+			name:  "a binary Cargo doesn't discover",
+			cargo: cargo + "autobins = false\n",
+			repo: fakeRepo{
+				"src/main.rs":     "mod ui;\nmod app;\n\nfn main() {}\n",
+				"src/ui.rs":       "pub mod alpha;\n",
+				"src/ui/alpha.rs": render,
+			},
+			changed: "src/ui/alpha.rs",
+		},
+		{
+			name:  "a library at a path the manifest gives",
+			cargo: cargo + "\n[lib]\npath = \"lib/root.rs\"\n",
+			repo: fakeRepo{
+				"lib/root.rs":     "mod ui;\nmod app;\n",
+				"lib/ui.rs":       "pub mod alpha;\n",
+				"lib/ui/alpha.rs": render,
+			},
+			changed: "lib/ui/alpha.rs",
+			at:      "lib/app.rs",
+			want:    true,
+		},
+		{
 			name: "a module declared twice",
 			repo: fakeRepo{
 				"src/lib.rs":      "#[cfg(unix)]\nmod ui;\n#[cfg(not(unix))]\nmod ui;\nmod app;\n",
@@ -196,8 +243,9 @@ func TestCallers_RustModuleLayouts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.repo["Cargo.toml"] = cargo
-			tt.repo["src/app.rs"] = caller
+			at := cmp.Or(tt.at, "src/app.rs")
+			tt.repo["Cargo.toml"] = cmp.Or(tt.cargo, cargo)
+			tt.repo[at] = caller
 			match := cmp.Or(tt.line, "1")
 			line := lineOf(t, tt.repo[tt.changed], match)
 
@@ -205,7 +253,7 @@ func TestCallers_RustModuleLayouts(t *testing.T) {
 
 			var want []string
 			if tt.want {
-				want = []string{"src/app.rs:1-3 caller calls render"}
+				want = []string{at + ":1-3 caller calls render"}
 			}
 			assert.Equal(t, want, got)
 		})
@@ -229,6 +277,8 @@ func TestCallers_RustWorkspaceCratePaths(t *testing.T) {
 		{name: "a use of the function", path: "crates/app/src/a.rs", caller: "use my_common::alpha::render;\n\nfn caller() -> u8 {\n    render()\n}\n", want: true},
 		{name: "a re-export", path: "crates/app/src/a.rs", caller: "fn caller() -> u8 {\n    my_common::render()\n}\n", want: true},
 		{name: "a re-export of another crate's", path: "crates/app/src/a.rs", caller: "fn caller() -> u8 {\n    my_common::gamma::render()\n}\n"},
+		{name: "an absolute path", path: "crates/app/src/a.rs", caller: "fn caller() -> u8 {\n    ::my_common::alpha::render()\n}\n", want: true},
+		{name: "another module's absolute path", path: "crates/app/src/a.rs", caller: "fn caller() -> u8 {\n    ::my_common::beta::render()\n}\n"},
 		{name: "its own package's test", path: "crates/common/tests/it.rs", caller: "fn caller() -> u8 {\n    my_common::alpha::render()\n}\n", want: true},
 	}
 	for _, tt := range tests {
@@ -240,7 +290,7 @@ func TestCallers_RustWorkspaceCratePaths(t *testing.T) {
 				"crates/common/src/alpha.rs": render,
 				"crates/common/src/beta.rs":  render,
 				"crates/common/src/gamma.rs": "pub use other_lib::render;\n",
-				"crates/app/Cargo.toml":      "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"crates/app/Cargo.toml":      "[package]\nname = \"app\"\nedition = \"2021\"\n\n[dependencies]\nmy-common = { path = \"../common\" }\n",
 				"crates/app/src/lib.rs":      "mod a;\n",
 				tt.path:                      tt.caller,
 			}
@@ -285,16 +335,20 @@ func TestCallers_RustPathsOverTheCap(t *testing.T) {
 func TestCallers_CallFormsTheLinePatternMisses(t *testing.T) {
 	t.Run("Rust turbofish", func(t *testing.T) {
 		repo := fakeRepo{
-			"src/parse.rs": "pub fn parse<T>() -> u8 {\n    1\n}\n",
-			"src/use.rs":   "fn caller() -> u8 {\n    parse::<u8>()\n}\n",
+			"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
+			"src/lib.rs":    "mod parse;\nmod caller;\n",
+			"src/parse.rs":  "pub fn parse<T>() -> u8 {\n    1\n}\n",
+			"src/caller.rs": "fn caller() -> u8 {\n    crate::parse::parse::<u8>()\n}\n",
 		}
 		assertCallers(t, repo, "src/parse.rs", "    1", []string{"caller calls parse"}, nil)
 	})
 
 	t.Run("Rust call in a macro's arguments", func(t *testing.T) {
 		repo := fakeRepo{
-			"src/parse.rs": "pub fn parse() -> u8 {\n    1\n}\n",
-			"src/use.rs":   "fn caller() {\n    print!(\"{}\", parse());\n}\n",
+			"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
+			"src/lib.rs":    "mod parse;\nmod caller;\n",
+			"src/parse.rs":  "pub fn parse() -> u8 {\n    1\n}\n",
+			"src/caller.rs": "use crate::parse::parse;\n\nfn caller() {\n    print!(\"{}\", parse());\n}\n",
 		}
 		assertCallers(t, repo, "src/parse.rs", "    1", []string{"caller calls parse"}, nil)
 	})
@@ -325,7 +379,7 @@ func TestCallers_DefaultImportUnderAnotherName(t *testing.T) {
 }
 
 // Two fields on one line: the one holding the call is the caller, on
-// every run (members are a map).
+// every run (members are a map). When both call it, the class is.
 func TestCallers_FieldsSharingALine(t *testing.T) {
 	const apiTS = "export class Api {\n  getAbsences(id: string) {\n    return id;\n  }\n}\n"
 	const effectsTS = "import { inject } from '@angular/core';\nimport { Api } from './api';\n\n" +
@@ -333,8 +387,93 @@ func TestCallers_FieldsSharingALine(t *testing.T) {
 		"  zero = 0; load$ = createEffect(() => this.api.getAbsences('a'));\n}\n"
 	repo := fakeRepo{"src/api.ts": apiTS, "src/effects.ts": effectsTS}
 
+	both := fakeRepo{"src/api.ts": apiTS, "src/effects.ts": strings.Replace(effectsTS, "zero = 0;", "first$ = createEffect(() => this.api.getAbsences('z'));", 1)}
 	for range 20 {
 		got := labels(findRelated(t, repo, addDiff(repo, "src/api.ts", 3, 3), RelatedOptions{}))
 		require.Equal(t, []string{"src/effects.ts:7-7 load$ calls getAbsences"}, got)
+
+		got = labels(findRelated(t, both, addDiff(both, "src/api.ts", 3, 3), RelatedOptions{}))
+		require.Equal(t, []string{"src/effects.ts:4-8 Effects calls getAbsences"}, got)
 	}
+}
+
+// A Rust bare call is the function of the module it is in, unless a
+// block nearer binds the name; over maxCallSites, one in the changed
+// function's module is a proven caller.
+func TestCallers_RustBareCallsInTheModule(t *testing.T) {
+	var alpha strings.Builder
+	alpha.WriteString("pub fn render() -> u8 {\n    1\n}\n\nfn shadowed() -> u8 {\n    let render = || 2;\n    render()\n}\n")
+	for i := range maxCallSites + 1 {
+		fmt.Fprintf(&alpha, "\nfn c%02d() -> u8 {\n    render()\n}\n", i)
+	}
+
+	repo := fakeRepo{
+		"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
+		"src/lib.rs":   "mod alpha;\n",
+		"src/alpha.rs": alpha.String(),
+	}
+
+	got := labels(findRelated(t, repo, addDiff(repo, "src/alpha.rs", 2, 2), RelatedOptions{}))
+
+	require.Len(t, got, maxCallers)
+	assert.Contains(t, got[0], " calls render; 4 of 13 callers")
+	assert.NotContains(t, strings.Join(got, "\n"), "shadowed")
+}
+
+// A struct literal of a free function's name isn't its call.
+func TestCallers_RustStructLiteralIsNotACall(t *testing.T) {
+	repo := fakeRepo{
+		"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
+		"src/lib.rs":   "mod alpha;\nmod app;\n",
+		"src/alpha.rs": "pub struct Render {\n    pub value: u8,\n}\n\n#[allow(non_snake_case)]\npub fn Render() -> u8 {\n    1\n}\n",
+		"src/app.rs":   "fn literal() -> crate::alpha::Render {\n    crate::alpha::Render { value: 1 }\n}\n\nfn caller() -> u8 {\n    crate::alpha::Render()\n}\n",
+	}
+
+	assertCallers(t, repo, "src/alpha.rs", "    1", []string{"caller calls Render"}, []string{"literal calls Render"})
+}
+
+// A default export in an index file, imported as ./index.
+func TestCallers_DefaultImportOfAnIndex(t *testing.T) {
+	repo := fakeRepo{
+		"src/widgets/index.ts": "export default function build() {\n  return 1;\n}\n",
+		"src/widgets/use.ts":   "import make from './index';\n\nexport function caller() {\n  return make();\n}\n",
+	}
+
+	assertCallers(t, repo, "src/widgets/index.ts", "return 1", []string{"caller calls build"}, nil)
+}
+
+// Over maxCallSites, a method call on a value that may be of two types,
+// each with its own method of the name, isn't proven to reach either.
+func TestCallers_OverTheCapNeedsEveryReceiverType(t *testing.T) {
+	repo := fakeRepo{
+		"src/a.ts": "export class A {\n  refresh() {\n    return 1;\n  }\n}\n",
+		"src/b.ts": "export class B {\n  refresh() {\n    return 2;\n  }\n}\n",
+	}
+	for i := range maxCallSites + 1 {
+		repo[fmt.Sprintf("src/u%02d.ts", i)] = fmt.Sprintf("import { A } from './a';\nimport { B } from './b';\n\n"+
+			"export function u%02d(x: A | B) {\n  return x.refresh();\n}\n", i)
+	}
+
+	got := labels(findRelated(t, repo, addDiff(repo, "src/a.ts", 3, 3), RelatedOptions{}))
+
+	assert.Empty(t, got)
+}
+
+// fnLines returns the lines of the function starting at the line holding
+// decl in content: to the first line after it that closes it, a } at its
+// indentation.
+func fnLines(t *testing.T, content, decl string) (int, int) {
+	t.Helper()
+
+	start := lineOf(t, content, decl)
+	lines := strings.Split(content, "\n")
+	indent := lines[start-1][:len(lines[start-1])-len(strings.TrimLeft(lines[start-1], " "))]
+	for i := start; i < len(lines); i++ {
+		if lines[i] == indent+"}" {
+			return start, i + 1
+		}
+	}
+
+	t.Fatalf("no end of %q", decl)
+	return 0, 0
 }

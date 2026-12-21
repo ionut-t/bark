@@ -55,8 +55,10 @@ type rustModule struct {
 	// fields.
 	structs []rustStruct
 	// mods are the modules each module declares at its root, by name
-	// (see rsmodtree.go).
-	mods map[scope]map[string]rustMod
+	// (see rsmodtree.go), and macroArgs the token trees of the file's
+	// macro invocations, which the parse doesn't read into calls.
+	mods      map[scope]map[string]rustMod
+	macroArgs []scope
 }
 
 // rustMod is a mod item: an inline one's scope, or a file one (mod x;),
@@ -235,6 +237,14 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	}
 
 	switch t {
+	case "macro_invocation":
+		for i := n.NamedChildCount() - 1; i >= 0; i-- {
+			if tt := n.NamedChild(i); tt.Type(lang) == "token_tree" {
+				rs.macroArgs = append(rs.macroArgs, scopeOf(tt))
+				break
+			}
+		}
+
 	case "use_declaration":
 		sc, ok := itemScope()
 		if !ok {
