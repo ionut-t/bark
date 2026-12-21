@@ -35,7 +35,8 @@ type Core interface {
 	Calls(diff string) []Call
 	// Read reads a file from the side of the diff its lines match.
 	Read(p string) ([]byte, error)
-	// GrepFold returns the files holding word, case ignored.
+	// GrepFold returns the files holding word, case ignored when the
+	// repository can search that way, else as Grep matches it.
 	GrepFold(word string, globs []string) []string
 	// Cargo is the Cargo lookups, shared with the call detection.
 	Cargo() *manifest.Cargo
