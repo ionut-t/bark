@@ -949,3 +949,56 @@ func TestDtsCandidates(t *testing.T) {
 		assert.Equal(t, want, dtsCandidates(in), in)
 	}
 }
+
+// The calling file's imports decide what a call names: each binding
+// tsPiece looks a call up by.
+func TestLibraryPieces_TypeScriptImportBindings(t *testing.T) {
+	const (
+		add    = "ics@3.7.2/index.d.ts (declaration of add in ics 3.7.2)"
+		create = "ics@3.7.2/index.d.ts (declaration of createEvent in ics 3.7.2)"
+	)
+	tests := []struct {
+		name, code, line string
+		want             []string
+	}{
+		{
+			name: "a method of a value of a class imported under an alias",
+			code: "import { Calendar as Cal } from \"ics\";\n\nexport function run(c: Cal) {\n  c.add({});\n}\n",
+			line: "c.add",
+			want: []string{add},
+		},
+		{
+			name: "a method of a value of a class a namespace import qualifies",
+			code: "import * as ics from \"ics\";\n\nexport function run(c: ics.Calendar) {\n  c.add({});\n}\n",
+			line: "c.add",
+			want: []string{add},
+		},
+		{
+			name: "a namespace import's function",
+			code: "import * as ics from \"ics\";\n\nics.createEvent({});\n",
+			line: "ics.createEvent",
+			want: []string{create},
+		},
+		{
+			// The label names the call as written.
+			name: "a function imported under an alias",
+			code: "import { createEvent as ce } from \"ics\";\n\nce({});\n",
+			line: "ce({})",
+			want: []string{"ics@3.7.2/index.d.ts (declaration of ce in ics 3.7.2)"},
+		},
+		{
+			name: "a member of a member of an import",
+			code: "import { Calendar } from \"ics\";\n\nCalendar.prototype.add({});\n",
+			line: "Calendar.prototype",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, repo := tsLibrary(t)
+
+			got := tsLibraryPieces(t, root, repo, tt.code, tt.line, "")
+
+			assert.Equal(t, tt.want, pieceLabels(got))
+		})
+	}
+}

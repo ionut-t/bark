@@ -38,6 +38,24 @@ type LibraryCall struct {
 	rustPath string
 	// rustStructLit reports a Rust struct_expression call site.
 	rustStructLit bool
+	// imports are what the calling file's imports bind, file-wide, the
+	// names a TypeScript or Python call is looked up by: each dotted
+	// prefix of Call, and Type. A name no import binds, or (Python) two
+	// bind differently, isn't there.
+	imports map[string]libraryImport
+}
+
+// libraryImport is what an import binds a name to: module is a Python
+// module or a TypeScript module specifier, and name what it imports from
+// it: "" for Python's import a.b, "*" for a TypeScript namespace import,
+// "default" for a default one.
+type libraryImport struct{ module, name string }
+
+// imported returns what the calling file's imports bind name to, one of
+// the names c is looked up by (see imports).
+func (c LibraryCall) imported(name string) (libraryImport, bool) {
+	imp, ok := c.imports[name]
+	return imp, ok
 }
 
 // LibraryCalls returns the calls on the diff's added and modified lines
@@ -107,6 +125,7 @@ func (r *related) libraryCalls(diff string) []LibraryCall {
 				}
 				if lc, ok := r.libraryCall(f, c); ok {
 					lc.Path, lc.Line = p, l
+					lc.imports = callImports(f, lc)
 					out = append(out, lc)
 				}
 			}
@@ -192,6 +211,45 @@ func (r *related) libraryCall(f *parsedFile, c call) (LibraryCall, bool) {
 	}
 
 	return LibraryCall{Call: written, Lang: langOf(f), Package: pkg, Method: true, Type: typ}, true
+}
+
+// callImports returns what f's imports bind the names c, a call in f, is
+// looked up by: each dotted prefix of the call, and its receiver's type.
+// It returns nil for a file that is neither TypeScript nor Python.
+func callImports(f *parsedFile, c LibraryCall) map[string]libraryImport {
+	var lookup func(name string) (libraryImport, bool)
+	switch {
+	case f.ts != nil:
+		lookup = func(name string) (libraryImport, bool) {
+			imp, ok := f.ts.imports[name]
+			return libraryImport{module: imp.source, name: imp.name}, ok
+		}
+	case f.py != nil:
+		lookup = func(name string) (libraryImport, bool) {
+			imp, ok := f.py.imported(name)
+			return libraryImport(imp), ok
+		}
+	default:
+		return nil
+	}
+
+	var names []string
+	if c.Type != "" {
+		names = append(names, c.Type)
+	}
+	parts := strings.Split(c.Call, ".")
+	for k := 1; k <= len(parts); k++ {
+		names = append(names, strings.Join(parts[:k], "."))
+	}
+
+	out := map[string]libraryImport{}
+	for _, name := range names {
+		if imp, ok := lookup(name); ok {
+			out[name] = imp
+		}
+	}
+
+	return out
 }
 
 // typePackage returns the package an import of t's file binds t to (the
