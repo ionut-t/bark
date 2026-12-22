@@ -236,6 +236,49 @@ func TestFitReview_KeepsContextWhenTimeRunsOut(t *testing.T) {
 	assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(3000))
 }
 
+// Nor does it lose that context if masking then makes it fit the review again.
+func TestFitReview_KeepsContextWhenTimeRunsOutBeforeARefit(t *testing.T) {
+	t.Parallel()
+
+	diff := diffSection("a.go", 100) + diffSection("b.go", 400) + diffSection("c.go", 100)
+	source := []byte("func f() {\n\tpassword := \"Xk9$wq2Z\"\n" + strings.Repeat("\tcall()\n", 117) + "}\n")
+
+	fit := func(maxTokens uint32, timeOut bool) (c enclosing.Context, lookups int) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		r := git.PipedDiff(diff, git.DiffLimit{})
+		c, err := ReviewLimit{
+			MaxTokens:  maxTokens,
+			System:     "s",
+			Structured: true,
+			Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+				if lookups++; lookups > 1 && timeOut {
+					cancel()
+				}
+				return enclosing.DeclarationsForDiff(ctx, r.Diff, func(ctx context.Context, _ string) ([]byte, error) {
+					return source, ctx.Err()
+				})
+			},
+		}.fitAll(ctx, &r)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(maxTokens))
+		return c, lookups
+	}
+
+	tested := 0
+	for _, maxTokens := range []uint32{2000, 2500, 3000, 3800} {
+		inTime, lookups := fit(maxTokens, false)
+		if inTime.Text == "" || lookups < 2 {
+			continue
+		}
+		tested++
+		late, _ := fit(maxTokens, true)
+		assert.NotEmpty(t, late.Text, "%d tokens", maxTokens)
+	}
+	assert.Positive(t, tested)
+}
+
 // tokensFor is the smallest limit that size bytes stay within.
 func tokensFor(size int) uint32 {
 	n := uint32(tokens.Estimate(size))

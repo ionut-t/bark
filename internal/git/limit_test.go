@@ -434,6 +434,15 @@ func TestPipedDiffWithoutGitHeaders(t *testing.T) {
 	r = PipedDiff(contextPatch, DiffLimit{Lines: 6})
 	assert.Contains(t, r.Stat, "can't be listed", "diff -c")
 
+	r = PipedDiff(contextPatch+section("c.go", 3), DiffLimit{Lines: 6})
+	assert.Contains(t, r.Stat, "c.go")
+	assert.Contains(t, r.Stat, "can't be listed", "diff -c, then git diff")
+
+	// What git format-patch writes before a diff isn't a change.
+	r = PipedDiff("From: A\nSubject: [PATCH] x\n\n---\n c.go | 3 +++\n\n"+section("c.go", 3), DiffLimit{Lines: 11})
+	require.NotNil(t, r.Cut)
+	assert.NotContains(t, r.Stat, "can't be listed")
+
 	r = PipedDiff(section("c.go", 3), DiffLimit{Lines: 5})
 	assert.NotContains(t, r.Stat, "can't be listed")
 }

@@ -454,6 +454,9 @@ func (r *ReviewDiff) FitPrompt(size int, render func(string) string) bool {
 	return true
 }
 
+// contextHunk starts each hunk of a patch from diff -c.
+const contextHunk = "\n***************\n"
+
 // StatFromDiff sets Stat from the diff if it is empty: a piped diff has none,
 // and without it a cut diff doesn't say which files are missing.
 func (r *ReviewDiff) StatFromDiff() {
@@ -476,7 +479,7 @@ func (r *ReviewDiff) StatFromDiff() {
 
 	// Such as a patch from diff -u, whose "---" and "+++" lines also look like
 	// changed ones, or from diff -c. Bark doesn't guess its files.
-	if showsChange(head) || len(files) == 0 && strings.TrimSpace(head) != "" {
+	if showsChange(head) || strings.Contains(head, contextHunk) || len(files) == 0 && strings.TrimSpace(head) != "" {
 		if r.Stat != "" {
 			r.Stat += "\n"
 		}

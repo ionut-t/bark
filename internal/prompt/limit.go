@@ -29,6 +29,8 @@ type ReviewLimit struct {
 	// format assembles the prompt from r, its diff as shown and its context;
 	// nil for a review's.
 	format func(r *git.ReviewDiff, diff, context string) string
+	// show returns a part of the diff as sent, line for line.
+	show func(diff string) string
 	// mask returns text with its secrets masked, line for line.
 	mask func(text string) string
 }
@@ -107,25 +109,50 @@ func (l ReviewLimit) fitAll(ctx context.Context, r *git.ReviewDiff) (enclosing.C
 		}
 	}
 
-	// Finding the context reads and parses files, so the last one is kept.
-	find, last, found := l.Context, "", enclosing.Context{}
+	// Finding the context reads and parses files, so what is found for each
+	// cut of the diff is kept.
+	type lookup struct {
+		context enclosing.Context
+		err     error
+	}
+	find, found := l.Context, map[string]lookup{}
+	// complete is the last one found in time.
+	var complete *enclosing.Context
 	l.Context = func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
-		if last == r.Diff {
-			return found, nil
+		if f, ok := found[r.Diff]; ok {
+			return f.context, f.err
 		}
 
 		c, err := find(ctx, r)
-		if err != nil {
-			return enclosing.Context{}, err
+		if err == nil {
+			// A lookup skips what it can't read, so out of time it returns
+			// less context, not an error.
+			err = ctx.Err()
 		}
 
-		// A lookup skips what it can't read, so out of time it returns less
-		// context, not an error.
-		last, found = r.Diff, c
-		return c, ctx.Err()
+		switch {
+		case err == nil:
+			complete = &c
+		case complete != nil:
+			// The context of another cut of the diff is still code this
+			// change touches, and more of it than c.
+			c = *complete
+		}
+		found[r.Diff] = lookup{context: c, err: err}
+		return c, err
 	}
 
-	// So are the masked parts of the prompt: masking a large one is slow.
+	// So are the diff's parts as sent, and the masked parts of the prompt:
+	// masking a large one is slow.
+	shown := map[string]string{}
+	l.show = func(diff string) string {
+		s, ok := shown[diff]
+		if !ok {
+			s, _ = redact.Mask(l.number(diff))
+			shown[diff] = s
+		}
+		return s
+	}
 	masked := map[string]string{}
 	l.mask = func(text string) string {
 		s, ok := masked[text]
@@ -188,11 +215,6 @@ func (l ReviewLimit) number(diff string) string {
 		return NumberDiffLines(diff)
 	}
 	return diff
-}
-
-// show returns a part of the diff as sent.
-func (l ReviewLimit) show(diff string) string {
-	return l.mask(l.number(diff))
 }
 
 // fixed is how many bytes the prompts take, as sent, without r's diff and its
