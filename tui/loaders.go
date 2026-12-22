@@ -12,6 +12,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/instructions"
+	"github.com/ionut-t/bark/v2/internal/prompt"
 	"github.com/ionut-t/bark/v2/internal/redact"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/bark/v2/internal/utils"
@@ -111,6 +112,7 @@ type reviewDiffCmdParams struct {
 	prNumber          string
 	branch            string
 	diffLimit         git.DiffLimit
+	maxPromptTokens   uint32
 	selectCommit      bool
 	commitHash        string
 	stagedOnly        bool
@@ -123,6 +125,10 @@ type reviewDiffCmdParams struct {
 	houseRulesFiles []string
 	// structured makes the secrets the diff adds findings.
 	structured bool
+	// checked says Bark's check follows. With the reviewer's prompt, it
+	// makes the system prompt, which counts towards maxPromptTokens.
+	checked  bool
+	reviewer string
 }
 
 func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
@@ -162,12 +168,8 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 		}
 
 		var enclosingContext enclosing.Context
-		if params.contextEnrichment && err == nil {
-			var ctxErr error
-			enclosingContext, ctxErr = enclosing.ForReview(ctx, result)
-			if ctxErr != nil {
-				enclosingContext = enclosing.Context{}
-			}
+		if err == nil && result.Diff != "" {
+			enclosingContext, err = fitReview(&result, params, rules)
 		}
 
 		// Here and not in Update: the whole diff has no size limit, and
@@ -194,6 +196,36 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 			err:              err,
 		}
 	}
+}
+
+// fitReview returns the context of r, the diff of a review as params asks,
+// with both cut to fit max_prompt_tokens.
+func fitReview(r *git.ReviewDiff, params reviewDiffCmdParams, rules houserules.Rules) (enclosing.Context, error) {
+	limit := prompt.ReviewLimit{
+		MaxTokens:  params.maxPromptTokens,
+		System:     reviewSystem(params.reviewer, params.instruction, rules.Text, r.Notes, params.structured, params.checked),
+		Structured: params.structured,
+		Context: func(r git.ReviewDiff) enclosing.Context {
+			if !params.contextEnrichment {
+				return enclosing.Context{}
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer cancel()
+
+			c, err := enclosing.ForReview(ctx, r)
+			if err != nil {
+				return enclosing.Context{}
+			}
+			return c
+		},
+	}
+
+	c, err := prompt.FitReview(r, limit)
+	if leftOut := c.LeftOutSummary(); leftOut != "" {
+		r.Warnings = append(r.Warnings, "left out to fit max_prompt_tokens: "+leftOut)
+	}
+	return c, err
 }
 
 type commitDataLoadedMsg struct {
@@ -246,6 +278,7 @@ type prDataCmdParams struct {
 	prNumber             string
 	branch               string
 	diffLimit            git.DiffLimit
+	maxPromptTokens      uint32
 }
 
 func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
@@ -258,9 +291,9 @@ func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 			return prDataLoadedMsg{err: err}
 		}
 
-		var content string
+		var change git.ReviewDiff
 		if params.prNumber != "" {
-			content, err = git.GetPRInfo(ctx, params.prNumber)
+			change, err = git.GetPRInfo(ctx, params.prNumber)
 			if err != nil {
 				return prDataLoadedMsg{err: err}
 			}
@@ -269,10 +302,14 @@ func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 			if infoErr != nil {
 				return prDataLoadedMsg{err: infoErr}
 			}
-			content = git.FormatBranchInfo(branchInfo)
+			change = branchInfo.Diff
 		}
 
-		return prDataLoadedMsg{instructions: instr, content: content}
+		if err := prompt.FitPR(&change, prompt.FormatPRSystem(instr), params.maxPromptTokens); err != nil {
+			return prDataLoadedMsg{err: err}
+		}
+
+		return prDataLoadedMsg{instructions: instr, content: git.FormatChange(change)}
 	}
 }
 

@@ -165,6 +165,7 @@ func TestNew_SettersWriteEveryValueToItsOwnPath(t *testing.T) {
 		LLMProvider:        "openai",
 		LLMModel:           "gpt-x",
 		MaxDiffTokens:      9000,
+		MaxPromptTokens:    40000,
 		MaxDiffLines:       300,
 		RelativeNumber:     true,
 		ContextEnrichment:  true,
@@ -196,6 +197,11 @@ func TestNew_SettersWriteEveryValueToItsOwnPath(t *testing.T) {
 			name: "max diff tokens",
 			set:  func(c Config) error { return c.SetMaxDiffTokens(0) },
 			want: func(d Data) Data { d.MaxDiffTokens = 0; return d },
+		},
+		{
+			name: "max prompt tokens",
+			set:  func(c Config) error { return c.SetMaxPromptTokens(0) },
+			want: func(d Data) Data { d.MaxPromptTokens = 0; return d },
 		},
 		{
 			name: "max diff lines",
@@ -370,6 +376,14 @@ func TestNew_SetterReplacesOverride(t *testing.T) {
 			get:      func(c Config) any { return c.GetMaxDiffTokens() },
 			want:     uint32(0),
 			saved:    func(d Data) Data { d.MaxDiffTokens = 0; return d },
+		},
+		{
+			name:     "max prompt tokens",
+			override: func(c Config) error { c.OverrideMaxPromptTokens(10); return nil },
+			set:      func(c Config) error { return c.SetMaxPromptTokens(0) },
+			get:      func(c Config) any { return c.GetMaxPromptTokens() },
+			want:     uint32(0),
+			saved:    func(d Data) Data { d.MaxPromptTokens = 0; return d },
 		},
 		{
 			name:     "max diff lines",

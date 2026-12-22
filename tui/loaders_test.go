@@ -2,12 +2,17 @@ package tui
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/instructions"
+	"github.com/ionut-t/bark/v2/internal/prompt"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
+	"github.com/ionut-t/bark/v2/internal/tokens"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,4 +92,68 @@ func TestLoaders(t *testing.T) {
 		assert.Error(t, msg.err)
 		assert.Empty(t, msg.commits)
 	})
+}
+
+// The TUI holds a review to max_prompt_tokens as the CLI does.
+func TestLoadReviewDiffMaxPromptTokens(t *testing.T) {
+	gittest.IsolateConfig(t)
+	t.Chdir(t.TempDir())
+	out, err := exec.Command("git", "init").CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.NoError(t, os.WriteFile("a.go", []byte("package a\n"+strings.Repeat("// a line of code\n", 400)), 0o644))
+
+	cfg := config.New("", config.Data{StructuredFindings: true, CheckFindings: true, MaxPromptTokens: 5000})
+	app := &Model{config: cfg, width: 80, height: 40}
+	app.selectedReviewer = &reviewers.Reviewer{Name: "Spock", Prompt: "You are Spock."}
+
+	load := func() reviewDiffLoadedMsg {
+		msg, ok := loadReviewDiffCmd(app.reviewDiffParams("Be brief."))().(reviewDiffLoadedMsg)
+		require.True(t, ok)
+		return msg
+	}
+
+	msg := load()
+	require.NoError(t, msg.err)
+	require.NotNil(t, msg.reviewDiff.Cut)
+	assert.Equal(t, "max_prompt_tokens", msg.reviewDiff.Cut.Setting)
+	assert.Equal(t, msg.reviewDiff.Diff, msg.diff)
+
+	_, _ = app.handleReviewDiffLoaded(msg)
+	size := len(app.review.system) + len(app.review.prompt)
+	assert.LessOrEqual(t, size, tokens.Bytes(5000))
+	assert.Greater(t, size, tokens.Bytes(4900), "the diff takes what is left")
+
+	cfg.OverrideMaxPromptTokens(20)
+	msg = load()
+	require.Error(t, msg.err)
+	assert.Contains(t, msg.err.Error(), "leaves no room for the diff")
+}
+
+func TestLoadPRDataMaxPromptTokens(t *testing.T) {
+	gittest.IsolateConfig(t)
+	t.Chdir(t.TempDir())
+	run := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	run("init", "-b", "main")
+	run("config", "user.name", "Test")
+	run("config", "user.email", "test@example.com")
+	run("commit", "--allow-empty", "-m", "init")
+	run("checkout", "-b", "feature")
+	require.NoError(t, os.WriteFile("a.go", []byte("package a\n"+strings.Repeat("// a line of code\n", 400)), 0o644))
+	run("add", ".")
+	run("commit", "-m", "feature")
+
+	m := &Model{
+		config:            config.New("", config.Data{MaxPromptTokens: 1500}),
+		instructionValues: []string{"Be brief."},
+		branch:            "main",
+	}
+	msg, ok := loadPRDataCmd(m.prDataParams())().(prDataLoadedMsg)
+	require.True(t, ok)
+	require.NoError(t, msg.err)
+	assert.Contains(t, msg.content, "... (truncated)")
+	assert.LessOrEqual(t, len(prompt.FormatPRSystem(msg.instructions))+len(msg.content), tokens.Bytes(1500))
 }

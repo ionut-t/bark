@@ -649,7 +649,7 @@ func TestGetPRInfo(t *testing.T) {
 		" - feat: add feature\n"+
 		"   Why it's needed.\n"+
 		" - test: cover feature\n"+
-		"\nDiffs:\n"+diff, got)
+		"\nDiffs:\n"+diff, FormatChange(got))
 }
 
 func TestGetPRInfoFailures(t *testing.T) {

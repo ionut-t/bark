@@ -181,7 +181,7 @@ bark prompt --branch main | claude -p --tools ""   # or skip the pasting, with i
 
 It takes the same `--changes`, `--staged`, `--branch`, `--hash`, `--pr` or piped diff as a review, and holds the same diff, related code, instructions and house rules, with secrets masked. The agent is told to review from the prompt alone, without opening files or running commands, and to answer in Markdown, so it works in a plain chat too. Bark can't enforce that, and masking covers the prompt only: for code you don't trust, run the agent without access to files or a shell.
 
-It always holds the whole diff: [`max_diff_tokens`](#large-diffs) doesn't apply, since Bark isn't paying for a call.
+It always holds the whole diff: [`max_diff_tokens` and `max_prompt_tokens`](#large-diffs) don't apply, since Bark isn't paying for a call.
 
 There's no reviewer unless you ask for one with `--as`; `.bark/reviewer.md` and `preferred_reviewers` aren't used. To see what `bark review` itself would send, use `--dry-run`.
 
@@ -295,7 +295,7 @@ Once Bark has posted on a pull request, later `--comment` runs review only what 
 - that commit isn't in the PR's history anymore, or isn't in the local repo (rebase, force-push, shallow clone);
 - the branch merged other commits since, such as the base branch;
 - the PR was retargeted at another base branch;
-- the last review didn't see its whole diff (cut to fit `max_diff_tokens`, or the model's output ended early), so the next one covers it again.
+- the last review didn't see its whole diff (cut to fit `max_diff_tokens` or `max_prompt_tokens`, or the model's output ended early), so the next one covers it again.
 
 Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone with write access. If nothing changed since the last review, it posts nothing. To review everything anyway:
 
@@ -505,7 +505,7 @@ A model chosen at a higher level than the provider wins: with `llm_provider = "g
 
 ### Per-repository config
 
-A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `llm_provider`, `llm_model`, `max_diff_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
+A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `llm_provider`, `llm_model`, `max_diff_tokens`, `max_prompt_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
 
 Reviewing another repository's PR (`--pr <URL>`)? Your own config applies, and the checked-out repo's `.bark/` files are left out.
 
@@ -544,6 +544,19 @@ When it has to cut, it keeps the important files first:
 A file that doesn't fit doesn't push out the smaller ones after it. Within each group, Bark holds half of the room left for the start of the first file that doesn't fit, and keeps smaller files whole in the other half. Room they don't use goes back to the big file, before Bark moves on to the next group.
 
 The review opens with a note listing what it left out. On a pull request, the next run reviews those changes again.
+
+`max_diff_tokens` covers the diff alone. To limit everything a review or PR description sends, set `max_prompt_tokens` (0, the default, means no limit; `--max-prompt-tokens` on `bark review` or `bark pr` for one run):
+
+- The reviewer, instructions, house rules, commits and list of files always go in. The diff and its context (enclosing declarations, related code, library code) share what's left.
+- The diff gets up to three quarters of that, and the context the rest. Either can use what the other doesn't need.
+- Context goes in whole pieces: library code is left out first, then related code, then enclosing declarations. Bark says on stderr how much it left out, and `--dry-run` lists it.
+- If there's no room to show any of the diff, Bark stops with an error before calling the model.
+- With both limits set, both apply.
+- It covers the review's own call. The check of its findings isn't covered: it can send the whole review prompt again and add to it.
+
+A PR description has no context, so its diff gets all the room.
+
+Both limits apply to diffs piped into `bark review` too. In `bark pr`, `max_prompt_tokens` applies to every source, but `max_diff_tokens` only to a branch: with `--pr` or a piped diff it does nothing yet.
 
 ### Ignoring files
 
@@ -604,7 +617,7 @@ With structured findings on (`--comment`, `fail_on` or `structured_findings`), a
 Exceptions and details:
 
 - Generic matches are masked but not reported, since they might not be secrets.
-- A secret in the part of the diff [`max_diff_tokens`](#large-diffs) cuts is still a finding: Bark looks for them in the whole diff. Without structured findings, you get a warning.
+- A secret in the part of the diff a [limit](#large-diffs) cuts is still a finding: Bark looks for them in the whole diff. Without structured findings, you get a warning.
 - Secrets on removed or unchanged lines only get a warning.
 - The model is told not to report the placeholders (no duplicates), but still to report hard-coded secrets Bark missed.
 - On a PR, a secret already reported isn't posted again but still counts. Dismiss it (👎 or "won't fix", for a fake key in a test, say) and it's set aside.

@@ -21,6 +21,7 @@ const (
 	LLMProviderKey        = "llm_provider"
 	LLMModelKey           = "llm_model"
 	MaxDiffTokensKey      = "max_diff_tokens"
+	MaxPromptTokensKey    = "max_prompt_tokens"
 	MaxDiffLinesKey       = "max_diff_lines"
 	RelativeNumberKey     = "relative_number"
 	ContextEnrichmentKey  = "context_enrichment"
@@ -42,6 +43,8 @@ const (
 
 	DEFAULT_MAX_DIFF_TOKENS = 0
 	DEFAULT_MAX_DIFF_LINES  = 0
+	// DEFAULT_MAX_PROMPT_TOKENS sets no limit.
+	DEFAULT_MAX_PROMPT_TOKENS = 0
 
 	// LLMModelHint says how to set a model. Bark has no default model: none
 	// works with every provider, and a pinned name goes stale as providers
@@ -72,6 +75,12 @@ type Config interface {
 	OverrideMaxDiffTokens(tokens uint32)
 	SetMaxDiffTokens(tokens uint32) error
 	GetMaxDiffTokens() uint32
+	// The max prompt tokens methods serve max_prompt_tokens, the limit on
+	// all a review or PR description sends: the system prompt, the context
+	// and the diff.
+	OverrideMaxPromptTokens(tokens uint32)
+	SetMaxPromptTokens(tokens uint32) error
+	GetMaxPromptTokens() uint32
 	// The max diff lines methods serve the deprecated max_diff_lines
 	// setting, kept working until it's removed; use max diff tokens.
 	OverrideMaxDiffLines(lines uint32)
@@ -146,10 +155,11 @@ type Config interface {
 // Data is the contents of the config file. The toml tags name the keys both
 // when saving and when loading.
 type Data struct {
-	Editor        string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
-	LLMProvider   string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
-	LLMModel      string `toml:"llm_model" comment:"The LLM model to call (required)"`
-	MaxDiffTokens uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
+	Editor          string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
+	LLMProvider     string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
+	LLMModel        string `toml:"llm_model" comment:"The LLM model to call (required)"`
+	MaxDiffTokens   uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
+	MaxPromptTokens uint32 `toml:"max_prompt_tokens" comment:"Maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token. The diff and the related code are cut to fit; the check of the findings isn't covered (0 disables the limit)"`
 	// MaxDiffLines is the deprecated max_diff_lines setting, superseded by
 	// MaxDiffTokens. omitempty keeps it out of new files.
 	MaxDiffLines       uint32   `toml:"max_diff_lines,omitempty" comment:"Deprecated: use max_diff_tokens. Maximum number of diff lines to include in the prompt (0 disables the limit)"`
@@ -189,6 +199,7 @@ type overrides struct {
 	llmProvider       *string
 	llmModel          *string
 	maxDiffTokens     *uint32
+	maxPromptTokens   *uint32
 	maxDiffLines      *uint32
 	contextEnrichment *bool
 	structured        *bool
@@ -226,6 +237,7 @@ func DefaultData() Data {
 	return Data{
 		Editor:            DefaultEditor(),
 		MaxDiffTokens:     DEFAULT_MAX_DIFF_TOKENS,
+		MaxPromptTokens:   DEFAULT_MAX_PROMPT_TOKENS,
 		MaxDiffLines:      DEFAULT_MAX_DIFF_LINES,
 		ContextEnrichment: true,
 		CheckFindings:     true,
@@ -365,6 +377,35 @@ func (c *config) GetMaxDiffTokens() uint32 {
 	defer c.mu.Unlock()
 
 	return valueOr(c.overrides.maxDiffTokens, valueOr(c.repo.MaxDiffTokens, c.data.MaxDiffTokens))
+}
+
+func (c *config) OverrideMaxPromptTokens(tokens uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.overrides.maxPromptTokens = &tokens
+}
+
+func (c *config) SetMaxPromptTokens(tokens uint32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.overrides.maxPromptTokens = nil
+
+	if tokens == c.data.MaxPromptTokens {
+		return nil
+	}
+
+	c.data.MaxPromptTokens = tokens
+
+	return writeConfig(c.path, c.data)
+}
+
+func (c *config) GetMaxPromptTokens() uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return valueOr(c.overrides.maxPromptTokens, valueOr(c.repo.MaxPromptTokens, c.data.MaxPromptTokens))
 }
 
 func (c *config) Deprecations() []string {

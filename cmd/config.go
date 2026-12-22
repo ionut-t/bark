@@ -27,6 +27,7 @@ func configCmd(getCfg configFunc) *cobra.Command {
 		provider          string
 		model             string
 		maxDiffTokens     uint32
+		maxPromptTokens   uint32
 		maxDiffLines      uint32
 		contextEnrichment bool
 		structured        bool
@@ -77,6 +78,13 @@ func configCmd(getCfg configFunc) *cobra.Command {
 
 			if cmd.Flags().Changed("max-diff-tokens") {
 				if err := cfg.SetMaxDiffTokens(maxDiffTokens); err != nil {
+					return err
+				}
+				flagsSet = true
+			}
+
+			if cmd.Flags().Changed("max-prompt-tokens") {
+				if err := cfg.SetMaxPromptTokens(maxPromptTokens); err != nil {
 					return err
 				}
 				flagsSet = true
@@ -158,6 +166,7 @@ func configCmd(getCfg configFunc) *cobra.Command {
 	flags.StringVarP(&provider, "provider", "p", "", "Set the LLM provider: "+strings.Join(config.SupportedProviders(), ", "))
 	flags.StringVarP(&model, "model", "m", "", "Set the LLM model")
 	flags.Uint32Var(&maxDiffTokens, "max-diff-tokens", 0, fmt.Sprintf("Set the maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_DIFF_TOKENS))
+	flags.Uint32Var(&maxPromptTokens, "max-prompt-tokens", 0, fmt.Sprintf("Set the maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_PROMPT_TOKENS))
 	flags.Uint32VarP(&maxDiffLines, "max-diff-lines", "d", 0, fmt.Sprintf("Set the maximum number of diff lines to include in the prompt (default: %d)", config.DEFAULT_MAX_DIFF_LINES))
 	_ = flags.MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
 	flags.BoolVar(&contextEnrichment, "context-enrichment", false, "Enable or disable enclosing-declaration context for reviews (default: false)")

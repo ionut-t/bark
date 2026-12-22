@@ -1,6 +1,7 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,4 +189,140 @@ func (s limitSettings) GetMaxDiffLines() uint32 { return s.lines }
 func TestLimitFrom(t *testing.T) {
 	assert.Equal(t, DiffLimit{Tokens: 1000, Lines: 50}, LimitFrom(limitSettings{tokens: 1000, lines: 50}))
 	assert.Equal(t, DiffLimit{}, LimitFrom(limitSettings{}))
+}
+
+// numbered stands in for prompt.NumberDiffLines, which adds 7 bytes to the
+// lines inside hunks.
+func numbered(diff string) string {
+	var b strings.Builder
+	hunks := false
+	for line := range strings.Lines(diff) {
+		switch {
+		case strings.HasPrefix(line, fileHeader):
+			hunks = false
+		case strings.HasPrefix(line, "@@"):
+			hunks = true
+			b.WriteString(line)
+			continue
+		}
+		if hunks && line != truncatedMarker {
+			b.WriteString("     1 ")
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func TestFitPrompt(t *testing.T) {
+	t.Parallel()
+
+	whole := section("a.go", 20) + section("b.go", 200) + section("c.go", 20)
+
+	t.Run("fits", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(len(numbered(whole)), numbered))
+		assert.Equal(t, whole, r.Diff)
+		assert.Nil(t, r.Cut)
+	})
+
+	t.Run("counts what the prompt shows, not the raw diff", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(len(whole), numbered))
+		assert.LessOrEqual(t, len(numbered(r.Diff)), len(whole))
+		require.NotNil(t, r.Cut)
+		assert.Equal(t, "max_prompt_tokens", r.Cut.Setting)
+		assert.Equal(t, "b.go", r.Cut.PartialFile)
+		assert.Equal(t, 3, r.Cut.Kept, "smaller files are packed as for max_diff_tokens")
+		assert.Equal(t, whole, r.WholeDiff())
+	})
+
+	t.Run("grows again from the whole diff", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(600, numbered))
+		small := len(r.Diff)
+		require.True(t, r.FitPrompt(1200, numbered))
+		assert.Greater(t, len(r.Diff), small)
+		require.True(t, r.FitPrompt(1<<20, numbered))
+		assert.Equal(t, whole, r.Diff)
+		assert.Nil(t, r.Cut)
+	})
+
+	t.Run("max_diff_tokens applies too", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{Tokens: 200})
+		before := r.Diff
+		require.True(t, r.FitPrompt(1<<20, numbered))
+		assert.Equal(t, before, r.Diff)
+		assert.Equal(t, "max_diff_tokens", r.Cut.Setting)
+
+		require.True(t, r.FitPrompt(300, numbered))
+		assert.Less(t, len(r.Diff), len(before))
+		assert.LessOrEqual(t, len(numbered(r.Diff)), 300)
+	})
+
+	t.Run("no room for a change leaves the diff alone", func(t *testing.T) {
+		t.Parallel()
+		for _, size := range []int{-1, 0, 1, len(truncatedMarker), 60} {
+			r := PipedDiff(whole, DiffLimit{})
+			assert.False(t, r.FitPrompt(size, numbered), "%d bytes", size)
+			assert.Equal(t, whole, r.Diff)
+		}
+	})
+
+	t.Run("no renderer", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(700, nil))
+		assert.LessOrEqual(t, len(r.Diff), 700)
+		assert.NotNil(t, r.Cut)
+	})
+}
+
+// GitHub's diff of a pull request whose commits aren't local is all
+// PathsDiff has to go by, so a cut keeps the whole of it.
+func TestFitPrompt_KeepsPathsDiff(t *testing.T) {
+	t.Parallel()
+
+	lock := section("yarn.lock", 3)
+	r := ReviewDiff{prPathsDiff: lock, prPathsRead: true}
+	r.setDiff(section("a.go", 20)+section("package.json", 100), DiffLimit{})
+	require.True(t, r.FitPrompt(400, nil))
+	require.True(t, r.FitPrompt(420, nil))
+
+	got, ok := r.PathsDiff(t.Context(), nil, func(string) bool { return true })
+	assert.True(t, ok)
+	assert.Equal(t, 1, strings.Count(got, "diff --git a/package.json"))
+	assert.Equal(t, 1, strings.Count(got, "diff --git a/yarn.lock"))
+}
+
+// A piped diff has no stat, so a cut one lists its files: the model can't
+// tell what is missing otherwise.
+func TestPipedDiff(t *testing.T) {
+	t.Parallel()
+
+	whole := section("a.go", 5) + section("b.go", 200)
+
+	r := PipedDiff(whole, DiffLimit{})
+	assert.Equal(t, whole, r.Diff)
+	assert.Nil(t, r.Cut)
+	assert.Empty(t, r.Stat)
+
+	r = PipedDiff(whole, DiffLimit{Tokens: 100})
+	require.NotNil(t, r.Cut)
+	assert.Contains(t, r.Stat, "a.go")
+	assert.Contains(t, r.Stat, "b.go | 200")
+	assert.Contains(t, r.Stat, "2 files changed, 205 insertions(+)")
+
+	odd := "diff --git \"a/x\\ny.go\" \"b/x\\ny.go\"\n--- \"a/x\\ny.go\"\n+++ \"b/x\\ny.go\"\n@@ -1 +1 @@\n-a\n+b\n"
+	r = PipedDiff(odd+section("b.go", 200), DiffLimit{Tokens: 100})
+	assert.Contains(t, r.Stat, `"x\ny.go"`, "a name can't break the list")
+}
+
+// section is a file's section of a diff that adds n lines.
+func section(path string, n int) string {
+	return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", path, n) +
+		strings.Repeat("+line of code\n", n)
 }
