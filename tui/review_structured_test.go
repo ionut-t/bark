@@ -1081,7 +1081,8 @@ func TestReviewReportsSecretsPastTheDiffLimit(t *testing.T) {
 	out, err := exec.Command("git", "init").CombinedOutput()
 	require.NoError(t, err, string(out))
 	require.NoError(t, os.WriteFile("a.go", []byte("package a\n"+strings.Repeat("// a line of code\n", 200)), 0o644))
-	require.NoError(t, os.WriteFile("z.go", []byte("package a\n\nconst key = \""+"AKIA"+"IOSFODNN7EXAMPLE"+"\"\n"), 0o644))
+	// Too long to fit after a.go, or it would be kept whole.
+	require.NoError(t, os.WriteFile("z.go", []byte("package a\n\nconst key = \""+"AKIA"+"IOSFODNN7EXAMPLE"+"\"\n"+strings.Repeat("// a line of code\n", 200)), 0o644))
 
 	for _, structured := range []bool{true, false} {
 		params := reviewDiffCmdParams{diffLimit: git.DiffLimit{Tokens: 100}, structured: structured}

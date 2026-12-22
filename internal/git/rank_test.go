@@ -1,6 +1,7 @@
 package git
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,7 +129,8 @@ func TestTruncateDiffRanksFiles(t *testing.T) {
 
 	t.Run("cut inside a file", func(t *testing.T) {
 		t.Parallel()
-		got, cut := truncateDiff(diff, DiffLimit{Tokens: uint32(float64(len(code)+len(test)+len(readme)-3) / tokens.CharsPerToken)})
+		readme := fileSection("README.md", "docs\n+more")
+		got, cut := truncateDiff(gen+fixture+readme+test+code, DiffLimit{Tokens: uint32(float64(len(code)+len(test)+len(readme)-3) / tokens.CharsPerToken)})
 		assert.True(t, strings.HasPrefix(got, code+test+"diff --git a/README.md"), got)
 		assert.Equal(t, &DiffCut{Files: 5, Kept: 3, Partial: true, PartialFile: "README.md", Setting: "max_diff_tokens", Dropped: []string{"testdata/in.txt", "b_gen.go"}}, cut)
 	})
@@ -139,6 +141,98 @@ func TestTruncateDiffRanksFiles(t *testing.T) {
 		got, cut := truncateDiff(head+test+code, DiffLimit{Lines: 10})
 		assert.Equal(t, head+code+truncatedMarker, got)
 		assert.Equal(t, &DiffCut{Files: 2, Kept: 1, Setting: "max_diff_lines", Dropped: []string{"a_test.go"}}, cut)
+	})
+}
+
+// A file that doesn't fit doesn't end the diff: smaller files after it are
+// kept whole, and it gets what room is left.
+func TestTruncateDiffPacksSmallerFiles(t *testing.T) {
+	t.Parallel()
+
+	tokensFor := func(bytes int) uint32 { return uint32(math.Ceil(float64(bytes) / tokens.CharsPerToken)) }
+	bigSection := func(path string) string { return fileSection(path, strings.Repeat("x\n+", 200)+"x") }
+
+	small1 := fileSection("a.go", "one")
+	big := bigSection("b.go")
+	small2 := fileSection("c.go", "two")
+	test := fileSection("a_test.go", "test")
+	before, _, _ := strings.Cut(big, "+x\n")
+
+	t.Run("the file that doesn't fit is cut in part, last", func(t *testing.T) {
+		t.Parallel()
+		got, cut := truncateDiff(small1+big+small2+test, DiffLimit{Lines: 16})
+
+		assert.Equal(t, small1+small2+before+"+x\n+x\n"+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 4, Kept: 3, Partial: true, PartialFile: "b.go", Setting: "max_diff_lines", Dropped: []string{"a_test.go"}}, cut)
+	})
+
+	t.Run("smaller files leave half of the room to the file that didn't fit", func(t *testing.T) {
+		t.Parallel()
+		// 45 lines: a.go takes 5 and b.go keeps 20 of the other 40, so four
+		// of the ten small files fit.
+		var small, dropped []string
+		for _, c := range "cdefghijkl" {
+			small = append(small, fileSection(string(c)+".go", "small"))
+			dropped = append(dropped, string(c)+".go")
+		}
+		got, cut := truncateDiff(small1+big+strings.Join(small, ""), DiffLimit{Lines: 45})
+
+		assert.Equal(t, small1+strings.Join(small[:4], "")+before+strings.Repeat("+x\n", 16)+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 12, Kept: 6, Partial: true, PartialFile: "b.go", Setting: "max_diff_lines", Dropped: dropped[4:]}, cut)
+	})
+
+	t.Run("the file that didn't fit gets the room smaller ones don't use", func(t *testing.T) {
+		t.Parallel()
+		limit := DiffLimit{Tokens: tokensFor(len(small1) + len(small2) + 300)}
+		got, _ := truncateDiff(small1+big+small2, limit)
+
+		assert.True(t, strings.HasPrefix(got, small1+small2+before), got)
+		assert.Greater(t, len(got), tokens.Bytes(limit.Tokens)-len("+x\n"), "the limit is filled")
+	})
+
+	t.Run("a file that would show no change is left out", func(t *testing.T) {
+		t.Parallel()
+		got, cut := truncateDiff(small1+big+small2, DiffLimit{Lines: 13})
+
+		assert.Equal(t, small1+small2+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 3, Kept: 2, Setting: "max_diff_lines", Dropped: []string{"b.go"}}, cut)
+	})
+
+	t.Run("a lower tier takes no room from code", func(t *testing.T) {
+		t.Parallel()
+		got, cut := truncateDiff(test+big, DiffLimit{Lines: 20})
+
+		assert.True(t, strings.HasPrefix(got, before+"+x\n"), got)
+		assert.Equal(t, &DiffCut{Files: 2, Kept: 1, Partial: true, PartialFile: "b.go", Setting: "max_diff_lines", Dropped: []string{"a_test.go"}}, cut)
+	})
+
+	t.Run("a long line leaves its room to the files after it", func(t *testing.T) {
+		t.Parallel()
+		minified := fileSection("app.min.js", strings.Repeat("x", 5000))
+		got, cut := truncateDiff(minified+big+test, DiffLimit{Tokens: tokensFor(len(big) + len(test) + 100)})
+
+		assert.Equal(t, big+test+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 3, Kept: 2, Setting: "max_diff_tokens", Dropped: []string{"app.min.js"}}, cut)
+	})
+
+	t.Run("only one file is cut in part", func(t *testing.T) {
+		t.Parallel()
+		// b.go stops at its long line, with room left for the test but not
+		// for all of the big one.
+		long := fileSection("b.go", "x\n+"+strings.Repeat("x", 5000))
+		bigTest := bigSection("b_test.go")
+		got, cut := truncateDiff(long+bigTest+test, DiffLimit{Tokens: tokensFor(len(bigTest))})
+
+		assert.Equal(t, test+long[:strings.Index(long, "+x\n")+3]+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "b.go", Setting: "max_diff_tokens", Dropped: []string{"b_test.go"}}, cut)
+	})
+
+	t.Run("nothing fits: the first file is cut, not dropped", func(t *testing.T) {
+		t.Parallel()
+		got, cut := truncateDiff(big+bigSection("c.go"), DiffLimit{Lines: 2})
+
+		assert.True(t, strings.HasPrefix(got, "diff --git a/b.go"), got)
+		assert.Equal(t, &DiffCut{Files: 2, Kept: 1, Partial: true, PartialFile: "b.go", Setting: "max_diff_lines", Dropped: []string{"c.go"}}, cut)
 	})
 }
 

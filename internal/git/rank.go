@@ -203,17 +203,10 @@ func splitFiles(diff string) (head string, files []diffFile) {
 	return head, files
 }
 
-// rankFiles returns diff with its files in the order they are kept when it
-// is cut: by tier, and in diff order within a tier. What comes before the
-// first file stays first.
-func rankFiles(diff string) (string, []diffFile) {
-	head, files := splitFiles(diff)
+// rankFiles splits diff like splitFiles, with its files in the order they
+// are kept when it is cut: by tier, and in diff order within a tier.
+func rankFiles(diff string) (head string, files []diffFile) {
+	head, files = splitFiles(diff)
 	slices.SortStableFunc(files, func(a, b diffFile) int { return int(a.tier) - int(b.tier) })
-	var b strings.Builder
-	b.Grow(len(diff))
-	b.WriteString(head)
-	for _, f := range files {
-		b.WriteString(f.text)
-	}
-	return b.String(), files
+	return head, files
 }
