@@ -514,6 +514,7 @@ func TestRelated_CommonJSExports(t *testing.T) {
 		{name: "set with exports, the other way round", utils: fns + "module.exports = exports = { format };\n", want: []string{formatDef}},
 		{name: "exports.x once set with exports", utils: fns + "exports = module.exports = {};\nexports.format = make;\n", want: []string{makeDef}},
 		{name: "exports.x once exports is module.exports again", utils: fns + "module.exports = { format };\nexports = module.exports;\nexports.format = make;\n", want: []string{makeDef}},
+		{name: "exports.x once exports may be module.exports again", utils: fns + "module.exports = { format };\nexports ||= module.exports;\nexports.format = make;\n", want: []string{formatDef}},
 		{name: "set to exports itself", utils: fns + "exports.format = make;\nmodule.exports = exports;\n", want: []string{makeDef}},
 		{name: "set on a parameter named module", utils: fns + "module.exports = { format };\nfunction configure(module) {\n  module.exports = {};\n}\n", want: []string{formatDef}},
 		{name: "set again in a function", utils: fns + "module.exports = { format };\nfunction configure() {\n  module.exports = {};\n}\n"},
@@ -557,7 +558,10 @@ func TestRelated_CommonJSExports(t *testing.T) {
 }
 
 func TestRelated_CommonJSReexports(t *testing.T) {
-	const lib = "function format(x) {\n  return x;\n}\nmodule.exports = { format };\n"
+	const (
+		lib = "function format(x) {\n  return x;\n}\nmodule.exports = { format };\n"
+		esm = "export function format(x) {\n  return x;\n}\n"
+	)
 
 	for _, index := range []string{
 		"module.exports = require('./lib');\n",
@@ -565,19 +569,23 @@ func TestRelated_CommonJSReexports(t *testing.T) {
 		"exports = module.exports = require('./lib');\n",
 		"module.exports = require('./lib');\nmodule.exports.extra = extra;\n",
 		"const lib = require('./lib');\nmodule.exports = lib;\nmodule.exports.extra = extra;\n",
+		"module.exports = require('./bridge');\nmodule.exports.extra = extra;\n",
 	} {
 		for _, load := range []string{"const u = require('./index');", "import u from './index';"} {
-			t.Run(load+" "+index, func(t *testing.T) {
-				repo := fakeRepo{
-					"src/app.js":   load + "\n\nfunction run() {\n  u.format('a');\n}\n",
-					"src/index.js": index,
-					"src/lib.js":   lib,
-				}
+			for kind, lib := range map[string]string{"CommonJS": lib, "ES": esm} {
+				t.Run(kind+" "+load+" "+index, func(t *testing.T) {
+					repo := fakeRepo{
+						"src/app.js":    load + "\n\nfunction run() {\n  u.format('a');\n}\n",
+						"src/index.js":  index,
+						"src/bridge.js": "module.exports = require('./lib');\n",
+						"src/lib.js":    lib,
+					}
 
-				got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
+					got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
 
-				assert.Equal(t, []string{"src/lib.js:1-3 definition of format"}, labels(got))
-			})
+					assert.Equal(t, []string{"src/lib.js:1-3 definition of format"}, labels(got))
+				})
+			}
 		}
 	}
 }

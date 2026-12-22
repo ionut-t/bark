@@ -139,7 +139,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 			return
 		}
 
-		if vs := f.tsVars[commonExports]; left.Text(src) == "exports" && right.Text(src) == commonExports && len(vs) > 0 && inModule(n, lang) {
+		if vs := f.tsVars[commonExports]; t == "assignment_expression" && left.Text(src) == "exports" && right.Text(src) == commonExports && len(vs) > 0 && inModule(n, lang) {
 			vs[0].replaces = false // exports = module.exports
 			return
 		}
@@ -639,8 +639,10 @@ func (r *related) commonValue(p string, seen map[string]bool) ([]decl, bool) {
 	seen[key] = true
 
 	if source := f.commonModule(); source != "" {
-		ds, _ := r.commonValue(r.resolveModule(p, source), seen)
-		return ds, true
+		if ds, common := r.commonValue(r.resolveModule(p, source), seen); common {
+			return ds, true
+		}
+		// An ES module's: objectMembers looks in it.
 	}
 
 	v, ok := f.tsVar(commonExports)
