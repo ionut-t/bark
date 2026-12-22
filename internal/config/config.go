@@ -72,17 +72,18 @@ type Config interface {
 	// unpinned provider was chosen for a different model, so the factory may
 	// infer the provider from the model instead.
 	LLMProviderChoice() (provider string, pinned bool)
-	OverrideMaxDiffTokens(tokens uint32)
-	SetMaxDiffTokens(tokens uint32) error
-	GetMaxDiffTokens() uint32
 	// The max prompt tokens methods serve max_prompt_tokens, the limit on
 	// all a review or PR description sends: the system prompt, the context
 	// and the diff.
 	OverrideMaxPromptTokens(tokens uint32)
 	SetMaxPromptTokens(tokens uint32) error
 	GetMaxPromptTokens() uint32
-	// The max diff lines methods serve the deprecated max_diff_lines
-	// setting, kept working until it's removed; use max diff tokens.
+	// The max diff tokens and max diff lines methods serve the deprecated
+	// max_diff_tokens and max_diff_lines settings, kept working until
+	// they're removed; use max prompt tokens.
+	OverrideMaxDiffTokens(tokens uint32)
+	SetMaxDiffTokens(tokens uint32) error
+	GetMaxDiffTokens() uint32
 	OverrideMaxDiffLines(lines uint32)
 	SetMaxDiffLines(lines uint32) error
 	GetMaxDiffLines() uint32
@@ -158,11 +159,12 @@ type Data struct {
 	Editor          string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
 	LLMProvider     string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
 	LLMModel        string `toml:"llm_model" comment:"The LLM model to call (required)"`
-	MaxDiffTokens   uint32 `toml:"max_diff_tokens" comment:"Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
 	MaxPromptTokens uint32 `toml:"max_prompt_tokens" comment:"Maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token. The diff and the related code are cut to fit; the check of the findings isn't covered (0 disables the limit)"`
-	// MaxDiffLines is the deprecated max_diff_lines setting, superseded by
-	// MaxDiffTokens. omitempty keeps it out of new files.
-	MaxDiffLines       uint32   `toml:"max_diff_lines,omitempty" comment:"Deprecated: use max_diff_tokens. Maximum number of diff lines to include in the prompt (0 disables the limit)"`
+	// MaxDiffTokens and MaxDiffLines are the deprecated max_diff_tokens and
+	// max_diff_lines settings, superseded by MaxPromptTokens. omitempty
+	// keeps them out of new files.
+	MaxDiffTokens      uint32   `toml:"max_diff_tokens,omitempty" comment:"Deprecated: use max_prompt_tokens, with a higher number. Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)"`
+	MaxDiffLines       uint32   `toml:"max_diff_lines,omitempty" comment:"Deprecated: use max_prompt_tokens, with a higher number. Maximum number of diff lines to include in the prompt (0 disables the limit)"`
 	RelativeNumber     bool     `toml:"relative_number" comment:"Whether to use relative line numbers in the editor (default: false)"`
 	ContextEnrichment  bool     `toml:"context_enrichment" comment:"Whether to include enclosing declarations (functions, structs, classes) and related code (definitions the change uses, callers of changed functions) as context for review (default: true)"`
 	StructuredFindings bool     `toml:"structured_findings" comment:"Whether reviews ask the model for structured findings (file, line, severity, ...) instead of free text (default: false)"`
@@ -412,16 +414,42 @@ func (c *config) Deprecations() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	const advice = "it's deprecated: use " + MaxDiffTokensKey + " (a token is about 2.5 characters of diff)"
+	const (
+		advice  = "it's deprecated: use " + MaxPromptTokensKey + ", with a higher number, since it also counts the system prompt and context (a token is about 2.5 characters)"
+		command = ", e.g. bark config --%s 0 --max-prompt-tokens <n>"
+	)
+
 	var warnings []string
+
+	// In the user's file, 0 is the old default, saved without being chosen.
+	if c.data.MaxDiffTokens != 0 {
+		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s"+command,
+			c.path, MaxDiffTokensKey, c.data.MaxDiffTokens, advice, "max-diff-tokens"))
+	}
 	if c.data.MaxDiffLines != 0 {
-		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s, e.g. bark config --max-diff-lines 0 --max-diff-tokens <n>",
-			c.path, MaxDiffLinesKey, c.data.MaxDiffLines, advice))
+		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s"+command,
+			c.path, MaxDiffLinesKey, c.data.MaxDiffLines, advice, "max-diff-lines"))
+	}
+
+	// A repo sets 0 to lift the limit in a user's own config. Nothing
+	// replaces that: max_prompt_tokens = 0 would lift the user's
+	// max_prompt_tokens and leave the old limit on.
+	repoAdvice := func(key string, value uint32) string {
+		if value == 0 {
+			return "it's deprecated and only lifts the " + key + " in a user's own config: remove it once no user sets one"
+		}
+		return advice
+	}
+
+	if c.repo.MaxDiffTokens != nil {
+		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s",
+			c.repoPath, MaxDiffTokensKey, *c.repo.MaxDiffTokens, repoAdvice(MaxDiffTokensKey, *c.repo.MaxDiffTokens)))
 	}
 	if c.repo.MaxDiffLines != nil {
 		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s",
-			c.repoPath, MaxDiffLinesKey, *c.repo.MaxDiffLines, advice))
+			c.repoPath, MaxDiffLinesKey, *c.repo.MaxDiffLines, repoAdvice(MaxDiffLinesKey, *c.repo.MaxDiffLines)))
 	}
+
 	return warnings
 }
 

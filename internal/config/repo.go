@@ -31,9 +31,10 @@ func RepoFilePath(root string) string {
 type RepoData struct {
 	LLMProvider     *string `toml:"llm_provider"`
 	LLMModel        *string `toml:"llm_model"`
-	MaxDiffTokens   *uint32 `toml:"max_diff_tokens"`
 	MaxPromptTokens *uint32 `toml:"max_prompt_tokens"`
-	// MaxDiffLines is the deprecated max_diff_lines setting.
+	// MaxDiffTokens and MaxDiffLines are the deprecated max_diff_tokens and
+	// max_diff_lines settings.
+	MaxDiffTokens      *uint32 `toml:"max_diff_tokens"`
 	MaxDiffLines       *uint32 `toml:"max_diff_lines"`
 	ContextEnrichment  *bool   `toml:"context_enrichment"`
 	StructuredFindings *bool   `toml:"structured_findings"`

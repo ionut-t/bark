@@ -66,7 +66,7 @@ func (o *Ollama) numCtx(ctx context.Context, system, prompt string) (int, error)
 	}
 	if limit := o.contextLength(ctx); limit > 0 {
 		if promptTokens+minAnswer > limit {
-			return 0, fmt.Errorf("the prompt is about %d tokens, too long for %s's context of %d tokens with room for an answer: review a smaller change (--max-diff-tokens) or use a model with a longer context",
+			return 0, fmt.Errorf("the prompt is about %d tokens, too long for %s's context of %d tokens with room for an answer: review a smaller change or limit the prompt (--max-prompt-tokens), or use a model with a longer context",
 				promptTokens, o.model, limit)
 		}
 		n = min(n, limit)

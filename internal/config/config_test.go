@@ -474,15 +474,22 @@ func TestDeprecations(t *testing.T) {
 		repo RepoData
 		want []string
 	}{
-		{name: "none", data: Data{MaxDiffTokens: 9000}, repo: RepoData{MaxDiffTokens: new(uint32(9000))}},
-		{name: "user file sets 0 (old default)", data: Data{MaxDiffLines: 0}},
+		{name: "none", data: Data{MaxPromptTokens: 9000}, repo: RepoData{MaxPromptTokens: new(uint32(9000))}},
+		{name: "user file sets 0 (old default)", data: Data{MaxDiffTokens: 0, MaxDiffLines: 0}},
+		{name: "user file sets tokens", data: Data{MaxDiffTokens: 9000}, want: []string{"/home/.bark/.config.toml sets max_diff_tokens = 9000"}},
+		{name: "repo sets tokens, even 0", repo: RepoData{MaxDiffTokens: new(uint32(0))}, want: []string{"/repo/.bark/config.toml sets max_diff_tokens = 0"}},
 		{name: "user file sets lines", data: Data{MaxDiffLines: 300}, want: []string{"/home/.bark/.config.toml sets max_diff_lines = 300"}},
 		{name: "repo sets lines, even 0", repo: RepoData{MaxDiffLines: new(uint32(0))}, want: []string{"/repo/.bark/config.toml sets max_diff_lines = 0"}},
 		{
-			name: "both",
-			data: Data{MaxDiffLines: 300},
-			repo: RepoData{MaxDiffLines: new(uint32(400))},
-			want: []string{"/home/.bark/.config.toml sets max_diff_lines = 300", "/repo/.bark/config.toml sets max_diff_lines = 400"},
+			name: "both settings in both files",
+			data: Data{MaxDiffTokens: 9000, MaxDiffLines: 300},
+			repo: RepoData{MaxDiffTokens: new(uint32(8000)), MaxDiffLines: new(uint32(400))},
+			want: []string{
+				"/home/.bark/.config.toml sets max_diff_tokens = 9000",
+				"/home/.bark/.config.toml sets max_diff_lines = 300",
+				"/repo/.bark/config.toml sets max_diff_tokens = 8000",
+				"/repo/.bark/config.toml sets max_diff_lines = 400",
+			},
 		},
 	}
 
@@ -497,7 +504,14 @@ func TestDeprecations(t *testing.T) {
 			require.Len(t, got, len(tt.want))
 			for i, want := range tt.want {
 				assert.Contains(t, got[i], want)
-				assert.Contains(t, got[i], "use max_diff_tokens")
+				if strings.HasSuffix(want, " = 0") {
+					assert.Contains(t, got[i], "remove it once")
+					assert.NotContains(t, got[i], "max_prompt_tokens", "0 there would lift another limit")
+					continue
+				}
+
+				assert.Contains(t, got[i], "use max_prompt_tokens")
+				assert.Contains(t, got[i], "higher number")
 			}
 		})
 	}

@@ -165,10 +165,10 @@ func configCmd(getCfg configFunc) *cobra.Command {
 	flags.StringVarP(&editor, "editor", "e", "", "Set the editor to use for editing config")
 	flags.StringVarP(&provider, "provider", "p", "", "Set the LLM provider: "+strings.Join(config.SupportedProviders(), ", "))
 	flags.StringVarP(&model, "model", "m", "", "Set the LLM model")
-	flags.Uint32Var(&maxDiffTokens, "max-diff-tokens", 0, fmt.Sprintf("Set the maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_DIFF_TOKENS))
 	flags.Uint32Var(&maxPromptTokens, "max-prompt-tokens", 0, fmt.Sprintf("Set the maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_PROMPT_TOKENS))
+	flags.Uint32Var(&maxDiffTokens, "max-diff-tokens", 0, fmt.Sprintf("Set the maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_DIFF_TOKENS))
 	flags.Uint32VarP(&maxDiffLines, "max-diff-lines", "d", 0, fmt.Sprintf("Set the maximum number of diff lines to include in the prompt (default: %d)", config.DEFAULT_MAX_DIFF_LINES))
-	_ = flags.MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
+	deprecateDiffLimits(flags)
 	flags.BoolVar(&contextEnrichment, "context-enrichment", false, "Enable or disable enclosing-declaration context for reviews (default: false)")
 	flags.BoolVar(&structured, "structured-findings", false, "Enable or disable structured findings for reviews (default: false)")
 	flags.BoolVar(&houseRules, "house-rules", true, "Enable or disable reading the repository's house rules (house_rules_files) into reviews (default: true)")
@@ -189,13 +189,26 @@ func configCmd(getCfg configFunc) *cobra.Command {
 	for oldName, newName := range map[string]string{
 		config.LLMProviderKey:       "provider",
 		config.LLMModelKey:          "model",
-		config.MaxDiffLinesKey:      "max-diff-tokens",
 		config.ContextEnrichmentKey: "context-enrichment",
 	} {
 		_ = flags.MarkDeprecated(oldName, "use --"+newName+" instead")
 	}
+	_ = flags.MarkDeprecated(config.MaxDiffLinesKey, diffLimitAdvice)
 
 	return cmd
+}
+
+// diffLimitAdvice is the notice for the flags that limit the diff alone. Their
+// old number isn't converted: how much the rest of the prompt takes varies by
+// change.
+const diffLimitAdvice = "use --max-prompt-tokens instead, with a higher number: it also counts the system prompt and context"
+
+// deprecateDiffLimits marks --max-diff-tokens and --max-diff-lines as
+// deprecated: they keep working, hidden from help, with a notice when used.
+func deprecateDiffLimits(flags *pflag.FlagSet) {
+	for _, name := range []string{"max-diff-tokens", "max-diff-lines"} {
+		_ = flags.MarkDeprecated(name, diffLimitAdvice)
+	}
 }
 
 // anyChanged reports whether any of the named flags was passed. Used where

@@ -180,7 +180,7 @@ func TestConfigCmd_OldFlagNamesAreHiddenAndDeprecated(t *testing.T) {
 	renamed := map[string]string{
 		config.LLMProviderKey:       "provider",
 		config.LLMModelKey:          "model",
-		config.MaxDiffLinesKey:      "max-diff-tokens",
+		config.MaxDiffLinesKey:      "max-prompt-tokens",
 		config.ContextEnrichmentKey: "context-enrichment",
 	}
 
@@ -196,9 +196,10 @@ func TestConfigCmd_OldFlagNamesAreHiddenAndDeprecated(t *testing.T) {
 	}
 }
 
-// --max-diff-lines is deprecated in favour of --max-diff-tokens: hidden from
-// help, with a notice pointing at the new flag.
-func TestMaxDiffLinesFlagIsDeprecated(t *testing.T) {
+// --max-diff-tokens and --max-diff-lines are deprecated in favour of
+// --max-prompt-tokens: hidden from help, with a notice that points at the new
+// flag and says the old number is too low for it.
+func TestDiffLimitFlagsAreDeprecated(t *testing.T) {
 	t.Parallel()
 
 	getCfg := staticConfig(config.New("", config.Data{}))
@@ -207,16 +208,23 @@ func TestMaxDiffLinesFlagIsDeprecated(t *testing.T) {
 		"review": reviewCmd(getCfg),
 		"pr":     prCmd(getCfg),
 	} {
-		old := cmd.Flags().Lookup("max-diff-lines")
-		require.NotNil(t, old, name)
-		assert.True(t, old.Hidden, "%s: --max-diff-lines should be hidden", name)
-		assert.Contains(t, old.Deprecated, "--max-diff-tokens", name)
-		require.NotNil(t, cmd.Flags().Lookup("max-diff-tokens"), name)
+		for _, oldName := range []string{"max-diff-tokens", "max-diff-lines"} {
+			old := cmd.Flags().Lookup(oldName)
+			require.NotNil(t, old, "%s: --%s", name, oldName)
+			assert.True(t, old.Hidden, "%s: --%s should be hidden", name, oldName)
+			assert.Contains(t, old.Deprecated, "use --max-prompt-tokens", "%s: --%s", name, oldName)
+			assert.Contains(t, old.Deprecated, "higher number", "%s: --%s", name, oldName)
+		}
+
+		current := cmd.Flags().Lookup("max-prompt-tokens")
+		require.NotNil(t, current, name)
+		assert.False(t, current.Hidden, name)
 	}
 }
 
-// A new config file doesn't mention the deprecated max_diff_lines.
-func TestLoadConfig_NewFileLeavesOutMaxDiffLines(t *testing.T) {
+// A new config file doesn't mention the deprecated max_diff_tokens and
+// max_diff_lines.
+func TestLoadConfig_NewFileLeavesOutDiffLimits(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -225,7 +233,8 @@ func TestLoadConfig_NewFileLeavesOutMaxDiffLines(t *testing.T) {
 
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(content), config.MaxDiffTokensKey)
+	assert.Contains(t, string(content), config.MaxPromptTokensKey)
+	assert.NotContains(t, string(content), config.MaxDiffTokensKey)
 	assert.NotContains(t, string(content), config.MaxDiffLinesKey)
 }
 
