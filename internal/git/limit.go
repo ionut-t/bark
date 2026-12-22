@@ -474,9 +474,9 @@ func (r *ReviewDiff) StatFromDiff() {
 	}
 	r.Stat = formatPRFileStat(&meta, ignoreRules{})
 
-	// Such as a patch from diff -u. Its "---" and "+++" lines also look like
-	// changed ones, so Bark doesn't guess its files.
-	if showsChange(head) {
+	// Such as a patch from diff -u, whose "---" and "+++" lines also look like
+	// changed ones, or from diff -c. Bark doesn't guess its files.
+	if showsChange(head) || len(files) == 0 && strings.TrimSpace(head) != "" {
 		if r.Stat != "" {
 			r.Stat += "\n"
 		}

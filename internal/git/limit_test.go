@@ -430,6 +430,10 @@ func TestPipedDiffWithoutGitHeaders(t *testing.T) {
 	assert.Contains(t, r.Stat, "c.go")
 	assert.Contains(t, r.Stat, "can't be listed")
 
+	const contextPatch = "*** old/a.go\n--- new/a.go\n***************\n*** 1 ****\n--- 1,3 ----\n  one\n+ two\n+ three\n"
+	r = PipedDiff(contextPatch, DiffLimit{Lines: 6})
+	assert.Contains(t, r.Stat, "can't be listed", "diff -c")
+
 	r = PipedDiff(section("c.go", 3), DiffLimit{Lines: 5})
 	assert.NotContains(t, r.Stat, "can't be listed")
 }

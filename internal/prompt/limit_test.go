@@ -204,30 +204,89 @@ func TestFitReview_NeverOverTheLimit(t *testing.T) {
 	}
 }
 
-// Looking up context has a deadline. If it passes on the last lookup, for the
-// little more of the diff that fits, the review keeps the context it has.
-func TestFitReview_KeepsContextOfAFailedLookup(t *testing.T) {
+// Looking up context has a deadline. If it passes during the last lookup, for
+// the little more of the diff that fits, the review keeps the context it has.
+// The lookup itself doesn't fail then: it skips the files it can't read.
+func TestFitReview_KeepsContextWhenTimeRunsOut(t *testing.T) {
 	t.Parallel()
 
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
 	diff := diffSection("a.go", 100) + diffSection("b.go", 400) + diffSection("c.go", 100)
-	find := contextOf(20)
+	source := []byte("func f() {\n" + strings.Repeat("\tcall()\n", 118) + "}\n")
 	lookups := 0
 	r := git.PipedDiff(diff, git.DiffLimit{})
-	c, err := FitReview(&r, ReviewLimit{
+	c, err := ReviewLimit{
 		MaxTokens:  3000,
 		System:     "s",
 		Structured: true,
 		Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
 			if lookups++; lookups > 1 {
-				return enclosing.Context{}, context.DeadlineExceeded
+				cancel()
 			}
-			return find(ctx, r)
+			return enclosing.DeclarationsForDiff(ctx, r.Diff, func(ctx context.Context, _ string) ([]byte, error) {
+				return source, ctx.Err()
+			})
 		},
-	})
+	}.fitAll(ctx, &r)
 	require.NoError(t, err)
 	require.Equal(t, 2, lookups, "what this tests")
 	assert.NotEmpty(t, c.Text)
 	assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(3000))
+}
+
+// tokensFor is the smallest limit that size bytes stay within.
+func tokensFor(size int) uint32 {
+	n := uint32(tokens.Estimate(size))
+	for tokens.Bytes(n) < size {
+		n++
+	}
+	return n
+}
+
+// Context is optional, so a diff that fits without it is never refused: not for
+// the note a secret in the context adds, nor for the list of files added when
+// the context makes Bark cut the diff.
+func TestFitReview_DropsContextBeforeFailing(t *testing.T) {
+	t.Parallel()
+
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -0,0 +1 @@\n+" + strings.Repeat("x", 3000) + "\n"
+	source := []byte("func f() {\n\tpassword := \"Xk9$wq2Z\"\n" + strings.Repeat("\tcall()\n", 6) + "}\n")
+
+	r := git.PipedDiff(diff, git.DiffLimit{})
+	whole := inputSize(r, "s", enclosing.Context{})
+	find := func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+		return enclosing.DeclarationsForDiff(ctx, r.Diff, func(context.Context, string) ([]byte, error) { return source, nil })
+	}
+	found, err := find(t.Context(), r)
+	require.NoError(t, err)
+
+	for size := whole; size < whole+2*len(found.Text); size += 40 {
+		maxTokens := tokensFor(size)
+		r := git.PipedDiff(diff, git.DiffLimit{})
+		c, err := FitReview(&r, ReviewLimit{MaxTokens: maxTokens, System: "s", Structured: true, Context: find})
+		require.NoError(t, err, "%d bytes more than the diff needs", size-whole)
+		assert.Equal(t, diff, r.Diff)
+		assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(maxTokens))
+		if c.Text == "" {
+			assert.Equal(t, "1 of 1 enclosing declarations", c.LeftOutSummary())
+		}
+	}
+}
+
+// The system prompt counts as sent too, its secrets masked.
+func TestFitReview_MeasuresMaskedSystem(t *testing.T) {
+	t.Parallel()
+
+	system := strings.Repeat("Use github_pat_"+strings.Repeat("A1b2C3d4E5", 8)+" here.\n", 10)
+	r := git.PipedDiff(diffSection("a.go", 1), git.DiffLimit{})
+	size := inputSize(r, system, enclosing.Context{})
+	require.Less(t, size, len(system), "what this tests")
+
+	_, err := FitReview(&r, ReviewLimit{MaxTokens: tokensFor(size), System: system, Structured: true, Context: noContext})
+	require.NoError(t, err)
+	assert.Nil(t, r.Cut)
 }
 
 // However often a limit makes FitReview look up context, one deadline covers

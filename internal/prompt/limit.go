@@ -26,11 +26,11 @@ type ReviewLimit struct {
 	// Its context has one deadline for all of a review's lookups.
 	Context func(context.Context, git.ReviewDiff) (enclosing.Context, error)
 
-	// format assembles the prompt from r, its diff as shown and its context.
+	// format assembles the prompt from r, its diff as shown and its context;
+	// nil for a review's.
 	format func(r *git.ReviewDiff, diff, context string) string
-	// show returns a part of the diff as sent, its secrets masked. It keeps
-	// one line for each of the diff's.
-	show func(diff string) string
+	// mask returns text with its secrets masked, line for line.
+	mask func(text string) string
 }
 
 // The part of the room left for the diff and its context that the diff can
@@ -74,9 +74,6 @@ func FitReview(r *git.ReviewDiff, l ReviewLimit) (enclosing.Context, error) {
 		return c, nil
 	}
 
-	l.format = func(r *git.ReviewDiff, diff, context string) string {
-		return FormatReviewContent(r.ContextHeader, r.Stat, r.Commits, diff, context)
-	}
 	return l.fitAll(ctx, r)
 }
 
@@ -104,6 +101,12 @@ func FitPR(r *git.ReviewDiff, system string, maxTokens uint32) error {
 
 // fitAll cuts r's diff and its context to l.MaxTokens, as sent.
 func (l ReviewLimit) fitAll(ctx context.Context, r *git.ReviewDiff) (enclosing.Context, error) {
+	if l.format == nil {
+		l.format = func(r *git.ReviewDiff, diff, context string) string {
+			return FormatReviewContent(r.ContextHeader, r.Stat, r.Commits, diff, context)
+		}
+	}
+
 	// Finding the context reads and parses files, so the last one is kept.
 	find, last, found := l.Context, "", enclosing.Context{}
 	l.Context = func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
@@ -116,17 +119,19 @@ func (l ReviewLimit) fitAll(ctx context.Context, r *git.ReviewDiff) (enclosing.C
 			return enclosing.Context{}, err
 		}
 
+		// A lookup skips what it can't read, so out of time it returns less
+		// context, not an error.
 		last, found = r.Diff, c
-		return c, nil
+		return c, ctx.Err()
 	}
 
-	// So are the parts of the diff as shown: masking a large one is slow.
-	shown := map[string]string{}
-	l.show = func(diff string) string {
-		s, ok := shown[diff]
+	// So are the masked parts of the prompt: masking a large one is slow.
+	masked := map[string]string{}
+	l.mask = func(text string) string {
+		s, ok := masked[text]
 		if !ok {
-			s, _ = redact.Mask(l.number(diff))
-			shown[diff] = s
+			s, _ = redact.Mask(text)
+			masked[text] = s
 		}
 		return s
 	}
@@ -135,15 +140,28 @@ func (l ReviewLimit) fitAll(ctx context.Context, r *git.ReviewDiff) (enclosing.C
 	whole := *r
 
 	var c enclosing.Context
-	// reserve is kept free for what masking adds outside the diff: a
-	// placeholder may be longer than its secret, and a note about them ends
-	// the prompt.
-	reserve := 0
+	// reserve is kept free for what masking adds to the context, whose
+	// placeholders may be longer than its secrets, and for the note about
+	// them that ends the prompt.
+	reserve, withContext := 0, true
 	for tries := 1; ; tries++ {
 		*r = whole
 
 		var err error
-		if c, err = l.fit(ctx, r, limit-reserve); err != nil {
+		c, err = l.fit(ctx, r, limit-reserve)
+		if err != nil && withContext {
+			// The context may be what takes the diff's room: masking its
+			// secrets, or the list of files a diff cut for it needs. Try
+			// without it, still counting it as left out.
+			look := l.Context
+			l.Context = func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+				c, err := look(ctx, r)
+				return c.Fit(0), err
+			}
+			reserve, withContext, tries = 0, false, 0
+			continue
+		}
+		if err != nil {
 			return enclosing.Context{}, err
 		}
 
@@ -155,7 +173,7 @@ func (l ReviewLimit) fitAll(ctx context.Context, r *git.ReviewDiff) (enclosing.C
 		// More than before, as this fit in limit-reserve. A smaller prompt
 		// can have more to mask, so after maxFits the steps grow: in the end
 		// it fits, or fit finds no room.
-		counted := len(l.System) + len(l.format(r, l.show(r.Diff), c.Text))
+		counted := l.fixed(r) + len(l.show(r.Diff)) + len(c.Text)
 		added := len(system) + len(sent) - counted
 		if tries >= maxFits {
 			added = max(added, 2*reserve)
@@ -172,14 +190,25 @@ func (l ReviewLimit) number(diff string) string {
 	return diff
 }
 
+// show returns a part of the diff as sent.
+func (l ReviewLimit) show(diff string) string {
+	return l.mask(l.number(diff))
+}
+
+// fixed is how many bytes the prompts take, as sent, without r's diff and its
+// context.
+func (l ReviewLimit) fixed(r *git.ReviewDiff) int {
+	return len(l.mask(l.System)) + len(l.mask(l.format(r, "", "")))
+}
+
 // room is how many of size bytes the fixed parts leave for r's diff and its
 // context.
 func (l ReviewLimit) room(r *git.ReviewDiff, size int) int {
-	return size - len(l.System) - len(l.format(r, "", ""))
+	return size - l.fixed(r)
 }
 
-// fit cuts r's diff and its context to a review of size bytes, secrets masked
-// in the diff only, and returns the context.
+// fit cuts r's diff and its context to a review of size bytes, not counting
+// what masking adds to the context, and returns the context.
 func (l ReviewLimit) fit(ctx context.Context, r *git.ReviewDiff, size int) (enclosing.Context, error) {
 	room := l.room(r, size)
 	diffSize := len(l.show(r.Diff))
@@ -219,8 +248,8 @@ func (l ReviewLimit) fit(ctx context.Context, r *git.ReviewDiff, size int) (encl
 
 // noRoom is why no prompt fits: what takes the room of its diff.
 func (l ReviewLimit) noRoom(r *git.ReviewDiff, room int) error {
-	system := tokens.Estimate(len(l.System))
-	rest := tokens.Estimate(len(l.format(r, "", "")))
+	system := tokens.Estimate(len(l.mask(l.System)))
+	rest := tokens.Estimate(len(l.mask(l.format(r, "", ""))))
 
 	if left := tokens.Estimate(room); left > 0 {
 		// Such as one long line: a line is never cut in part.
