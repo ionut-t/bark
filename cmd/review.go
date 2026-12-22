@@ -35,6 +35,7 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().BoolP("skip-instruction", "k", false, "Skip the instructions selection step and leave out the repository's .bark/review.md (instructions given with -i still count)")
 	cmd.Flags().BoolP("stream", "S", false, "Stream the review output in real-time (only for plain mode)")
 	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
+	cmd.Flags().Uint32("max-prompt-tokens", 0, "Maximum number of tokens the review sends: system prompt, related code and diff, which are cut to fit, estimated at 2.5 characters a token; the check of the findings isn't covered (0 disables the limit)")
 	cmd.Flags().Uint32("max-diff-lines", 0, "Maximum number of diff lines to include in the prompt (0 disables the limit)")
 	_ = cmd.Flags().MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
 	cmd.Flags().Bool("structured", false, "Ask for structured findings (file, line, severity, suggestion); the reviewer persona voices the intro, remarks and verdict")
@@ -166,6 +167,11 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 	if cmd.Flags().Changed("max-diff-tokens") {
 		maxDiffTokens, _ := cmd.Flags().GetUint32("max-diff-tokens")
 		cfg.OverrideMaxDiffTokens(maxDiffTokens)
+	}
+
+	if cmd.Flags().Changed("max-prompt-tokens") {
+		maxPromptTokens, _ := cmd.Flags().GetUint32("max-prompt-tokens")
+		cfg.OverrideMaxPromptTokens(maxPromptTokens)
 	}
 
 	if cmd.Flags().Changed("max-diff-lines") {

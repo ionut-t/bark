@@ -5,14 +5,12 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
-	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/odvcencio/gotreesitter"
@@ -488,6 +486,18 @@ type Context struct {
 	// Related is the related code Text shows (see Related).
 	Related []piece.Piece
 	Dropped []Dropped
+
+	// decls and library are the enclosing declarations and the library code
+	// Text shows, and leftOut is what Fit took out of it.
+	decls   []declaration
+	library []piece.Piece
+	leftOut leftOut
+}
+
+// declaration is an enclosing declaration a Context shows.
+type declaration struct {
+	file, name, text string
+	lines, changed   int
 }
 
 // Dropped is an enclosing declaration the line cap left out of a review.
@@ -501,9 +511,21 @@ type Dropped struct {
 	Changed int
 }
 
-// DroppedSummary describes what the line cap left out, one line per
-// declaration after a total; "" if nothing.
+// DroppedSummary describes what the line cap and Fit left out, one line per
+// declaration or piece after a total for each; "" if nothing.
 func (c Context) DroppedSummary() string {
+	var parts []string
+	if s := c.cappedSummary(); s != "" {
+		parts = append(parts, s)
+	}
+	if s := c.leftOut.list(); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// cappedSummary describes what the line cap left out; "" if nothing.
+func (c Context) cappedSummary() string {
 	if len(c.Dropped) == 0 {
 		return ""
 	}
@@ -534,8 +556,8 @@ func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
 	// take until ctx's deadline, and library code, a few files, would
 	// then get none of it. The review's first pass only: the check never
 	// takes library text as evidence, such as that a thread was fixed.
-	lib := make(chan string, 1)
-	go func() { lib <- library.Format(LibraryPieces(ctx, r.Diff, r)) }()
+	lib := make(chan []piece.Piece, 1)
+	go func() { lib <- LibraryPieces(ctx, r.Diff, r) }()
 
 	c, err := DeclarationsForDiff(ctx, r.Diff, r.NewSideFile)
 	if err != nil {
@@ -543,17 +565,7 @@ func ForReview(ctx context.Context, r git.ReviewDiff) (Context, error) {
 		return Context{}, err
 	}
 	pieces := Related(ctx, r.Diff, r, RelatedOptions{MaxLines: reviewRelatedLines})
-	if rel := FormatRelated(pieces); rel != "" {
-		c.Text += "\n" + rel + "\n"
-		c.Related = pieces
-		for _, pc := range pieces {
-			c.Code = append(c.Code, pc.Lines...)
-		}
-	}
-	if l := <-lib; l != "" {
-		c.Text += "\n" + l + "\n"
-	}
-	return c, nil
+	return c.with(pieces, <-lib), nil
 }
 
 // DeclarationsForDiff parses a diff, reads each changed file with read, and
@@ -585,42 +597,18 @@ func DeclarationsForDiff(ctx context.Context, diffText string, read func(ctx con
 	}
 	active := keepDensest(files, perFile, maxEnclosingLines)
 
-	var sb strings.Builder
-	var dropped []Dropped
-	var code []string
+	var c Context
 	for i, file := range files {
-		var snippets []string
 		for j, b := range perFile[i] {
 			if k, ok := activeCover(perFile[i], active[i], b); !ok {
-				dropped = append(dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed()})
+				c.Dropped = append(c.Dropped, Dropped{File: file, Name: b.name, Lines: b.lines(), Changed: b.changed()})
 			} else if k == j {
-				snippets = append(snippets, b.text)
-				code = append(code, strings.Split(b.text, "\n")...)
+				c.decls = append(c.decls, declaration{file: file, name: b.name, text: b.text, lines: b.lines(), changed: b.changed()})
 			}
-		}
-		if len(snippets) == 0 {
-			continue
-		}
-
-		if sb.Len() == 0 {
-			sb.WriteString("\n## Enclosing Code Context\n")
-			sb.WriteString("_Read-only reference showing how the changed code is defined and used. This is NOT under review — only the diff below is. Use it to judge correctness in context (signatures, types, call sites, surrounding control flow) and to avoid false positives about seemingly undefined or unused symbols._\n")
-		}
-
-		fmt.Fprintf(&sb, "\n### File: %s\n", file)
-		langClass := "text"
-		if entry := grammars.DetectLanguage(file); entry != nil {
-			langClass = entry.Name
-		} else if ext := strings.TrimPrefix(filepath.Ext(file), "."); ext != "" {
-			langClass = ext
-		}
-
-		for _, snippet := range snippets {
-			fmt.Fprintf(&sb, "```%s\n%s\n```\n", langClass, snippet)
 		}
 	}
 
-	return Context{Text: sb.String(), Code: code, Dropped: dropped}, nil
+	return c.with(nil, nil), nil
 }
 
 type budgetRef struct {

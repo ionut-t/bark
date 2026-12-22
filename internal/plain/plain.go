@@ -248,7 +248,7 @@ func RunReview(opts ReviewOptions) error {
 			return concludeNothing(os.Stderr, opts, settings, hist.Approvals, reviewDiff.PRHead(), prreview.Withdraw, failOn, settingsWhy)
 		}
 	} else {
-		reviewDiff.Diff = *opts.Diff
+		reviewDiff = git.PipedDiff(*opts.Diff, git.LimitFrom(opts.Config))
 	}
 
 	if reviewDiff.Diff == "" {
@@ -299,16 +299,23 @@ func RunReview(opts ReviewOptions) error {
 		system = prompt.FormatStructuredReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes, checking)
 	}
 
-	var enclosingContext enclosing.Context
-	if opts.Config.GetContextEnrichment() {
-		enclosingCtx, enclosingCancel := context.WithTimeout(context.Background(), gitTimeout)
-		var err error
-		enclosingContext, err = enclosing.ForReview(enclosingCtx, reviewDiff)
-		enclosingCancel()
-		if err != nil {
-			// Gracefully continue without enclosing context if extraction fails
-			enclosingContext = enclosing.Context{}
-		}
+	enclosingContext, err := prompt.FitReview(&reviewDiff, prompt.ReviewLimit{
+		MaxTokens:  opts.Config.GetMaxPromptTokens(),
+		System:     system,
+		Structured: structured,
+		Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+			if !opts.Config.GetContextEnrichment() {
+				return enclosing.Context{}, nil
+			}
+
+			return enclosing.ForReview(ctx, r)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if leftOut := enclosingContext.LeftOutSummary(); leftOut != "" {
+		fmt.Fprintf(os.Stderr, "bark: warning: left out to fit max_prompt_tokens: %s\n", leftOut)
 	}
 
 	diff := reviewDiff.Diff
@@ -871,23 +878,24 @@ func RunPR(opts PROptions) error {
 		return err
 	}
 
-	var content string
+	var change git.ReviewDiff
 
 	switch {
 	case opts.Diff != nil:
-		content = *opts.Diff
+		// max_diff_tokens doesn't apply to a piped diff yet.
+		change = git.PipedDiff(*opts.Diff, git.DiffLimit{})
 	default:
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer gitCancel()
 
 		var err error
 		if opts.PR != "" {
-			content, err = git.GetPRInfo(gitCtx, opts.PR)
+			change, err = git.GetPRInfo(gitCtx, opts.PR)
 		} else {
 			var branchInfo *git.BranchInfo
 			branchInfo, err = git.GetBranchInfo(gitCtx, opts.Branch, git.LimitFrom(opts.Config))
 			if err == nil {
-				content = git.FormatBranchInfo(branchInfo)
+				change = branchInfo.Diff
 			}
 		}
 		if err != nil {
@@ -896,6 +904,13 @@ func RunPR(opts PROptions) error {
 	}
 
 	prSystem := prompt.FormatPRSystem(prInstructions)
+
+	if err := prompt.FitPR(&change, prSystem, opts.Config.GetMaxPromptTokens()); err != nil {
+		return err
+	}
+	if change.Cut != nil {
+		fmt.Fprintf(os.Stderr, "bark: warning: %s\n", change.Cut.DescribedSummary())
+	}
 
 	client, err := newMeteredClient(opts.Config)
 	if err != nil {
@@ -906,7 +921,7 @@ func RunPR(opts PROptions) error {
 	llmCtx, llmCancel := context.WithTimeout(context.Background(), opts.Config.GetLLMTimeout(config.DefaultTextTimeout))
 	defer llmCancel()
 
-	result, err := client.Generate(llmCtx, prSystem, content)
+	result, err := client.Generate(llmCtx, prSystem, git.FormatChange(change))
 	if err != nil {
 		return fmt.Errorf("error generating PR description: %w", err)
 	}
@@ -1515,7 +1530,7 @@ const (
 // their size in tokens and, with pricing, the price of that input. why says
 // why there's no pricing. Output, thinking and the check's call can't be
 // known before the review runs, so they aren't counted. dropped, if not
-// empty, lists the enclosing declarations the line cap left out (see
+// empty, lists the context the line cap and max_prompt_tokens left out (see
 // enclosing.Context.DroppedSummary).
 func dryRun(out, log io.Writer, system, promptText string, cut *git.DiffCut, dropped string, checking bool, pricing *prices.Pricing, why string) {
 	system, promptText = redact.Wrap(nil, log).Mask(system, promptText)

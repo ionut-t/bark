@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -2286,4 +2288,229 @@ func TestRunReviewSkipInstructionKeepsGiven(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "Given instructions.")
 	assert.NotContains(t, stdout, "Repo instructions.")
+}
+
+// limitDiff changes n lines in each of files, as `git diff` prints it.
+func limitDiff(n int, files ...string) string {
+	var b strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&b, "diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", f, n)
+		b.WriteString(strings.Repeat("+// a line of code\n", n))
+	}
+	return b.String()
+}
+
+// dryRunReview runs a dry run of a structured review and returns what it
+// printed.
+func dryRunReview(t *testing.T, data config.Data, opts ReviewOptions) (stdout, stderr string, err error) {
+	t.Helper()
+	data.LLMProvider, data.LLMModel, data.StructuredFindings = "gemini", "gemini-3.6-flash", true
+	opts.Config = config.New("", data)
+	opts.SkipInstruction, opts.DryRun = true, true
+	stderr = captureStderr(t, func() {
+		stdout = capture(t, &os.Stdout, func() { err = RunReview(opts) })
+	})
+	return stdout, stderr, err
+}
+
+var inputTokens = regexp.MustCompile(`would send about (\d+) input tokens \(system prompt (\d+)`)
+
+func dryRunTokens(t *testing.T, stderr string) (input, system int) {
+	t.Helper()
+	m := inputTokens.FindStringSubmatch(stderr)
+	require.NotNil(t, m, stderr)
+	input, _ = strconv.Atoi(m[1])
+	system, _ = strconv.Atoi(m[2])
+	return input, system
+}
+
+// max_prompt_tokens covers all a review sends: the system prompt, the
+// commits, the context and the diff with its line numbers.
+func TestRunReviewMaxPromptTokens(t *testing.T) {
+	gitRun := promptRepo(t)
+	writeFile(t, filepath.Join(".bark", "reviewer.md"), "You are a reviewer.")
+	body := strings.Repeat("\tcall()\n", 150)
+	writeFile(t, "a.go", "package a\n\nfunc a() {\n"+body+"\told()\n}\n")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "base")
+	gitRun("checkout", "-b", "feature")
+	writeFile(t, "a.go", "package a\n\nfunc a() {\n"+body+"\tchanged()\n}\n")
+	writeFile(t, "b.go", "package a\n"+strings.Repeat("// a line of code\n", 400))
+	gitRun("add", ".")
+	// Old enough that its age reads the same in every dry run below.
+	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+	gitRun("commit", "-m", "feature", "--date", "2020-01-01T00:00:00Z")
+
+	opts := ReviewOptions{Branch: "main"}
+	enriched := config.Data{ContextEnrichment: true}
+
+	stdout, stderr, err := dryRunReview(t, enriched, opts)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "## Enclosing Code Context")
+	full, system := dryRunTokens(t, stderr)
+
+	// Room for everything changes nothing.
+	enriched.MaxPromptTokens = uint32(full + 10)
+	same, _, err := dryRunReview(t, enriched, opts)
+	require.NoError(t, err)
+	assert.Equal(t, stdout, same)
+
+	enriched.MaxPromptTokens = uint32(system + 1500)
+	stdout, stderr, err = dryRunReview(t, enriched, opts)
+	require.NoError(t, err)
+	input, _ := dryRunTokens(t, stderr)
+	assert.LessOrEqual(t, input, system+1500)
+	assert.Contains(t, stdout, "+\tchanged()")
+	assert.Contains(t, stderr, "the diff was cut to fit max_prompt_tokens")
+	assert.Contains(t, stderr, "`b.go` in part")
+
+	// The context gives way when the diff needs less than its share.
+	writeFile(t, "b.go", "package a\n// one line\n")
+	gitRun("add", ".")
+	gitRun("commit", "--amend", "--no-edit", "--date", "2020-01-01T00:00:00Z")
+	_, stderr, err = dryRunReview(t, enriched, opts)
+	require.NoError(t, err)
+	full, _ = dryRunTokens(t, stderr)
+	enriched.MaxPromptTokens = uint32(full - 100)
+	stdout, stderr, err = dryRunReview(t, enriched, opts)
+	require.NoError(t, err)
+	assert.NotContains(t, stdout, "## Enclosing Code Context")
+	assert.NotContains(t, stderr, "the diff was cut")
+	assert.Contains(t, stderr, "left out to fit max_prompt_tokens: 1 of 1 enclosing declarations")
+}
+
+// With no room for the diff, the review stops before the paid call.
+func TestRunReviewMaxPromptTokensNoRoom(t *testing.T) {
+	isolateProvider(t)
+	writeFile(t, filepath.Join(".bark", "reviewer.md"), "You are a reviewer.")
+	diff := limitDiff(5, "a.go")
+	cfg := config.New("", config.Data{LLMProvider: "gemini", LLMModel: "gemini-3.6-flash", MaxPromptTokens: 20})
+
+	// Without credentials, making the client would fail with another error.
+	err := RunReview(ReviewOptions{Diff: &diff, Config: cfg, SkipInstruction: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "max_prompt_tokens (20) leaves no room for the diff")
+}
+
+// A piped diff obeys both limits, and as it has no stat, a cut one lists its
+// files.
+func TestRunReviewLimitsPipedDiff(t *testing.T) {
+	isolateProvider(t)
+	writeFile(t, filepath.Join(".bark", "reviewer.md"), "You are a reviewer.")
+	key := "AKIA" + "IOSFODNN7EXAMPLE"
+	diff := limitDiff(5, "a.go") + limitDiff(400, "b.go") + "+const key = \"" + key + "\"\n"
+	diff = strings.Replace(diff, "+1,400", "+1,401", 1)
+
+	stdout, stderr, err := dryRunReview(t, config.Data{}, ReviewOptions{Diff: &diff})
+	require.NoError(t, err)
+	assert.NotContains(t, stdout, "## Files Changed")
+	full, _ := dryRunTokens(t, stderr)
+
+	for _, tt := range []struct {
+		setting string
+		data    config.Data
+	}{
+		{setting: "max_diff_tokens", data: config.Data{MaxDiffTokens: 1000}},
+		{setting: "max_prompt_tokens", data: config.Data{MaxPromptTokens: uint32(full - 1000)}},
+	} {
+		t.Run(tt.setting, func(t *testing.T) {
+			stdout, stderr, err := dryRunReview(t, tt.data, ReviewOptions{Diff: &diff})
+			require.NoError(t, err)
+			input, _ := dryRunTokens(t, stderr)
+			assert.LessOrEqual(t, input, full-1000)
+			assert.Contains(t, stdout, "... (truncated)")
+			assert.Contains(t, stdout, "## Files Changed")
+			assert.Contains(t, stdout, "2 files changed, 406 insertions(+)")
+			assert.Contains(t, stderr, "cut to fit "+tt.setting)
+			assert.Contains(t, stderr, "the part of the diff left out adds 1 secret(s)")
+			assert.NotContains(t, stdout+stderr, key)
+		})
+	}
+}
+
+// max_prompt_tokens covers a PR description's prompt whatever its source.
+// Without it, the prompt is as it always was.
+func TestRunPRMaxPromptTokens(t *testing.T) {
+	const reply = `{"message":{"role":"assistant","content":"A description."},"done":true}` + "\n"
+	body := strings.Repeat("// a line of code\n", 400)
+	piped := limitDiff(400, "a.go")
+
+	setup := func(t *testing.T) *string {
+		t.Helper()
+		gitRun := promptRepo(t)
+		gitRun("checkout", "-b", "feature")
+		writeFile(t, "a.go", "package a\n"+body)
+		writeFile(t, "b.go", "package b\n")
+		gitRun("add", ".")
+		gitRun("commit", "-m", "feat: a feature")
+
+		bin := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "pr.diff"), []byte(piped), 0o644))
+		script := "#!/bin/bash\ncase \"$2\" in\ndiff) echo \"$(<\"" + filepath.Join(bin, "pr.diff") + "\")\" ;;\n" +
+			`view) echo '{"number":7,"title":"A title","body":"","headRefOid":"","commits":[{"messageHeadline":"feat: a feature"}]}' ;;` +
+			"\n*) exit 1 ;;\nesac\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		var sent string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if raw, _ := io.ReadAll(r.Body); r.URL.Path == "/api/chat" {
+				sent = string(raw)
+			}
+			_, _ = io.WriteString(w, reply)
+		}))
+		t.Cleanup(srv.Close)
+		t.Setenv("OLLAMA_HOST", srv.URL)
+		return &sent
+	}
+
+	for _, tt := range []struct {
+		name, start string
+		opts        PROptions
+	}{
+		{name: "branch", start: "Branch: feature", opts: PROptions{Branch: "main"}},
+		{name: "pull request", start: "PR #7: A title", opts: PROptions{PR: "7"}},
+		{name: "piped", start: "diff --git", opts: PROptions{Diff: &piped}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sent := setup(t)
+			run := func(maxTokens uint32) (system, content, stderr string, err error) {
+				*sent = ""
+				opts := tt.opts
+				opts.Instructions = []string{"Describe the change."}
+				opts.Config = config.New("", config.Data{LLMProvider: "ollama", LLMModel: "llama3", MaxPromptTokens: maxTokens})
+				stderr = captureStderr(t, func() {
+					capture(t, &os.Stdout, func() { err = RunPR(opts) })
+				})
+				if *sent == "" {
+					return "", "", stderr, err
+				}
+				var req struct {
+					Messages []struct{ Role, Content string }
+				}
+				require.NoError(t, json.Unmarshal([]byte(*sent), &req))
+				require.Len(t, req.Messages, 2)
+				return req.Messages[0].Content, req.Messages[1].Content, stderr, err
+			}
+
+			_, content, stderr, err := run(0)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(content, tt.start), content[:min(80, len(content))])
+			assert.NotContains(t, content, "Files changed:\n")
+			assert.NotContains(t, stderr, "described only")
+
+			system, content, stderr, err := run(1500)
+			require.NoError(t, err)
+			assert.LessOrEqual(t, len(system)+len(content), tokens.Bytes(1500))
+			assert.Greater(t, len(system)+len(content), tokens.Bytes(1400))
+			assert.Contains(t, content, "... (truncated)")
+			assert.Contains(t, content, "Files changed:\n")
+			assert.Contains(t, stderr, "Bark described only")
+			assert.Contains(t, stderr, "cut to fit max_prompt_tokens")
+
+			_, content, _, err = run(20)
+			require.ErrorContains(t, err, "max_prompt_tokens (20) leaves no room for the diff")
+			assert.Empty(t, content, "no call was made")
+		})
+	}
 }

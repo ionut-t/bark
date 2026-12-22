@@ -3,6 +3,7 @@ package git
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/tokens"
@@ -59,13 +60,23 @@ const maxNamedFiles = 10
 // Summary tells the user how much of the change was reviewed, and which
 // files were left out.
 func (c DiffCut) Summary() string {
+	return c.summary("reviewed")
+}
+
+// DescribedSummary is Summary for a PR description.
+func (c DiffCut) DescribedSummary() string {
+	return c.summary("described")
+}
+
+// summary is Summary, with done for what Bark did with the diff.
+func (c DiffCut) summary(done string) string {
 	switch c.Files {
 	case 0:
-		return "Bark reviewed only part of the diff: it was cut to fit " + c.Setting + "."
+		return "Bark " + done + " only part of the diff: it was cut to fit " + c.Setting + "."
 	case 1:
-		return "Bark reviewed only part of the 1 changed file: the diff was cut to fit " + c.Setting + "."
+		return "Bark " + done + " only part of the 1 changed file: the diff was cut to fit " + c.Setting + "."
 	}
-	s := fmt.Sprintf("Bark reviewed only %d of %d changed files", c.Kept, c.Files)
+	s := fmt.Sprintf("Bark %s only %d of %d changed files", done, c.Kept, c.Files)
 	if c.Partial {
 		if c.PartialFile != "" {
 			s += ", `" + c.PartialFile + "` in part"
@@ -109,6 +120,12 @@ type diffBudget struct {
 	// maxLines and maxBytes are the limit; 0 sets none.
 	maxLines, maxBytes int
 	lines, bytes       int
+	// maxShown limits, unless 0, what the prompt shows of the diff, in
+	// bytes: a line counts as long as render makes it.
+	maxShown, shown int
+	// render returns a file's section as the prompt shows it, line for
+	// line; nil shows it as it is.
+	render func(string) string
 	// hit names the setting whose limit stopped the diff.
 	hit string
 }
@@ -130,13 +147,17 @@ func (b diffBudget) half() diffBudget {
 	if b.maxBytes > 0 {
 		b.maxBytes -= (b.maxBytes - b.bytes) / 2
 	}
+	if b.maxShown > 0 {
+		b.maxShown -= (b.maxShown - b.shown) / 2
+	}
 	return b
 }
 
 // take returns the part of line (with its newline, if it has one) to keep,
-// and whether the diff stops here. Whole lines are kept, except a first line
-// longer than the whole token budget: that is cut, so the diff isn't empty.
-func (b *diffBudget) take(line string) (string, bool) {
+// and whether the diff stops here. shown is how long the prompt shows line.
+// Whole lines are kept, except a first line longer than the whole token
+// budget: that is cut, so the diff isn't empty.
+func (b *diffBudget) take(line string, shown int) (string, bool) {
 	if b.maxLines > 0 && b.lines >= b.maxLines {
 		b.hit = "max_diff_lines"
 		return "", true
@@ -151,23 +172,108 @@ func (b *diffBudget) take(line string) (string, bool) {
 		return strings.ToValidUTF8(line[:b.maxBytes-1], "") + "\n", true
 	}
 
+	if b.maxShown > 0 && b.shown+shown > b.maxShown {
+		// Never cut inside a line: a prompt with no room for a change is an
+		// error (see FitPrompt).
+		b.hit = "max_prompt_tokens"
+		return "", true
+	}
+
 	b.lines++
 	b.bytes += len(line)
+	b.shown += shown
 	return line, false
 }
 
 // takeAll takes text line by line. It returns the part to keep, and whether
 // that is all of it.
 func (b *diffBudget) takeAll(text string) (string, bool) {
-	end := 0
+	var rendered []string
+	if b.maxShown > 0 && b.render != nil {
+		rendered = strings.SplitAfter(b.render(text), "\n")
+	}
+
+	end, i := 0, 0
 	for line := range strings.Lines(text) {
-		kept, stop := b.take(line)
+		shown := len(line)
+		if i < len(rendered) {
+			shown = len(rendered[i])
+		}
+		i++
+
+		kept, stop := b.take(line, shown)
 		if stop {
 			return text[:end] + kept, false
 		}
 		end += len(line)
 	}
 	return text, true
+}
+
+// takeStart takes the start of text, a file's section that doesn't fit, and
+// returns it. It doesn't end between a change's removed and added lines, which
+// would read as a deletion: the removed lines go too.
+func (b *diffBudget) takeStart(text string) string {
+	start := *b
+	kept, _ := b.takeAll(text)
+	together := dropHalfChange(kept, text)
+	if together == kept {
+		return kept
+	}
+
+	// The lines that go don't count.
+	hit := b.hit
+	*b = start
+	b.takeAll(together)
+	b.hit = hit
+	return together
+}
+
+// takeAnyStart is takeStart for when nothing else fits. FitPrompt fails if it
+// shows no change, but max_diff_tokens and max_diff_lines can't, so they show
+// even half of one.
+func (b *diffBudget) takeAnyStart(text string) string {
+	start := *b
+	if together := b.takeStart(text); showsChange(together) || b.hit == "max_prompt_tokens" {
+		return together
+	}
+
+	*b = start
+	kept, _ := b.takeAll(text)
+	return kept
+}
+
+// dropHalfChange returns kept, the start of text, without the removed lines
+// it ends with if text replaces them: if added lines follow them.
+func dropHalfChange(kept, text string) string {
+	rest, ok := strings.CutPrefix(text, kept)
+	if !ok || !showsChange(kept) {
+		return kept
+	}
+
+	// "\ No newline at end of file" goes with the line before it.
+	removed := func(line string) bool { return line[0] == '-' || line[0] == '\\' }
+
+	replaced := false
+	for line := range strings.Lines(rest) {
+		if !removed(line) {
+			replaced = line[0] == '+'
+			break
+		}
+	}
+	if !replaced {
+		return kept
+	}
+
+	for kept != "" {
+		start := strings.LastIndexByte(kept[:len(kept)-1], '\n') + 1
+		if !removed(kept[start:]) {
+			break
+		}
+		kept = kept[:start]
+	}
+
+	return kept
 }
 
 // truncateDiff cuts diff to limit, at a line end, and marks the cut. The
@@ -180,22 +286,32 @@ func (b *diffBudget) takeAll(text string) (string, bool) {
 // left, holds that half, so smaller files can't push out most of a big one.
 // What the whole files leave of all the room then goes to the first file that
 // can show a change in it, before any later tier. Only one file is cut in
-// part, and it comes last, right before the mark.
+// part (see takeStart), and it comes last, right before the mark.
 func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
-	if limit == (DiffLimit{}) || diff == "" {
+	return cutDiff(diff, newDiffBudget(limit))
+}
+
+// cutDiff is truncateDiff with a budget nothing is taken from yet.
+func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
+	if diff == "" || limit.maxLines == 0 && limit.maxBytes == 0 && limit.maxShown == 0 {
 		return diff, nil
 	}
-	budget := newDiffBudget(limit)
+	budget := limit
 	if _, fits := budget.takeAll(diff); fits {
 		return diff, nil
+	}
+	if limit.maxShown > 0 {
+		// The mark counts too. FitPrompt leaves room for it.
+		limit.maxShown -= len(truncatedMarker)
 	}
 
 	head, files := rankFiles(diff)
 	cut := &DiffCut{Files: len(files)}
 
-	budget = newDiffBudget(limit)
-	keptHead, fits := budget.takeAll(head)
-	if !fits {
+	budget = limit
+	if _, fits := budget.takeAll(head); !fits {
+		budget = limit
+		keptHead := budget.takeAnyStart(head)
 		cut.Partial, cut.Setting = true, budget.hit
 		for _, f := range files {
 			cut.Dropped = append(cut.Dropped, f.path)
@@ -225,27 +341,32 @@ func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 
 			if partial < 0 && !holds {
 				half := budget.half()
-				if kept, _ := half.takeAll(files[end].text); showsChange(kept) {
-					// try has what the file would take of all the room: a
-					// file that stops at a long line holds no more than that.
+				if kept := half.takeStart(files[end].text); showsChange(kept) {
+					// The file holds no more than it would take of all the
+					// room, which is less if it stops at a long line.
+					try = budget
+					try.takeStart(files[end].text)
 					holds = true
 					held.lines = min(try.lines-budget.lines, budget.maxLines-half.maxLines)
 					held.bytes = min(try.bytes-budget.bytes, budget.maxBytes-half.maxBytes)
+					held.shown = min(try.shown-budget.shown, budget.maxShown-half.maxShown)
 					budget.lines += held.lines
 					budget.bytes += held.bytes
+					budget.shown += held.shown
 				}
 			}
 		}
 
 		budget.lines -= held.lines
 		budget.bytes -= held.bytes
+		budget.shown -= held.shown
 
 		for i := start; i < end && partial < 0; i++ {
 			if whole[i] {
 				continue
 			}
 			try := budget
-			if kept, _ := try.takeAll(files[i].text); showsChange(kept) {
+			if kept := try.takeStart(files[i].text); showsChange(kept) {
 				budget = try
 				partial, partialText = i, kept
 			}
@@ -256,7 +377,7 @@ func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 
 	if partial < 0 && !slices.Contains(whole, true) && len(files) > 0 {
 		// A file's header says more than an empty diff.
-		if kept, _ := budget.takeAll(files[0].text); kept != "" {
+		if kept := budget.takeAnyStart(files[0].text); kept != "" {
 			partial, partialText = 0, kept
 		}
 	}
@@ -280,6 +401,18 @@ func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 	return out.String(), cut
 }
 
+// Short is a few words on how much of the diff was kept, for a status line.
+func (c DiffCut) Short() string {
+	kept := "cut diff"
+	if c.Files > 0 {
+		kept = fmt.Sprintf("%d of %d files", c.Kept, c.Files)
+		if c.Partial {
+			kept += ", 1 in part"
+		}
+	}
+	return "Partial: " + kept + " (" + c.Setting + ")"
+}
+
 // showsChange reports whether section, the start of a file's section of a
 // diff, reaches an added or removed line.
 func showsChange(section string) bool {
@@ -293,4 +426,92 @@ func showsChange(section string) bool {
 		}
 	}
 	return false
+}
+
+// FitPrompt cuts r's diff to at most size bytes as a prompt shows it (render,
+// which must keep one line for each of the diff's; nil shows the diff as it
+// is), and to the limit it was loaded with. It starts from the whole diff
+// each time, so a larger size gives back what a smaller one cut. If size has
+// no room to show a change, r stays as it was and it returns false.
+func (r *ReviewDiff) FitPrompt(size int, render func(string) string) bool {
+	if size <= len(truncatedMarker) {
+		return false
+	}
+
+	budget := newDiffBudget(r.limit)
+	budget.maxShown, budget.render = size, render
+
+	whole := r.WholeDiff()
+	diff, cut := cutDiff(whole, budget)
+	if diff == truncatedMarker || showsChange(r.Diff) && !showsChange(diff) {
+		return false
+	}
+
+	if cut != nil && r.Cut == nil && len(r.pathsArgs) == 0 && r.prPathsRead {
+		r.keepPathsDiff(whole)
+	}
+	r.setCut(diff, whole, cut)
+	return true
+}
+
+// contextHunk starts each hunk of a patch from diff -c.
+const contextHunk = "\n***************\n"
+
+// StatFromDiff sets Stat from the diff if it is empty: a piped diff has none,
+// and without it a cut diff doesn't say which files are missing.
+func (r *ReviewDiff) StatFromDiff() {
+	if r.Stat != "" {
+		return
+	}
+
+	head, files := splitFiles(r.WholeDiff())
+	meta := PRMeta{ChangedFiles: len(files)}
+	for _, f := range files {
+		name := f.path
+		if !safeToName(name) {
+			// Also "", for a section that doesn't say.
+			name = strconv.Quote(name)
+		}
+		added, deleted := changedLines(f.text)
+		meta.Files = append(meta.Files, PRFile{Path: name, Additions: added, Deletions: deleted})
+	}
+	r.Stat = formatPRFileStat(&meta, ignoreRules{})
+
+	// Such as a patch from diff -u, whose "---" and "+++" lines also look like
+	// changed ones, or from diff -c. Bark doesn't guess its files.
+	if showsChange(head) || strings.Contains(head, contextHunk) || len(files) == 0 && strings.TrimSpace(head) != "" {
+		if r.Stat != "" {
+			r.Stat += "\n"
+		}
+		r.Stat += " (part of this diff has no \"diff --git\" headers, so the files it changes can't be listed; some may be left out below)"
+	}
+}
+
+// changedLines counts the lines section, a file's section of a diff, adds
+// and removes.
+func changedLines(section string) (added, deleted int) {
+	hunks := false
+	for line := range strings.Lines(section) {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			hunks = true
+		case hunks && line[0] == '+':
+			added++
+		case hunks && line[0] == '-':
+			deleted++
+		}
+	}
+	return added, deleted
+}
+
+// PipedDiff is the ReviewDiff of a diff that comes from stdin, cut to limit.
+// Nothing says which version of the repository it belongs to, so it has no
+// files to read.
+func PipedDiff(diff string, limit DiffLimit) ReviewDiff {
+	var r ReviewDiff
+	r.setDiff(diff, limit)
+	if r.Cut != nil {
+		r.StatFromDiff()
+	}
+	return r
 }

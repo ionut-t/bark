@@ -1026,27 +1026,46 @@ func (m *Model) handleSelectedReviewOption(option ReviewOption) (tea.Model, tea.
 }
 
 func (m *Model) handleSelectedInstruction(instruction string) (tea.Model, tea.Cmd) {
+	return m, tea.Batch(m.startPreparing(loadingMessages[:]), loadReviewDiffCmd(m.reviewDiffParams(instruction)))
+}
+
+func (m *Model) reviewDiffParams(instruction string) reviewDiffCmdParams {
 	var commitHash string
 	if m.selectCommit && m.selectedCommit != nil {
 		commitHash = m.selectedCommit.Hash
 	}
 
-	return m, tea.Batch(m.startPreparing(loadingMessages[:]), loadReviewDiffCmd(
-		reviewDiffCmdParams{
-			prNumber:          m.prNumber,
-			branch:            m.branch,
-			diffLimit:         git.LimitFrom(m.config),
-			selectCommit:      m.selectCommit,
-			commitHash:        commitHash,
-			stagedOnly:        m.stagedOnly,
-			instruction:       instruction,
-			withPRDescription: m.withPRDescription,
-			contextEnrichment: m.config.GetContextEnrichment(),
-			houseRules:        m.config.GetHouseRules(),
-			houseRulesFiles:   m.config.GetHouseRulesFiles(),
-			structured:        m.config.GetStructuredFindings(),
-		},
-	))
+	var reviewer string
+	if m.selectedReviewer != nil {
+		reviewer = m.selectedReviewer.Prompt
+	}
+
+	return reviewDiffCmdParams{
+		prNumber:          m.prNumber,
+		branch:            m.branch,
+		diffLimit:         git.LimitFrom(m.config),
+		maxPromptTokens:   m.config.GetMaxPromptTokens(),
+		selectCommit:      m.selectCommit,
+		commitHash:        commitHash,
+		stagedOnly:        m.stagedOnly,
+		instruction:       instruction,
+		withPRDescription: m.withPRDescription,
+		contextEnrichment: m.config.GetContextEnrichment(),
+		houseRules:        m.config.GetHouseRules(),
+		houseRulesFiles:   m.config.GetHouseRulesFiles(),
+		structured:        m.config.GetStructuredFindings(),
+		checked:           m.config.GetCheckFindings(),
+		reviewer:          reviewer,
+	}
+}
+
+// reviewSystem returns a review's system prompt. notes are Bark's own
+// (git.ReviewDiff.Notes); checked matters to a structured review only.
+func reviewSystem(reviewer, instruction, houseRules, notes string, structured, checked bool) string {
+	if structured {
+		return prompt.FormatStructuredReviewSystem(reviewer, instruction, houseRules, notes, checked)
+	}
+	return prompt.FormatReviewSystem(reviewer, instruction, houseRules, notes)
 }
 
 func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.Cmd) {
@@ -1081,10 +1100,7 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	}
 	structured := m.config.GetStructuredFindings()
 	checking := structured && m.config.GetCheckFindings()
-	system := prompt.FormatReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes)
-	if structured {
-		system = prompt.FormatStructuredReviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes, checking)
-	}
+	system := reviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes, structured, checking)
 
 	diff := msg.diff
 	if structured {
@@ -1257,6 +1273,7 @@ func (m *Model) prDataParams() prDataCmdParams {
 		prNumber:             m.prNumber,
 		branch:               m.branch,
 		diffLimit:            git.LimitFrom(m.config),
+		maxPromptTokens:      m.config.GetMaxPromptTokens(),
 	}
 }
 
@@ -1271,7 +1288,7 @@ func (m *Model) handlePRDataLoaded(msg prDataLoadedMsg) (tea.Model, tea.Cmd) {
 	m.pr = newPRModel(m.llm, m.width, m.height)
 	m.pr.setStyles(m.styles, m.isDarkMode)
 	m.pr.loader.TakeOver(prepared)
-	m.pr.displayUsedModel(m.getLlmModelName())
+	m.pr.displayUsedModel(m.getLlmModelName(), msg.cut)
 	m.pr.setContent(
 		prompt.FormatPRSystem(msg.instructions),
 		msg.content,

@@ -47,7 +47,9 @@ type BranchInfo struct {
 	TotalFilesChanged int
 	TotalAdditions    int
 	TotalDeletions    int
-	Diffs             string
+	// Diff is the branch's diff, with what FormatBranchInfo writes as its
+	// ContextHeader.
+	Diff ReviewDiff
 }
 
 // IsGitRepo checks if the current directory is a git repository.
@@ -729,7 +731,8 @@ func GetBranchInfo(ctx context.Context, baseBranch string, limit DiffLimit) (*Br
 		return nil, fmt.Errorf("no commits found on branch %s", currentBranch)
 	}
 
-	diffs, err := GetBranchDiff(ctx, baseBranch, limit)
+	// Whole: setDiff cuts it, and keeps the rest for FitPrompt.
+	diff, err := GetBranchDiff(ctx, baseBranch, DiffLimit{})
 	if err != nil {
 		return nil, err
 	}
@@ -739,15 +742,17 @@ func GetBranchInfo(ctx context.Context, baseBranch string, limit DiffLimit) (*Br
 		return nil, err
 	}
 
-	return &BranchInfo{
+	info := &BranchInfo{
 		Name:              currentBranch,
 		BaseBranch:        baseBranch,
 		Commits:           commits,
 		TotalFilesChanged: filesChanged,
 		TotalAdditions:    additions,
 		TotalDeletions:    deletions,
-		Diffs:             diffs,
-	}, nil
+	}
+	info.Diff.setDiff(diff, limit)
+	info.Diff.ContextHeader = FormatBranchInfo(info)
+	return info, nil
 }
 
 // GetPRDiff returns the diff for a GitHub pull request.
@@ -1336,6 +1341,8 @@ type ReviewDiff struct {
 	// uncut is the diff before the limit cut it, "" if Cut is nil (see
 	// WholeDiff).
 	uncut string
+	// limit is the limit Diff was loaded with (see FitPrompt).
+	limit DiffLimit
 	// source is where NewSideFile reads files from: a revision, or a pull
 	// request's head (prHead). A ReviewDiff not made by GetReviewDiff has
 	// no source.
@@ -1429,11 +1436,23 @@ func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 // setDiff sets Diff to diff cut to limit, and keeps the whole of it for
 // WholeDiff.
 func (r *ReviewDiff) setDiff(diff string, limit DiffLimit) {
-	r.Diff, r.Cut = truncateDiff(diff, limit)
-	r.uncut = ""
-	if r.Cut != nil {
-		r.uncut = diff
+	r.limit = limit
+	kept, cut := truncateDiff(diff, limit)
+	r.setCut(kept, diff, cut)
+}
+
+// setCut sets Diff to diff, what cut left of whole.
+func (r *ReviewDiff) setCut(diff, whole string, cut *DiffCut) {
+	r.Diff, r.Cut, r.uncut = diff, cut, ""
+	if cut != nil {
+		r.uncut = whole
 	}
+}
+
+// keepPathsDiff adds diff, the whole of Diff, to prPathsDiff: once Diff is
+// cut, the files left out are in neither it nor the ignored sections.
+func (r *ReviewDiff) keepPathsDiff(diff string) {
+	r.prPathsDiff = diff + "\n" + r.prPathsDiff
 }
 
 // WholeDiff returns Diff as it was before the limit cut it, for what Bark
@@ -2180,10 +2199,8 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	case err == nil:
 		r.setDiff(diff, params.limit)
 		r.setIgnored(ctx, ignored)
-		// The files the limit cut are in neither the review diff nor the
-		// ignored sections.
 		if local == "" && r.Cut != nil {
-			r.prPathsDiff = diff + "\n" + removed
+			r.keepPathsDiff(diff)
 		}
 	case local != "":
 		// GitHub refuses the diff of a very large pull request.
@@ -2296,16 +2313,19 @@ func oneLine(err error) string {
 	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
-// GetPRInfo returns a formatted string with commit messages and diff for a GitHub PR.
-func GetPRInfo(ctx context.Context, prNumber string) (string, error) {
+// GetPRInfo returns the diff of a GitHub PR for its description, with its
+// title and commit messages as the ContextHeader (see FormatChange). The diff
+// isn't cut: max_diff_tokens doesn't apply to it yet.
+func GetPRInfo(ctx context.Context, prNumber string) (ReviewDiff, error) {
+	var r ReviewDiff
 	meta, err := GetPRMeta(ctx, prNumber)
 	if err != nil {
-		return "", err
+		return r, err
 	}
 
 	diff, err := GetPRDiff(ctx, prNumber)
 	if err != nil {
-		return "", err
+		return r, err
 	}
 
 	var sb strings.Builder
@@ -2318,10 +2338,10 @@ func GetPRInfo(ctx context.Context, prNumber string) (string, error) {
 			fmt.Fprintf(&sb, "   %s\n", c.Body)
 		}
 	}
-	sb.WriteString("\nDiffs:\n")
-	sb.WriteString(diff)
 
-	return sb.String(), nil
+	r.setDiff(diff, DiffLimit{})
+	r.ContextHeader = sb.String()
+	return r, nil
 }
 
 var (

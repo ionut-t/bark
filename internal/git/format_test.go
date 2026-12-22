@@ -23,15 +23,14 @@ func TestFormatCommitsSection(t *testing.T) {
 }
 
 func TestFormatBranchInfo(t *testing.T) {
-	got := FormatBranchInfo(&BranchInfo{
+	got := FormatChange(ReviewDiff{Diff: "diff --git a/x b/x\n", ContextHeader: FormatBranchInfo(&BranchInfo{
 		Name:              "feat/x",
 		BaseBranch:        "main",
 		Commits:           []Commit{{Message: "feat: x", Body: "Why x."}, {Message: "test: x"}},
 		TotalFilesChanged: 3,
 		TotalAdditions:    10,
 		TotalDeletions:    2,
-		Diffs:             "diff --git a/x b/x\n",
-	})
+	})})
 	assert.Equal(t, "Branch: feat/x\n"+
 		"Base Branch: main\n"+
 		"Total Commits: 2\n"+

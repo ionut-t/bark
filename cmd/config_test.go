@@ -19,6 +19,7 @@ type savedConfig struct {
 	LLMProvider        string `toml:"llm_provider"`
 	LLMModel           string `toml:"llm_model"`
 	MaxDiffTokens      uint32 `toml:"max_diff_tokens"`
+	MaxPromptTokens    uint32 `toml:"max_prompt_tokens"`
 	MaxDiffLines       uint32 `toml:"max_diff_lines"`
 	ContextEnrichment  bool   `toml:"context_enrichment"`
 	StructuredFindings bool   `toml:"structured_findings"`
@@ -125,8 +126,8 @@ func TestConfigCmd_SetsValues(t *testing.T) {
 func TestConfigCmd_SetsZeroValues(t *testing.T) {
 	t.Parallel()
 
-	const existing = "max_diff_tokens = 9000\nmax_diff_lines = 300\ncontext_enrichment = true\nstructured_findings = true\ncheck_findings = true\n"
-	base := savedConfig{LLMModel: config.DefaultData().LLMModel, MaxDiffTokens: 9000, MaxDiffLines: 300, ContextEnrichment: true, StructuredFindings: true, CheckFindings: true}
+	const existing = "max_diff_tokens = 9000\nmax_prompt_tokens = 40000\nmax_diff_lines = 300\ncontext_enrichment = true\nstructured_findings = true\ncheck_findings = true\n"
+	base := savedConfig{LLMModel: config.DefaultData().LLMModel, MaxDiffTokens: 9000, MaxPromptTokens: 40000, MaxDiffLines: 300, ContextEnrichment: true, StructuredFindings: true, CheckFindings: true}
 	with := func(change func(*savedConfig)) savedConfig {
 		c := base
 		change(&c)
@@ -139,6 +140,8 @@ func TestConfigCmd_SetsZeroValues(t *testing.T) {
 		want savedConfig
 	}{
 		{name: "--max-diff-tokens 0", args: []string{"--max-diff-tokens", "0"}, want: with(func(c *savedConfig) { c.MaxDiffTokens = 0 })},
+		{name: "--max-prompt-tokens 0", args: []string{"--max-prompt-tokens", "0"}, want: with(func(c *savedConfig) { c.MaxPromptTokens = 0 })},
+		{name: "--max-prompt-tokens 5000", args: []string{"--max-prompt-tokens", "5000"}, want: with(func(c *savedConfig) { c.MaxPromptTokens = 5000 })},
 		{name: "-d 0", args: []string{"-d", "0"}, want: with(func(c *savedConfig) { c.MaxDiffLines = 0 })},
 		{name: "--max-diff-lines 0", args: []string{"--max-diff-lines", "0"}, want: with(func(c *savedConfig) { c.MaxDiffLines = 0 })},
 		{name: "--max_diff_lines 0", args: []string{"--max_diff_lines", "0"}, want: with(func(c *savedConfig) { c.MaxDiffLines = 0 })},
@@ -253,6 +256,7 @@ func TestReadConfigData_ReadsEveryField(t *testing.T) {
 		LLMProvider:        "anthropic",
 		LLMModel:           "claude-sonnet-5-5",
 		MaxDiffTokens:      9000,
+		MaxPromptTokens:    40000,
 		MaxDiffLines:       300,
 		RelativeNumber:     true,
 		ContextEnrichment:  false,

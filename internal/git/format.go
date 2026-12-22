@@ -51,7 +51,7 @@ func FormatPRHeader(meta *PRMeta) string {
 	return header
 }
 
-// FormatBranchInfo formats a BranchInfo into a human-readable string.
+// FormatBranchInfo describes a branch, without its diff (see FormatChange).
 func FormatBranchInfo(branch *BranchInfo) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Branch: %s\n", branch.Name)
@@ -69,8 +69,22 @@ func FormatBranchInfo(branch *BranchInfo) string {
 		}
 	}
 
-	sb.WriteString("\nDiffs:\n")
-	sb.WriteString(branch.Diffs)
+	return sb.String()
+}
+
+// FormatChange assembles the prompt a PR description is written from: r's
+// ContextHeader, the files it changes if Stat lists them, and its diff. A
+// piped diff has neither unless it was cut, and is then the whole prompt.
+func FormatChange(r ReviewDiff) string {
+	var sb strings.Builder
+	sb.WriteString(r.ContextHeader)
+	if r.Stat != "" {
+		sb.WriteString("\nFiles changed:\n" + r.Stat + "\n")
+	}
+	if sb.Len() > 0 {
+		sb.WriteString("\nDiffs:\n")
+	}
+	sb.WriteString(r.Diff)
 
 	return sb.String()
 }

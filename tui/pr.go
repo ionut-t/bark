@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/coffee/styles"
 	editor "github.com/ionut-t/goeditor"
@@ -180,7 +181,13 @@ func (m *prModel) setContent(system, prompt string) {
 	m.prompt = prompt
 }
 
-func (m *prModel) displayUsedModel(model string) {
+// displayUsedModel shows model in the status line, and cut, if not nil: the
+// description covers only part of the change.
+func (m *prModel) displayUsedModel(model string, cut *git.DiffCut) {
+	if cut != nil {
+		m.editor.StatusLineFunc = createEditorStatusLine(cut.Short(), model+" ")
+		return
+	}
 	m.editor.StatusLineFunc = createEditorStatusLine(model + " ")
 }
 

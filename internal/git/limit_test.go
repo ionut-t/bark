@@ -1,6 +1,7 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,4 +189,260 @@ func (s limitSettings) GetMaxDiffLines() uint32 { return s.lines }
 func TestLimitFrom(t *testing.T) {
 	assert.Equal(t, DiffLimit{Tokens: 1000, Lines: 50}, LimitFrom(limitSettings{tokens: 1000, lines: 50}))
 	assert.Equal(t, DiffLimit{}, LimitFrom(limitSettings{}))
+}
+
+// numbered stands in for prompt.NumberDiffLines, which adds 7 bytes to the
+// lines inside hunks.
+func numbered(diff string) string {
+	var b strings.Builder
+	hunks := false
+	for line := range strings.Lines(diff) {
+		switch {
+		case strings.HasPrefix(line, fileHeader):
+			hunks = false
+		case strings.HasPrefix(line, "@@"):
+			hunks = true
+			b.WriteString(line)
+			continue
+		}
+		if hunks && line != truncatedMarker {
+			b.WriteString("     1 ")
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func TestFitPrompt(t *testing.T) {
+	t.Parallel()
+
+	whole := section("a.go", 20) + section("b.go", 200) + section("c.go", 20)
+
+	t.Run("fits", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(len(numbered(whole)), numbered))
+		assert.Equal(t, whole, r.Diff)
+		assert.Nil(t, r.Cut)
+	})
+
+	t.Run("counts what the prompt shows, not the raw diff", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(len(whole), numbered))
+		assert.LessOrEqual(t, len(numbered(r.Diff)), len(whole))
+		require.NotNil(t, r.Cut)
+		assert.Equal(t, "max_prompt_tokens", r.Cut.Setting)
+		assert.Equal(t, "b.go", r.Cut.PartialFile)
+		assert.Equal(t, 3, r.Cut.Kept, "smaller files are packed as for max_diff_tokens")
+		assert.Equal(t, whole, r.WholeDiff())
+	})
+
+	t.Run("grows again from the whole diff", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(600, numbered))
+		small := len(r.Diff)
+		require.True(t, r.FitPrompt(1200, numbered))
+		assert.Greater(t, len(r.Diff), small)
+		require.True(t, r.FitPrompt(1<<20, numbered))
+		assert.Equal(t, whole, r.Diff)
+		assert.Nil(t, r.Cut)
+	})
+
+	t.Run("max_diff_tokens applies too", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{Tokens: 200})
+		before := r.Diff
+		require.True(t, r.FitPrompt(1<<20, numbered))
+		assert.Equal(t, before, r.Diff)
+		assert.Equal(t, "max_diff_tokens", r.Cut.Setting)
+
+		require.True(t, r.FitPrompt(300, numbered))
+		assert.Less(t, len(r.Diff), len(before))
+		assert.LessOrEqual(t, len(numbered(r.Diff)), 300)
+	})
+
+	t.Run("no room for a change leaves the diff alone", func(t *testing.T) {
+		t.Parallel()
+		for _, size := range []int{-1, 0, 1, len(truncatedMarker), 60} {
+			r := PipedDiff(whole, DiffLimit{})
+			assert.False(t, r.FitPrompt(size, numbered), "%d bytes", size)
+			assert.Equal(t, whole, r.Diff)
+		}
+	})
+
+	t.Run("no renderer", func(t *testing.T) {
+		t.Parallel()
+		r := PipedDiff(whole, DiffLimit{})
+		require.True(t, r.FitPrompt(700, nil))
+		assert.LessOrEqual(t, len(r.Diff), 700)
+		assert.NotNil(t, r.Cut)
+	})
+}
+
+// GitHub's diff of a pull request whose commits aren't local is all
+// PathsDiff has to go by, so a cut keeps the whole of it.
+func TestFitPrompt_KeepsPathsDiff(t *testing.T) {
+	t.Parallel()
+
+	lock := section("yarn.lock", 3)
+	r := ReviewDiff{prPathsDiff: lock, prPathsRead: true}
+	r.setDiff(section("a.go", 20)+section("package.json", 100), DiffLimit{})
+	require.True(t, r.FitPrompt(400, nil))
+	require.True(t, r.FitPrompt(420, nil))
+
+	got, ok := r.PathsDiff(t.Context(), nil, func(string) bool { return true })
+	assert.True(t, ok)
+	assert.Equal(t, 1, strings.Count(got, "diff --git a/package.json"))
+	assert.Equal(t, 1, strings.Count(got, "diff --git a/yarn.lock"))
+}
+
+// A piped diff has no stat, so a cut one lists its files: the model can't
+// tell what is missing otherwise.
+func TestPipedDiff(t *testing.T) {
+	t.Parallel()
+
+	whole := section("a.go", 5) + section("b.go", 200)
+
+	r := PipedDiff(whole, DiffLimit{})
+	assert.Equal(t, whole, r.Diff)
+	assert.Nil(t, r.Cut)
+	assert.Empty(t, r.Stat)
+
+	r = PipedDiff(whole, DiffLimit{Tokens: 100})
+	require.NotNil(t, r.Cut)
+	assert.Contains(t, r.Stat, "a.go")
+	assert.Contains(t, r.Stat, "b.go | 200")
+	assert.Contains(t, r.Stat, "2 files changed, 205 insertions(+)")
+
+	odd := "diff --git \"a/x\\ny.go\" \"b/x\\ny.go\"\n--- \"a/x\\ny.go\"\n+++ \"b/x\\ny.go\"\n@@ -1 +1 @@\n-a\n+b\n"
+	r = PipedDiff(odd+section("b.go", 200), DiffLimit{Tokens: 100})
+	assert.Contains(t, r.Stat, `"x\ny.go"`, "a name can't break the list")
+}
+
+// A cut between a change's removed and added lines would read as a deletion,
+// so it goes back to before the removed ones.
+func TestCutDiff_KeepsReplacementsTogether(t *testing.T) {
+	t.Parallel()
+
+	const (
+		header  = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+		first   = "@@ -1,2 +1,2 @@\n-old one\n+new one\n context\n"
+		second  = "@@ -9,2 +9,1 @@\n-old two\n-old three\n"
+		noEOL   = "\\ No newline at end of file\n"
+		tooLong = 40
+	)
+	long := "+" + strings.Repeat("x", 500) + "\n"
+
+	fit := func(t *testing.T, diff string, size int) (ReviewDiff, bool) {
+		t.Helper()
+		r := PipedDiff(diff, DiffLimit{})
+		ok := r.FitPrompt(size, nil)
+		return r, ok
+	}
+
+	t.Run("an earlier change is kept", func(t *testing.T) {
+		t.Parallel()
+		whole := header + first + second + long
+		r, ok := fit(t, whole, len(header+first+second)+tooLong)
+		require.True(t, ok)
+		assert.Equal(t, header+first+"@@ -9,2 +9,1 @@\n"+truncatedMarker, r.Diff)
+
+		// In the middle of the removed lines too, and for max_diff_tokens.
+		got, _ := truncateDiff(whole, DiffLimit{Tokens: uint32(tokens.Estimate(len(whole)-len(long)-5)) + 1})
+		assert.Equal(t, header+first+"@@ -9,2 +9,1 @@\n"+truncatedMarker, got)
+	})
+
+	t.Run("no newline at the end of the old file", func(t *testing.T) {
+		t.Parallel()
+		r, ok := fit(t, header+first+second+noEOL+long, len(header+first+second+noEOL)+tooLong)
+		require.True(t, ok)
+		assert.NotContains(t, r.Diff, "-old two")
+	})
+
+	t.Run("a deletion is shown in part", func(t *testing.T) {
+		t.Parallel()
+		diff := header + "@@ -1,50 +0,0 @@\n" + strings.Repeat("-gone\n", 50)
+		r, ok := fit(t, diff, 150)
+		require.True(t, ok)
+		assert.Contains(t, r.Diff, "-gone\n")
+	})
+
+	t.Run("the only change doesn't fit", func(t *testing.T) {
+		t.Parallel()
+		_, ok := fit(t, header+"@@ -1 +1 @@\n-old\n"+long, 200)
+		assert.False(t, ok, "it would show a deletion")
+
+		// max_diff_tokens has no error to give: it sends what it can.
+		got, _ := truncateDiff(header+"@@ -1 +1 @@\n-old\n"+long, DiffLimit{Tokens: 80})
+		assert.Contains(t, got, "-old\n")
+	})
+
+	t.Run("the removed lines give their room back", func(t *testing.T) {
+		t.Parallel()
+		removed := strings.Repeat("-a removed line\n", 100)
+		tests := section("a_test.go", 60)
+		sameTier := section("b.go", 60)
+		whole := header + first + "@@ -9,100 +9,1 @@\n" + removed + long + sameTier + tests
+
+		r, ok := fit(t, whole, len(header+first)+len(sameTier)+len(tests)+100)
+		require.True(t, ok)
+		assert.Contains(t, r.Diff, "+new one\n")
+		assert.Empty(t, r.Cut.Dropped)
+		assert.Equal(t, "a.go", r.Cut.PartialFile)
+	})
+
+	t.Run("another file takes its place", func(t *testing.T) {
+		t.Parallel()
+		r, ok := fit(t, header+"@@ -1 +1 @@\n-old\n"+long+section("b.go", 2), 300)
+		require.True(t, ok)
+		assert.NotContains(t, r.Diff, "a.go")
+		assert.Equal(t, []string{"a.go"}, r.Cut.Dropped)
+
+		_, cut := truncateDiff(header+"@@ -1 +1 @@\n-old\n"+long+section("b.go", 2), DiffLimit{Tokens: 120})
+		require.NotNil(t, cut)
+		assert.Equal(t, []string{"a.go"}, cut.Dropped)
+	})
+}
+
+// section is a file's section of a diff that adds n lines.
+func section(path string, n int) string {
+	return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", path, n) +
+		strings.Repeat("+line of code\n", n)
+}
+
+// A cut patch from diff -u has no "diff --git" headers to list its files by.
+// The prompt says so: the list isn't just missing.
+func TestPipedDiffWithoutGitHeaders(t *testing.T) {
+	t.Parallel()
+
+	const patch = "--- old/a.go\n+++ new/a.go\n@@ -0,0 +1,2 @@\n+one\n+two\n--- old/b.go\n+++ new/b.go\n@@ -0,0 +1 @@\n+three\n"
+
+	r := PipedDiff(patch, DiffLimit{})
+	assert.Empty(t, r.Stat, "all of it is shown")
+
+	r = PipedDiff(patch, DiffLimit{Lines: 4})
+	require.NotNil(t, r.Cut)
+	assert.Contains(t, r.Stat, "can't be listed")
+
+	r = PipedDiff(patch+section("c.go", 3), DiffLimit{Lines: 4})
+	assert.Contains(t, r.Stat, "c.go")
+	assert.Contains(t, r.Stat, "can't be listed")
+
+	const contextPatch = "*** old/a.go\n--- new/a.go\n***************\n*** 1 ****\n--- 1,3 ----\n  one\n+ two\n+ three\n"
+	r = PipedDiff(contextPatch, DiffLimit{Lines: 6})
+	assert.Contains(t, r.Stat, "can't be listed", "diff -c")
+
+	r = PipedDiff(contextPatch+section("c.go", 3), DiffLimit{Lines: 6})
+	assert.Contains(t, r.Stat, "c.go")
+	assert.Contains(t, r.Stat, "can't be listed", "diff -c, then git diff")
+
+	// What git format-patch writes before a diff isn't a change.
+	r = PipedDiff("From: A\nSubject: [PATCH] x\n\n---\n c.go | 3 +++\n\n"+section("c.go", 3), DiffLimit{Lines: 11})
+	require.NotNil(t, r.Cut)
+	assert.NotContains(t, r.Stat, "can't be listed")
+
+	r = PipedDiff(section("c.go", 3), DiffLimit{Lines: 5})
+	assert.NotContains(t, r.Stat, "can't be listed")
 }
