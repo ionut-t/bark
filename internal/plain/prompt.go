@@ -98,7 +98,16 @@ func RunPrompt(out, log io.Writer, opts PromptOptions) error {
 	// Masked apart, before they are joined: a private key without an END
 	// line in one would mask what follows it, Bark's own headings too.
 	// agentNotes adds the list of secrets after that.
-	parts := []*string{&persona, &instructions, &houseRules, &diff.Notes, &header, &stat, &enclosingText, &numbered}
+	parts := []*string{
+		&persona,
+		&instructions,
+		&houseRules,
+		&diff.Notes,
+		&header,
+		&stat,
+		&enclosingText,
+		&numbered,
+	}
 
 	// A commit is one part: a key can start in its subject and go on in its
 	// body. Masking keeps the lines, so the first is still the subject.

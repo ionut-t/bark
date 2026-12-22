@@ -241,7 +241,7 @@ func TestRunPromptMasksCommitsApart(t *testing.T) {
 		Config: config.New("", config.Data{ContextEnrichment: true}),
 	})
 	require.NoError(t, err)
-	assert.Contains(t, out, " - Drop [REDACTED:private-key]")
+	assert.Contains(t, out, " - Drop [REDACTED:private-key] (", "only the date follows")
 	assert.Contains(t, out, " - Print a hundred")
 	assert.Contains(t, out, "   Because one was too small.\n")
 	assert.Contains(t, out, "## Files Changed\n")
