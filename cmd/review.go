@@ -32,24 +32,16 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.Flags().StringP("model", "m", "", "Model to use (overrides config)")
 	cmd.Flags().StringP("provider", "P", "", "Model provider to use (overrides config; by default inferred from the model name): "+strings.Join(config.SupportedProviders(), ", "))
 	cmd.Flags().BoolP("commit", "t", false, "Pick the commit to review from a list of recent ones (TUI only; use --hash to name one)")
-	cmd.Flags().BoolP("changes", "c", false, "Review current changes")
-	cmd.Flags().StringArrayP("instructions", "i", nil, "Custom instructions to guide the reviewer's feedback: a saved instruction name, file path or raw text (repeat to combine several)")
-	cmd.Flags().StringP("branch", "b", "", "Provide a branch name to diff against the current branch")
-	cmd.Flags().BoolP("staged", "s", false, "Review only staged changes")
-	cmd.Flags().BoolP("skip-instruction", "k", false, "Skip the instructions selection step")
-	cmd.Flags().String("hash", "", "Review the commit named by a hash, tag or any git revision, such as HEAD~2 (TUI and plain mode)")
+	cmd.Flags().BoolP("skip-instruction", "k", false, "Skip the instructions selection step and leave out the repository's .bark/review.md (instructions given with -i still count)")
 	cmd.Flags().BoolP("stream", "S", false, "Stream the review output in real-time (only for plain mode)")
-	cmd.Flags().StringP("pr", "p", "", "Review a GitHub pull request by number, or by URL for one in another repository (requires gh CLI)")
 	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
 	cmd.Flags().Uint32("max-diff-lines", 0, "Maximum number of diff lines to include in the prompt (0 disables the limit)")
 	_ = cmd.Flags().MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
-	cmd.Flags().Bool("with-description", false, "Include the PR description in the review context (only applies with --pr)")
-	cmd.Flags().Bool("with-context", true, "Include enclosing declarations (functions, structs, classes) and related code (definitions the change uses, callers of changed functions) as context for review (overrides config)")
 	cmd.Flags().Bool("structured", false, "Ask for structured findings (file, line, severity, suggestion); the reviewer persona voices the intro, remarks and verdict")
-	cmd.Flags().Bool("house-rules", true, "Read the repository's house rules (AGENTS.md and CLAUDE.md, or the house_rules_files config) into the review and hold the change to them (overrides config)")
 	cmd.Flags().Bool("check", true, "Check structured findings with a second model call that reads the code around them, and set aside the ones that don't hold up (overrides config)")
 	cmd.Flags().String("min-severity", "", "Show only structured findings of this severity or higher: "+strings.Join(config.Severities(), ", ")+" (overrides config)")
 	cmd.Flags().String("fail-on", "", "Exit with status 3 when the review keeps a structured finding of this severity or higher: "+strings.Join(config.Severities(), ", ")+"; doubted findings and repeats of points dismissed on the pull request don't count, repeats of other points raised before do (overrides config; implies --structured and plain output)")
+	addReviewInputFlags(cmd)
 	addEffortFlag(cmd)
 	addTimeoutFlag(cmd)
 	cmd.Flags().Bool("comment", false, "Post the review to the pull request, with findings as inline comments and fixes as suggestions (requires --pr; implies --structured)")
@@ -66,6 +58,34 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("changes", "commit", "branch", "staged", "hash", "pr")
 
 	return cmd
+}
+
+// addReviewInputFlags adds the flags that say what a review reads: the
+// change, and what goes with it. bark review and bark prompt share them.
+func addReviewInputFlags(cmd *cobra.Command) {
+	cmd.Flags().BoolP("changes", "c", false, "Review current changes")
+	cmd.Flags().StringArrayP("instructions", "i", nil, "Custom instructions to guide the reviewer's feedback: a saved instruction name, file path or raw text (repeat to combine several)")
+	cmd.Flags().StringP("branch", "b", "", "Provide a branch name to diff against the current branch")
+	cmd.Flags().BoolP("staged", "s", false, "Review only staged changes")
+	cmd.Flags().String("hash", "", "Review the commit named by a hash, tag or any git revision, such as HEAD~2")
+	cmd.Flags().StringP("pr", "p", "", "Review a GitHub pull request by number, or by URL for one in another repository (requires gh CLI)")
+	cmd.Flags().Bool("with-description", false, "Include the PR description in the review context (only applies with --pr)")
+	cmd.Flags().Bool("with-context", true, "Include enclosing declarations (functions, structs, classes) and related code (definitions the change uses, callers of changed functions) as context for review (overrides config)")
+	cmd.Flags().Bool("house-rules", true, "Read the repository's house rules (AGENTS.md and CLAUDE.md, or the house_rules_files config) into the review and hold the change to them (overrides config)")
+}
+
+// overrideReviewInput applies the flags addReviewInputFlags adds that
+// override cfg, when they were passed.
+func overrideReviewInput(cmd *cobra.Command, cfg config.Config) {
+	if cmd.Flags().Changed("with-context") {
+		contextEnrich, _ := cmd.Flags().GetBool("with-context")
+		cfg.OverrideContextEnrichment(contextEnrich)
+	}
+
+	if cmd.Flags().Changed("house-rules") {
+		houseRules, _ := cmd.Flags().GetBool("house-rules")
+		cfg.OverrideHouseRules(houseRules)
+	}
 }
 
 func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
@@ -141,6 +161,8 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		return fmt.Errorf("error overriding provider: %w", err)
 	}
 
+	overrideReviewInput(cmd, cfg)
+
 	if cmd.Flags().Changed("max-diff-tokens") {
 		maxDiffTokens, _ := cmd.Flags().GetUint32("max-diff-tokens")
 		cfg.OverrideMaxDiffTokens(maxDiffTokens)
@@ -151,19 +173,9 @@ func runReviewCmd(cmd *cobra.Command, cfg config.Config) error {
 		cfg.OverrideMaxDiffLines(maxDiffLines)
 	}
 
-	if cmd.Flags().Changed("with-context") {
-		contextEnrich, _ := cmd.Flags().GetBool("with-context")
-		cfg.OverrideContextEnrichment(contextEnrich)
-	}
-
 	if cmd.Flags().Changed("structured") {
 		structured, _ := cmd.Flags().GetBool("structured")
 		cfg.OverrideStructuredFindings(structured)
-	}
-
-	if cmd.Flags().Changed("house-rules") {
-		houseRules, _ := cmd.Flags().GetBool("house-rules")
-		cfg.OverrideHouseRules(houseRules)
 	}
 
 	if cmd.Flags().Changed("check") {

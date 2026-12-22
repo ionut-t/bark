@@ -71,6 +71,7 @@ func newRootCmd(load configLoader) *cobra.Command {
 
 	rootCmd.AddCommand(configCmd(getCfg))
 	rootCmd.AddCommand(reviewCmd(getCfg))
+	rootCmd.AddCommand(promptCmd(getCfg))
 	rootCmd.AddCommand(commitCmd(getCfg))
 	rootCmd.AddCommand(prCmd(getCfg))
 	rootCmd.AddCommand(resetCmd())

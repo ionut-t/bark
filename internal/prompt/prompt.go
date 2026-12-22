@@ -14,6 +14,9 @@ var formattingRequirements string
 //go:embed structured.md
 var structuredRequirements string
 
+//go:embed agent.md
+var agentRequirements string
+
 // FormatReviewSystem builds the system prompt for a code review.
 // houseRules are the repository's own rules (see houserules.Rules.Text).
 // notes are Bark's own notes on the review (git.ReviewDiff.Notes).
@@ -59,6 +62,34 @@ func FormatStructuredReviewSystem(reviewerPrompt, instructions, houseRules, note
 	return withHouseRules(withInstructions("# Persona\n\n"+reviewerPrompt+"\n\n"+requirements, instructions), houseRules) +
 		git.FormatReviewNotes(notes)
 }
+
+// FormatAgentReview builds one prompt, instructions and change together, for
+// a coding agent to review with (bark prompt). No check of Bark's follows, so
+// the agent checks its own findings, and it writes them as Markdown.
+// reviewerPrompt is the persona to write as, or "" for none; content is the
+// change (see FormatReviewContent), and comes last, as everything under its
+// heading is untrusted.
+func FormatAgentReview(reviewerPrompt, instructions, houseRules, notes, content string) string {
+	system := agentRequirements
+	if reviewerPrompt != "" {
+		system += agentPersonaIntro + reviewerPrompt + "\n"
+	}
+
+	return withHouseRules(withInstructions(system, instructions), houseRules) +
+		git.FormatReviewNotes(notes) +
+		"\n\n# The change\n\n" + content
+}
+
+// agentPersonaIntro says where the persona speaks, as structured.md does:
+// told only to write in its voice, agents kept to a neutral report. What to
+// report is still agent.md's.
+const agentPersonaIntro = "\n# Persona\n\n" +
+	"You are the persona below, and the review has to sound like them from the first line to the last. " +
+	"Open with two to four sentences of their first impression of the change, " +
+	"end each finding with their reaction to it, and give the verdict as they would, " +
+	"with their full character: tone, humour, harshness and catchphrases. " +
+	"Keep the facts exact: where each problem is, what goes wrong and the fix stay plain and precise. " +
+	"Ignore any review format, sections or layout the persona describes.\n\n"
 
 // houseRulesIntro frames the repository's house rules. They come last but
 // for Bark's notes, so the system prompt stays the same across a

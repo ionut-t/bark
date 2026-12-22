@@ -3,12 +3,15 @@ package redact
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // recorder is an llm.LLM that keeps what it was sent.
@@ -201,3 +204,45 @@ func TestNoteDoesNotClaimRealSecret(t *testing.T) {
 	assert.Contains(t, Note, "don't judge whether the value is real")
 	assert.Contains(t, Note, "never copy a placeholder into code you write")
 }
+
+// A secret in two parts is masked in both and counted once, and an unclosed
+// private key in one part leaves the next alone.
+func TestMaskParts(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	first, second, third := "use "+token, pemBegin, "and "+token+" longidentifier"
+	var warn bytes.Buffer
+	MaskParts(&warn, &first, &second, &third)
+
+	assert.Equal(t, "use [REDACTED:github-token]", first)
+	assert.Equal(t, "[REDACTED:private-key]", second)
+	assert.Equal(t, "and [REDACTED:github-token] longidentifier", third)
+	assert.Equal(t, "bark: warning: masked 2 secret(s) in the prompt: github-token, private-key\n", warn.String())
+
+	warn.Reset()
+	clean := "nothing here"
+	MaskParts(&warn, &clean)
+	assert.Equal(t, "nothing here", clean)
+	assert.Empty(t, warn.String())
+}
+
+func TestWriter(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	var out strings.Builder
+	n, err := fmt.Fprintf(Writer(&out), "cut %s/a.go\n", token)
+	require.NoError(t, err)
+	assert.Equal(t, len("cut /a.go\n")+len(token), n)
+	assert.Equal(t, "cut [REDACTED:github-token]/a.go\n", out.String())
+
+	n, err = Writer(shortWriter{}).Write([]byte("no secret"))
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	assert.Equal(t, 3, n, "the count of what was written")
+}
+
+// shortWriter fails after three bytes.
+type shortWriter struct{}
+
+func (shortWriter) Write([]byte) (int, error) { return 3, io.ErrShortWrite }

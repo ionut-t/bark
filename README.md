@@ -118,7 +118,7 @@ bark review -i security
 bark review -i security -i ./docs/review-rules.md -i "Keep it brief"
 ```
 
-Without `-i`, Bark uses the repo's `.bark/review.md` if there is one (see [Repository files](#repository-files)). Otherwise the TUI lets you pick saved instructions: `space` marks several, `enter` uses them (or just the highlighted one). `-k`/`--skip-instruction` skips the question entirely and reviews with no instructions.
+Without `-i`, Bark uses the repo's `.bark/review.md` if there is one (see [Repository files](#repository-files)). Otherwise the TUI lets you pick saved instructions: `space` marks several, `enter` uses them (or just the highlighted one). `-k`/`--skip-instruction` skips both the file and the question, and reviews with no instructions but the ones you pass with `-i`.
 
 ### Context
 
@@ -169,6 +169,21 @@ bark review --changes --with-context --as linus --dry-run 2>&1 | less
 ```
 
 On stderr it estimates the input tokens and, with a [prices file](#costs), what that input would cost. Output, thinking and the check's call can't be known in advance, so they aren't counted. With `--pr --comment` you see the diff the review would see (only what changed since Bark's last review, unless `--full`).
+
+### Prompt for a coding agent
+
+Already paying for Claude Code, Codex or another coding agent? `bark prompt` prints a review prompt for it to run. Bark calls no model, so it needs no model or API key.
+
+```bash
+bark prompt --changes | pbcopy                     # paste it into your agent
+bark prompt --branch main | claude -p --tools ""   # or skip the pasting, with its built-in tools off
+```
+
+It takes the same `--changes`, `--staged`, `--branch`, `--hash`, `--pr` or piped diff as a review, and holds the same diff, related code, instructions and house rules, with secrets masked. The agent is told to review from the prompt alone, without opening files or running commands, and to answer in Markdown, so it works in a plain chat too. Bark can't enforce that, and masking covers the prompt only: for code you don't trust, run the agent without access to files or a shell.
+
+It always holds the whole diff: [`max_diff_tokens`](#large-diffs) doesn't apply, since Bark isn't paying for a call.
+
+There's no reviewer unless you ask for one with `--as`; `.bark/reviewer.md` and `preferred_reviewers` aren't used. To see what `bark review` itself would send, use `--dry-run`.
 
 ### Structured findings
 

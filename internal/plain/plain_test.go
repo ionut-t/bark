@@ -2262,3 +2262,28 @@ func TestReviewReasoningGoesToTheDebugLogOnly(t *testing.T) {
 		}
 	}
 }
+
+// --skip-instruction leaves out .bark/review.md and the TUI's question, not
+// the instructions given with -i.
+func TestRunReviewSkipInstructionKeepsGiven(t *testing.T) {
+	isolateProvider(t)
+	writeFile(t, filepath.Join(".bark", "reviewer.md"), "You are a reviewer.")
+	writeFile(t, filepath.Join(".bark", "review.md"), "Repo instructions.")
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n"
+
+	var err error
+	stdout := capture(t, &os.Stdout, func() {
+		captureStderr(t, func() {
+			err = RunReview(ReviewOptions{
+				Diff:            &diff,
+				Config:          config.New("", config.Data{}),
+				Instructions:    []string{"Given instructions."},
+				SkipInstruction: true,
+				DryRun:          true,
+			})
+		})
+	})
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Given instructions.")
+	assert.NotContains(t, stdout, "Repo instructions.")
+}
