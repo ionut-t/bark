@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/debuglog"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/git/gittest"
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/redact"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
@@ -737,7 +739,11 @@ func TestReviewStructuredReportsAddedSecrets(t *testing.T) {
 
 	app := &Model{config: config.New("", config.Data{StructuredFindings: true}), width: 80, height: 40}
 	app.selectedReviewer = &reviewers.Reviewer{Name: "Spock"}
-	_, _ = app.handleReviewDiffLoaded(reviewDiffLoadedMsg{diff: secretDiff, reviewDiff: git.ReviewDiff{Diff: secretDiff}})
+	_, _ = app.handleReviewDiffLoaded(reviewDiffLoadedMsg{
+		diff:       secretDiff,
+		reviewDiff: git.ReviewDiff{Diff: secretDiff},
+		secrets:    redact.Findings(secretDiff),
+	})
 	m := app.review
 	m.setCheck(time.Minute, check.Review{Diff: checkDiff, Client: checkLLM{output: `{"id":1,"verdict":"keep","evidence":"counts := make(map[string]int)"}`}})
 
@@ -1063,4 +1069,39 @@ func TestRunCheckCmdTiming(t *testing.T) {
 			assert.Equal(t, 3*time.Minute, msg.reviseDuration)
 		})
 	})
+}
+
+// The diff limit is for what the model reads: the TUI reports a secret in
+// the part it cuts too, as a finding or, in an unstructured review, a
+// warning.
+func TestReviewReportsSecretsPastTheDiffLimit(t *testing.T) {
+	gittest.IsolateConfig(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	out, err := exec.Command("git", "init").CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.NoError(t, os.WriteFile("a.go", []byte("package a\n"+strings.Repeat("// a line of code\n", 200)), 0o644))
+	require.NoError(t, os.WriteFile("z.go", []byte("package a\n\nconst key = \""+"AKIA"+"IOSFODNN7EXAMPLE"+"\"\n"), 0o644))
+
+	for _, structured := range []bool{true, false} {
+		params := reviewDiffCmdParams{diffLimit: git.DiffLimit{Tokens: 100}, structured: structured}
+		msg, ok := loadReviewDiffCmd(params)().(reviewDiffLoadedMsg)
+		require.True(t, ok)
+		require.NoError(t, msg.err)
+		require.NotContains(t, msg.diff, "z.go")
+
+		app := &Model{config: config.New("", config.Data{StructuredFindings: structured}), width: 80, height: 40}
+		app.selectedReviewer = &reviewers.Reviewer{Name: "Spock"}
+		_, _ = app.handleReviewDiffLoaded(msg)
+
+		warning := "the part of the diff left out adds 1 secret(s): aws-access-key-id (z.go)"
+		if structured {
+			require.Len(t, app.review.secrets, 1)
+			assert.Equal(t, "z.go", app.review.secrets[0].Finding.File)
+			assert.NotContains(t, app.review.diffNote, warning, "the finding says it")
+		} else {
+			assert.Empty(t, app.review.secrets)
+			assert.Contains(t, app.review.diffNote, warning)
+		}
+	}
 }

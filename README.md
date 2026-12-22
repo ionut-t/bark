@@ -602,6 +602,7 @@ With structured findings on (`--comment`, `fail_on` or `structured_findings`), a
 Exceptions and details:
 
 - Generic matches are masked but not reported, since they might not be secrets.
+- A secret in the part of the diff [`max_diff_tokens`](#large-diffs) cuts is still a finding: Bark looks for them in the whole diff. Without structured findings, you get a warning.
 - Secrets on removed or unchanged lines only get a warning.
 - The model is told not to report the placeholders (no duplicates), but still to report hard-coded secrets Bark missed.
 - On a PR, a secret already reported isn't posted again but still counts. Dismiss it (👎 or "won't fix", for a fake key in a test, say) and it's set aside.

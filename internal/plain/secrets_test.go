@@ -1,9 +1,16 @@
 package plain
 
 import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/config"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,4 +111,81 @@ func TestFinishReviewStreamedCheckReportLeavesOutSecrets(t *testing.T) {
 
 	assert.Equal(t, "## Bark's check\n\nA second pass checked 1 finding against the code and kept it.\n\n", out.String())
 	assert.Equal(t, secretTitle, events[0].Finding.Title, "the secret is still a finding")
+}
+
+// The diff limit is for what the model reads: a secret in the part it cuts
+// is still a finding, so it fails --fail-on.
+func TestRunReviewFindsSecretsPastTheDiffLimit(t *testing.T) {
+	const key = "AKIA" + "IOSFODNN7EXAMPLE"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "z.go") && strings.Contains(string(body), "const key") {
+			t.Error("the model was sent the part past the limit")
+		}
+		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"{\"type\":\"verdict\",\"text\":\"Fine.\"}"},"done":true}`+"\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	tests := []struct {
+		name       string
+		limit      config.Data
+		opts       ReviewOptions
+		structured bool
+	}{
+		{name: "changes, token limit", limit: config.Data{MaxDiffTokens: 100}, structured: true},
+		{name: "changes, line limit", limit: config.Data{MaxDiffLines: 20}, structured: true},
+		{name: "staged", limit: config.Data{MaxDiffTokens: 100}, opts: ReviewOptions{Staged: true}, structured: true},
+		{name: "commit", limit: config.Data{MaxDiffTokens: 100}, opts: ReviewOptions{Hash: "HEAD"}, structured: true},
+		{name: "branch", limit: config.Data{MaxDiffTokens: 100}, opts: ReviewOptions{Branch: "main"}, structured: true},
+		{name: "unstructured", limit: config.Data{MaxDiffTokens: 100}},
+		{name: "dry run", limit: config.Data{MaxDiffTokens: 100}, opts: ReviewOptions{DryRun: true}, structured: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gitRun := promptRepo(t)
+			t.Setenv("OLLAMA_HOST", srv.URL)
+			writeFile(t, filepath.Join(".bark", "reviewer.md"), "You are a reviewer.")
+			gitRun("add", ".")
+			gitRun("commit", "-m", "reviewer")
+			gitRun("checkout", "-b", "feature")
+			writeFile(t, "a.go", "package a\n"+strings.Repeat("// a line of code\n", 200))
+			writeFile(t, "z.go", "package a\n\nconst key = \""+key+"\"\n")
+			gitRun("add", ".")
+			if tt.opts.Hash != "" || tt.opts.Branch != "" {
+				gitRun("commit", "-m", "keys")
+			}
+
+			data := tt.limit
+			data.LLMProvider, data.LLMModel = "ollama", "llama3"
+			if tt.structured {
+				data.FailOn = string(findings.Critical)
+			}
+			opts := tt.opts
+			opts.Config = config.New("", data)
+			opts.SkipInstruction = true
+
+			var err error
+			var stdout string
+			stderr := captureStderr(t, func() {
+				stdout = capture(t, &os.Stdout, func() { err = RunReview(opts) })
+			})
+			assert.NotContains(t, stdout+stderr, key)
+
+			if tt.structured && !opts.DryRun {
+				failErr, ok := errors.AsType[*FailOnError](err)
+				require.True(t, ok, "got %v\n%s", err, stderr)
+				assert.Equal(t, findings.Critical, failErr.Threshold)
+				assert.Contains(t, stdout, secretTitle)
+				assert.Contains(t, stdout, "`z.go:3`")
+				return
+			}
+
+			// Nothing reports it as a finding here, so stderr has to.
+			require.NoError(t, err)
+			assert.NotContains(t, stdout, secretTitle)
+			assert.Contains(t, stderr, "bark: warning: the part of the diff left out adds 1 secret(s): aws-access-key-id (z.go)")
+		})
+	}
 }

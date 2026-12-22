@@ -149,10 +149,13 @@ func TestGetReviewDiffReportsCut(t *testing.T) {
 		full, err := GetReviewDiff(t.Context(), BranchDiff("main"))
 		require.NoError(t, err)
 		assert.Nil(t, full.Cut, "an unlimited diff isn't cut")
+		assert.Equal(t, full.Diff, full.WholeDiff())
 
 		r, err := GetReviewDiff(t.Context(), BranchDiff("main").WithLimit(limitInB(full.Diff)))
 		require.NoError(t, err)
 		assert.Equal(t, want, r.Cut)
+		assert.NotEqual(t, full.Diff, r.Diff)
+		assert.Equal(t, full.Diff, r.WholeDiff())
 	})
 
 	t.Run("working tree", func(t *testing.T) {
@@ -167,6 +170,8 @@ func TestGetReviewDiffReportsCut(t *testing.T) {
 		r, err := GetReviewDiff(t.Context(), WorkingTreeDiff(false).WithLimit(limitInB(full.Diff)))
 		require.NoError(t, err)
 		assert.Equal(t, want, r.Cut)
+		assert.NotEqual(t, full.Diff, r.Diff)
+		assert.Equal(t, full.Diff, r.WholeDiff())
 	})
 }
 

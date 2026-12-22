@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -39,6 +40,35 @@ func Added(diff string) []Secret {
 		}
 	}
 	return out
+}
+
+// LeftOutWarning says which secrets whole, a diff, adds in the part missing
+// from cut, which is whole cut to fit its limit, or "" if none. It is for
+// when nothing else reports them: they're neither masked in a prompt nor
+// findings.
+func LeftOutWarning(whole, cut string) string {
+	if whole == cut {
+		return ""
+	}
+
+	kept := map[Secret]bool{}
+	for _, s := range Added(cut) {
+		kept[s] = true
+	}
+
+	var left []Match
+	for _, s := range Added(whole) {
+		if !kept[s] {
+			left = append(left, Match{Kind: s.Kind, File: s.File})
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+
+	// Masked, as a file's path can hold a secret too.
+	warning, _ := Mask(fmt.Sprintf("the part of the diff left out adds %d secret(s): %s", len(left), describe(left)))
+	return warning
 }
 
 type newSide struct {

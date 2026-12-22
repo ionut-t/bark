@@ -494,21 +494,23 @@ func rangeCommits(ctx context.Context, rng string) []Commit {
 // GetBranchDiff returns the changes on the current branch since it forked
 // from branch, cut to limit.
 func GetBranchDiff(ctx context.Context, branch string, limit DiffLimit) (string, error) {
-	diff, _, err := rangeDiff(ctx, "", branchRange(branch), limit)
-	return diff, err
+	diff, err := rangeDiff(ctx, "", branchRange(branch))
+	if err != nil {
+		return "", err
+	}
+	diff, _ = truncateDiff(diff, limit)
+	return diff, nil
 }
 
-// rangeDiff returns the diff for any range, such as "<base>...<head>", cut to
-// limit, and the cut if it was shortened. The whole diff is read before it is
-// cut, so its files can be ranked.
-func rangeDiff(ctx context.Context, attrSource, rng string, limit DiffLimit) (string, *DiffCut, error) {
+// rangeDiff returns the whole diff for any range, such as
+// "<base>...<head>".
+func rangeDiff(ctx context.Context, attrSource, rng string) (string, error) {
 	args := attrArgs(attrSource, append([]string{"diff", rng, "--"}, excludes(ctx)...)...)
 	output, err := execx.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to get branch diff: %w", err)
+		return "", fmt.Errorf("failed to get branch diff: %w", err)
 	}
-	diff, cut := truncateDiff(string(output), limit)
-	return diff, cut, nil
+	return string(output), nil
 }
 
 func CommitChanges(ctx context.Context, message string, all bool) (<-chan string, <-chan error) {
@@ -1318,6 +1320,9 @@ type ReviewDiff struct {
 	// since an earlier review (Since).
 	Ignored []string
 
+	// uncut is the diff before the limit cut it, "" if Cut is nil (see
+	// WholeDiff).
+	uncut string
 	// source is where NewSideFile reads files from: a revision, or a pull
 	// request's head (prHead). A ReviewDiff not made by GetReviewDiff has
 	// no source.
@@ -1406,6 +1411,25 @@ func (r ReviewDiff) headIsLocal(ctx context.Context) bool {
 	}
 
 	return local
+}
+
+// setDiff sets Diff to diff cut to limit, and keeps the whole of it for
+// WholeDiff.
+func (r *ReviewDiff) setDiff(diff string, limit DiffLimit) {
+	r.Diff, r.Cut = truncateDiff(diff, limit)
+	r.uncut = ""
+	if r.Cut != nil {
+		r.uncut = diff
+	}
+}
+
+// WholeDiff returns Diff as it was before the limit cut it, for what Bark
+// checks itself: the limit is for what the model reads.
+func (r ReviewDiff) WholeDiff() string {
+	if r.uncut != "" {
+		return r.uncut
+	}
+	return r.Diff
 }
 
 // setIgnored records the files the change touches, paths. If Diff is empty,
@@ -1575,13 +1599,13 @@ func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte
 }
 
 // CommentDiff returns the diff whose lines GitHub accepts review comments
-// on: the whole pull request's, which is more than Diff when Diff holds
-// only what changed since an earlier review.
+// on: the whole pull request's, which is more than Diff when Diff was cut
+// to fit its limit or holds only what changed since an earlier review.
 func (r ReviewDiff) CommentDiff() string {
 	if r.prDiff != "" {
 		return r.prDiff
 	}
-	return r.Diff
+	return r.WholeDiff()
 }
 
 // sourceWorkingTree is the source of a working-tree diff; "" means none.
@@ -2030,11 +2054,12 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 		}
 
 		rng := base + "..." + head
-		r.Diff, r.Cut, err = rangeDiff(ctx, head, rng, params.limit)
+		diff, err := rangeDiff(ctx, head, rng)
 		if err != nil {
 			return r, &BranchDiffError{Branch: params.branch, Err: err}
 		}
 
+		r.setDiff(diff, params.limit)
 		r.Stat = rangeStat(ctx, head, rng)
 		// Pinned to the resolved HEAD commit SHA so a later checkout or
 		// branch move does not change what file reads and searches see.
@@ -2055,12 +2080,12 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 
 		r.source = commit
 		r.pathsArgs = attrArgs(commit, "show", "--format=", "--no-ext-diff", commit)
-		r.Diff, err = commitDiff(ctx, commit, commit)
+		diff, err := commitDiff(ctx, commit, commit)
 		if err != nil {
 			return r, err
 		}
 
-		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
+		r.setDiff(diff, params.limit)
 		r.Stat = commitStat(ctx, commit, commit)
 		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "--no-renames", "-z", "--format=", commit)))
 
@@ -2072,12 +2097,11 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 			r.source = ":"
 			r.pathsArgs, r.pathsUntracked = []string{"diff", "--no-ext-diff", "--staged"}, false
 		}
-		var err error
-		r.Diff, err = GetWorkingTreeDiff(ctx, all)
+		diff, err := GetWorkingTreeDiff(ctx, all)
 		if err != nil {
 			return r, err
 		}
-		r.Diff, r.Cut = truncateDiff(r.Diff, params.limit)
+		r.setDiff(diff, params.limit)
 		r.Stat = GetWorkingTreeStat(ctx, all)
 		r.setIgnored(ctx, WorkingTreePaths(ctx, all))
 		branch, _ := GetCurrentBranch(ctx)
@@ -2141,7 +2165,7 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 	}
 	switch {
 	case err == nil:
-		r.Diff, r.Cut = truncateDiff(diff, params.limit)
+		r.setDiff(diff, params.limit)
 		r.setIgnored(ctx, ignored)
 		// The files the limit cut are in neither the review diff nor the
 		// ignored sections.
@@ -2150,11 +2174,11 @@ func (r *ReviewDiff) loadPR(ctx context.Context, params ReviewDiffParams) error 
 		}
 	case local != "":
 		// GitHub refuses the diff of a very large pull request.
-		var localErr error
-		r.Diff, r.Cut, localErr = rangeDiff(ctx, meta.HeadSHA, local, params.limit)
+		localDiff, localErr := rangeDiff(ctx, meta.HeadSHA, local)
 		if localErr != nil {
 			return fmt.Errorf("%w (the local diff of its commits failed too: %w)", err, localErr)
 		}
+		r.setDiff(localDiff, params.limit)
 		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "diff", "--name-only", "--no-renames", "-z", local)))
 		r.Warnings = append(r.Warnings, fmt.Sprintf(
 			"GitHub didn't give pull request #%s's diff (%s), so Bark reviews the local diff of its commits instead",
@@ -2215,19 +2239,20 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	if err != nil {
 		return fmt.Sprintf("could not list the commits since %s: %s", short, oneLine(err))
 	}
-	diff, cut, err := rangeDiff(ctx, head, rng, limit)
+	diff, err := rangeDiff(ctx, head, rng)
 	if err != nil {
 		return fmt.Sprintf("could not diff the changes since %s: %s", short, oneLine(err))
 	}
 
 	if r.prMergeBase != "" {
 		// Not cut: it only says which lines can take comments.
-		if whole, _, err := rangeDiff(ctx, head, r.prMergeBase+".."+head, DiffLimit{}); err == nil {
+		if whole, err := rangeDiff(ctx, head, r.prMergeBase+".."+head); err == nil {
 			r.prDiff = whole
 		}
 	}
 
-	r.Diff, r.Cut, r.Since = diff, cut, since
+	r.setDiff(diff, limit)
+	r.Since = since
 	r.Commits = parseCommits(out)
 	r.Stat = rangeStat(ctx, head, rng)
 	r.Notes += fmt.Sprintf("## Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)

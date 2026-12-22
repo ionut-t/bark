@@ -36,3 +36,17 @@ func TestAddedNone(t *testing.T) {
 	assert.Empty(t, Added("+++ b/a.go\n@@ -1 +1 @@\n-x := 1\n+x := 2\n"))
 	assert.Empty(t, Added(""))
 }
+
+func TestLeftOutWarning(t *testing.T) {
+	first := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n package a\n+const a = \"" + awsKeyID + "\"\n"
+	section := func(path string) string {
+		return "diff --git a/" + path + " b/" + path + "\n--- a/" + path + "\n+++ b/" + path +
+			"\n@@ -1 +1,2 @@\n package z\n+const z = \"" + ghToken + "\"\n"
+	}
+
+	assert.Empty(t, LeftOutWarning(first, first), "nothing was left out")
+	assert.Empty(t, LeftOutWarning(first+"diff --git a/b.go b/b.go\n", first), "the secret was kept")
+	assert.Equal(t, "the part of the diff left out adds 1 secret(s): github-token (z.go)",
+		LeftOutWarning(first+section("z.go"), first))
+	assert.NotContains(t, LeftOutWarning(first+section(awsKeyID+".go"), first), awsKeyID, "a path can hold a secret")
+}

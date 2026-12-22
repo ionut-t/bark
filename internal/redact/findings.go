@@ -18,7 +18,7 @@ func Findings(diff string) []findings.Event {
 			Severity: findings.Critical,
 			Category: "security",
 			Title:    fmt.Sprintf("Hard-coded secret (%s)", s.Kind),
-			Body: fmt.Sprintf("This line adds what looks like a secret (%s). Bark masked it before sending the code to the model, "+
+			Body: fmt.Sprintf("This line adds what looks like a secret (%s). Bark keeps it from the model, "+
 				"but anyone who can read this change can read it. If it has been pushed, treat it as leaked: revoke or rotate it, "+
 				"then load it from the environment or a secret store instead of the code.", s.Kind),
 		}})
