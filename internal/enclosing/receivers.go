@@ -95,6 +95,12 @@ type binding struct {
 	// imported is the module and name a TypeScript local destructured
 	// from a dynamic import binds: const { a } = await import('m').
 	imported *imports.TSImport
+	// module is the module a TypeScript local or variable was loaded
+	// from, whose exports are its members (see loadedModule).
+	module string
+	// maybe reports a TypeScript function declared in a block, which may
+	// or may not bind the name in the function around it too.
+	maybe bool
 	// pyImported is what a Python function's import binds the local to:
 	// from m import a, inside the function.
 	pyImported *imports.PyImport
@@ -235,12 +241,21 @@ func (f *parsedFile) lookup(name string, p pos) (binding, bool) {
 type thisScope struct {
 	scope
 	class string
+	// props are the properties of the object literal whose method this
+	// is in (see objectProps).
+	props map[string]tsProp
 }
 
 // thisClass returns the class this is a value of at p: in a class's body,
 // unless a function other than an arrow function, or an object's method,
 // is between.
 func (f *parsedFile) thisClass(p pos) (string, bool) {
+	s, ok := f.thisAt(p)
+	return s.class, ok && s.class != ""
+}
+
+// thisAt returns the innermost scope of TypeScript's this around p.
+func (f *parsedFile) thisAt(p pos) (thisScope, bool) {
 	var best thisScope
 	found := false
 	for _, s := range f.thisScopes {
@@ -248,7 +263,7 @@ func (f *parsedFile) thisClass(p pos) (string, bool) {
 			best, found = s, true
 		}
 	}
-	return best.class, found && best.class != ""
+	return best, found
 }
 
 // readBindings records the names the node n, of type t, declares in a
@@ -324,6 +339,9 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		}
 		if b := f.declareTyped(n, name.Text(src), types, ann != nil, block, !block, lang); b != nil {
 			b.fromValue = fromValue
+			if ann == nil {
+				b.module = loadedModule(n.ChildByFieldName("value", lang), lang, src)
+			}
 		}
 	case "for_in_statement": // for (const s of xs), for (s of xs)
 		left := n.ChildByFieldName("left", lang)
@@ -353,7 +371,9 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			f.declare(n, name.Text(src), nil, true, true, lang)
 			blockSc, _ := f.enclosingScope(n, true, lang)
 			if fnSc, ok := f.enclosingScope(n, false, lang); ok && blockSc != fnSc && f.parent(blockSc) != fnSc {
-				f.declare(n, name.Text(src), nil, false, true, lang)
+				if b := f.declare(n, name.Text(src), nil, false, true, lang); b != nil {
+					b.maybe = true
+				}
 			}
 		}
 	case "class_declaration":
@@ -372,13 +392,17 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			if name := n.ChildByFieldName("name", lang); name != nil {
 				cls = name.Text(src)
 			}
-			f.thisScopes = append(f.thisScopes, thisScope{scopeOf(body), cls})
+			f.thisScopes = append(f.thisScopes, thisScope{scope: scopeOf(body), class: cls})
 		}
 	case "function_declaration", "function_expression", "function", "generator_function_declaration", "generator_function":
-		f.thisScopes = append(f.thisScopes, thisScope{scopeOf(n), ""})
+		s := thisScope{scope: scopeOf(n)}
+		if p := n.Parent(); p != nil && p.Type(lang) == "pair" {
+			s.props = f.propsAround(p, lang, src) // { run: function () {} }
+		}
+		f.thisScopes = append(f.thisScopes, s)
 	case "method_definition":
 		if p := n.Parent(); p == nil || p.Type(lang) != "class_body" {
-			f.thisScopes = append(f.thisScopes, thisScope{scopeOf(n), ""}) // an object's method
+			f.thisScopes = append(f.thisScopes, thisScope{scope: scopeOf(n), props: f.propsAround(n, lang, src)}) // an object's method
 		}
 	}
 }
@@ -562,15 +586,23 @@ func readParams(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 	switch fam {
 	case famJS:
 		if p := n.ChildByFieldName("parameter", lang); p != nil { // x => ...
-			add(p, p.Text(src), nil, false)
+			if b := f.declareIn(n, p, p.Text(src), nil, true); b != nil {
+				b.module = thenModule(n, lang, src)
+			}
 		}
-		for _, p := range namedChildren(n.ChildByFieldName("parameters", lang)) {
+		for i, p := range namedChildren(n.ChildByFieldName("parameters", lang)) {
 			pat, ty := p.ChildByFieldName("pattern", lang), p.ChildByFieldName("type", lang)
 			if pat == nil {
 				pat = p // JavaScript: function f(a), f({ a }), f(a = 1)
 			}
 			if pat.Type(lang) == "identifier" && ty != nil {
 				add(p, pat.Text(src), classesOf(famJS, ty, lang, src), true)
+				continue
+			}
+			if i == 0 && pat.Type(lang) == "identifier" {
+				if b := f.declareIn(n, p, pat.Text(src), nil, true); b != nil {
+					b.module = thenModule(n, lang, src)
+				}
 				continue
 			}
 			for _, name := range boundNames(pat, lang, src) {
@@ -722,6 +754,10 @@ type receiver struct {
 	// repository, and open whether one of the repository types is an
 	// interface.
 	outside, open bool
+	// imported reports a value a TypeScript import holds: its methods are
+	// only those its types prove (see provenMethods), never matched by
+	// name.
+	imported bool
 	// chains are, for each repository type it may have, the type and its
 	// supertypes (see withSupers).
 	chains []chain
@@ -888,10 +924,23 @@ func (f *parsedFile) shadowsQualifier(c call) bool {
 // f.
 func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 	types, ok := r.receiverTypes(f, line, col, q)
+
+	imported := false
+	if !ok && receiverRe.MatchString(q) {
+		if _, imported = f.importedQualifier(call{qualifier: q, line: line, col: col}); imported {
+			types = r.importedTypes(f, q)
+			ok = true
+		} else if mod := r.loadedFile(f, q, pos{line, col}); mod != "" {
+			// const store = require('./store'): what it exports.
+			ds, _ := r.commonValue(mod, map[string]bool{})
+			types, imported, ok = r.holderTypes(ds), true, true
+		}
+	}
+
 	if !ok || len(types) == 0 {
 		return receiver{}
 	}
-	rc := receiver{known: true}
+	rc := receiver{known: true, imported: imported}
 	for _, t := range types {
 		if t.from.py != nil && (t.c.name == "Any" || t.c.name == "object") && t.c.qualifier != "" {
 			if imp, ok := t.from.py.Imported(t.c.qualifier); ok && imp.Name == "" && pyAnyModules[imp.Module] {
@@ -1021,13 +1070,21 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 	if len(cur) == 0 {
 		return nil, false
 	}
-	for _, field := range parts[1:] {
+
+	return r.fieldsTypes(cur, parts[1:])
+}
+
+// fieldsTypes returns the types read through a chain of fields, in order,
+// from a value of the types ts.
+func (r *related) fieldsTypes(ts []ref, fields []string) ([]ref, bool) {
+	for _, field := range fields {
 		var ok bool
-		if cur, ok = r.fieldTypes(cur, field); !ok {
+		if ts, ok = r.fieldTypes(ts, field); !ok {
 			return nil, false
 		}
 	}
-	return cur, true
+
+	return ts, true
 }
 
 // bindingTypes resolves the types of a local variable of f: a type as
@@ -1044,6 +1101,13 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 			}
 			out = append(out, ref{c, f})
 			continue
+		}
+
+		if c.qualifier != "" && !f.shadows(c.qualifier, b.at.line, b.at.col) {
+			if ts := r.staticResult(c, f); len(ts) > 0 {
+				out = append(out, ts...)
+				continue
+			}
 		}
 
 		if c.qualifier != "" && (f.shadows(c.qualifier, b.at.line, b.at.col) || !r.isModule(f, c.qualifier)) {
@@ -1259,12 +1323,17 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 
 		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
 		if !rc.known {
+			first, _, _ := strings.Cut(c.qualifier, ".")
+			if f.ts != nil && f.shadows(first, c.line, c.col) {
+				continue // a parameter or local named like the import
+			}
+
 			if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, d.same) {
 				return false
 			}
 			continue
 		}
-		if rc.open || slices.ContainsFunc(rc.chains, func(ch chain) bool {
+		if (rc.open && !rc.imported) || slices.ContainsFunc(rc.chains, func(ch chain) bool {
 			return slices.ContainsFunc(ch.levels[0], func(t decl) bool { return slices.ContainsFunc(supers, t.same) })
 		}) {
 			return false
@@ -1284,7 +1353,12 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			holds = func(o decl) bool { return r.mayHold(o, f, d) }
 		}
 
-		if slices.ContainsFunc(rc.reachable(cands, d.name, holds, r.subtypeOf), d.same) {
+		reached := rc.reachable(cands, d.name, holds, r.subtypeOf)
+		if rc.imported {
+			reached = r.provenMethods(rc, reached)
+		}
+
+		if slices.ContainsFunc(reached, d.same) {
 			return false // the receiver's type finds d first
 		}
 	}

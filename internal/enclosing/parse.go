@@ -268,6 +268,9 @@ type parsedFile struct {
 	// tsValues are the identifiers passed as values, by line: arguments,
 	// array elements and property values, such as f in map(f) or { f }.
 	tsValues map[int][]call
+	// tsVars are a TypeScript module's top-level variables and namespaces,
+	// by name, and its default export's value (see tsvalues.go).
+	tsVars map[string][]tsVar
 	// py is what a Python file imports.
 	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
@@ -294,6 +297,9 @@ type parsedFile struct {
 	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
+	// objects are the properties of the TypeScript object literals with
+	// methods, by where they start.
+	objects map[pos]map[string]tsProp
 	// modules reports a Rust file with an inline module (mod a { ... }):
 	// one type name may then mean two types.
 	modules bool
@@ -532,6 +538,9 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if sp.family == famJS || sp.family == famPython {
 			readBindings(f, n, t, lang, src)
+		}
+		if f.ts != nil {
+			readTSVars(f, n, t, lang, src)
 		}
 		if f.rs != nil {
 			readRustNode(f, n, t, lang, src)

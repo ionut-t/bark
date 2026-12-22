@@ -21,9 +21,10 @@ type node = gotreesitter.Node
 type refKind uint8
 
 const (
-	refCall  refKind = iota // a function or constructor call
-	refType                 // a type
-	refValue                // a value used in a type (TypeScript typeof)
+	refCall   refKind = iota // a function or constructor call
+	refType                  // a type
+	refValue                 // a value used in a type (TypeScript typeof)
+	refHolder                // a TypeScript value a member is read from
 )
 
 // span is a range of lines, 1-based and inclusive.
