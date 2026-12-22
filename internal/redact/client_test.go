@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -235,4 +236,13 @@ func TestWriter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, len("cut /a.go\n")+len(token), n)
 	assert.Equal(t, "cut [REDACTED:github-token]/a.go\n", out.String())
+
+	n, err = Writer(shortWriter{}).Write([]byte("no secret"))
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	assert.Equal(t, 3, n, "the count of what was written")
 }
+
+// shortWriter fails after three bytes.
+type shortWriter struct{}
+
+func (shortWriter) Write([]byte) (int, error) { return 3, io.ErrShortWrite }

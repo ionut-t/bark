@@ -233,21 +233,24 @@ func TestRunPromptMasksCommitsApart(t *testing.T) {
 	gitRun("commit", "-m", "short")
 	gitRun("checkout", "-b", "feature")
 	writeFile(t, "a.go", "package m\n\nfunc short() {\n\tprintln(100)\n}\n")
-	gitRun("commit", "-am", "Drop -----BEGIN "+"PRIVATE KEY----- lines")
+	gitRun("commit", "-am", "Print a hundred", "-m", "Because one was too small.")
+	gitRun("commit", "--allow-empty", "-m", "Drop -----BEGIN "+"PRIVATE KEY----- lines")
 
 	out, _, err := runPrompt(t, PromptOptions{
 		Branch: "main",
 		Config: config.New("", config.Data{ContextEnrichment: true}),
 	})
 	require.NoError(t, err)
-	assert.Contains(t, out, " - Drop [REDACTED:private-key]\n")
+	assert.Contains(t, out, " - Drop [REDACTED:private-key]")
+	assert.Contains(t, out, " - Print a hundred")
+	assert.Contains(t, out, "   Because one was too small.\n")
 	assert.Contains(t, out, "## Files Changed\n")
 	assert.Contains(t, out, "## Enclosing Code Context\n_Read-only reference")
 
 	// An encrypted key has a blank line after its header, where git splits
 	// a message into subject and body.
 	key := strings.Repeat("MIIEabcd", 8)
-	gitRun("commit", "--amend", "-m", "-----BEGIN "+"PRIVATE KEY-----\n\n"+key+"\n-----END "+"PRIVATE KEY-----")
+	gitRun("commit", "--amend", "--allow-empty", "-m", "-----BEGIN "+"PRIVATE KEY-----\n\n"+key+"\n-----END "+"PRIVATE KEY-----")
 	out, _, err = runPrompt(t, PromptOptions{Branch: "main"})
 	require.NoError(t, err)
 	assert.NotContains(t, out, key)

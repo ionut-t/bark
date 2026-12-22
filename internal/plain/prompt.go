@@ -93,15 +93,28 @@ func RunPrompt(out, log io.Writer, opts PromptOptions) error {
 	}
 
 	header, stat := diff.ContextHeader, diff.Stat
-	commits := git.FormatCommitsSection(diff.Commits)
 	numbered := prompt.NumberDiffLines(diff.Diff)
 
 	// Masked apart, before they are joined: a private key without an END
-	// line in one would mask what follows it, Bark's own headings too. The
-	// commits are one part: a key can start in a commit's subject and go on
-	// in its body. agentNotes adds the list of secrets after that.
-	redact.MaskParts(log, &persona, &instructions, &houseRules, &diff.Notes, &header, &commits, &stat, &enclosingText, &numbered)
-	content := prompt.FormatReviewContent(header+commits, stat, nil, numbered, enclosingText)
+	// line in one would mask what follows it, Bark's own headings too.
+	// agentNotes adds the list of secrets after that.
+	parts := []*string{&persona, &instructions, &houseRules, &diff.Notes, &header, &stat, &enclosingText, &numbered}
+
+	// A commit is one part: a key can start in its subject and go on in its
+	// body. Masking keeps the lines, so the first is still the subject.
+	messages := make([]string, len(diff.Commits))
+	for i, c := range diff.Commits {
+		messages[i] = c.Message + "\n" + c.Body
+		parts = append(parts, &messages[i])
+	}
+
+	redact.MaskParts(log, parts...)
+
+	for i, m := range messages {
+		diff.Commits[i].Message, diff.Commits[i].Body, _ = strings.Cut(m, "\n")
+	}
+
+	content := prompt.FormatReviewContent(header, stat, diff.Commits, numbered, enclosingText)
 	text := prompt.FormatAgentReview(persona, instructions, houseRules, agentNotes(diff), content)
 
 	if _, err := fmt.Fprintln(out, strings.TrimRight(text, "\n")); err != nil {

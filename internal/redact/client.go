@@ -134,7 +134,11 @@ func Writer(w io.Writer) io.Writer {
 }
 
 func (m maskWriter) Write(p []byte) (int, error) {
-	masked, _ := Mask(string(p))
+	masked, matches := Mask(string(p))
+	if len(matches) == 0 {
+		return m.w.Write(p)
+	}
+
 	if _, err := io.WriteString(m.w, masked); err != nil {
 		return 0, err
 	}
