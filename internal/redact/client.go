@@ -123,6 +123,25 @@ func (c *Client) report(matches []Match) {
 		len(fresh), describe(fresh))
 }
 
+type maskWriter struct {
+	w io.Writer
+}
+
+// Writer returns a writer that masks the secrets in what is written to w.
+// Each write is masked on its own, so write whole messages.
+func Writer(w io.Writer) io.Writer {
+	return maskWriter{w}
+}
+
+func (m maskWriter) Write(p []byte) (int, error) {
+	masked, _ := Mask(string(p))
+	if _, err := io.WriteString(m.w, masked); err != nil {
+		return 0, err
+	}
+
+	return len(p), nil
+}
+
 // MaskParts masks each of parts in place and on its own, and says on warn
 // what it masked, each secret once. It adds no Note: the parts go into a
 // prompt that Bark prints for an agent, which explains the placeholders

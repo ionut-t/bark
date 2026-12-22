@@ -55,6 +55,8 @@ func (o PromptOptions) review() ReviewOptions {
 // configured. Warnings go to log.
 func RunPrompt(out, log io.Writer, opts PromptOptions) error {
 	source := opts.review()
+	// Warnings name files, and a name can hold a secret too.
+	log = redact.Writer(log)
 
 	var persona string
 	if opts.ReviewerName != "" {
@@ -90,12 +92,16 @@ func RunPrompt(out, log io.Writer, opts PromptOptions) error {
 		cancel()
 	}
 
-	content := prompt.FormatReviewContent(diff.ContextHeader, diff.Stat, diff.Commits, prompt.NumberDiffLines(diff.Diff), enclosingText)
+	header, stat := diff.ContextHeader, diff.Stat
+	commits := git.FormatCommitsSection(diff.Commits)
+	numbered := prompt.NumberDiffLines(diff.Diff)
 
 	// Masked apart, before they are joined: a private key without an END
-	// line in one would mask what follows it, the change's heading too.
-	// agentNotes adds the list of secrets after that, for the same reason.
-	redact.MaskParts(log, &persona, &instructions, &houseRules, &diff.Notes, &content)
+	// line in one would mask what follows it, Bark's own headings too. The
+	// commits are one part: a key can start in a commit's subject and go on
+	// in its body. agentNotes adds the list of secrets after that.
+	redact.MaskParts(log, &persona, &instructions, &houseRules, &diff.Notes, &header, &commits, &stat, &enclosingText, &numbered)
+	content := prompt.FormatReviewContent(header+commits, stat, nil, numbered, enclosingText)
 	text := prompt.FormatAgentReview(persona, instructions, houseRules, agentNotes(diff), content)
 
 	if _, err := fmt.Fprintln(out, strings.TrimRight(text, "\n")); err != nil {

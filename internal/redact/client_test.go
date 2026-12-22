@@ -3,12 +3,14 @@ package redact
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // recorder is an llm.LLM that keeps what it was sent.
@@ -222,4 +224,15 @@ func TestMaskParts(t *testing.T) {
 	MaskParts(&warn, &clean)
 	assert.Equal(t, "nothing here", clean)
 	assert.Empty(t, warn.String())
+}
+
+func TestWriter(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	var out strings.Builder
+	n, err := fmt.Fprintf(Writer(&out), "cut %s/a.go\n", token)
+	require.NoError(t, err)
+	assert.Equal(t, len("cut /a.go\n")+len(token), n)
+	assert.Equal(t, "cut [REDACTED:github-token]/a.go\n", out.String())
 }

@@ -223,3 +223,48 @@ func TestRunPromptMasksNotes(t *testing.T) {
 	assert.NotContains(t, notes, token)
 	assert.Contains(t, notes, "- github-token, on line 2 of its file\n")
 }
+
+// A private key header in a commit message masks nothing past the message:
+// not Bark's own headings, nor the related code.
+func TestRunPromptMasksCommitsApart(t *testing.T) {
+	gitRun := promptRepo(t)
+	writeFile(t, "a.go", "package m\n\nfunc short() {\n\tprintln(1)\n}\n")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "short")
+	gitRun("checkout", "-b", "feature")
+	writeFile(t, "a.go", "package m\n\nfunc short() {\n\tprintln(100)\n}\n")
+	gitRun("commit", "-am", "Drop -----BEGIN "+"PRIVATE KEY----- lines")
+
+	out, _, err := runPrompt(t, PromptOptions{
+		Branch: "main",
+		Config: config.New("", config.Data{ContextEnrichment: true}),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, " - Drop [REDACTED:private-key]\n")
+	assert.Contains(t, out, "## Files Changed\n")
+	assert.Contains(t, out, "## Enclosing Code Context\n_Read-only reference")
+
+	// An encrypted key has a blank line after its header, where git splits
+	// a message into subject and body.
+	key := strings.Repeat("MIIEabcd", 8)
+	gitRun("commit", "--amend", "-m", "-----BEGIN "+"PRIVATE KEY-----\n\n"+key+"\n-----END "+"PRIVATE KEY-----")
+	out, _, err = runPrompt(t, PromptOptions{Branch: "main"})
+	require.NoError(t, err)
+	assert.NotContains(t, out, key)
+}
+
+// The warnings name files, whose names can hold a secret too.
+func TestRunPromptMasksWarnings(t *testing.T) {
+	gitRun := promptRepo(t)
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	body := strings.Repeat("\tprintln()\n", 900)
+	writeFile(t, filepath.Join(token, "a.go"), "package m\n\nfunc long() {\n"+body+"}\n")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "long")
+	writeFile(t, filepath.Join(token, "a.go"), "package m\n\nfunc long() {\n"+body+"\tprintln(1)\n}\n")
+
+	out, log, err := runPrompt(t, PromptOptions{Config: config.New("", config.Data{ContextEnrichment: true})})
+	require.NoError(t, err)
+	assert.Contains(t, log, "[REDACTED:github-token]/a.go long: 903 lines")
+	assert.NotContains(t, out+log, token)
+}
