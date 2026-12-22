@@ -556,7 +556,7 @@ The review opens with a note listing what it left out. On a pull request, the ne
 
 A PR description has no context, so its diff gets all the room.
 
-Both limits apply to diffs piped into `bark review` too. In `bark pr`, `max_prompt_tokens` applies to every source, but `max_diff_tokens` only to a branch: with `--pr` or a piped diff it does nothing yet.
+Both limits apply to diffs piped into `bark review` too. In `bark pr`, `max_prompt_tokens` applies to every source, but `max_diff_tokens` only to a branch: with `--pr` or a piped diff it does nothing yet. Neither applies to [`bark prompt`](#prompt-for-a-coding-agent), which always holds the whole diff.
 
 ### Ignoring files
 
