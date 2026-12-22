@@ -185,6 +185,8 @@ type decl struct {
 	// and setter reports a TypeScript set accessor.
 	template *componentTemplate
 	setter   bool
+	// static reports a TypeScript class's static method or field.
+	static bool
 	// incomplete reports whether a type's values may have methods neither
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
@@ -268,6 +270,14 @@ type parsedFile struct {
 	// tsValues are the identifiers passed as values, by line: arguments,
 	// array elements and property values, such as f in map(f) or { f }.
 	tsValues map[int][]call
+	// tsVars are a TypeScript module's top-level variables and namespaces,
+	// by name, and its default export's value (see tsvalues.go).
+	tsVars map[string][]tsVar
+	// writes are the writes to members of a TypeScript file's values, by
+	// the value's name, and loads the modules member calls load in place,
+	// by the call's qualifier (see tsvalues.go).
+	writes map[string][]tsWrite
+	loads  map[string]tsLoad
 	// py is what a Python file imports.
 	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
@@ -294,6 +304,9 @@ type parsedFile struct {
 	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
+	// objects are the properties of the TypeScript object literals with
+	// methods, by where they start.
+	objects map[pos]map[string]tsProp
 	// modules reports a Rust file with an inline module (mod a { ... }):
 	// one type name may then mean two types.
 	modules bool
@@ -512,6 +525,7 @@ func parse(p string, src []byte) *parsedFile {
 						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
+					d.static = sp.family == famJS && imports.HasToken(n, "static", lang)
 					d.setter = t == "method_definition" && imports.HasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 				}
@@ -532,6 +546,9 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if sp.family == famJS || sp.family == famPython {
 			readBindings(f, n, t, lang, src)
+		}
+		if f.ts != nil {
+			readTSVars(f, n, t, lang, src)
 		}
 		if f.rs != nil {
 			readRustNode(f, n, t, lang, src)
@@ -605,6 +622,9 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
+				if f.ts != nil && c.qualifier != "" {
+					f.readLoad(fn, c.qualifier, lang, src)
+				}
 
 				if name := nameOf(fn, lang); name != nil {
 					at = int(name.StartPoint().Row) + 1

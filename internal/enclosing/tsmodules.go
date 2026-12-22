@@ -128,59 +128,33 @@ func (r *related) resolveImportUncached(c call, from *parsedFile, local *imports
 	if from.py != nil {
 		return r.resolvePyImport(c, from, local)
 	}
-	var source, name string
 	if c.qualifier != "" {
-		imp, ok := from.ts.Imports[c.qualifier]
-		if !ok {
-			return r.objectMembers(exported(from, c.qualifier, refValue), c.name)
+		ns, objs := r.tsQualifier(from, c.qualifier)
+		if ns != "" {
+			return r.findExport(ns, c.name, c.kind, map[string]bool{})
 		}
-		if imp.Name != "*" {
-			// A member of an imported object: api.fixtures().
-			mod := r.resolveModule(from.path, imp.Source)
-			if mod == "" {
-				return nil
-			}
-			return r.objectMembers(r.findExport(mod, imp.Name, refValue, map[string]bool{}), c.name)
-		}
-		source, name = imp.Source, c.name
-	} else {
-		imp, ok := from.ts.Imports[c.name]
-		if !ok {
-			return exported(from, c.name, c.kind)
-		}
-		if imp.Name == "*" {
-			return nil
-		}
-		source, name = imp.Source, imp.Name
+		return r.objectMembers(objs, c, map[string]bool{})
 	}
-	mod := r.resolveModule(from.path, source)
+
+	imp, ok := from.ts.Imports[c.name]
+	if !ok {
+		return exported(from, c.name, c.kind)
+	}
+	if imp.Name == "*" {
+		return nil
+	}
+
+	mod := r.resolveModule(from.path, imp.Source)
 	if mod == "" {
 		return nil
 	}
-	return r.findExport(mod, name, c.kind, map[string]bool{})
-}
-
-// objectMembers returns the declarations named name that are members of
-// the top-level objects objs, in the files declaring them (through a
-// barrel, not the file imported from).
-func (r *related) objectMembers(objs []decl, name string) []decl {
-	var out []decl
-	for _, o := range objs {
-		of := r.file(o.path, false)
-		if of == nil {
-			continue
-		}
-		for _, d := range of.decls {
-			if d.owner == o.name && d.name == name && !o.isType {
-				out = append(out, d)
-			}
-		}
-	}
-	return out
+	return r.findExport(mod, imp.Name, c.kind, map[string]bool{})
 }
 
 // exported returns f's top-level declarations named name, of the kind a
-// reference of kind k can name.
+// reference of kind k can name. For a refHolder, a value that is no
+// declaration (let store: Store, a default export's object, a namespace)
+// stands as one without lines.
 func exported(f *parsedFile, name string, k refKind) []decl {
 	var out []decl
 	for _, d := range f.decls {
@@ -188,6 +162,11 @@ func exported(f *parsedFile, name string, k refKind) []decl {
 			out = append(out, d)
 		}
 	}
+
+	if k == refHolder && len(f.tsVars[name]) > 0 && !slices.ContainsFunc(out, func(d decl) bool { return !d.open }) {
+		out = append(out, decl{path: f.path, name: name, topLevel: true})
+	}
+
 	return out
 }
 
@@ -207,7 +186,13 @@ func (r *related) findExport(p, name string, k refKind, seen map[string]bool) []
 		case f.ts.DefaultName != "":
 			return r.findLocal(p, f, f.ts.DefaultName, k, seen)
 		case !f.ts.HasDefault:
-			return nil
+			if k != refHolder {
+				return nil
+			}
+
+			// A CommonJS module's default import is its module.exports.
+			ds, _ := r.commonValue(p, seen)
+			return ds
 		}
 		// Else export { a as default }, with or without from, below.
 	}
