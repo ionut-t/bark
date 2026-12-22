@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/execx/execxtest"
 	"github.com/ionut-t/bark/v2/internal/git/gittest"
@@ -178,6 +179,52 @@ func TestGetWorkingTreeDiff_LeavesIndexUntouched(t *testing.T) {
 	out, err := cmd.Output()
 	require.NoError(t, err)
 	assert.Equal(t, "?? new.txt\n", string(out), "new file should still be untracked in the user's index")
+}
+
+// An edit that keeps a file's size and timestamp shows up only because git
+// compares the file's time with the index's, so the index copy must keep it.
+func TestGetWorkingTreeDiff_SameSizeEditRightAfterCommit(t *testing.T) {
+	tests := []struct {
+		name      string
+		untracked bool
+	}{
+		{name: "git add leaves the index copy as it is", untracked: false},
+		{name: "git add rewrites the index copy", untracked: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newDivergedRepo(t)
+			// The test can set a file's mtime, but not its ctime.
+			runGit(t, dir, "config", "core.trustctime", "false")
+
+			// The commit, the edit and the index all get this time, as when
+			// they happen within one tick of the clock.
+			tick := time.Now().Add(-time.Hour).Truncate(time.Second)
+			file := filepath.Join(dir, "edited.txt")
+
+			require.NoError(t, os.WriteFile(file, []byte("one\n"), 0o644))
+			require.NoError(t, os.Chtimes(file, tick, tick))
+			runGit(t, dir, "add", "edited.txt")
+			runGit(t, dir, "commit", "-m", "add edited.txt")
+
+			require.NoError(t, os.WriteFile(file, []byte("two\n"), 0o644))
+			require.NoError(t, os.Chtimes(file, tick, tick))
+			require.NoError(t, os.Chtimes(filepath.Join(dir, ".git", "index"), tick, tick))
+
+			if tt.untracked {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("brand new\n"), 0o644))
+			}
+
+			diff, err := GetWorkingTreeDiff(t.Context(), true)
+			require.NoError(t, err)
+
+			assert.Contains(t, diff, "-one\n+two\n")
+			if tt.untracked {
+				assert.Contains(t, diff, "+brand new")
+			}
+		})
+	}
 }
 
 func TestGetWorkingTreeDiff_UntrackedFromSubdirectory(t *testing.T) {

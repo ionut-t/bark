@@ -409,6 +409,10 @@ func withUntrackedIndex(ctx context.Context, cmd *exec.Cmd) (cleanup func(), err
 // copyIndex copies the index at src to dst. When there is no index yet (nothing has been
 // staged), dst is not created and git starts from an empty index; a zero-byte file would
 // be rejected as corrupt.
+//
+// dst keeps src's modification time. Git compares it with each file's to spot an edit made
+// too soon after the file was staged to change its timestamp; a newer copy would hide one
+// that also keeps the file's size.
 func copyIndex(src, dst string) error {
 	in, err := os.Open(src)
 	if errors.Is(err, os.ErrNotExist) {
@@ -418,6 +422,11 @@ func copyIndex(src, dst string) error {
 		return fmt.Errorf("could not read git index: %w", err)
 	}
 	defer func() { _ = in.Close() }()
+
+	info, err := in.Stat()
+	if err != nil {
+		return fmt.Errorf("could not read git index: %w", err)
+	}
 
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -430,6 +439,10 @@ func copyIndex(src, dst string) error {
 	// Close can report a failed write, so its error must not be dropped.
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("could not write temporary index: %w", err)
+	}
+
+	if err := os.Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
+		return fmt.Errorf("could not keep the index's modification time: %w", err)
 	}
 	return nil
 }
