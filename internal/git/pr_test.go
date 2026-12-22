@@ -268,6 +268,10 @@ func TestGetReviewDiff_PRPathsDiffKeepsCutFiles(t *testing.T) {
 	require.NotNil(t, r.Cut)
 	require.NotContains(t, r.Diff, "+requests==2.31.0", "the limit cut requirements.txt")
 
+	assert.Contains(t, r.WholeDiff(), "+requests==2.31.0")
+	assert.Contains(t, r.CommentDiff(), "+requests==2.31.0", "GitHub takes comments on what the limit cut")
+	assert.NotContains(t, r.WholeDiff(), "uv.lock", "ignored files stay out")
+
 	got, ok := r.PathsDiff(t.Context(), nil, pick)
 	assert.True(t, ok)
 	assert.Contains(t, got, "+requests==2.31.0")
@@ -386,6 +390,20 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		// which GitHub accepts; not on lines only the new changes show.
 		assert.Contains(t, r.CommentDiff(), "feature.txt")
 		assert.Contains(t, r.CommentDiff(), "second.txt")
+	})
+
+	t.Run("cut to the limit", func(t *testing.T) {
+		_, view, diff, reviewed := newReviewedPR(t)
+		fakeGH(t, view, diff)
+
+		full, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+		require.NoError(t, err)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, "").WithLimit(DiffLimit{Lines: 2}))
+		require.NoError(t, err)
+		require.NotNil(t, r.Cut)
+		assert.Equal(t, full.Diff, r.WholeDiff(), "only what changed since the earlier review")
+		assert.Equal(t, full.CommentDiff(), r.CommentDiff())
 	})
 
 	t.Run("notes the ignored files the new commits change", func(t *testing.T) {

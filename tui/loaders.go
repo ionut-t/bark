@@ -8,9 +8,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ionut-t/bark/v2/internal/enclosing"
+	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/houserules"
 	"github.com/ionut-t/bark/v2/internal/instructions"
+	"github.com/ionut-t/bark/v2/internal/redact"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/bark/v2/internal/utils"
 )
@@ -98,8 +100,11 @@ type reviewDiffLoadedMsg struct {
 	contextHeader    string
 	enclosingContext enclosing.Context
 	houseRules       houserules.Rules
-	err              error
-	branchErr        error
+	// secrets are Bark's own findings for the secrets the diff adds, for a
+	// structured review.
+	secrets   []findings.Event
+	err       error
+	branchErr error
 }
 
 type reviewDiffCmdParams struct {
@@ -116,6 +121,8 @@ type reviewDiffCmdParams struct {
 	// (empty means the defaults).
 	houseRules      bool
 	houseRulesFiles []string
+	// structured makes the secrets the diff adds findings.
+	structured bool
 }
 
 func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
@@ -163,6 +170,17 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 			}
 		}
 
+		// Here and not in Update: the whole diff has no size limit, and
+		// scanning takes about half a second per MB.
+		var secrets []findings.Event
+		if err == nil {
+			if params.structured {
+				secrets = redact.Findings(result.WholeDiff())
+			} else if warning := redact.LeftOutWarning(result.WholeDiff(), result.Diff); warning != "" {
+				result.Warnings = append(result.Warnings, warning)
+			}
+		}
+
 		return reviewDiffLoadedMsg{
 			reviewDiff:       result,
 			instruction:      params.instruction,
@@ -172,6 +190,7 @@ func loadReviewDiffCmd(params reviewDiffCmdParams) tea.Cmd {
 			contextHeader:    result.ContextHeader,
 			enclosingContext: enclosingContext,
 			houseRules:       rules,
+			secrets:          secrets,
 			err:              err,
 		}
 	}

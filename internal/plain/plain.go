@@ -312,12 +312,19 @@ func RunReview(opts ReviewOptions) error {
 	}
 
 	diff := reviewDiff.Diff
-	// Secrets the diff adds are findings Bark makes itself; the model sees
-	// them masked (see redact.Wrap).
+	// Secrets the diff adds are findings Bark makes itself, also those in
+	// the part the limit cut; the model sees them masked (see redact.Wrap).
 	var secrets []findings.Event
 	if structured {
 		diff = prompt.NumberDiffLines(diff)
-		secrets = secretFindings(reviewDiff.Diff, hist.Findings)
+	}
+	if structured && !opts.DryRun {
+		secrets = secretFindings(reviewDiff.WholeDiff(), hist.Findings)
+	} else {
+		// No finding will show the ones the model isn't sent.
+		if warning := redact.LeftOutWarning(reviewDiff.WholeDiff(), reviewDiff.Diff); warning != "" {
+			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", warning)
+		}
 	}
 	promptText := prompt.FormatReviewContent(reviewDiff.ContextHeader, reviewDiff.Stat, reviewDiff.Commits, diff, enclosingContext.Text)
 	dropped := enclosingContext.DroppedSummary()

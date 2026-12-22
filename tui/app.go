@@ -1044,6 +1044,7 @@ func (m *Model) handleSelectedInstruction(instruction string) (tea.Model, tea.Cm
 			contextEnrichment: m.config.GetContextEnrichment(),
 			houseRules:        m.config.GetHouseRules(),
 			houseRulesFiles:   m.config.GetHouseRulesFiles(),
+			structured:        m.config.GetStructuredFindings(),
 		},
 	))
 }
@@ -1104,16 +1105,15 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 	m.review.showRelativeLineNumbers(m.config.GetRelativeNumber())
 	m.review.setUsedModel(m.getLlmModelName())
 	m.review.setStructured(structured)
-	if structured {
-		// As in the CLI: the model is told Bark reports these.
-		m.review.setSecrets(redact.Findings(msg.diff))
-	}
+	// As in the CLI: the model is told Bark reports these.
+	m.review.setSecrets(msg.secrets)
 	m.review.setDiffNotes(msg.reviewDiff.Cut, msg.reviewDiff.Warnings)
 	m.review.minSeverity = findings.Severity(m.config.GetMinSeverity())
 	m.review.setLogInfo(m.paths.State, m.llmProvider)
 	m.review.houseRules = houserules.LogField(m.config.GetHouseRules(), msg.houseRules)
 	m.review.enclosingCut = msg.enclosingContext.DroppedSummary()
 	m.review.setPricing(m.pricing)
+
 	if checking {
 		m.review.setCheck(m.reviewTimeout(), check.Review{
 			Client:        m.llm,
