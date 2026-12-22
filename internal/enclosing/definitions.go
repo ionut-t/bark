@@ -67,8 +67,16 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 
 	// A method call on a receiver of a known type calls the method of that
 	// type, or of the nearest supertype declaring it.
+	imported := c.recv != nil && c.recv.known && c.recv.imported
+	if imported {
+		if r.overwritten(c.recv.holders, c.name) {
+			return nil
+		}
+		cands = c.recv.sameSide(cands)
+	}
+
 	cands = c.recv.reachable(cands, c.name, nil, r.subtypeOf)
-	if c.recv != nil && c.recv.known && c.recv.imported {
+	if imported {
 		cands = r.provenMethods(*c.recv, cands)
 	}
 

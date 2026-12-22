@@ -97,7 +97,9 @@ type binding struct {
 	imported *imports.TSImport
 	// module is the module a TypeScript local or variable was loaded
 	// from, whose exports are its members (see loadedModule).
-	module string
+	// dynamic reports one loaded by import().
+	module  string
+	dynamic bool
 	// maybe reports a TypeScript function declared in a block, which may
 	// or may not bind the name in the function around it too.
 	maybe bool
@@ -340,7 +342,7 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		if b := f.declareTyped(n, name.Text(src), types, ann != nil, block, !block, lang); b != nil {
 			b.fromValue = fromValue
 			if ann == nil {
-				b.module = loadedModule(n.ChildByFieldName("value", lang), lang, src)
+				b.module, b.dynamic = loadedModule(n.ChildByFieldName("value", lang), lang, src)
 			}
 		}
 	case "for_in_statement": // for (const s of xs), for (s of xs)
@@ -587,7 +589,7 @@ func readParams(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 	case famJS:
 		if p := n.ChildByFieldName("parameter", lang); p != nil { // x => ...
 			if b := f.declareIn(n, p, p.Text(src), nil, true); b != nil {
-				b.module = thenModule(n, lang, src)
+				b.module, b.dynamic = thenModule(n, lang, src), true
 			}
 		}
 		for i, p := range namedChildren(n.ChildByFieldName("parameters", lang)) {
@@ -601,7 +603,7 @@ func readParams(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 			}
 			if i == 0 && pat.Type(lang) == "identifier" {
 				if b := f.declareIn(n, p, pat.Text(src), nil, true); b != nil {
-					b.module = thenModule(n, lang, src)
+					b.module, b.dynamic = thenModule(n, lang, src), true
 				}
 				continue
 			}
@@ -758,6 +760,11 @@ type receiver struct {
 	// only those its types prove (see provenMethods), never matched by
 	// name.
 	imported bool
+	// exact reports an imported value made by new, or a class itself, not
+	// a value of a subclass, and static the class itself. holders are the
+	// declarations of the imported value (see heldValue).
+	exact, static bool
+	holders       []decl
 	// chains are, for each repository type it may have, the type and its
 	// supertypes (see withSupers).
 	chains []chain
@@ -926,21 +933,28 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 	types, ok := r.receiverTypes(f, line, col, q)
 
 	imported := false
-	if !ok && receiverRe.MatchString(q) {
-		if _, imported = f.importedQualifier(call{qualifier: q, line: line, col: col}); imported {
-			types = r.importedTypes(f, q)
-			ok = true
-		} else if mod := r.loadedFile(f, q, pos{line, col}); mod != "" {
+	var held heldValue
+	if !ok {
+		if _, isImport := f.importedQualifier(call{qualifier: q, line: line, col: col}); isImport && receiverRe.MatchString(q) {
+			held, imported = r.importedValue(f, q), true
+		} else if _, ds, loaded := r.loadedValue(f, q, pos{line, col}); loaded {
 			// const store = require('./store'): what it exports.
-			ds, _ := r.commonValue(mod, map[string]bool{})
-			types, imported, ok = r.holderTypes(ds), true, true
+			held, imported = r.holderValue(ds), true
 		}
+
+		types, ok = held.types, imported
 	}
 
 	if !ok || len(types) == 0 {
 		return receiver{}
 	}
-	rc := receiver{known: true, imported: imported}
+	rc := receiver{
+		known:    true,
+		imported: imported,
+		exact:    held.exact,
+		static:   held.static,
+		holders:  held.holders,
+	}
 	for _, t := range types {
 		if t.from.py != nil && (t.c.name == "Any" || t.c.name == "object") && t.c.qualifier != "" {
 			if imp, ok := t.from.py.Imported(t.c.qualifier); ok && imp.Name == "" && pyAnyModules[imp.Module] {
@@ -1333,7 +1347,13 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			}
 			continue
 		}
-		if (rc.open && !rc.imported) || slices.ContainsFunc(rc.chains, func(ch chain) bool {
+		if rc.imported && r.overwritten(rc.holders, d.name) {
+			continue
+		}
+
+		// An exact value's method is only what its own class finds.
+		maySub := !rc.exact && (!rc.imported || d.static == rc.static)
+		if (rc.open && !rc.imported) || maySub && slices.ContainsFunc(rc.chains, func(ch chain) bool {
 			return slices.ContainsFunc(ch.levels[0], func(t decl) bool { return slices.ContainsFunc(supers, t.same) })
 		}) {
 			return false
@@ -1353,7 +1373,12 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			holds = func(o decl) bool { return r.mayHold(o, f, d) }
 		}
 
-		reached := rc.reachable(cands, d.name, holds, r.subtypeOf)
+		in := cands
+		if rc.imported {
+			in = rc.sameSide(cands)
+		}
+
+		reached := rc.reachable(in, d.name, holds, r.subtypeOf)
 		if rc.imported {
 			reached = r.provenMethods(rc, reached)
 		}

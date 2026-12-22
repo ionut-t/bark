@@ -249,6 +249,52 @@ func TestRelated_TSMemberCallsOnImports(t *testing.T) {
 			want:    []string{"src/ctx.ts:6-8 definition of hasPermission"},
 		},
 		{
+			name:    "an instance's method, not the static one of the name",
+			files:   map[string]string{"src/client.ts": "export class Client {\n  static open() {\n    return 1;\n  }\n\n  open() {\n    return 2;\n  }\n}\nexport const client = new Client();\n"},
+			imports: "import { client } from './client';",
+			call:    "client.open();",
+			want:    []string{"src/client.ts:6-8 definition of open"},
+		},
+		{
+			name:    "a class's static method, not its instances' of the name",
+			files:   map[string]string{"src/client.ts": "export class Client {\n  static open() {\n    return 1;\n  }\n\n  open() {\n    return 2;\n  }\n}\n"},
+			imports: "import { Client } from './client';",
+			call:    "Client.open();",
+			want:    []string{"src/client.ts:1-9 definition of Client", "src/client.ts:2-4 definition of open"},
+		},
+		{
+			name:    "a property set again",
+			files:   map[string]string{"src/groupId.ts": "function fromRule(r: string) {\n  return r;\n}\nfunction other(r: string) {\n  return r;\n}\nexport const groupId = { fromRule };\ngroupId.fromRule = other;\n"},
+			imports: "import { groupId } from './groupId';",
+			call:    "groupId.fromRule('a');",
+			want:    []string{"src/groupId.ts:4-6 definition of other"},
+		},
+		{
+			name:    "a property a function sets",
+			files:   map[string]string{"src/groupId.ts": "function fromRule(r: string) {\n  return r;\n}\nexport const groupId = { fromRule };\nexport function set(f: any) {\n  groupId.fromRule = f;\n}\n"},
+			imports: "import { groupId } from './groupId';",
+			call:    "groupId.fromRule('a');",
+		},
+		{
+			name:    "a property of a local of the object's name",
+			files:   map[string]string{"src/groupId.ts": "function fromRule(r: string) {\n  return r;\n}\nexport const groupId = { fromRule };\nexport function set(groupId: any) {\n  groupId.fromRule = null;\n}\n"},
+			imports: "import { groupId } from './groupId';",
+			call:    "groupId.fromRule('a');",
+			want:    []string{fromRule},
+		},
+		{
+			name:    "properties Object.assign may change",
+			files:   map[string]string{"src/groupId.ts": "function fromRule(r: string) {\n  return r;\n}\nexport const groupId = { fromRule };\nObject.assign(groupId, more);\n"},
+			imports: "import { groupId } from './groupId';",
+			call:    "groupId.fromRule('a');",
+		},
+		{
+			name:    "an instance's method set again",
+			files:   map[string]string{"src/ctx.ts": "import { Session } from './session';\nexport const session = new Session();\nsession.hasPermission = () => true;\n"},
+			imports: "import { session } from './ctx';",
+			call:    "session.hasPermission('a');",
+		},
+		{
 			name: "a namespace exported as the default",
 			files: map[string]string{
 				"src/make.ts":  "export function fromRule(r: string) {\n  return r;\n}\n",
@@ -458,6 +504,11 @@ func TestRelated_CommonJSExports(t *testing.T) {
 		{name: "exports['x']", utils: fns + "exports['format'] = make;\n", want: []string{makeDef}},
 		{name: "Object.assign", utils: fns + "Object.assign(module.exports, { format: make });\n"},
 		{name: "Object.defineProperty", utils: fns + "Object.defineProperty(exports, 'format', { get: () => make });\n"},
+		{name: "exports.x once module.exports is replaced", utils: fns + "module.exports = { format };\nexports.format = make;\n", want: []string{formatDef}},
+		{name: "a computed member set later", utils: fns + "module.exports = { format };\nmodule.exports[key] = make;\n"},
+		{name: "a computed member defined later", utils: fns + "module.exports = { format };\nObject.defineProperty(module.exports, key, { value: make });\n"},
+		{name: "a member a function sets", utils: fns + "function set() {\n  module.exports.format = other;\n}\nmodule.exports = { format };\n"},
+		{name: "a member of a named object set later", utils: fns + "const api = { format };\nmodule.exports = api;\nmodule.exports.format = make;\n", want: []string{makeDef}},
 		{name: "exports.x without x", utils: fns + "exports.make = make;\n"},
 	}
 
@@ -488,17 +539,62 @@ func TestRelated_CommonJSExports(t *testing.T) {
 func TestRelated_CommonJSReexports(t *testing.T) {
 	const lib = "function format(x) {\n  return x;\n}\nmodule.exports = { format };\n"
 
-	for _, load := range []string{"const u = require('./index');", "import u from './index';"} {
-		t.Run(load, func(t *testing.T) {
+	for _, index := range []string{
+		"module.exports = require('./lib');\n",
+		"const lib = require('./lib');\nmodule.exports = lib;\n",
+	} {
+		for _, load := range []string{"const u = require('./index');", "import u from './index';"} {
+			t.Run(load+" "+index, func(t *testing.T) {
+				repo := fakeRepo{
+					"src/app.js":   load + "\n\nfunction run() {\n  u.format('a');\n}\n",
+					"src/index.js": index,
+					"src/lib.js":   lib,
+				}
+
+				got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
+
+				assert.Equal(t, []string{"src/lib.js:1-3 definition of format"}, labels(got))
+			})
+		}
+	}
+}
+
+func TestRelated_TSInlineLoads(t *testing.T) {
+	// A module used where it is loaded, and an import()'s default.
+	const (
+		esm   = "export function format(x) {\n  return x;\n}\nexport default { format };\n"
+		cjs   = "function format(x) {\n  return x;\n}\nmodule.exports = { format };\n"
+		store = "class Store {\n  format(x) {\n    return x;\n  }\n}\nmodule.exports = new Store();\n"
+		other = "export class Other {\n  format(x) {\n    return x;\n  }\n}\n"
+	)
+
+	fn, method := []string{"src/utils.js:1-3 definition of format"}, []string{"src/utils.js:2-4 definition of format"}
+
+	tests := []struct {
+		name, call, utils string
+		want              []string
+	}{
+		{name: "require", call: "require('./utils').format('a');", utils: cjs, want: fn},
+		{name: "require of an instance", call: "require('./utils').format('a');", utils: store, want: method},
+		{name: "require of a module without the member", call: "require('./utils').format('a');", utils: "exports.a = 1;\n"},
+		{name: "import()", call: "(await import('./utils')).format('a');", utils: esm, want: fn},
+		{name: "import()'s default", call: "(await import('./utils')).default.format('a');", utils: esm, want: fn},
+		{name: "import()'s default, CommonJS", call: "(await import('./utils')).default.format('a');", utils: cjs, want: fn},
+		{name: "a variable's default", call: "const u = await import('./utils'); u.default.format('a');", utils: cjs, want: fn},
+		{name: "a variable's default, an instance", call: "const u = await import('./utils'); u.default.format('a');", utils: store, want: method},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
-				"src/app.js":   load + "\n\nfunction run() {\n  u.format('a');\n}\n",
-				"src/index.js": "module.exports = require('./lib');\n",
-				"src/lib.js":   lib,
+				"src/app.js":   "async function run() {\n  " + tt.call + "\n}\n",
+				"src/utils.js": tt.utils,
+				"src/other.ts": other,
 			}
 
-			got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
+			got := findRelated(t, repo, addDiff(repo, "src/app.js", 2, 2), RelatedOptions{})
 
-			assert.Equal(t, []string{"src/lib.js:1-3 definition of format"}, labels(got))
+			assert.Equal(t, tt.want, labels(got))
 		})
 	}
 }
@@ -637,6 +733,19 @@ func TestRelated_TSCallersOnImports(t *testing.T) {
 			app:  "import { store } from './store';\n\nexport function run() {\n  store.hasPermission('a');\n}\n",
 		},
 		{
+			name: "an override, on an exact instance of its base",
+			path: "src/admin.ts",
+			line: 4,
+			app:  "import { session } from './ctx';\n\nexport function run() {\n  session.hasPermission('a');\n}\n",
+		},
+		{
+			name: "an override, on a value declared as its base",
+			path: "src/admin.ts",
+			line: 4,
+			app:  "import { anySession } from './ctx';\n\nexport function run() {\n  anySession.hasPermission('a');\n}\n",
+			want: []string{"src/app.ts:3-5 run calls hasPermission"},
+		},
+		{
 			name: "a function an imported instance's field holds",
 			path: "src/make.ts",
 			line: 2,
@@ -653,7 +762,8 @@ func TestRelated_TSCallersOnImports(t *testing.T) {
 				"src/groupId.ts": groupIDTS,
 				"src/ruleId.ts":  ruleIDTS,
 				"src/session.ts": sessionTS,
-				"src/ctx.ts":     "import { Session } from './session';\nexport const session = new Session();\n",
+				"src/ctx.ts":     "import { Session } from './session';\nexport const session = new Session();\nexport let anySession: Session;\n",
+				"src/admin.ts":   "import { Session } from './session';\nexport class Admin extends Session {\n  hasPermission(p: string) {\n    return true;\n  }\n}\n",
 				"src/store.ts":   storeTS,
 				"src/app.ts":     tt.app,
 			}
