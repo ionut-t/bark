@@ -41,13 +41,13 @@ inputs:
     required: false
     default: ""
   max-diff-tokens:
-    description: Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit).
-    deprecationMessage: max-diff-tokens is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
+    description: Has no effect, since it doesn't apply to a pull request's diff. Accepted so existing workflows keep running; use max-prompt-tokens.
+    deprecationMessage: max-diff-tokens is deprecated and has no effect in this action; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   max-diff-lines:
-    description: Maximum number of diff lines to include in the prompt (0 disables the limit).
-    deprecationMessage: max-diff-lines is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
+    description: Has no effect, since it doesn't apply to a pull request's diff. Accepted so existing workflows keep running; use max-prompt-tokens.
+    deprecationMessage: max-diff-lines is deprecated and has no effect in this action; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   timeout:

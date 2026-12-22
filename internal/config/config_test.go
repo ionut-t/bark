@@ -505,8 +505,8 @@ func TestDeprecations(t *testing.T) {
 			for i, want := range tt.want {
 				assert.Contains(t, got[i], want)
 				if strings.HasSuffix(want, " = 0") {
-					assert.Contains(t, got[i], "use max_prompt_tokens = 0", "0 means no limit")
-					assert.NotContains(t, got[i], "higher number")
+					assert.Contains(t, got[i], "remove it once")
+					assert.NotContains(t, got[i], "max_prompt_tokens", "0 there would lift another limit")
 					continue
 				}
 

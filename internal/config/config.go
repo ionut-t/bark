@@ -431,21 +431,23 @@ func (c *config) Deprecations() []string {
 			c.path, MaxDiffLinesKey, c.data.MaxDiffLines, advice, "max-diff-lines"))
 	}
 
-	// A repo sets 0 to lift the user's own limit: no higher number replaces it.
-	repoAdvice := func(value uint32) string {
+	// A repo sets 0 to lift the limit in a user's own config. Nothing
+	// replaces that: max_prompt_tokens = 0 would lift the user's
+	// max_prompt_tokens and leave the old limit on.
+	repoAdvice := func(key string, value uint32) string {
 		if value == 0 {
-			return "it's deprecated: use " + MaxPromptTokensKey + " = 0 for no limit"
+			return "it's deprecated and only lifts the " + key + " in a user's own config: remove it once no user sets one"
 		}
 		return advice
 	}
 
 	if c.repo.MaxDiffTokens != nil {
 		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s",
-			c.repoPath, MaxDiffTokensKey, *c.repo.MaxDiffTokens, repoAdvice(*c.repo.MaxDiffTokens)))
+			c.repoPath, MaxDiffTokensKey, *c.repo.MaxDiffTokens, repoAdvice(MaxDiffTokensKey, *c.repo.MaxDiffTokens)))
 	}
 	if c.repo.MaxDiffLines != nil {
 		warnings = append(warnings, fmt.Sprintf("%s sets %s = %d; %s",
-			c.repoPath, MaxDiffLinesKey, *c.repo.MaxDiffLines, repoAdvice(*c.repo.MaxDiffLines)))
+			c.repoPath, MaxDiffLinesKey, *c.repo.MaxDiffLines, repoAdvice(MaxDiffLinesKey, *c.repo.MaxDiffLines)))
 	}
 
 	return warnings
