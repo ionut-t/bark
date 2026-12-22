@@ -205,19 +205,12 @@ func fitReview(r *git.ReviewDiff, params reviewDiffCmdParams, rules houserules.R
 		MaxTokens:  params.maxPromptTokens,
 		System:     reviewSystem(params.reviewer, params.instruction, rules.Text, r.Notes, params.structured, params.checked),
 		Structured: params.structured,
-		Context: func(r git.ReviewDiff) enclosing.Context {
+		Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
 			if !params.contextEnrichment {
-				return enclosing.Context{}
+				return enclosing.Context{}, nil
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-			defer cancel()
-
-			c, err := enclosing.ForReview(ctx, r)
-			if err != nil {
-				return enclosing.Context{}
-			}
-			return c
+			return enclosing.ForReview(ctx, r)
 		},
 	}
 

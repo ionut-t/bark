@@ -214,18 +214,32 @@ func (b *diffBudget) takeAll(text string) (string, bool) {
 // returns it. It doesn't end between a change's removed and added lines, which
 // would read as a deletion: the removed lines go too.
 func (b *diffBudget) takeStart(text string) string {
+	start := *b
 	kept, _ := b.takeAll(text)
-	return dropHalfChange(kept, text)
+	together := dropHalfChange(kept, text)
+	if together == kept {
+		return kept
+	}
+
+	// The lines that go don't count.
+	hit := b.hit
+	*b = start
+	b.takeAll(together)
+	b.hit = hit
+	return together
 }
 
 // takeAnyStart is takeStart for when nothing else fits. FitPrompt fails if it
 // shows no change, but max_diff_tokens and max_diff_lines can't, so they show
 // even half of one.
 func (b *diffBudget) takeAnyStart(text string) string {
-	kept, _ := b.takeAll(text)
-	if together := dropHalfChange(kept, text); showsChange(together) || b.hit == "max_prompt_tokens" {
+	start := *b
+	if together := b.takeStart(text); showsChange(together) || b.hit == "max_prompt_tokens" {
 		return together
 	}
+
+	*b = start
+	kept, _ := b.takeAll(text)
 	return kept
 }
 
@@ -328,8 +342,10 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 			if partial < 0 && !holds {
 				half := budget.half()
 				if kept := half.takeStart(files[end].text); showsChange(kept) {
-					// try has what the file would take of all the room: a
-					// file that stops at a long line holds no more than that.
+					// The file holds no more than it would take of all the
+					// room, which is less if it stops at a long line.
+					try = budget
+					try.takeStart(files[end].text)
 					holds = true
 					held.lines = min(try.lines-budget.lines, budget.maxLines-half.maxLines)
 					held.bytes = min(try.bytes-budget.bytes, budget.maxBytes-half.maxBytes)
@@ -445,7 +461,7 @@ func (r *ReviewDiff) StatFromDiff() {
 		return
 	}
 
-	_, files := splitFiles(r.WholeDiff())
+	head, files := splitFiles(r.WholeDiff())
 	meta := PRMeta{ChangedFiles: len(files)}
 	for _, f := range files {
 		name := f.path
@@ -457,6 +473,15 @@ func (r *ReviewDiff) StatFromDiff() {
 		meta.Files = append(meta.Files, PRFile{Path: name, Additions: added, Deletions: deleted})
 	}
 	r.Stat = formatPRFileStat(&meta, ignoreRules{})
+
+	// Such as a patch from diff -u. Its "---" and "+++" lines also look like
+	// changed ones, so Bark doesn't guess its files.
+	if showsChange(head) {
+		if r.Stat != "" {
+			r.Stat += "\n"
+		}
+		r.Stat += " (part of this diff has no \"diff --git\" headers, so the files it changes can't be listed; some may be left out below)"
+	}
 }
 
 // changedLines counts the lines section, a file's section of a diff, adds

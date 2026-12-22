@@ -379,6 +379,20 @@ func TestCutDiff_KeepsReplacementsTogether(t *testing.T) {
 		assert.Contains(t, got, "-old\n")
 	})
 
+	t.Run("the removed lines give their room back", func(t *testing.T) {
+		t.Parallel()
+		removed := strings.Repeat("-a removed line\n", 100)
+		tests := section("a_test.go", 60)
+		sameTier := section("b.go", 60)
+		whole := header + first + "@@ -9,100 +9,1 @@\n" + removed + long + sameTier + tests
+
+		r, ok := fit(t, whole, len(header+first)+len(sameTier)+len(tests)+100)
+		require.True(t, ok)
+		assert.Contains(t, r.Diff, "+new one\n")
+		assert.Empty(t, r.Cut.Dropped)
+		assert.Equal(t, "a.go", r.Cut.PartialFile)
+	})
+
 	t.Run("another file takes its place", func(t *testing.T) {
 		t.Parallel()
 		r, ok := fit(t, header+"@@ -1 +1 @@\n-old\n"+long+section("b.go", 2), 300)
@@ -396,4 +410,26 @@ func TestCutDiff_KeepsReplacementsTogether(t *testing.T) {
 func section(path string, n int) string {
 	return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", path, n) +
 		strings.Repeat("+line of code\n", n)
+}
+
+// A cut patch from diff -u has no "diff --git" headers to list its files by.
+// The prompt says so: the list isn't just missing.
+func TestPipedDiffWithoutGitHeaders(t *testing.T) {
+	t.Parallel()
+
+	const patch = "--- old/a.go\n+++ new/a.go\n@@ -0,0 +1,2 @@\n+one\n+two\n--- old/b.go\n+++ new/b.go\n@@ -0,0 +1 @@\n+three\n"
+
+	r := PipedDiff(patch, DiffLimit{})
+	assert.Empty(t, r.Stat, "all of it is shown")
+
+	r = PipedDiff(patch, DiffLimit{Lines: 4})
+	require.NotNil(t, r.Cut)
+	assert.Contains(t, r.Stat, "can't be listed")
+
+	r = PipedDiff(patch+section("c.go", 3), DiffLimit{Lines: 4})
+	assert.Contains(t, r.Stat, "c.go")
+	assert.Contains(t, r.Stat, "can't be listed")
+
+	r = PipedDiff(section("c.go", 3), DiffLimit{Lines: 5})
+	assert.NotContains(t, r.Stat, "can't be listed")
 }

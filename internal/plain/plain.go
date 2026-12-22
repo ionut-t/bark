@@ -303,20 +303,12 @@ func RunReview(opts ReviewOptions) error {
 		MaxTokens:  opts.Config.GetMaxPromptTokens(),
 		System:     system,
 		Structured: structured,
-		Context: func(r git.ReviewDiff) enclosing.Context {
+		Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
 			if !opts.Config.GetContextEnrichment() {
-				return enclosing.Context{}
+				return enclosing.Context{}, nil
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-			defer cancel()
-
-			c, err := enclosing.ForReview(ctx, r)
-			if err != nil {
-				// Gracefully continue without enclosing context if extraction fails
-				return enclosing.Context{}
-			}
-			return c
+			return enclosing.ForReview(ctx, r)
 		},
 	})
 	if err != nil {

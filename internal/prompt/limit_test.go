@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing"
 	"github.com/ionut-t/bark/v2/internal/git"
@@ -21,19 +22,20 @@ func diffSection(path string, n int) string {
 
 // contextOf returns the review's context when each changed file is one
 // function, extra lines longer than what the diff adds to it.
-func contextOf(extra int) func(git.ReviewDiff) enclosing.Context {
-	return func(r git.ReviewDiff) enclosing.Context {
-		c, _ := enclosing.DeclarationsForDiff(context.Background(), r.Diff, func(_ context.Context, path string) ([]byte, error) {
+func contextOf(extra int) func(context.Context, git.ReviewDiff) (enclosing.Context, error) {
+	return func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+		return enclosing.DeclarationsForDiff(ctx, r.Diff, func(_ context.Context, path string) ([]byte, error) {
 			_, section, _ := strings.Cut(r.WholeDiff(), "+++ b/"+path+"\n")
 			section, _, _ = strings.Cut(section, "diff --git ")
 			lines := strings.Count(section, "\n+") + extra
 			return []byte("func f() {\n" + strings.Repeat("\tcall()\n", lines-2) + "}\n"), nil
 		})
-		return c
 	}
 }
 
-func noContext(git.ReviewDiff) enclosing.Context { return enclosing.Context{} }
+func noContext(context.Context, git.ReviewDiff) (enclosing.Context, error) {
+	return enclosing.Context{}, nil
+}
 
 // inputSize is what the review sends, in bytes.
 func inputSize(r git.ReviewDiff, system string, c enclosing.Context) int {
@@ -145,4 +147,130 @@ func TestFitReview(t *testing.T) {
 		assert.Contains(t, err.Error(), "no change in the diff fits in the about 195")
 		assert.Contains(t, err.Error(), "max_prompt_tokens (20000)")
 	})
+}
+
+// Secrets are masked before a prompt is sent, so a line counts as long as its
+// masked form.
+func TestFitReview_MeasuresMaskedLines(t *testing.T) {
+	t.Parallel()
+
+	token := "github_pat_" + strings.Repeat("A1b2C3d4E5", 8)
+	line := "+x := []string{" + strings.Repeat(`"`+token+`", `, 20) + "}"
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -0,0 +1 @@\n" + line + "\n"
+
+	r := git.PipedDiff(diff, git.DiffLimit{})
+	c, err := FitReview(&r, ReviewLimit{MaxTokens: 640, System: "s", Structured: true, Context: noContext})
+	require.NoError(t, err)
+	assert.Equal(t, diff, r.Diff)
+	assert.Nil(t, r.Cut)
+	assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(640))
+}
+
+// The limit holds or there is an error, however much masking adds: here each
+// file that fits before masking has more secrets than the last one tried, and
+// none fits after it.
+func TestFitReview_NeverOverTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const (
+		secret = ` password = "Xk9$wq2Z";`
+		most   = 2000
+	)
+	masked := func(s string) int {
+		_, text, _ := redact.Prompts("", s)
+		return len(text)
+	}
+
+	var diff strings.Builder
+	size, smallest := most, most*2
+	for i := 1; i <= 6; i++ {
+		file := diffSection(fmt.Sprintf("f%d.go", i), 1)
+		file = strings.TrimSuffix(file, "line of code\n") + strings.Repeat(secret, i*2)
+		file += strings.Repeat(" ", max(0, size-len(file)-1)) + "\n"
+		diff.WriteString(file)
+		size = most - (masked(file) - len(file)) - 2
+		smallest = min(smallest, masked(NumberDiffLines(file)+"... (truncated)\n"))
+	}
+
+	for _, maxTokens := range []uint32{870, 880} {
+		r := git.PipedDiff(diff.String(), git.DiffLimit{})
+		c, err := FitReview(&r, ReviewLimit{MaxTokens: maxTokens, System: "s", Structured: true, Context: noContext})
+		if err != nil {
+			assert.ErrorContains(t, err, "no change in the diff fits")
+			assert.Greater(t, smallest+len(FormatReviewContent("", r.Stat, nil, "", "")), tokens.Bytes(maxTokens), "%d tokens", maxTokens)
+			continue
+		}
+		assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(maxTokens), "%d tokens", maxTokens)
+	}
+}
+
+// Looking up context has a deadline. If it passes on the last lookup, for the
+// little more of the diff that fits, the review keeps the context it has.
+func TestFitReview_KeepsContextOfAFailedLookup(t *testing.T) {
+	t.Parallel()
+
+	diff := diffSection("a.go", 100) + diffSection("b.go", 400) + diffSection("c.go", 100)
+	find := contextOf(20)
+	lookups := 0
+	r := git.PipedDiff(diff, git.DiffLimit{})
+	c, err := FitReview(&r, ReviewLimit{
+		MaxTokens:  3000,
+		System:     "s",
+		Structured: true,
+		Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+			if lookups++; lookups > 1 {
+				return enclosing.Context{}, context.DeadlineExceeded
+			}
+			return find(ctx, r)
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, lookups, "what this tests")
+	assert.NotEmpty(t, c.Text)
+	assert.LessOrEqual(t, inputSize(r, "s", c), tokens.Bytes(3000))
+}
+
+// However often a limit makes FitReview look up context, one deadline covers
+// all of it.
+func TestFitReview_LookupsShareADeadline(t *testing.T) {
+	t.Parallel()
+
+	diff := diffSection("a.go", 100) + diffSection("b.go", 400) + diffSection("c.go", 100)
+	find := contextOf(20)
+
+	for _, tt := range []struct {
+		name      string
+		maxTokens uint32
+		lookups   int
+		timeout   time.Duration
+	}{
+		{name: "no limit", lookups: 1, timeout: lookupTimeout},
+		{name: "limit", maxTokens: 3000, lookups: 2, timeout: limitedLookupTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var deadlines []time.Time
+			start := time.Now()
+			r := git.PipedDiff(diff, git.DiffLimit{})
+			_, err := FitReview(&r, ReviewLimit{
+				MaxTokens:  tt.maxTokens,
+				System:     "s",
+				Structured: true,
+				Context: func(ctx context.Context, r git.ReviewDiff) (enclosing.Context, error) {
+					deadline, ok := ctx.Deadline()
+					assert.True(t, ok)
+					deadlines = append(deadlines, deadline)
+					return find(ctx, r)
+				},
+			})
+			require.NoError(t, err)
+
+			require.Len(t, deadlines, tt.lookups)
+			for _, d := range deadlines {
+				assert.Equal(t, deadlines[0], d)
+			}
+			assert.WithinRange(t, deadlines[0], start.Add(tt.timeout), time.Now().Add(tt.timeout))
+		})
+	}
 }
