@@ -317,9 +317,10 @@ func RunReview(opts ReviewOptions) error {
 	var secrets []findings.Event
 	if structured {
 		diff = prompt.NumberDiffLines(diff)
-		secrets = secretFindings(reviewDiff.WholeDiff(), hist.Findings)
 	}
-	if !structured || opts.DryRun {
+	if structured && !opts.DryRun {
+		secrets = secretFindings(reviewDiff.WholeDiff(), hist.Findings)
+	} else {
 		// No finding will show the ones the model isn't sent.
 		if warning := redact.LeftOutWarning(reviewDiff.WholeDiff(), reviewDiff.Diff); warning != "" {
 			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", warning)
