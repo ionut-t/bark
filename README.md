@@ -541,6 +541,8 @@ When it has to cut, it keeps the important files first:
 4. Fixtures (`*.snap`, files in `testdata/`)
 5. Generated files (marked `Code generated ... DO NOT EDIT.` or `@generated`)
 
+A file that doesn't fit doesn't push out the smaller ones after it. Within each group, Bark holds half of the room left for the start of the first file that doesn't fit, and keeps smaller files whole in the other half. Room they don't use goes back to the big file, before Bark moves on to the next group.
+
 The review opens with a note listing what it left out. On a pull request, the next run reviews those changes again.
 
 ### Ignoring files

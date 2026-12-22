@@ -34,7 +34,7 @@ func TestTruncateDiff(t *testing.T) {
 			name:  "tokens: a first line longer than the budget is cut, not dropped",
 			diff:  strings.Repeat("x", 100) + "\nnext\n",
 			limit: DiffLimit{Tokens: 4},
-			want:  strings.Repeat("x", 10) + "\n" + truncatedMarker,
+			want:  strings.Repeat("x", 9) + "\n" + truncatedMarker,
 		},
 		{name: "tokens: no trailing newline", diff: "line-0001\nlast", limit: DiffLimit{Tokens: 100}, want: "line-0001\nlast"},
 		{name: "lines: cut", diff: diff, limit: DiffLimit{Lines: 2}, want: "line-0001\nline-0002\n" + truncatedMarker},
@@ -77,7 +77,12 @@ func TestGetBranchDiff_TokenLimit(t *testing.T) {
 	assert.True(t, strings.HasSuffix(diff, truncatedMarker), "diff should say it was cut")
 	body := strings.TrimSuffix(diff, truncatedMarker)
 	assert.LessOrEqual(t, len(body), int(limit*2.5), "diff should fit the token budget")
-	assert.True(t, strings.HasPrefix(full, body), "the cut diff should be a prefix of the full one")
+	small := strings.Index(full, "diff --git a/feature.txt")
+	require.Positive(t, small)
+	rest, ok := strings.CutPrefix(body, full[small:])
+	assert.True(t, ok, "the small file is whole: %q", body)
+	assert.True(t, strings.HasPrefix(full, rest), "then the start of the big one")
+	assert.Contains(t, rest, "+a line of the big file\n")
 	assert.True(t, strings.HasSuffix(body, "\n"), "cut at a line end")
 }
 
@@ -86,9 +91,10 @@ func TestGetBranchDiff_TokenLimit(t *testing.T) {
 func TestTruncateDiffReportsCut(t *testing.T) {
 	t.Parallel()
 
-	// Three files of three lines: a 19-byte header and two 3-byte lines,
-	// 25 bytes a file.
-	diff := "diff --git a/a b/a\n+1\n+2\n" + "diff --git a/b b/b\n+1\n+2\n" + "diff --git a/c b/c\n+1\n+2\n"
+	// Three files of four lines: a 19-byte header, a 16-byte hunk header
+	// and two 3-byte lines, 41 bytes a file.
+	const hunk = "@@ -0,0 +1,2 @@\n+1\n+2\n"
+	diff := "diff --git a/a b/a\n" + hunk + "diff --git a/b b/b\n" + hunk + "diff --git a/c b/c\n" + hunk
 
 	tests := []struct {
 		name  string
@@ -96,12 +102,12 @@ func TestTruncateDiffReportsCut(t *testing.T) {
 		want  *DiffCut
 	}{
 		{name: "no limit", want: nil},
-		{name: "whole diff fits", limit: DiffLimit{Tokens: 30}, want: nil}, // 75 bytes
-		{name: "tokens: cut inside the second file", limit: DiffLimit{Tokens: 18}, want: &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "b", Dropped: []string{"c"}, Setting: "max_diff_tokens"}}, // 45 bytes
-		{name: "tokens: cut at a file boundary", limit: DiffLimit{Tokens: 10}, want: &DiffCut{Files: 3, Kept: 1, Dropped: []string{"b", "c"}, Setting: "max_diff_tokens"}},                                 // 25 bytes
+		{name: "whole diff fits", limit: DiffLimit{Tokens: 50}, want: nil}, // 125 bytes
+		{name: "tokens: cut inside the second file", limit: DiffLimit{Tokens: 32}, want: &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "b", Dropped: []string{"c"}, Setting: "max_diff_tokens"}}, // 80 bytes
+		{name: "tokens: cut at a file boundary", limit: DiffLimit{Tokens: 17}, want: &DiffCut{Files: 3, Kept: 1, Dropped: []string{"b", "c"}, Setting: "max_diff_tokens"}},                                 // 42 bytes
 		{name: "tokens: first line cut", limit: DiffLimit{Tokens: 2}, want: &DiffCut{Files: 3, Kept: 1, Partial: true, PartialFile: "a", Dropped: []string{"b", "c"}, Setting: "max_diff_tokens"}},
-		{name: "lines: cut inside the second file", limit: DiffLimit{Lines: 4}, want: &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "b", Dropped: []string{"c"}, Setting: "max_diff_lines"}},
-		{name: "lines: cut at a file boundary", limit: DiffLimit{Lines: 6}, want: &DiffCut{Files: 3, Kept: 2, Dropped: []string{"c"}, Setting: "max_diff_lines"}},
+		{name: "lines: cut inside the second file", limit: DiffLimit{Lines: 7}, want: &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "b", Dropped: []string{"c"}, Setting: "max_diff_lines"}},
+		{name: "lines: cut at a file boundary", limit: DiffLimit{Lines: 8}, want: &DiffCut{Files: 3, Kept: 2, Dropped: []string{"c"}, Setting: "max_diff_lines"}},
 		{name: "lines: cut inside the first file", limit: DiffLimit{Lines: 1}, want: &DiffCut{Files: 3, Kept: 1, Partial: true, PartialFile: "a", Dropped: []string{"b", "c"}, Setting: "max_diff_lines"}},
 	}
 	for _, tt := range tests {
@@ -133,13 +139,11 @@ func TestGetReviewDiffReportsCut(t *testing.T) {
 	small := "small\n"
 	big := strings.Repeat("a line of the big file\n", 100)
 
-	// The cut falls inside b.txt: a.txt and the start of b.txt fit.
+	// Every file fits but the end of b.txt.
 	limitInB := func(full string) DiffLimit {
-		at := strings.Index(full, "diff --git a/b.txt") + 200
-		require.Less(t, at, strings.Index(full, "diff --git a/c.txt"))
-		return DiffLimit{Tokens: uint32(float64(at) / tokens.CharsPerToken)}
+		return DiffLimit{Tokens: uint32(float64(len(full)-500) / tokens.CharsPerToken)}
 	}
-	want := &DiffCut{Files: 4, Kept: 2, Partial: true, PartialFile: "b.txt", Dropped: []string{"c.txt", "feature.txt"}, Setting: "max_diff_tokens"}
+	want := &DiffCut{Files: 4, Kept: 4, Partial: true, PartialFile: "b.txt", Setting: "max_diff_tokens"}
 
 	t.Run("branch", func(t *testing.T) {
 		commitFile(t, dir, "a.txt", small)

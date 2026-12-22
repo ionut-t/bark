@@ -151,7 +151,8 @@ func TestRunReviewFindsSecretsPastTheDiffLimit(t *testing.T) {
 			gitRun("commit", "-m", "reviewer")
 			gitRun("checkout", "-b", "feature")
 			writeFile(t, "a.go", "package a\n"+strings.Repeat("// a line of code\n", 200))
-			writeFile(t, "z.go", "package a\n\nconst key = \""+key+"\"\n")
+			// Too long to fit after a.go, or it would be kept whole.
+			writeFile(t, "z.go", "package a\n\nconst key = \""+key+"\"\n"+strings.Repeat("// a line of code\n", 200))
 			gitRun("add", ".")
 			if tt.opts.Hash != "" || tt.opts.Branch != "" {
 				gitRun("commit", "-m", "keys")

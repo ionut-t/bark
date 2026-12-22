@@ -2,6 +2,7 @@ package git
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/tokens"
@@ -37,17 +38,18 @@ func LimitFrom(s LimitSettings) DiffLimit {
 // limit.
 type DiffCut struct {
 	// Files is the number of files the whole diff changes, and Kept the
-	// number the cut diff shows; the last of them is cut in part if
-	// Partial.
+	// number the cut diff shows, whole or in part. If Partial, the diff
+	// ends inside the last one it shows.
 	Files, Kept int
 	Partial     bool
 	// PartialFile is the path of the file cut in part, if Partial and the
 	// diff says.
 	PartialFile string
-	// Dropped are the paths of the files left out, in the order they
-	// would have come next; "" for a file whose path the diff doesn't say.
+	// Dropped are the paths of the files left out, by rank (see
+	// pathTier); "" for a file whose path the diff doesn't say.
 	Dropped []string
-	// Setting names the setting whose limit cut the diff.
+	// Setting names the setting whose limit cut the diff: with both set,
+	// the one the first file that didn't fit reached.
 	Setting string
 }
 
@@ -102,75 +104,51 @@ func nameFiles(paths []string) string {
 // fileHeader starts each file's part of a diff.
 const fileHeader = "diff --git "
 
-// diffCutter cuts a diff fed to it line by line, and counts the files it
-// keeps and the files in the whole diff.
-type diffCutter struct {
-	budget diffBudget
-	cut    *DiffCut // nil until the diff is cut
-	files  int
-	kept   int
-}
-
-// line returns the part of line (with its newline, if it has one) to keep.
-// After the cut it keeps nothing, but still counts the files.
-func (c *diffCutter) line(line string) (kept string) {
-	header := strings.HasPrefix(line, fileHeader)
-	if header {
-		c.files++
-	}
-	if c.cut != nil {
-		return ""
-	}
-	kept, stop := c.budget.take(line)
-	if header && kept != "" {
-		c.kept++
-	}
-	if stop {
-		// Cut right before a file's header, every file kept is whole.
-		c.cut = &DiffCut{Partial: !header || kept != "", Setting: c.budget.hit}
-	}
-	return kept
-}
-
-// result returns the cut, or nil if the whole diff was kept. Call it once
-// every line has been fed.
-func (c *diffCutter) result() *DiffCut {
-	if c.cut == nil {
-		return nil
-	}
-	cut := *c.cut
-	cut.Files, cut.Kept = c.files, c.kept
-	return &cut
-}
-
 // diffBudget tracks how much of a diff has been kept against its limit.
 type diffBudget struct {
-	limit DiffLimit
-	lines uint32
-	bytes int
+	// maxLines and maxBytes are the limit; 0 sets none.
+	maxLines, maxBytes int
+	lines, bytes       int
 	// hit names the setting whose limit stopped the diff.
 	hit string
+}
+
+func newDiffBudget(limit DiffLimit) diffBudget {
+	b := diffBudget{maxLines: int(limit.Lines)}
+	if limit.Tokens > 0 {
+		b.maxBytes = tokens.Bytes(limit.Tokens)
+	}
+	return b
+}
+
+// half returns b with half of its room left. It rounds up, so a limit never
+// becomes 0, which sets none.
+func (b diffBudget) half() diffBudget {
+	if b.maxLines > 0 {
+		b.maxLines -= (b.maxLines - b.lines) / 2
+	}
+	if b.maxBytes > 0 {
+		b.maxBytes -= (b.maxBytes - b.bytes) / 2
+	}
+	return b
 }
 
 // take returns the part of line (with its newline, if it has one) to keep,
 // and whether the diff stops here. Whole lines are kept, except a first line
 // longer than the whole token budget: that is cut, so the diff isn't empty.
 func (b *diffBudget) take(line string) (string, bool) {
-	if b.limit.Lines > 0 && b.lines >= b.limit.Lines {
+	if b.maxLines > 0 && b.lines >= b.maxLines {
 		b.hit = "max_diff_lines"
 		return "", true
 	}
 
-	if b.limit.Tokens > 0 {
-		maxBytes := tokens.Bytes(b.limit.Tokens)
-		if b.bytes+len(line) > maxBytes {
-			b.hit = "max_diff_tokens"
-			if b.bytes > 0 {
-				return "", true
-			}
-			// Dropping a rune cut in half keeps the prompt valid UTF-8.
-			return strings.ToValidUTF8(line[:maxBytes], "") + "\n", true
+	if b.maxBytes > 0 && b.bytes+len(line) > b.maxBytes {
+		b.hit = "max_diff_tokens"
+		if b.bytes > 0 {
+			return "", true
 		}
+		// Dropping a rune cut in half keeps the prompt valid UTF-8.
+		return strings.ToValidUTF8(line[:b.maxBytes-1], "") + "\n", true
 	}
 
 	b.lines++
@@ -178,51 +156,141 @@ func (b *diffBudget) take(line string) (string, bool) {
 	return line, false
 }
 
+// takeAll takes text line by line. It returns the part to keep, and whether
+// that is all of it.
+func (b *diffBudget) takeAll(text string) (string, bool) {
+	end := 0
+	for line := range strings.Lines(text) {
+		kept, stop := b.take(line)
+		if stop {
+			return text[:end] + kept, false
+		}
+		end += len(line)
+	}
+	return text, true
+}
+
 // truncateDiff cuts diff to limit, at a line end, and marks the cut. The
-// cut is nil if the whole diff fits, and the diff is then as it was. A diff
-// that doesn't fit has its files ranked first (see pathTier), so code is
-// kept before tests, docs, fixtures and generated files.
+// cut is nil if the whole diff fits, and the diff is then as it was.
+//
+// A diff that doesn't fit has its files ranked first (see pathTier), so code
+// is kept before tests, docs, fixtures and generated files. In each tier,
+// every file that still fits is kept whole, also after one that doesn't. But
+// the first one that doesn't fit, and would show a change in half of the room
+// left, holds that half, so smaller files can't push out most of a big one.
+// What the whole files leave of all the room then goes to the first file that
+// can show a change in it, before any later tier. Only one file is cut in
+// part, and it comes last, right before the mark.
 func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 	if limit == (DiffLimit{}) || diff == "" {
 		return diff, nil
 	}
-	// Ranking doesn't change the diff's size, so a diff that fits in its
-	// own order fits ranked.
-	if _, cut := cutDiff(diff, limit); cut == nil {
+	budget := newDiffBudget(limit)
+	if _, fits := budget.takeAll(diff); fits {
 		return diff, nil
 	}
 
-	ranked, files := rankFiles(diff)
-	out, cut := cutDiff(ranked, limit)
-	if cut.Partial && cut.Kept > 0 && cut.Kept <= len(files) {
-		cut.PartialFile = files[cut.Kept-1].path
-	}
-	for _, f := range files[min(cut.Kept, len(files)):] {
-		cut.Dropped = append(cut.Dropped, f.path)
-	}
-	return out, cut
-}
+	head, files := rankFiles(diff)
+	cut := &DiffCut{Files: len(files)}
 
-// cutDiff is truncateDiff in the diff's own order, without naming files.
-func cutDiff(diff string, limit DiffLimit) (string, *DiffCut) {
-	c := diffCutter{budget: diffBudget{limit: limit}}
-	var out string
-	for start := 0; start < len(diff); {
-		end := len(diff)
-		if i := strings.IndexByte(diff[start:], '\n'); i >= 0 {
-			end = start + i + 1
+	budget = newDiffBudget(limit)
+	keptHead, fits := budget.takeAll(head)
+	if !fits {
+		cut.Partial, cut.Setting = true, budget.hit
+		for _, f := range files {
+			cut.Dropped = append(cut.Dropped, f.path)
+		}
+		return keptHead + truncatedMarker, cut
+	}
+
+	whole := make([]bool, len(files))
+	partial, partialText := -1, ""
+	for start := 0; start < len(files); {
+		// held is the room kept for a file that doesn't fit. The budget
+		// counts it as taken while the rest of the tier is packed.
+		var held diffBudget
+		holds := false
+
+		end := start
+		for ; end < len(files) && files[end].tier == files[start].tier; end++ {
+			// A copy, so a file that doesn't fit takes nothing.
+			try := budget
+			if _, whole[end] = try.takeAll(files[end].text); whole[end] {
+				budget = try
+				continue
+			}
+			if cut.Setting == "" {
+				cut.Setting = try.hit
+			}
+
+			if partial < 0 && !holds {
+				half := budget.half()
+				if kept, _ := half.takeAll(files[end].text); showsChange(kept) {
+					// try has what the file would take of all the room: a
+					// file that stops at a long line holds no more than that.
+					holds = true
+					held.lines = min(try.lines-budget.lines, budget.maxLines-half.maxLines)
+					held.bytes = min(try.bytes-budget.bytes, budget.maxBytes-half.maxBytes)
+					budget.lines += held.lines
+					budget.bytes += held.bytes
+				}
+			}
 		}
 
-		uncut := c.cut == nil
-		kept := c.line(diff[start:end])
-		if uncut && c.cut != nil {
-			out = diff[:start] + kept + truncatedMarker
+		budget.lines -= held.lines
+		budget.bytes -= held.bytes
+
+		for i := start; i < end && partial < 0; i++ {
+			if whole[i] {
+				continue
+			}
+			try := budget
+			if kept, _ := try.takeAll(files[i].text); showsChange(kept) {
+				budget = try
+				partial, partialText = i, kept
+			}
 		}
+
 		start = end
 	}
 
-	if cut := c.result(); cut != nil {
-		return out, cut
+	if partial < 0 && !slices.Contains(whole, true) && len(files) > 0 {
+		// A file's header says more than an empty diff.
+		if kept, _ := budget.takeAll(files[0].text); kept != "" {
+			partial, partialText = 0, kept
+		}
 	}
-	return diff, nil
+
+	var out strings.Builder
+	out.WriteString(head)
+	for i, f := range files {
+		switch {
+		case whole[i]:
+			cut.Kept++
+			out.WriteString(f.text)
+		case i == partial:
+			cut.Kept++
+			cut.Partial, cut.PartialFile = true, f.path
+		default:
+			cut.Dropped = append(cut.Dropped, f.path)
+		}
+	}
+	out.WriteString(partialText)
+	out.WriteString(truncatedMarker)
+	return out.String(), cut
+}
+
+// showsChange reports whether section, the start of a file's section of a
+// diff, reaches an added or removed line.
+func showsChange(section string) bool {
+	hunks := false
+	for line := range strings.Lines(section) {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			hunks = true
+		case hunks && (line[0] == '+' || line[0] == '-'):
+			return true
+		}
+	}
+	return false
 }
