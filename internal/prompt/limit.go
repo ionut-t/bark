@@ -168,7 +168,14 @@ func (l ReviewLimit) noRoom(r *git.ReviewDiff, room int) error {
 	system := tokens.Estimate(len(l.System))
 	rest := tokens.Estimate(len(l.format(r, "", "")))
 
+	if left := tokens.Estimate(room); left > 0 {
+		// Such as one long line: a line is never cut in part.
+		return fmt.Errorf("no change in the diff fits in the about %d tokens max_prompt_tokens (%d) leaves for it: the system prompt takes about %d tokens, "+
+			"and the title, commits and list of files about %d; raise the limit or use a smaller change",
+			left, l.MaxTokens, system, rest)
+	}
+
 	return fmt.Errorf("max_prompt_tokens (%d) leaves no room for the diff: the system prompt takes about %d tokens, "+
-		"and the title, commits and list of files about %d, which leaves %d; raise the limit or use a smaller change",
-		l.MaxTokens, system, rest, max(0, tokens.Estimate(room)))
+		"and the title, commits and list of files about %d; raise the limit or use a smaller change",
+		l.MaxTokens, system, rest)
 }

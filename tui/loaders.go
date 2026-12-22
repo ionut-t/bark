@@ -267,7 +267,9 @@ func loadCommitDataCmd(fallbackInstructions string, commitAll bool) tea.Cmd {
 type prDataLoadedMsg struct {
 	instructions string
 	content      string
-	err          error
+	// cut says how much of the diff content holds; nil if all of it.
+	cut *git.DiffCut
+	err error
 }
 
 type prDataCmdParams struct {
@@ -309,7 +311,7 @@ func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 			return prDataLoadedMsg{err: err}
 		}
 
-		return prDataLoadedMsg{instructions: instr, content: git.FormatChange(change)}
+		return prDataLoadedMsg{instructions: instr, content: git.FormatChange(change), cut: change.Cut}
 	}
 }
 

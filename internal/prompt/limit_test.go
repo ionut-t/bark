@@ -132,4 +132,17 @@ func TestFitReview(t *testing.T) {
 			assert.Contains(t, err.Error(), "system prompt takes about 400 tokens")
 		}
 	})
+
+	// There is room, but not for the line: the numbers mustn't say there is
+	// none.
+	t.Run("the first change is one long line", func(t *testing.T) {
+		t.Parallel()
+		long := "diff --git a/a.json b/a.json\n--- a/a.json\n+++ b/a.json\n@@ -0,0 +1 @@\n+" + strings.Repeat("x", 100_000) + "\n"
+		r := git.PipedDiff(long, git.DiffLimit{})
+		_, err := FitReview(&r, ReviewLimit{MaxTokens: 20_000, System: system, Context: noContext})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "leaves no room")
+		assert.Contains(t, err.Error(), "no change in the diff fits in the about 195")
+		assert.Contains(t, err.Error(), "max_prompt_tokens (20000)")
+	})
 }

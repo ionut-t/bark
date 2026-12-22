@@ -210,6 +210,58 @@ func (b *diffBudget) takeAll(text string) (string, bool) {
 	return text, true
 }
 
+// takeStart takes the start of text, a file's section that doesn't fit, and
+// returns it. It doesn't end between a change's removed and added lines, which
+// would read as a deletion: the removed lines go too.
+func (b *diffBudget) takeStart(text string) string {
+	kept, _ := b.takeAll(text)
+	return dropHalfChange(kept, text)
+}
+
+// takeAnyStart is takeStart for when nothing else fits. FitPrompt fails if it
+// shows no change, but max_diff_tokens and max_diff_lines can't, so they show
+// even half of one.
+func (b *diffBudget) takeAnyStart(text string) string {
+	kept, _ := b.takeAll(text)
+	if together := dropHalfChange(kept, text); showsChange(together) || b.hit == "max_prompt_tokens" {
+		return together
+	}
+	return kept
+}
+
+// dropHalfChange returns kept, the start of text, without the removed lines
+// it ends with if text replaces them: if added lines follow them.
+func dropHalfChange(kept, text string) string {
+	rest, ok := strings.CutPrefix(text, kept)
+	if !ok || !showsChange(kept) {
+		return kept
+	}
+
+	// "\ No newline at end of file" goes with the line before it.
+	removed := func(line string) bool { return line[0] == '-' || line[0] == '\\' }
+
+	replaced := false
+	for line := range strings.Lines(rest) {
+		if !removed(line) {
+			replaced = line[0] == '+'
+			break
+		}
+	}
+	if !replaced {
+		return kept
+	}
+
+	for kept != "" {
+		start := strings.LastIndexByte(kept[:len(kept)-1], '\n') + 1
+		if !removed(kept[start:]) {
+			break
+		}
+		kept = kept[:start]
+	}
+
+	return kept
+}
+
 // truncateDiff cuts diff to limit, at a line end, and marks the cut. The
 // cut is nil if the whole diff fits, and the diff is then as it was.
 //
@@ -220,7 +272,7 @@ func (b *diffBudget) takeAll(text string) (string, bool) {
 // left, holds that half, so smaller files can't push out most of a big one.
 // What the whole files leave of all the room then goes to the first file that
 // can show a change in it, before any later tier. Only one file is cut in
-// part, and it comes last, right before the mark.
+// part (see takeStart), and it comes last, right before the mark.
 func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 	return cutDiff(diff, newDiffBudget(limit))
 }
@@ -243,8 +295,9 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 	cut := &DiffCut{Files: len(files)}
 
 	budget = limit
-	keptHead, fits := budget.takeAll(head)
-	if !fits {
+	if _, fits := budget.takeAll(head); !fits {
+		budget = limit
+		keptHead := budget.takeAnyStart(head)
 		cut.Partial, cut.Setting = true, budget.hit
 		for _, f := range files {
 			cut.Dropped = append(cut.Dropped, f.path)
@@ -274,7 +327,7 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 
 			if partial < 0 && !holds {
 				half := budget.half()
-				if kept, _ := half.takeAll(files[end].text); showsChange(kept) {
+				if kept := half.takeStart(files[end].text); showsChange(kept) {
 					// try has what the file would take of all the room: a
 					// file that stops at a long line holds no more than that.
 					holds = true
@@ -297,7 +350,7 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 				continue
 			}
 			try := budget
-			if kept, _ := try.takeAll(files[i].text); showsChange(kept) {
+			if kept := try.takeStart(files[i].text); showsChange(kept) {
 				budget = try
 				partial, partialText = i, kept
 			}
@@ -308,7 +361,7 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 
 	if partial < 0 && !slices.Contains(whole, true) && len(files) > 0 {
 		// A file's header says more than an empty diff.
-		if kept, _ := budget.takeAll(files[0].text); kept != "" {
+		if kept := budget.takeAnyStart(files[0].text); kept != "" {
 			partial, partialText = 0, kept
 		}
 	}
@@ -330,6 +383,18 @@ func cutDiff(diff string, limit diffBudget) (string, *DiffCut) {
 	out.WriteString(partialText)
 	out.WriteString(truncatedMarker)
 	return out.String(), cut
+}
+
+// Short is a few words on how much of the diff was kept, for a status line.
+func (c DiffCut) Short() string {
+	kept := "cut diff"
+	if c.Files > 0 {
+		kept = fmt.Sprintf("%d of %d files", c.Kept, c.Files)
+		if c.Partial {
+			kept += ", 1 in part"
+		}
+	}
+	return "Partial: " + kept + " (" + c.Setting + ")"
 }
 
 // showsChange reports whether section, the start of a file's section of a

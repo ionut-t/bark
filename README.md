@@ -550,7 +550,7 @@ The review opens with a note listing what it left out. On a pull request, the ne
 - The reviewer, instructions, house rules, commits and list of files always go in. The diff and its context (enclosing declarations, related code, library code) share what's left.
 - The diff gets up to three quarters of that, and the context the rest. Either can use what the other doesn't need.
 - Context goes in whole pieces: library code is left out first, then related code, then enclosing declarations. Bark says on stderr how much it left out, and `--dry-run` lists it.
-- If there's no room to show any of the diff, Bark stops with an error before calling the model.
+- If there's no room to show any change, Bark stops with an error before calling the model.
 - With both limits set, both apply.
 - It covers the review's own call. The check of its findings isn't covered: it can send the whole review prompt again and add to it.
 

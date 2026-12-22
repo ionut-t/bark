@@ -321,6 +321,77 @@ func TestPipedDiff(t *testing.T) {
 	assert.Contains(t, r.Stat, `"x\ny.go"`, "a name can't break the list")
 }
 
+// A cut between a change's removed and added lines would read as a deletion,
+// so it goes back to before the removed ones.
+func TestCutDiff_KeepsReplacementsTogether(t *testing.T) {
+	t.Parallel()
+
+	const (
+		header  = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+		first   = "@@ -1,2 +1,2 @@\n-old one\n+new one\n context\n"
+		second  = "@@ -9,2 +9,1 @@\n-old two\n-old three\n"
+		noEOL   = "\\ No newline at end of file\n"
+		tooLong = 40
+	)
+	long := "+" + strings.Repeat("x", 500) + "\n"
+
+	fit := func(t *testing.T, diff string, size int) (ReviewDiff, bool) {
+		t.Helper()
+		r := PipedDiff(diff, DiffLimit{})
+		ok := r.FitPrompt(size, nil)
+		return r, ok
+	}
+
+	t.Run("an earlier change is kept", func(t *testing.T) {
+		t.Parallel()
+		whole := header + first + second + long
+		r, ok := fit(t, whole, len(header+first+second)+tooLong)
+		require.True(t, ok)
+		assert.Equal(t, header+first+"@@ -9,2 +9,1 @@\n"+truncatedMarker, r.Diff)
+
+		// In the middle of the removed lines too, and for max_diff_tokens.
+		got, _ := truncateDiff(whole, DiffLimit{Tokens: uint32(tokens.Estimate(len(whole)-len(long)-5)) + 1})
+		assert.Equal(t, header+first+"@@ -9,2 +9,1 @@\n"+truncatedMarker, got)
+	})
+
+	t.Run("no newline at the end of the old file", func(t *testing.T) {
+		t.Parallel()
+		r, ok := fit(t, header+first+second+noEOL+long, len(header+first+second+noEOL)+tooLong)
+		require.True(t, ok)
+		assert.NotContains(t, r.Diff, "-old two")
+	})
+
+	t.Run("a deletion is shown in part", func(t *testing.T) {
+		t.Parallel()
+		diff := header + "@@ -1,50 +0,0 @@\n" + strings.Repeat("-gone\n", 50)
+		r, ok := fit(t, diff, 150)
+		require.True(t, ok)
+		assert.Contains(t, r.Diff, "-gone\n")
+	})
+
+	t.Run("the only change doesn't fit", func(t *testing.T) {
+		t.Parallel()
+		_, ok := fit(t, header+"@@ -1 +1 @@\n-old\n"+long, 200)
+		assert.False(t, ok, "it would show a deletion")
+
+		// max_diff_tokens has no error to give: it sends what it can.
+		got, _ := truncateDiff(header+"@@ -1 +1 @@\n-old\n"+long, DiffLimit{Tokens: 80})
+		assert.Contains(t, got, "-old\n")
+	})
+
+	t.Run("another file takes its place", func(t *testing.T) {
+		t.Parallel()
+		r, ok := fit(t, header+"@@ -1 +1 @@\n-old\n"+long+section("b.go", 2), 300)
+		require.True(t, ok)
+		assert.NotContains(t, r.Diff, "a.go")
+		assert.Equal(t, []string{"a.go"}, r.Cut.Dropped)
+
+		_, cut := truncateDiff(header+"@@ -1 +1 @@\n-old\n"+long+section("b.go", 2), DiffLimit{Tokens: 120})
+		require.NotNil(t, cut)
+		assert.Equal(t, []string{"a.go"}, cut.Dropped)
+	})
+}
+
 // section is a file's section of a diff that adds n lines.
 func section(path string, n int) string {
 	return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -0,0 +1,%[2]d @@\n", path, n) +

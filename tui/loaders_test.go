@@ -156,4 +156,11 @@ func TestLoadPRDataMaxPromptTokens(t *testing.T) {
 	require.NoError(t, msg.err)
 	assert.Contains(t, msg.content, "... (truncated)")
 	assert.LessOrEqual(t, len(prompt.FormatPRSystem(msg.instructions))+len(msg.content), tokens.Bytes(1500))
+	require.NotNil(t, msg.cut)
+	assert.Equal(t, "max_prompt_tokens", msg.cut.Setting)
+
+	m.config.OverrideMaxPromptTokens(0)
+	msg, ok = loadPRDataCmd(m.prDataParams())().(prDataLoadedMsg)
+	require.True(t, ok)
+	assert.Nil(t, msg.cut)
 }
