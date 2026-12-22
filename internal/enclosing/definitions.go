@@ -69,7 +69,7 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	// type, or of the nearest supertype declaring it.
 	imported := c.recv != nil && c.recv.known && c.recv.imported
 	if imported {
-		if r.overwritten(c.recv.holders, c.name) {
+		if r.changed(*c.recv, c.name) {
 			return nil
 		}
 		cands = c.recv.sameSide(cands)

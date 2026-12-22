@@ -133,7 +133,7 @@ func (r *related) resolveImportUncached(c call, from *parsedFile, local *imports
 		if ns != "" {
 			return r.findExport(ns, c.name, c.kind, map[string]bool{})
 		}
-		return r.objectMembers(objs, c)
+		return r.objectMembers(objs, c, map[string]bool{})
 	}
 
 	imp, ok := from.ts.Imports[c.name]

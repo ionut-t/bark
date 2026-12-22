@@ -263,6 +263,19 @@ func TestRelated_TSMemberCallsOnImports(t *testing.T) {
 			want:    []string{"src/client.ts:1-9 definition of Client", "src/client.ts:2-4 definition of open"},
 		},
 		{
+			name:    "a method of an instance's field set again",
+			files:   map[string]string{"src/root.ts": "class Child {\n  run() {\n    return 1;\n  }\n}\nclass Special extends Child {\n  run() {\n    return 2;\n  }\n}\nclass Root {\n  child: Child;\n}\nexport const root = new Root();\nroot.child = new Special();\n"},
+			imports: "import { root } from './root';",
+			call:    "root.child.run();",
+		},
+		{
+			name:    "a method of an instance's field, another one set again",
+			files:   map[string]string{"src/root.ts": "class Child {\n  run() {\n    return 1;\n  }\n}\nclass Root {\n  child: Child;\n  size: number;\n}\nexport const root = new Root();\nroot.size = 2;\n"},
+			imports: "import { root } from './root';",
+			call:    "root.child.run();",
+			want:    []string{"src/root.ts:2-4 definition of run"},
+		},
+		{
 			name:    "a property set again",
 			files:   map[string]string{"src/groupId.ts": "function fromRule(r: string) {\n  return r;\n}\nfunction other(r: string) {\n  return r;\n}\nexport const groupId = { fromRule };\ngroupId.fromRule = other;\n"},
 			imports: "import { groupId } from './groupId';",
@@ -497,7 +510,14 @@ func TestRelated_CommonJSExports(t *testing.T) {
 		{name: "a call's result", utils: fns + "module.exports = build();\n"},
 		{name: "set twice", utils: fns + "module.exports = { format };\nmodule.exports = other;\n"},
 		{name: "set in a condition", utils: fns + "if (x) {\n  module.exports = { format };\n}\n"},
-		{name: "set with exports", utils: fns + "exports = module.exports = { format };\n"},
+		{name: "set with exports", utils: fns + "exports = module.exports = { format };\n", want: []string{formatDef}},
+		{name: "set with exports, the other way round", utils: fns + "module.exports = exports = { format };\n", want: []string{formatDef}},
+		{name: "exports.x once set with exports", utils: fns + "exports = module.exports = {};\nexports.format = make;\n", want: []string{makeDef}},
+		{name: "exports.x once exports is module.exports again", utils: fns + "module.exports = { format };\nexports = module.exports;\nexports.format = make;\n", want: []string{makeDef}},
+		{name: "set to exports itself", utils: fns + "exports.format = make;\nmodule.exports = exports;\n", want: []string{makeDef}},
+		{name: "set on a parameter named module", utils: fns + "module.exports = { format };\nfunction configure(module) {\n  module.exports = {};\n}\n", want: []string{formatDef}},
+		{name: "set again in a function", utils: fns + "module.exports = { format };\nfunction configure() {\n  module.exports = {};\n}\n"},
+		{name: "a member of an escaped name set later", utils: fns + "module.exports = { format };\nmodule.exports['fo\\u0072mat'] = make;\n"},
 		{name: "a member it doesn't have", utils: "module.exports = { other: 1 };\n"},
 		{name: "exports.x", utils: fns + "exports.format = make;\n", want: []string{makeDef}},
 		{name: "module.exports.x", utils: fns + "module.exports = {};\nmodule.exports.format = make;\n", want: []string{makeDef}},
@@ -542,6 +562,9 @@ func TestRelated_CommonJSReexports(t *testing.T) {
 	for _, index := range []string{
 		"module.exports = require('./lib');\n",
 		"const lib = require('./lib');\nmodule.exports = lib;\n",
+		"exports = module.exports = require('./lib');\n",
+		"module.exports = require('./lib');\nmodule.exports.extra = extra;\n",
+		"const lib = require('./lib');\nmodule.exports = lib;\nmodule.exports.extra = extra;\n",
 	} {
 		for _, load := range []string{"const u = require('./index');", "import u from './index';"} {
 			t.Run(load+" "+index, func(t *testing.T) {
@@ -554,6 +577,41 @@ func TestRelated_CommonJSReexports(t *testing.T) {
 				got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
 
 				assert.Equal(t, []string{"src/lib.js:1-3 definition of format"}, labels(got))
+			})
+		}
+	}
+}
+
+func TestRelated_CommonJSReexportsChanged(t *testing.T) {
+	// A re-exported module's member set again, and modules that re-export
+	// each other.
+	tests := []struct {
+		name, index string
+		want        []string
+	}{
+		{
+			name:  "to a function",
+			index: "function make(x) {\n  return x;\n}\nmodule.exports = require('./lib');\nmodule.exports.format = make;\n",
+			want:  []string{"src/index.js:1-3 definition of make"},
+		},
+		{name: "to an unknown value", index: "module.exports = require('./lib');\nmodule.exports.format = build();\n"},
+		{name: "any member", index: "module.exports = require('./lib');\nObject.assign(module.exports, more);\n"},
+		{name: "a cycle", index: "module.exports = require('./loop');\nmodule.exports.extra = extra;\n"},
+	}
+
+	for _, tt := range tests {
+		for _, load := range []string{"const u = require('./index');", "import u from './index';"} {
+			t.Run(tt.name+" "+load, func(t *testing.T) {
+				repo := fakeRepo{
+					"src/app.js":   load + "\n\nfunction run() {\n  u.format('a');\n}\n",
+					"src/index.js": tt.index,
+					"src/lib.js":   "function format(x) {\n  return x;\n}\nmodule.exports = { format };\n",
+					"src/loop.js":  "module.exports = require('./index');\nmodule.exports.more = more;\n",
+				}
+
+				got := findRelated(t, repo, addDiff(repo, "src/app.js", 4, 4), RelatedOptions{})
+
+				assert.Equal(t, tt.want, labels(got))
 			})
 		}
 	}
@@ -580,6 +638,7 @@ func TestRelated_TSInlineLoads(t *testing.T) {
 		{name: "import()", call: "(await import('./utils')).format('a');", utils: esm, want: fn},
 		{name: "import()'s default", call: "(await import('./utils')).default.format('a');", utils: esm, want: fn},
 		{name: "import()'s default, CommonJS", call: "(await import('./utils')).default.format('a');", utils: cjs, want: fn},
+		{name: "import()'s default, a CommonJS module exporting an ES one", call: "(await import('./wrap')).default.format('a');", utils: "export function format(x) {\n  return x;\n}\nfunction make(x) {\n  return x;\n}\nexport default { format: make };\n", want: fn},
 		{name: "a variable's default", call: "const u = await import('./utils'); u.default.format('a');", utils: cjs, want: fn},
 		{name: "a variable's default, an instance", call: "const u = await import('./utils'); u.default.format('a');", utils: store, want: method},
 	}
@@ -588,6 +647,7 @@ func TestRelated_TSInlineLoads(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
 				"src/app.js":   "async function run() {\n  " + tt.call + "\n}\n",
+				"src/wrap.js":  "module.exports = require('./utils');\n",
 				"src/utils.js": tt.utils,
 				"src/other.ts": other,
 			}

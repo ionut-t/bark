@@ -763,8 +763,9 @@ type receiver struct {
 	// exact reports an imported value made by new, or a class itself, not
 	// a value of a subclass, and static the class itself. holders are the
 	// declarations of the imported value (see heldValue).
-	exact, static bool
-	holders       []decl
+	// replaced reports a field of one set again.
+	exact, static, replaced bool
+	holders                 []decl
 	// chains are, for each repository type it may have, the type and its
 	// supertypes (see withSupers).
 	chains []chain
@@ -953,6 +954,7 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		imported: imported,
 		exact:    held.exact,
 		static:   held.static,
+		replaced: held.replaced,
 		holders:  held.holders,
 	}
 	for _, t := range types {
@@ -1347,7 +1349,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			}
 			continue
 		}
-		if rc.imported && r.overwritten(rc.holders, d.name) {
+		if rc.imported && r.changed(rc, d.name) {
 			continue
 		}
 

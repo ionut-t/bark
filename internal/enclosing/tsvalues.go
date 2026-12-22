@@ -28,7 +28,8 @@ import (
 // A write to an exported object after it is made (api.x = y, Object.assign,
 // delete) is followed when it is the only one, at the top of the file and of
 // a name; any other makes the members it may change unknown. Writes from
-// another file, or through another name of the object, aren't seen, and
+// another file, through another name of the object, or to a field of a
+// field aren't seen. A constructor returning another object isn't read, and
 // spelling is taken at its word: require is the module loader, and
 // module.exports is written without spaces.
 //
@@ -138,6 +139,11 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 			return
 		}
 
+		if vs := f.tsVars[commonExports]; left.Text(src) == "exports" && right.Text(src) == commonExports && len(vs) > 0 && inModule(n, lang) {
+			vs[0].replaces = false // exports = module.exports
+			return
+		}
+
 		value := right
 		if t != "assignment_expression" {
 			value = nil // api.list ||= list
@@ -162,11 +168,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 		case "Object.assign", "Object.defineProperties": // may set any member
 			f.addWrite(n, args[0], "", nil, lang, src)
 		case "Object.defineProperty":
-			member := ""
-			if args[1].Type(lang) == "string" {
-				member = strings.Trim(args[1].Text(src), "'\"")
-			}
-
+			member := stringKey(args[1], lang, src)
 			if member != "__esModule" { // compiled TypeScript's mark
 				f.addWrite(n, args[0], member, nil, lang, src)
 			}
@@ -195,18 +197,41 @@ func isCommonExports(n *node, src []byte) bool {
 }
 
 // addCommonExports records that the node n sets what f exports to value,
-// unknown when n isn't a statement at the top of the file.
+// unknown when n isn't a statement at the top of the file. Assignments
+// chained with n may set exports to the same value.
 func (f *parsedFile) addCommonExports(n, value *node, lang *gotreesitter.Language, src []byte) {
+	at := startPos(n)
+	if f.shadows("module", at.line, at.col) {
+		return // a parameter's
+	}
+
+	outer := outerAssignment(n, lang)
+	linked := false
+	for a := outer; a != nil && a.Type(lang) == "assignment_expression"; a = a.ChildByFieldName("right", lang) {
+		if left := a.ChildByFieldName("left", lang); left != nil && left.Text(src) == "exports" {
+			linked = true
+		}
+	}
+
+	for value.Type(lang) == "assignment_expression" && value.ChildByFieldName("right", lang) != nil {
+		value = value.ChildByFieldName("right", lang)
+	}
+
+	vs := f.tsVars[commonExports]
+	if value.Text(src) == "exports" && inModule(outer, lang) && (len(vs) == 0 || !vs[0].replaces) {
+		return // module.exports = exports: what it is already
+	}
+
 	v := tsVar{}
 	switch {
-	case !inModule(n, lang):
+	case !inModule(outer, lang):
 	case value.Type(lang) == "identifier":
 		v.alias = value.Text(src)
 	default:
 		v = readTSVar(value, nil, lang, src)
 	}
 
-	v.at, v.replaces = startPos(n), true
+	v.at, v.replaces = at, !linked
 	f.tsVars = appendTo(f.tsVars, commonExports, v)
 }
 
@@ -224,27 +249,36 @@ func memberOf(n *node, lang *gotreesitter.Language, src []byte) (*node, string, 
 			return obj, name.Text(src), true
 		}
 	case "subscript_expression":
-		name := ""
-		if i := n.ChildByFieldName("index", lang); i != nil && i.Type(lang) == "string" {
-			name = strings.Trim(i.Text(src), "'\"")
-		}
-
-		return obj, name, obj != nil
+		return obj, stringKey(n.ChildByFieldName("index", lang), lang, src), obj != nil
 	}
 
 	return nil, "", false
 }
 
+// stringKey returns the member name the expression n spells as a string,
+// "" for any other expression or a string with escapes.
+func stringKey(n *node, lang *gotreesitter.Language, src []byte) string {
+	if n == nil || n.Type(lang) != "string" || strings.Contains(n.Text(src), "\\") {
+		return ""
+	}
+
+	return strings.Trim(n.Text(src), "'\"")
+}
+
+// outerAssignment returns the outermost of the assignments chained around
+// n: exports = module.exports = {}, exports.a = exports.b = b.
+func outerAssignment(n *node, lang *gotreesitter.Language) *node {
+	for p := n.Parent(); p != nil && p.Type(lang) == "assignment_expression"; p = p.Parent() {
+		n = p
+	}
+
+	return n
+}
+
 // addWrite records that the node n sets a member of the value obj names to
 // value, nil when it can't be told; see tsWrite.
 func (f *parsedFile) addWrite(n, obj *node, member string, value *node, lang *gotreesitter.Language, src []byte) {
-	// exports.a = exports.b = b runs at the top too.
-	top := n
-	for p := top.Parent(); p != nil && p.Type(lang) == "assignment_expression"; p = p.Parent() {
-		top = p
-	}
-
-	atTop := inModule(top, lang)
+	atTop := inModule(outerAssignment(n, lang), lang)
 	w := tsWrite{member: member, at: startPos(n)}
 	if atTop && value != nil && value.Type(lang) == "identifier" {
 		w.value = value.Text(src)
@@ -611,7 +645,7 @@ func (r *related) commonValue(p string, seen map[string]bool) ([]decl, bool) {
 
 	v, ok := f.tsVar(commonExports)
 	switch {
-	case !ok || v.module != "":
+	case !ok:
 		return nil, true
 	case v.alias != "":
 		return r.findLocal(p, f, v.alias, refHolder, seen), true
@@ -637,6 +671,7 @@ func (r *related) loadedValue(from *parsedFile, q string, p pos) (string, []decl
 	// The last of those that only export another.
 	mod := r.resolveModule(from.path, l.source)
 	seen := map[string]bool{}
+	forwarded := false
 	for mod != "" && !seen[mod] {
 		seen[mod] = true
 
@@ -649,7 +684,7 @@ func (r *related) loadedValue(from *parsedFile, q string, p pos) (string, []decl
 		if next == "" {
 			break // a package's: mod's exports are unknown
 		}
-		mod = next
+		mod, forwarded = next, true
 	}
 
 	if mod == "" {
@@ -662,6 +697,8 @@ func (r *related) loadedValue(from *parsedFile, q string, p pos) (string, []decl
 		return "", nil, false // the member default of what it exports
 	case common:
 		return "", ds, true
+	case l.defaultOne && l.dynamic && forwarded:
+		return mod, nil, true // what the CommonJS module exports: all of mod's
 	case l.defaultOne:
 		return "", r.findExport(mod, "default", refHolder, map[string]bool{}), true
 	}
@@ -752,7 +789,7 @@ func (r *related) staticResult(c call, f *parsedFile) []ref {
 func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 	mod, ds, ok := r.loadedValue(from, c.qualifier, pos{c.line, c.col})
 	if mod == "" {
-		return r.objectMembers(ds, c), ok
+		return r.objectMembers(ds, c, map[string]bool{}), ok
 	}
 
 	return r.findExport(mod, c.name, c.kind, map[string]bool{}), true
@@ -884,8 +921,10 @@ func (r *related) exportedNamespace(p, name string, seen map[string]bool) (strin
 // objectMembers returns the declarations c, a member of the top-level
 // objects or namespaces objs, names: a function declared in one, or what a
 // property naming another value (const api = { list }) refers to in the
-// object's file, not the file imported from.
-func (r *related) objectMembers(objs []decl, c call) []decl {
+// object's file, not the file imported from. A member of a module exported
+// as the object, with other members set, is that module's. seen are the
+// objects looked in, so modules exporting each other end the search.
+func (r *related) objectMembers(objs []decl, c call, seen map[string]bool) []decl {
 	var out []decl
 	for _, o := range objs {
 		f := r.file(o.path, false)
@@ -894,12 +933,25 @@ func (r *related) objectMembers(objs []decl, c call) []decl {
 		}
 
 		v, ok := f.tsVar(o.name)
-		if !ok {
+		key := o.path + "\x00" + o.name
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		prop, ok := v.props[c.name]
+		ws := f.writesTo(o.name, c.name)
+		if len(ws) == 0 && v.module != "" {
+			mod := r.resolveModule(o.path, v.module)
+			if ds, common := r.commonValue(mod, map[string]bool{}); common {
+				out = append(out, r.objectMembers(ds, c, seen)...)
+			} else if mod != "" {
+				out = append(out, r.findExport(mod, c.name, c.kind, map[string]bool{})...)
+			}
 			continue
 		}
 
-		prop, ok := v.props[c.name]
-		if ws := f.writesTo(o.name, c.name); len(ws) > 0 {
+		if len(ws) > 0 {
 			prop, ok = tsProp{name: ws[0].value}, len(ws) == 1 && ws[0].member != "" && ws[0].value != ""
 		}
 
@@ -924,6 +976,8 @@ type heldValue struct {
 	// static, the class it is.
 	types         []ref
 	exact, static bool
+	// replaced reports a field read from it that its file sets again.
+	replaced bool
 	// holders are its declarations, none for a field read from it.
 	holders []decl
 }
@@ -949,7 +1003,7 @@ func (r *related) importedValue(f *parsedFile, q string) heldValue {
 
 	types, _ := r.fieldsTypes(v.types, parts[read:])
 
-	return heldValue{types: types}
+	return heldValue{types: types, replaced: r.overwritten(v.holders, parts[read])}
 }
 
 // holderValue returns what the value ds declare is, as importedValue does.
@@ -987,6 +1041,12 @@ func (r *related) holderValue(ds []decl) heldValue {
 	}
 
 	return heldValue{}
+}
+
+// changed reports whether the method name of rc, an imported value, may not
+// be its class's: the value, or the method, is set again.
+func (r *related) changed(rc receiver, name string) bool {
+	return rc.replaced || r.overwritten(rc.holders, name)
 }
 
 // overwritten reports whether a file sets the member name of one of
