@@ -201,3 +201,25 @@ func TestNoteDoesNotClaimRealSecret(t *testing.T) {
 	assert.Contains(t, Note, "don't judge whether the value is real")
 	assert.Contains(t, Note, "never copy a placeholder into code you write")
 }
+
+// A secret in two parts is masked in both and counted once, and an unclosed
+// private key in one part leaves the next alone.
+func TestMaskParts(t *testing.T) {
+	t.Parallel()
+
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	first, second, third := "use "+token, pemBegin, "and "+token+" longidentifier"
+	var warn bytes.Buffer
+	MaskParts(&warn, &first, &second, &third)
+
+	assert.Equal(t, "use [REDACTED:github-token]", first)
+	assert.Equal(t, "[REDACTED:private-key]", second)
+	assert.Equal(t, "and [REDACTED:github-token] longidentifier", third)
+	assert.Equal(t, "bark: warning: masked 2 secret(s) in the prompt: github-token, private-key\n", warn.String())
+
+	warn.Reset()
+	clean := "nothing here"
+	MaskParts(&warn, &clean)
+	assert.Equal(t, "nothing here", clean)
+	assert.Empty(t, warn.String())
+}

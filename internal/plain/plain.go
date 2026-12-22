@@ -200,23 +200,9 @@ func RunReview(opts ReviewOptions) error {
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer gitCancel()
 
-		limit := git.LimitFrom(opts.Config)
-		var diffParams git.ReviewDiffParams
-		switch {
-		case opts.PR != "":
-			diffParams = git.PRDiff(opts.PR).WithLimit(limit)
-			if opts.WithPRDescription {
-				diffParams = diffParams.WithPRDescription()
-			}
-			if incremental && hist.Head != "" {
-				diffParams = diffParams.Since(hist.Head, hist.Base)
-			}
-		case opts.Branch != "":
-			diffParams = git.BranchDiff(opts.Branch).WithLimit(limit)
-		case opts.Hash != "":
-			diffParams = git.CommitDiff(opts.Hash).WithLimit(limit)
-		default:
-			diffParams = git.WorkingTreeDiff(opts.Staged).WithLimit(limit)
+		diffParams := reviewDiffParams(opts).WithLimit(git.LimitFrom(opts.Config))
+		if incremental && hist.Head != "" {
+			diffParams = diffParams.Since(hist.Head, hist.Base)
 		}
 
 		var err error
@@ -290,13 +276,12 @@ func RunReview(opts ReviewOptions) error {
 		return reviewerErr
 	}
 
-	var reviewInstructions string
-	if !opts.SkipInstruction {
-		var err error
-		reviewInstructions, err = resolveInstructions(opts.Instructions, opts.Paths.Config, !opts.OtherRepository)
-		if err != nil {
-			return err
-		}
+	// Instructions given with the command always count: only the
+	// repository's own can be skipped.
+	repoInstructions := !opts.SkipInstruction && !opts.OtherRepository
+	reviewInstructions, err := resolveInstructions(opts.Instructions, opts.Paths.Config, repoInstructions)
+	if err != nil {
+		return err
 	}
 	minSeverity := findings.Severity(opts.Config.GetMinSeverity())
 	warnFailOnBelowMin(os.Stderr, failOn, minSeverity)
@@ -306,20 +291,8 @@ func RunReview(opts ReviewOptions) error {
 	}
 	var rules houserules.Rules
 	if opts.Config.GetHouseRules() {
-		rulesCtx, rulesCancel := context.WithTimeout(context.Background(), gitTimeout)
-		read := reviewDiff.RepoFile
-		if opts.Diff != nil {
-			// A diff from stdin has no version; read the working tree.
-			read = func(ctx context.Context, path string) ([]byte, error) {
-				return git.GetFileContent(ctx, "", path)
-			}
-		}
-		rules = houserules.ForReview(rulesCtx, read, reviewDiff.Diff, opts.Config.GetHouseRulesFiles())
-		rulesCancel()
+		rules = readHouseRules(os.Stderr, opts, reviewDiff)
 		settings.reviewTargets = rules.Targets
-		for _, w := range rules.Warnings() {
-			fmt.Fprintf(os.Stderr, "bark: warning: %s\n", w)
-		}
 	}
 	system := prompt.FormatReviewSystem(reviewer.Prompt, reviewInstructions, rules.Text, reviewDiff.Notes)
 	if structured {
@@ -1186,6 +1159,49 @@ func lineMapper(maps *lineMaps) prreview.MapLines {
 		s, e, ok := m.Map(start, end)
 		return s, e, ok, nil
 	}
+}
+
+// reviewDiffParams names the change opts' source flags ask for, all of a
+// pull request included.
+func reviewDiffParams(opts ReviewOptions) git.ReviewDiffParams {
+	var params git.ReviewDiffParams
+	switch {
+	case opts.PR != "":
+		params = git.PRDiff(opts.PR)
+		if opts.WithPRDescription {
+			params = params.WithPRDescription()
+		}
+	case opts.Branch != "":
+		params = git.BranchDiff(opts.Branch)
+	case opts.Hash != "":
+		params = git.CommitDiff(opts.Hash)
+	default:
+		params = git.WorkingTreeDiff(opts.Staged)
+	}
+
+	return params
+}
+
+// readHouseRules returns the house rules that apply to r, the diff of opts'
+// source, and writes what is wrong with them to w.
+func readHouseRules(w io.Writer, opts ReviewOptions, r git.ReviewDiff) houserules.Rules {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+
+	read := r.RepoFile
+	if opts.Diff != nil {
+		// A diff from stdin has no version; read the working tree.
+		read = func(ctx context.Context, path string) ([]byte, error) {
+			return git.GetFileContent(ctx, "", path)
+		}
+	}
+
+	rules := houserules.ForReview(ctx, read, r.Diff, opts.Config.GetHouseRulesFiles())
+	for _, warning := range rules.Warnings() {
+		_, _ = fmt.Fprintf(w, "bark: warning: %s\n", warning)
+	}
+
+	return rules
 }
 
 // needsHistory reports whether a review as opts asks reads Bark's earlier

@@ -37,7 +37,7 @@ func renderHelp(t *testing.T, args ...string) string {
 }
 
 func TestHelpFitsTheWidth(t *testing.T) {
-	for _, args := range [][]string{nil, {"review"}, {"commit"}, {"pr"}, {"config"}, {"actions"}, {"prices"}} {
+	for _, args := range [][]string{nil, {"review"}, {"prompt"}, {"commit"}, {"pr"}, {"config"}, {"actions"}, {"prices"}} {
 		out := renderHelp(t, args...)
 		require.Contains(t, out, "FLAGS")
 		for line := range strings.SplitSeq(out, "\n") {

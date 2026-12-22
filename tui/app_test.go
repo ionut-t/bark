@@ -492,3 +492,21 @@ func TestCtrlCFinishesTheReviewLog(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "error:        quit before the review finished\n")
 }
+
+// --skip-instruction skips the question and .bark/review.md, not the
+// instructions given with -i.
+func TestSkipInstructionKeepsGivenOnes(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir(".bark", 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(".bark", "review.md"), []byte("Repo rules."), 0o644))
+
+	m := &Model{skipInstruction: true}
+	m.paths.Config = t.TempDir()
+	_, cmd := m.handleSelectedReviewer(&reviewers.Reviewer{})
+	assert.Empty(t, selectedInstruction(t, cmd))
+
+	m.instructionValues = []string{"Be brief."}
+	_, cmd = m.handleSelectedReviewer(&reviewers.Reviewer{})
+	_, cmd = m.Update(cmd())
+	assert.Equal(t, "Be brief.", selectedInstruction(t, cmd))
+}

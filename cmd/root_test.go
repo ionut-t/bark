@@ -135,6 +135,8 @@ func TestPlainFlag_OnlyOnCommandsThatReadIt(t *testing.T) {
 		{command: "edit", wantPlain: false},
 		{command: "actions", wantPlain: false},
 		{command: "prices", wantPlain: false},
+		// It only ever prints.
+		{command: "prompt", wantPlain: false},
 	}
 
 	for _, tt := range tests {

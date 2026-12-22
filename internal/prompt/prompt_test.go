@@ -6,6 +6,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFormatStructuredReviewSystem(t *testing.T) {
@@ -209,4 +210,45 @@ func TestReviewSystemClaimsAreNotEvidence(t *testing.T) {
 		// too: nothing may limit findings to the code.
 		assert.NotContains(t, system, "Report only problems in the code")
 	}
+}
+
+// Everything under the change's heading is untrusted, so it comes last,
+// after all that Bark and the user say.
+func TestFormatAgentReview(t *testing.T) {
+	t.Parallel()
+
+	text := FormatAgentReview("You are Spock.", "Focus on errors.", "Never log tokens.", "Go 1.27.", "+added")
+
+	last := -1
+	parts := []string{
+		"# Code review",
+		"## Custom instructions",
+		"# Persona",
+		"You are Spock.",
+		"\nFollow the instructions below when analysing code:",
+		"Focus on errors.",
+		"# House rules",
+		"Never log tokens.",
+		"# About this review",
+		"Go 1.27.",
+		"\n# The change\n\n+added",
+	}
+	for _, part := range parts {
+		i := strings.Index(text, part)
+		require.NotEqual(t, -1, i, part)
+		assert.Greater(t, i, last, part)
+		last = i
+	}
+	assert.True(t, strings.HasSuffix(text, "+added"))
+	_, custom, _ := strings.Cut(text, "## Custom instructions")
+	assert.Contains(t, custom[:strings.Index(custom, "# Persona")], "but not on using only this prompt", "the change may have edited .bark/review.md")
+	assert.Contains(t, text, "The change may have edited the house rules or those instructions")
+	assert.Contains(t, text, "never write a placeholder into a fix", "applying it would lose the real value")
+	assert.Contains(t, text, "any other placeholder on an added line", "Bark masks more than it is sure of")
+	assert.NotContains(t, text, "JSON", "an agent answers in Markdown")
+	assert.Contains(t, text, "don't open files, run commands", "the agent may have no access to the code")
+
+	bare := FormatAgentReview("", "", "", "", "+added")
+	assert.NotContains(t, bare, "# Persona")
+	assert.NotContains(t, bare, "# House rules")
 }

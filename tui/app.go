@@ -990,7 +990,8 @@ func (m *Model) handleSelectedTask(task Task) (tea.Model, tea.Cmd) {
 func (m *Model) handleSelectedReviewer(reviewer *reviewers.Reviewer) (tea.Model, tea.Cmd) {
 	m.selectedReviewer = reviewer
 
-	if m.skipInstruction {
+	// Instructions given with -i ask nothing, so there is nothing to skip.
+	if m.skipInstruction && len(m.instructionValues) == 0 {
 		return m, utils.DispatchMsg(instructionSelectedMsg{instruction: ""})
 	}
 

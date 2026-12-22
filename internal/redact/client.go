@@ -123,6 +123,29 @@ func (c *Client) report(matches []Match) {
 		len(fresh), describe(fresh))
 }
 
+// MaskParts masks each of parts in place and on its own, and says on warn
+// what it masked, each secret once. It adds no Note: the parts go into a
+// prompt that Bark prints for an agent, which explains the placeholders
+// itself (see prompt.FormatAgentReview).
+func MaskParts(warn io.Writer, parts ...*string) {
+	var found []Match
+	seen := map[string]bool{}
+	for _, part := range parts {
+		masked, matches := Mask(*part)
+		*part = masked
+		for _, m := range matches {
+			if !seen[m.ID] {
+				seen[m.ID] = true
+				found = append(found, m)
+			}
+		}
+	}
+
+	if len(found) > 0 {
+		_, _ = fmt.Fprintf(warn, "bark: warning: masked %d secret(s) in the prompt: %s\n", len(found), describe(found))
+	}
+}
+
 // describe lists the kinds of secrets in matches with their files, each
 // pair once, sorted.
 func describe(matches []Match) string {
