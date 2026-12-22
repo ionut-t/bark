@@ -187,7 +187,37 @@ func TestTruncateDiffPacksSmallerFiles(t *testing.T) {
 		got, _ := truncateDiff(small1+big+small2, limit)
 
 		assert.True(t, strings.HasPrefix(got, small1+small2+before), got)
-		assert.Greater(t, len(got), tokens.Bytes(limit.Tokens)-len("+x\n"), "the limit is filled")
+		body := strings.TrimSuffix(got, truncatedMarker)
+		assert.LessOrEqual(t, len(body), tokens.Bytes(limit.Tokens))
+		assert.Greater(t, len(body)+len("+x\n"), tokens.Bytes(limit.Tokens), "no room for one more line")
+	})
+
+	t.Run("the first file that can show a change in what's left is cut in part", func(t *testing.T) {
+		t.Parallel()
+		// first.go's first change is its 12th line: past half of the room,
+		// but not past what c.go leaves.
+		first := strings.Replace(bigSection("first.go"), "+x\n", strings.Repeat(" x\n", 7)+"+x\n", 1)
+		got, cut := truncateDiff(first+big+small2, DiffLimit{Lines: 20})
+
+		firstBefore, _, _ := strings.Cut(first, "+x\n")
+		assert.Equal(t, small2+firstBefore+strings.Repeat("+x\n", 4)+truncatedMarker, got)
+		assert.Equal(t, &DiffCut{Files: 3, Kept: 2, Partial: true, PartialFile: "first.go", Setting: "max_diff_lines", Dropped: []string{"b.go"}}, cut)
+	})
+
+	t.Run("the half held isn't rounded down to whole lines", func(t *testing.T) {
+		t.Parallel()
+		// Half of the 400 bytes ends inside long.go's second changed line;
+		// other.go would fit if only the first were held.
+		line := strings.Repeat("x", 148) + "\n"
+		long := fileSection("long.go", "x\n+"+strings.Repeat(line+"+", 20)+"x")
+		other := fileSection("other.go", strings.Repeat("y", 180))
+		require.Greater(t, len(other), 200)
+		require.Less(t, len(other), 300)
+		got, cut := truncateDiff(long+other, DiffLimit{Tokens: tokensFor(400)})
+
+		longBefore, _, _ := strings.Cut(long, "+x\n")
+		assert.Equal(t, longBefore+"+x\n+"+line+"+"+line+truncatedMarker, got)
+		assert.Equal(t, []string{"other.go"}, cut.Dropped)
 	})
 
 	t.Run("a file that would show no change is left out", func(t *testing.T) {

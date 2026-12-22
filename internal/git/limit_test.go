@@ -34,7 +34,7 @@ func TestTruncateDiff(t *testing.T) {
 			name:  "tokens: a first line longer than the budget is cut, not dropped",
 			diff:  strings.Repeat("x", 100) + "\nnext\n",
 			limit: DiffLimit{Tokens: 4},
-			want:  strings.Repeat("x", 10) + "\n" + truncatedMarker,
+			want:  strings.Repeat("x", 9) + "\n" + truncatedMarker,
 		},
 		{name: "tokens: no trailing newline", diff: "line-0001\nlast", limit: DiffLimit{Tokens: 100}, want: "line-0001\nlast"},
 		{name: "lines: cut", diff: diff, limit: DiffLimit{Lines: 2}, want: "line-0001\nline-0002\n" + truncatedMarker},

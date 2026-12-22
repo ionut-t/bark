@@ -148,7 +148,7 @@ func (b *diffBudget) take(line string) (string, bool) {
 			return "", true
 		}
 		// Dropping a rune cut in half keeps the prompt valid UTF-8.
-		return strings.ToValidUTF8(line[:b.maxBytes], "") + "\n", true
+		return strings.ToValidUTF8(line[:b.maxBytes-1], "") + "\n", true
 	}
 
 	b.lines++
@@ -176,11 +176,11 @@ func (b *diffBudget) takeAll(text string) (string, bool) {
 // A diff that doesn't fit has its files ranked first (see pathTier), so code
 // is kept before tests, docs, fixtures and generated files. In each tier,
 // every file that still fits is kept whole, also after one that doesn't. But
-// the first file that doesn't fit holds half of the room left for its start,
-// so smaller files can't push out most of a big one, and it gets what they
-// don't use, before any later tier. A file too long to show a change there
-// is passed over. Only one file is cut in part, and it comes last, right
-// before the mark.
+// the first one that doesn't fit, and would show a change in half of the room
+// left, holds that half, so smaller files can't push out most of a big one.
+// What the whole files leave of all the room then goes to the first file that
+// can show a change in it, before any later tier. Only one file is cut in
+// part, and it comes last, right before the mark.
 func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 	if limit == (DiffLimit{}) || diff == "" {
 		return diff, nil
@@ -206,9 +206,10 @@ func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 	whole := make([]bool, len(files))
 	partial, partialText := -1, ""
 	for start := 0; start < len(files); {
-		// held is the start of files[partial] that the budget already
-		// counts while the rest of the tier is packed.
+		// held is the room kept for a file that doesn't fit. The budget
+		// counts it as taken while the rest of the tier is packed.
 		var held diffBudget
+		holds := false
 
 		end := start
 		for ; end < len(files) && files[end].tier == files[start].tier; end++ {
@@ -222,29 +223,32 @@ func truncateDiff(diff string, limit DiffLimit) (string, *DiffCut) {
 				cut.Setting = try.hit
 			}
 
-			if partial < 0 {
+			if partial < 0 && !holds {
 				half := budget.half()
 				if kept, _ := half.takeAll(files[end].text); showsChange(kept) {
-					partial = end
-					held.lines, held.bytes = half.lines-budget.lines, half.bytes-budget.bytes
-					budget.lines, budget.bytes = half.lines, half.bytes
+					// try has what the file would take of all the room: a
+					// file that stops at a long line holds no more than that.
+					holds = true
+					held.lines = min(try.lines-budget.lines, budget.maxLines-half.maxLines)
+					held.bytes = min(try.bytes-budget.bytes, budget.maxBytes-half.maxBytes)
+					budget.lines += held.lines
+					budget.bytes += held.bytes
 				}
 			}
 		}
 
-		// Without a file that holds room, one may still show a change in
-		// all that's left.
-		for i := start; i < end && partial < 0; i++ {
-			try := budget
-			if kept, _ := try.takeAll(files[i].text); !whole[i] && showsChange(kept) {
-				partial = i
-			}
-		}
+		budget.lines -= held.lines
+		budget.bytes -= held.bytes
 
-		if partial >= start {
-			budget.lines -= held.lines
-			budget.bytes -= held.bytes
-			partialText, _ = budget.takeAll(files[partial].text)
+		for i := start; i < end && partial < 0; i++ {
+			if whole[i] {
+				continue
+			}
+			try := budget
+			if kept, _ := try.takeAll(files[i].text); showsChange(kept) {
+				budget = try
+				partial, partialText = i, kept
+			}
 		}
 
 		start = end
