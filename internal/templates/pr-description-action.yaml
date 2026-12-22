@@ -21,6 +21,6 @@ jobs:
           provider: ${{ vars.BARK_PROVIDER }}
           api-key: ${{ secrets.BARK_API_KEY }}
           model: ${{ vars.BARK_MODEL }}
-          max-diff-tokens: ${{ vars.BARK_MAX_DIFF_TOKENS }}
+          max-prompt-tokens: ${{ vars.BARK_MAX_PROMPT_TOKENS }}
           timeout: ${{ vars.BARK_TIMEOUT }}
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -30,7 +30,7 @@ jobs:
           # picks the reviewer for it instead; reviewer-from-label: false
           # turns that off.
           reviewer: ${{ vars.BARK_REVIEWER }}
-          max-diff-tokens: ${{ vars.BARK_MAX_DIFF_TOKENS }}
+          max-prompt-tokens: ${{ vars.BARK_MAX_PROMPT_TOKENS }}
           timeout: ${{ vars.BARK_TIMEOUT }}
           with-context: ${{ vars.BARK_WITH_CONTEXT }}
           # Posts a pull request review with inline comments. A pull request

@@ -50,13 +50,21 @@ inputs:
   model:
     description: LLM model to use (e.g. gemini-3.8-flash, gpt-5.4-mini).
     required: true
+  max-prompt-tokens:
+    description: |
+      Maximum number of tokens the review sends, estimated at 2.5 characters
+      a token: system prompt, related code and diff, which are cut to fit.
+      The check of its findings isn't covered. 0 disables the limit.
+    required: false
+    default: ""
   max-diff-tokens:
     description: Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit).
+    deprecationMessage: max-diff-tokens is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   max-diff-lines:
     description: Maximum number of diff lines to include in the prompt (0 disables the limit).
-    deprecationMessage: max-diff-lines is deprecated; use max-diff-tokens.
+    deprecationMessage: max-diff-lines is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   timeout:
@@ -287,6 +295,7 @@ runs:
         REPO: ${{ github.repository }}
         BARK_INSTRUCTIONS: ${{ inputs.instructions }}
         BARK_MODEL: ${{ inputs.model }}
+        BARK_MAX_PROMPT_TOKENS: ${{ inputs.max-prompt-tokens }}
         BARK_MAX_DIFF_TOKENS: ${{ inputs.max-diff-tokens }}
         BARK_MAX_DIFF_LINES: ${{ inputs.max-diff-lines }}
         BARK_WITH_CONTEXT: ${{ inputs.with-context }}
@@ -362,6 +371,8 @@ runs:
         fi
 
         ARGS+=(--model "$BARK_MODEL")
+        # Only when set: a pinned older Bark (before v2.48.0) lacks the flag.
+        [ -n "$BARK_MAX_PROMPT_TOKENS" ] && ARGS+=(--max-prompt-tokens "$BARK_MAX_PROMPT_TOKENS")
         [ -n "$BARK_MAX_DIFF_TOKENS" ] && ARGS+=(--max-diff-tokens "$BARK_MAX_DIFF_TOKENS")
         [ -n "$BARK_MAX_DIFF_LINES" ] && ARGS+=(--max-diff-lines "$BARK_MAX_DIFF_LINES")
         # Either way: context is on by default, so "false" must reach Bark.

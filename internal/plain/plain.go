@@ -882,7 +882,8 @@ func RunPR(opts PROptions) error {
 
 	switch {
 	case opts.Diff != nil:
-		// max_diff_tokens doesn't apply to a piped diff yet.
+		// The deprecated max_diff_tokens doesn't apply to a piped diff;
+		// max_prompt_tokens does, below.
 		change = git.PipedDiff(*opts.Diff, git.DiffLimit{})
 	default:
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), gitTimeout)

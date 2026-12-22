@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ionut-t/bark/v2/internal/templates"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
@@ -27,10 +28,13 @@ import (
 
 // step is the part of an action or workflow step these tests read.
 type step struct {
-	Name string `yaml:"name"`
-	ID   string `yaml:"id"`
-	If   string `yaml:"if"`
-	Run  string `yaml:"run"`
+	Name string         `yaml:"name"`
+	ID   string         `yaml:"id"`
+	If   string         `yaml:"if"`
+	Uses string         `yaml:"uses"`
+	With map[string]any `yaml:"with"`
+	Env  map[string]any `yaml:"env"`
+	Run  string         `yaml:"run"`
 }
 
 // compositeAction is the part of an action.yaml these tests read.
@@ -586,6 +590,87 @@ func TestWithContextPassedBothWays(t *testing.T) {
 				assert.Equal(t, tt.want, strings.TrimLeft(string(out), "\n"))
 			})
 		}
+	}
+}
+
+// TestMaxPromptTokensPassedWhenSet checks that both actions and both jobs of
+// Bark's own workflow pass --max-prompt-tokens, and only when it's set: a
+// pinned older Bark doesn't know the flag.
+func TestMaxPromptTokensPassedWhenSet(t *testing.T) {
+	steps := scriptSteps(t)
+
+	for file, scripts := range map[string]int{
+		".github/actions/bark-review/action.yaml":         1,
+		".github/actions/bark-pr-description/action.yaml": 1,
+		".github/workflows/bark.yaml":                     2,
+	} {
+		var lines []string
+		for _, s := range steps[file] {
+			for line := range strings.SplitSeq(s.Run, "\n") {
+				if strings.Contains(line, "$BARK_MAX_PROMPT_TOKENS") {
+					assert.Contains(t, s.Env, "BARK_MAX_PROMPT_TOKENS", "%s, step %q", file, s.Name)
+					lines = append(lines, line)
+				}
+			}
+		}
+		require.Len(t, lines, scripts, file)
+
+		for _, line := range lines {
+			script := "ARGS=()\n" + line + "\necho \"${ARGS[*]}\"\n"
+			for value, want := range map[string]string{
+				"":      "",
+				"0":     "--max-prompt-tokens 0",
+				"50000": "--max-prompt-tokens 50000",
+			} {
+				cmd := exec.Command("bash", "-c", script)
+				cmd.Env = append(os.Environ(), "BARK_MAX_PROMPT_TOKENS="+value)
+				out, err := cmd.Output()
+				require.NoError(t, err)
+				assert.Equal(t, want, strings.TrimSpace(string(out)), "%s with %q", file, value)
+			}
+		}
+	}
+}
+
+// TestTemplatesUseCurrentInputs checks that the workflows `bark actions`
+// writes set only inputs their action has and hasn't deprecated, and that
+// they set max-prompt-tokens.
+func TestTemplatesUseCurrentInputs(t *testing.T) {
+	for name, template := range map[string]string{
+		"review":         templates.GetDefaultReviewActionTemplate(),
+		"pr-description": templates.GetDefaultPRDescriptionActionTemplate(),
+		"combined":       templates.GetDefaultCombinedActionTemplate(),
+	} {
+		var wf workflow
+		require.NoError(t, yaml.Unmarshal([]byte(template), &wf))
+
+		actions := 0
+		for _, job := range wf.Jobs {
+			for _, s := range job.Steps {
+				path, _, _ := strings.Cut(s.Uses, "@")
+				dir, ours := strings.CutPrefix(path, "ionut-t/bark/")
+				if !ours {
+					continue
+				}
+				actions++
+
+				data, err := os.ReadFile(filepath.Join(dir, "action.yaml"))
+				require.NoError(t, err)
+				var action struct {
+					Inputs map[string]struct {
+						Deprecated string `yaml:"deprecationMessage"`
+					} `yaml:"inputs"`
+				}
+				require.NoError(t, yaml.Unmarshal(data, &action))
+
+				assert.Contains(t, s.With, "max-prompt-tokens", "%s: %s", name, dir)
+				for input := range s.With {
+					require.Contains(t, action.Inputs, input, "%s: %s", name, dir)
+					assert.Empty(t, action.Inputs[input].Deprecated, "%s: %s: %s", name, dir, input)
+				}
+			}
+		}
+		assert.Positive(t, actions, name)
 	}
 }
 

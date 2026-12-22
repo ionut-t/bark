@@ -2315,7 +2315,8 @@ func oneLine(err error) string {
 
 // GetPRInfo returns the diff of a GitHub PR for its description, with its
 // title and commit messages as the ContextHeader (see FormatChange). The diff
-// isn't cut: max_diff_tokens doesn't apply to it yet.
+// isn't cut: the deprecated max_diff_tokens doesn't apply to it, and
+// max_prompt_tokens is applied later (see prompt.FitPR).
 func GetPRInfo(ctx context.Context, prNumber string) (ReviewDiff, error) {
 	var r ReviewDiff
 	meta, err := GetPRMeta(ctx, prNumber)

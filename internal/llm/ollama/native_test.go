@@ -158,6 +158,8 @@ func TestPromptLongerThanTheModelContext(t *testing.T) {
 
 	_, err := o.Generate(t.Context(), "", strings.Repeat("x", 100_000))
 	require.ErrorContains(t, err, "too long for small's context of 8192 tokens")
+	require.ErrorContains(t, err, "--max-prompt-tokens")
+	assert.NotContains(t, err.Error(), "--max-diff-tokens", "deprecated")
 
 	// A prompt that fits but leaves too little room for an answer.
 	_, err = o.Generate(t.Context(), "", strings.Repeat("x", 19_000)) // ~7.6k tokens

@@ -15,7 +15,8 @@ const truncatedMarker = "... (truncated)\n"
 // DiffLimit caps how much of a diff is sent to a model. A zero field sets
 // no limit; with both set, the diff stops at whichever is reached first.
 type DiffLimit struct {
-	// Tokens is an estimate from the diff's size (see tokens.CharsPerToken).
+	// Tokens is the deprecated max_diff_tokens setting, an estimate from
+	// the diff's size (see tokens.CharsPerToken).
 	Tokens uint32
 	// Lines is the line-count limit of the deprecated max_diff_lines
 	// setting. A line can be any length, so a line count says little about

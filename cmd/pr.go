@@ -28,10 +28,10 @@ func prCmd(getCfg configFunc) *cobra.Command {
 	addEffortFlag(cmd)
 	addTimeoutFlag(cmd)
 	cmd.Flags().StringArrayP("instructions", "i", nil, "Custom instructions: a file path or raw text, overriding the default PR instructions (repeat to combine several)")
-	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
 	cmd.Flags().Uint32("max-prompt-tokens", 0, "Maximum number of tokens to send, system prompt and commits included, estimated at 2.5 characters a token; the diff is cut to fit (0 disables the limit)")
+	cmd.Flags().Uint32("max-diff-tokens", 0, "Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit)")
 	cmd.Flags().Uint32("max-diff-lines", 0, "Maximum number of diff lines to include in the prompt (0 disables the limit)")
-	_ = cmd.Flags().MarkDeprecated("max-diff-lines", "use --max-diff-tokens instead")
+	deprecateDiffLimits(cmd.Flags())
 	addPlainFlag(cmd)
 
 	cmd.MarkFlagsMutuallyExclusive("branch", "pr")

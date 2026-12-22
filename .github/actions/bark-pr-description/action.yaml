@@ -33,13 +33,21 @@ inputs:
       the default PR instructions.
     required: false
     default: ""
+  max-prompt-tokens:
+    description: |
+      Maximum number of tokens to send, estimated at 2.5 characters a token:
+      system prompt, commits and diff, which is cut to fit. 0 disables the
+      limit.
+    required: false
+    default: ""
   max-diff-tokens:
     description: Maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token (0 disables the limit).
+    deprecationMessage: max-diff-tokens is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   max-diff-lines:
     description: Maximum number of diff lines to include in the prompt (0 disables the limit).
-    deprecationMessage: max-diff-lines is deprecated; use max-diff-tokens.
+    deprecationMessage: max-diff-lines is deprecated; use max-prompt-tokens, with a higher number, since it also counts the system prompt and context.
     required: false
     default: ""
   timeout:
@@ -94,6 +102,7 @@ runs:
         BARK_API_KEY: ${{ inputs.api-key }}
         BARK_MODEL: ${{ inputs.model }}
         BARK_INSTRUCTIONS: ${{ inputs.instructions }}
+        BARK_MAX_PROMPT_TOKENS: ${{ inputs.max-prompt-tokens }}
         BARK_MAX_DIFF_TOKENS: ${{ inputs.max-diff-tokens }}
         BARK_MAX_DIFF_LINES: ${{ inputs.max-diff-lines }}
         BARK_TIMEOUT: ${{ inputs.timeout }}
@@ -145,6 +154,8 @@ runs:
 
         ARGS=(pr --pr "$PR_NUMBER" --provider "$PROVIDER" --model "$BARK_MODEL")
         [ -n "$BARK_INSTRUCTIONS" ] && ARGS+=(--instructions "$BARK_INSTRUCTIONS")
+        # Only when set: a pinned older Bark (before v2.48.0) lacks the flag.
+        [ -n "$BARK_MAX_PROMPT_TOKENS" ] && ARGS+=(--max-prompt-tokens "$BARK_MAX_PROMPT_TOKENS")
         [ -n "$BARK_MAX_DIFF_TOKENS" ] && ARGS+=(--max-diff-tokens "$BARK_MAX_DIFF_TOKENS")
         [ -n "$BARK_MAX_DIFF_LINES" ] && ARGS+=(--max-diff-lines "$BARK_MAX_DIFF_LINES")
         # Only when set, so a pinned older Bark doesn't get a flag it lacks.
