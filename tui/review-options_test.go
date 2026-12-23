@@ -9,7 +9,6 @@ import (
 
 func TestReviewOptionsModel(t *testing.T) {
 	m := newReviewOptionsModel(styles.New(true), true)
-	m.setStyles(styles.New(false), false)
 	assert.Nil(t, m.Init())
 
 	want := []ReviewOption{ReviewOptionCurrentChanges, ReviewOptionStagedChanges, ReviewPR, ReviewOptionCommit, ReviewOptionBranch}
@@ -28,5 +27,5 @@ func TestReviewOptionsModel(t *testing.T) {
 	assert.Equal(t, cancelReviewOptionSelectionMsg{}, runCmd(t, cmd))
 	assert.Zero(t, m.list.Index(), "esc resets the selection")
 
-	assert.Contains(t, m.View(), "review option")
+	assert.Contains(t, m.View(), "Select a review option")
 }

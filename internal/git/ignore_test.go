@@ -241,22 +241,24 @@ func TestBarkignoreAppliesToDiffs(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
 	t.Chdir(filepath.Join(dir, "sub"))
 
-	diff, err := GetDiff(t.Context(), "HEAD")
+	commit, err := GetReviewDiff(t.Context(), CommitDiff("HEAD"))
 	require.NoError(t, err)
-	assert.Contains(t, diff, "keep.go")
-	assert.Contains(t, diff, "Cargo.lock", "a negated default should be reviewed")
-	assert.NotContains(t, diff, "x.snap", ".barkignore patterns should be left out")
-	assert.NotContains(t, diff, "go.sum", "defaults should still apply")
-
-	stat := GetCommitStat(t.Context(), "HEAD")
-	assert.Contains(t, stat, "Cargo.lock")
-	assert.NotContains(t, stat, "x.snap")
+	assert.Contains(t, commit.Diff, "keep.go")
+	assert.Contains(t, commit.Diff, "Cargo.lock", "a negated default should be reviewed")
+	assert.NotContains(t, commit.Diff, "x.snap", ".barkignore patterns should be left out")
+	assert.NotContains(t, commit.Diff, "go.sum", "defaults should still apply")
+	assert.Contains(t, commit.Stat, "Cargo.lock")
+	assert.NotContains(t, commit.Stat, "x.snap")
 
 	branch, err := GetBranchDiff(t.Context(), "main", DiffLimit{})
 	require.NoError(t, err)
 	assert.Contains(t, branch, "Cargo.lock")
 	assert.NotContains(t, branch, "x.snap")
-	assert.NotContains(t, GetBranchDiffStat(t.Context(), "main"), "x.snap")
+
+	review, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+	require.NoError(t, err)
+	assert.Contains(t, review.Stat, "Cargo.lock")
+	assert.NotContains(t, review.Stat, "x.snap")
 }
 
 func TestBarkignoreAppliesToWorkingTree(t *testing.T) {
@@ -784,11 +786,11 @@ func TestBarkignoreCantHideItself(t *testing.T) {
 	runGit(t, dir, "add", "-A")
 	runGit(t, dir, "commit", "-m", "hide things")
 
-	diff, err := GetDiff(t.Context(), "HEAD")
+	r, err := GetReviewDiff(t.Context(), CommitDiff("HEAD"))
 	require.NoError(t, err)
-	assert.Contains(t, diff, "b/.barkignore")
-	assert.Contains(t, diff, "b/.bark/config.toml")
-	assert.NotContains(t, diff, "b/evil.go", "valid lines still apply")
+	assert.Contains(t, r.Diff, "b/.barkignore")
+	assert.Contains(t, r.Diff, "b/.bark/config.toml")
+	assert.NotContains(t, r.Diff, "b/evil.go", "valid lines still apply")
 	assert.Error(t, CheckIgnoreFile(t.Context()))
 }
 
@@ -804,5 +806,8 @@ func TestBranchStatsLeaveOutIgnoredFiles(t *testing.T) {
 	// x.snap and go.sum are ignored.
 	assert.Equal(t, 4, files)
 	assert.Equal(t, 5, additions)
-	assert.Contains(t, GetBranchDiffStat(t.Context(), "main"), "4 files changed", "stats and diff stat agree")
+
+	r, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+	require.NoError(t, err)
+	assert.Contains(t, r.Stat, "4 files changed", "stats and diff stat agree")
 }

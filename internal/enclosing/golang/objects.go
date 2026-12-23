@@ -431,16 +431,16 @@ func (c *Checker) unknownEmbedded(t types.Type, level, depth int, seen map[types
 
 // viaInterface returns the named interface a call of the method s selects
 // goes through: the type it's selected on, the embedded field it's
-// promoted from, or a type parameter's constraint; ok reports a call
-// through an interface, though nil when that one has no name.
-func viaInterface(s *types.Selection) (iface *types.Named, ok bool) {
+// promoted from, or a type parameter's constraint. It returns nil when the
+// call isn't through an interface, or that one has no name.
+func viaInterface(s *types.Selection) *types.Named {
 	t := s.Recv()
 
 	idx := s.Index()
 	for _, x := range idx[:len(idx)-1] {
 		st, isStruct := underlyingStruct(t)
 		if !isStruct || x >= st.NumFields() {
-			return nil, false
+			return nil
 		}
 		t = st.Field(x).Type()
 	}
@@ -450,10 +450,10 @@ func viaInterface(s *types.Selection) (iface *types.Named, ok bool) {
 	}
 
 	if !types.IsInterface(t) {
-		return nil, false
+		return nil
 	}
 
-	return named(t), true
+	return named(t)
 }
 
 // as returns the named type n as the package pkg sees it, its own or one

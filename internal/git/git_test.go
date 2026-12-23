@@ -90,24 +90,28 @@ func TestGetBranchDiff_UsesMergeBase(t *testing.T) {
 	}
 }
 
-func TestGetBranchDiffStat_UsesMergeBase(t *testing.T) {
+func TestGetReviewDiff_BranchUsesMergeBase(t *testing.T) {
 	newDivergedRepo(t)
 
-	stat := GetBranchDiffStat(t.Context(), "main")
+	r, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+	require.NoError(t, err)
 
-	assert.Contains(t, stat, "feature.txt")
-	assert.NotContains(t, stat, "main-only.txt")
+	assert.Contains(t, r.Diff, "feature.txt")
+	assert.NotContains(t, r.Diff, "main-only.txt")
+	assert.Contains(t, r.Stat, "feature.txt")
+	assert.NotContains(t, r.Stat, "main-only.txt")
 }
 
-func TestGetBranchDiff_MatchesGetBranchStats(t *testing.T) {
+func TestGetReviewDiff_StatMatchesGetBranchStats(t *testing.T) {
 	newDivergedRepo(t)
 
-	stat := GetBranchDiffStat(t.Context(), "main")
+	r, err := GetReviewDiff(t.Context(), BranchDiff("main"))
+	require.NoError(t, err)
 	files, _, _, err := GetBranchStats(t.Context(), "main")
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, files)
-	assert.Contains(t, stat, "1 file changed", "diff stat and branch stats should agree")
+	assert.Contains(t, r.Stat, "1 file changed", "diff stat and branch stats should agree")
 }
 
 // newRepoWithUntrackedFile builds a repo with one commit, a modified tracked file,

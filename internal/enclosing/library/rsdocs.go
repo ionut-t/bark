@@ -458,7 +458,7 @@ func matchingImplMethods(m *rsMod, imp rsImpl, method string, lang *gotreesitter
 		if !isRustPub(child, lang, imp.src) {
 			continue
 		}
-		docs, skipped := collectRsDocs(attrs, child, lang, imp.src)
+		docs, skipped := collectRsDocs(attrs, lang, imp.src)
 		out = append(out, rsDecl{
 			mod:          m,
 			name:         method,
@@ -955,7 +955,7 @@ func indexRsBlock(m *rsMod, block *node, src []byte, baseByte uint32, fromMacro 
 			}
 			name := nameNode.Text(src)
 			pathAttr, hasPath, condPath := extractPathAttr(attrs, lang, src)
-			docs, skipped := collectRsDocs(attrs, child, lang, src)
+			docs, skipped := collectRsDocs(attrs, lang, src)
 			d := rsDecl{
 				mod:          m,
 				name:         name,
@@ -1049,7 +1049,7 @@ func indexRsBlock(m *rsMod, block *node, src []byte, baseByte uint32, fromMacro 
 				continue
 			}
 			name := nameNode.Text(src)
-			docs, skipped := collectRsDocs(attrs, child, lang, src)
+			docs, skipped := collectRsDocs(attrs, lang, src)
 			d := rsDecl{
 				mod:          m,
 				name:         name,
@@ -2663,7 +2663,7 @@ func isInnerDocComment(n *node, lang *gotreesitter.Language, src []byte) bool {
 // collectRsDocs returns the outer doc comments and outer attribute_items
 // preceding item, skipping past plain `//` and `/* */` comments (which are
 // returned separately in skipped so renderRsDecl can omit them).
-func collectRsDocs(pending []*node, _ *node, lang *gotreesitter.Language, src []byte) (docs, skipped []*node) {
+func collectRsDocs(pending []*node, lang *gotreesitter.Language, src []byte) (docs, skipped []*node) {
 	firstKept := -1
 	for i, c := range slices.Backward(pending) {
 		ct := c.Type(lang)

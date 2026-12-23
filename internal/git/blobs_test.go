@@ -42,6 +42,14 @@ func TestReviewDiff_ReadsFilesInOneProcess(t *testing.T) {
 	assert.Equal(t, 1, r.files.blobs.starts)
 }
 
+// close stops the process, if running, so a test leaves none
+// behind (Bark leaves it to the idle timer).
+func (b *blobReader) close() {
+	_ = b.lock(context.Background())
+	defer b.unlock()
+	b.stop()
+}
+
 func TestBlobReader(t *testing.T) {
 	dir := newDivergedRepo(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub dir"), 0o755))

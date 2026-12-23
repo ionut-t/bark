@@ -10,11 +10,17 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// libraryCallsIn returns the calls LibraryPieces looks up for diff.
+func libraryCallsIn(t *testing.T, diff string, repo fakeRepo) []library.Call {
+	t.Helper()
+	return newLibraryCore(t.Context(), diff, repo).Calls(diff)
+}
+
 func libraryCalls(t *testing.T, repo fakeRepo, p, line string) []string {
 	t.Helper()
 	n := lineOf(t, repo[p], line)
 	var out []string
-	for _, c := range LibraryCalls(t.Context(), addDiff(repo, p, n, n), repo) {
+	for _, c := range libraryCallsIn(t, addDiff(repo, p, n, n), repo) {
 		out = append(out, fmt.Sprintf("%s:%d %s %s %q method=%t%s", c.Path, c.Line, c.Lang, c.Call, c.Package, c.Method, typeSuffix(c.Type)))
 	}
 	return out
@@ -224,7 +230,7 @@ func TestLibraryCalls_Imports(t *testing.T) {
 			}
 			n := lineOf(t, tt.code, tt.line)
 
-			calls := LibraryCalls(t.Context(), addDiff(repo, tt.path, n, n), repo)
+			calls := libraryCallsIn(t, addDiff(repo, tt.path, n, n), repo)
 
 			assert.Len(t, calls, 1)
 			for _, c := range calls {

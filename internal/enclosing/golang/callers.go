@@ -119,7 +119,7 @@ func (c *Checker) callThrough(tf *file, q string, s *types.Selection, recv *type
 		return "", false
 	}
 
-	iface, _ := viaInterface(s)
+	iface := viaInterface(s)
 	if iface == nil || !c.inRepo(iface.Obj()) {
 		return "", false
 	}

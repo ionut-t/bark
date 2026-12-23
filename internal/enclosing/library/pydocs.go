@@ -131,16 +131,16 @@ func (l *libraryLookup) pyPiece(c Call) (piece.Piece, bool, bool) {
 		if imp, ok := c.imported(cls); ok && imp.Name != "" && imp.Module == c.Package {
 			cls = imp.Name
 		}
-		t = l.pyMember(l.pyExport(c.Path, l.pyLoad(c.Path, c.Package), cls, 0), name)
+		t = l.pyMember(l.pyExport(c.Path, l.pyLoad(c.Path, c.Package), cls), name)
 	case len(parts) == 1:
 		imp, ok := c.imported(name)
 		if !ok || imp.Name == "" || imp.Module != c.Package {
 			return piece.Piece{}, false, false
 		}
-		t = l.pyExport(c.Path, l.pyLoad(c.Path, imp.Module), imp.Name, 0)
+		t = l.pyExport(c.Path, l.pyLoad(c.Path, imp.Module), imp.Name)
 	default:
 		// A qualifier an import binds: from a import b makes b.f a
-		// method call to LibraryCalls, b being a module or a class.
+		// method call to Core.Calls, b being a module or a class.
 		t = l.pyQualified(c, parts)
 	}
 
@@ -165,11 +165,11 @@ func (l *libraryLookup) pyQualified(c Call, parts []string) pyTarget {
 		middle := parts[k : len(parts)-1]
 		if imp.Name == "" { // import a.b as q: q.f, q.sub.f
 			if len(middle) == 0 {
-				return l.pyExport(from, l.pyLoad(from, imp.Module), name, 0)
+				return l.pyExport(from, l.pyLoad(from, imp.Module), name)
 			}
 			sub := strings.Join(append([]string{imp.Module}, middle...), ".")
 			if m := l.pyProbe(from, sub); m != nil {
-				return l.pyExport(from, m, name, 0)
+				return l.pyExport(from, m, name)
 			}
 			if parent := l.pyProbe(from, imp.Module); parent == nil || (parent.nsInit && !parent.hasBinding(middle[0])) {
 				l.wantPy(from, sub)
@@ -180,7 +180,7 @@ func (l *libraryLookup) pyQualified(c Call, parts []string) pyTarget {
 		// from a import b: b a submodule (b.f), or a class (b.create).
 		sub := strings.Join(append([]string{imp.Module, imp.Name}, middle...), ".")
 		if m := l.pyProbe(from, sub); m != nil {
-			return l.pyExport(from, m, name, 0)
+			return l.pyExport(from, m, name)
 		}
 		if len(middle) == 0 {
 			parent := l.pyLoad(from, imp.Module)
@@ -191,7 +191,7 @@ func (l *libraryLookup) pyQualified(c Call, parts []string) pyTarget {
 				l.wantPy(from, sub)
 				return pyTarget{}
 			}
-			exp := l.pyExport(from, parent, imp.Name, 0)
+			exp := l.pyExport(from, parent, imp.Name)
 			if len(exp.defs) == 0 && exp.module == nil && parent.nsInit && !parent.hasBinding(imp.Name) {
 				// pkgutil/pkg_resources namespace initializer: an
 				// unbound child may live in a split distribution.
@@ -214,9 +214,9 @@ func (l *libraryLookup) pyQualified(c Call, parts []string) pyTarget {
 // import brings. A name both defined and imported, or imported twice,
 // isn't told. Wants encountered during speculative branches are committed
 // only if no branch resolves name.
-func (l *libraryLookup) pyExport(from string, f *pyLibFile, name string, depth int) pyTarget {
+func (l *libraryLookup) pyExport(from string, f *pyLibFile, name string) pyTarget {
 	var wants []string
-	t := l.pyExportCollect(from, f, name, depth, &wants)
+	t := l.pyExportCollect(from, f, name, 0, &wants)
 	if len(t.defs) == 0 && t.module == nil {
 		for _, mod := range wants {
 			l.wantPy(from, mod)

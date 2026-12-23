@@ -223,16 +223,15 @@ func TestSystemSuggestionReplacesNearestOriginal(t *testing.T) {
 func TestLoadFiles(t *testing.T) {
 	t.Parallel()
 
-	events := []findings.Event{
-		{Intro: "hi"},
-		{Finding: &findings.Finding{File: "a.go"}},
-		{Finding: &findings.Finding{File: "a.go", Line: 2}},
-		{Finding: &findings.Finding{File: "gone.go"}},
-		{Finding: &findings.Finding{File: "image.png"}},
-		{Finding: &findings.Finding{}},
+	fs := []findings.Finding{
+		{File: "a.go"},
+		{File: "a.go", Line: 2},
+		{File: "gone.go"},
+		{File: "image.png"},
+		{},
 	}
 	var read []string
-	got := LoadFiles(events, func(path string) ([]byte, error) {
+	got := loadFiles(referencedFiles(fs), func(path string) ([]byte, error) {
 		read = append(read, path)
 		switch path {
 		case "a.go":

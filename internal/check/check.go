@@ -82,7 +82,7 @@ type Result struct {
 // returned and events should be used as they are.
 //
 // in.Files should hold every file the findings point to that can be read;
-// LoadFiles fills it.
+// Review.Run fills it.
 //
 // startLog, if not nil, is called with the prompts before the call and
 // returns the BARK_DEBUG log to write the output to (or nil).
@@ -208,12 +208,8 @@ func call(ctx context.Context, client llm.LLM, system string, in Input, fs []fin
 	return resp, err
 }
 
-// LoadFiles reads every file the findings in events point to with read.
-// Files that can't be read (deleted, binary or out of reach) are left out.
-func LoadFiles(events []findings.Event, read func(path string) ([]byte, error)) map[string]string {
-	return loadFiles(referencedFiles(findingsIn(events)), read)
-}
-
+// loadFiles reads the files at paths with read. Files that can't be read
+// (deleted, binary or out of reach) are left out.
 func loadFiles(paths []string, read func(path string) ([]byte, error)) map[string]string {
 	files := map[string]string{}
 	for _, path := range paths {

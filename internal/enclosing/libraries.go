@@ -10,7 +10,7 @@ import (
 
 // LibraryPieces returns the declarations, with their doc comments, of the
 // functions, methods and types from outside the repository that the
-// diff's changed lines use (see LibraryCalls): Go's from the module
+// diff's changed lines use (see libraryCalls): Go's from the module
 // cache, TypeScript's from node_modules and Python's from the Python
 // environment (when repo is a working tree, see installRooter). The
 // standard libraries are left out, as is a method of a receiver whose

@@ -233,8 +233,6 @@ func New(options Options) *Model {
 	m.branchInput.setStyles(styles)
 	m.prNumberInput.setStyles(styles)
 	m.prDescriptionOptions = newPRDescriptionOptionsModel(styles, isDarkMode)
-	m.tasks.setStyles(styles, isDarkMode)
-	m.reviewOptions.setStyles(styles, isDarkMode)
 
 	return m
 }

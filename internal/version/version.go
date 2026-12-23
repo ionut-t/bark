@@ -2,7 +2,6 @@ package version
 
 import (
 	"runtime/debug"
-	"strings"
 	"time"
 )
 
@@ -18,18 +17,7 @@ func init() {
 		if info, ok := debug.ReadBuildInfo(); ok {
 			// Try to get version from build info
 			if info.Main.Version != "(devel)" && info.Main.Version != "" {
-				// Clean up pseudo-versions for better display
-				v := info.Main.Version
-				// If it's a pseudo-version like v0.0.0-20210101120000-abcdef123456
-				// Just show "dev-abcdef" instead
-				if strings.HasPrefix(v, "v0.0.0-") && strings.Contains(v, "-") {
-					parts := strings.Split(v, "-")
-					if len(parts) >= 3 {
-						version = "dev-" + parts[2][:7]
-					}
-				} else {
-					version = v
-				}
+				version = info.Main.Version
 			}
 
 			// Get commit and date from VCS info
