@@ -1,0 +1,56 @@
+package enclosing
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// A TypeScript constant, and a function in an object, are declarations
+// when the variable is the module's: at its top, or a var in its blocks.
+func TestParse_ModuleVariables(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "var in a block",
+			src:  "if (on) {\n  var schema = { value: 1 };\n}\n",
+			want: []string{"schema"},
+		},
+		{
+			name: "const in a block",
+			src:  "if (on) {\n  const schema = { value: 1 };\n}\n",
+		},
+		{
+			name: "var in a function's block",
+			src:  "(function () {\n  if (on) {\n    var schema = { value: 1 };\n  }\n})();\n",
+		},
+		{
+			name: "an object's function, var in a block",
+			src:  "if (on) {\n  var api = { get: () => 1 };\n}\n",
+			want: []string{"api", "api.get"},
+		},
+		{
+			name: "an object's function, const in a block",
+			src:  "if (on) {\n  const api = { get: () => 1 };\n}\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, d := range parse("src/lib.ts", []byte(tt.src)).decls {
+				name := d.name
+				if d.owner != "" {
+					name = d.owner + "." + name
+				}
+
+				got = append(got, name)
+			}
+
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}

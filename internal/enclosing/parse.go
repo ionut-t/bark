@@ -798,7 +798,7 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 	// alone (const a = () => {}, b = () => {}).
 	top := shown
 	if t == "variable_declarator" {
-		top = varStatement(n.Parent(), lang)
+		top = n.Parent()
 	}
 
 	return decl{
@@ -869,11 +869,14 @@ func varStatement(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitt
 	return n
 }
 
-// isTopLevel reports whether n is at the top of its file, exported or not.
+// isTopLevel reports whether n is at the top of its file, exported or not,
+// or is a TypeScript var in blocks there.
 func isTopLevel(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
+	n = varStatement(n, lang)
 	if n == nil {
 		return false
 	}
+
 	p := n.Parent()
 	if p != nil && (p.Type(lang) == "export_statement" || p.Type(lang) == "decorated_definition") {
 		p = p.Parent()
