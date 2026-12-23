@@ -14,42 +14,41 @@ import (
 
 var codeFenceEndPattern = regexp.MustCompile("(?m)([^\\n])(\\+```|-```)([^\\n\\s]*)\\s*$")
 
-// NormaliseCodeFences ensures code blocks and diff lines are not unnecessarily indented.
-// It removes all leading whitespace from code fence markers and diff lines,
-// while preserving internal indentation of the code/diff content.
+// NormaliseCodeFences removes the leading spaces from code fences, and from
+// added and removed lines in diff blocks. In any other block a leading + or -
+// is code, such as a YAML list item, so its indentation stays.
 func NormaliseCodeFences(content string) string {
-	// First pass: split lines that end with +``` or -``` onto separate lines
+	// Put a +``` or -``` that ends a line on its own line.
 	content = codeFenceEndPattern.ReplaceAllString(content, "$1\n$2$3")
 
 	lines := strings.Split(content, "\n")
 	inCodeBlock := false
+	inDiff := false
 
 	for i, line := range lines {
 		trimmed := strings.TrimLeft(line, " ")
 
-		// Always normalize code fence markers (remove all leading whitespace)
 		if strings.HasPrefix(trimmed, "```") {
 			lines[i] = trimmed
 			inCodeBlock = !inCodeBlock
+			inDiff = inCodeBlock && isDiffFence(trimmed)
+
 			continue
 		}
 
-		// Inside code blocks, handle diff markers specially
-		if inCodeBlock {
-			// For diff lines, remove leading whitespace before +/- but preserve everything after
-			if strings.HasPrefix(trimmed, "+") || strings.HasPrefix(trimmed, "-") {
-				// Get the marker symbol
-				symbol := trimmed[0:1]
-				// Everything after the symbol (may include tabs/spaces for indentation)
-				afterSymbol := trimmed[1:]
-				// Reconstruct: symbol at start + preserve rest exactly as-is
-				lines[i] = symbol + afterSymbol
-			}
-			// For non-diff lines inside code blocks, leave unchanged to preserve formatting
+		if inDiff && (strings.HasPrefix(trimmed, "+") || strings.HasPrefix(trimmed, "-")) {
+			lines[i] = trimmed
 		}
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// isDiffFence reports whether an opening code fence names diff as its language.
+func isDiffFence(fence string) bool {
+	info := strings.Fields(strings.TrimLeft(fence, "`"))
+
+	return len(info) > 0 && info[0] == "diff"
 }
 
 // RemoveCodeFences removes markdown code fences from a given message string.

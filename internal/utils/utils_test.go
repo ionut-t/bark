@@ -62,6 +62,31 @@ func TestNormaliseCodeFences(t *testing.T) {
 			expected: "```go\n    func hello():\n        print(\"world\")\n```",
 		},
 		{
+			name:     "YAML list items keep their indentation",
+			input:    "```yaml\nsteps:\n  - name: x\n    run: y\n```",
+			expected: "```yaml\nsteps:\n  - name: x\n    run: y\n```",
+		},
+		{
+			name:     "leading operators keep their indentation",
+			input:    "```js\nconst n = a\n    + b\n    - c;\n```",
+			expected: "```js\nconst n = a\n    + b\n    - c;\n```",
+		},
+		{
+			name:     "block without a language keeps its indentation",
+			input:    "```\nlist:\n  - x\n```",
+			expected: "```\nlist:\n  - x\n```",
+		},
+		{
+			name:     "only the diff block is stripped",
+			input:    "```diff\n  +a\n```\n  - nested item\n```yaml\n  - b\n```\n```diff\n  -c\n```",
+			expected: "```diff\n+a\n```\n  - nested item\n```yaml\n  - b\n```\n```diff\n-c\n```",
+		},
+		{
+			name:     "diff block with a longer fence and more info",
+			input:    "````diff title=x\n  +a\n````",
+			expected: "````diff title=x\n+a\n````",
+		},
+		{
 			name:     "empty content",
 			input:    "",
 			expected: "",
@@ -78,8 +103,8 @@ func TestNormaliseCodeFences(t *testing.T) {
 		},
 		{
 			name:     "realistic streaming scenario",
-			input:    "Here's the fix:\n    ```go\n    +func NewFunction() {\n    +    return \"new\"\n    +}\ncontent+```",
-			expected: "Here's the fix:\n```go\n+func NewFunction() {\n+    return \"new\"\n+}\ncontent\n+```",
+			input:    "Here's the fix:\n    ```diff\n    +func NewFunction() {\n    +    return \"new\"\n    +}\ncontent+```",
+			expected: "Here's the fix:\n```diff\n+func NewFunction() {\n+    return \"new\"\n+}\ncontent\n+```",
 		},
 	}
 
