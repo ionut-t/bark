@@ -420,6 +420,63 @@ func TestCallers_DefaultImportUnderAnotherName(t *testing.T) {
 	)
 }
 
+// Each function of a TypeScript declaration with several bindings is as
+// top-level as the declaration: its callers under an import alias are
+// found, and only its own.
+func TestCallers_SeveralBindingsInOneDeclaration(t *testing.T) {
+	const use = "import { second as run } from './lib';\n\nexport function aliased() {\n  return run();\n}\n"
+
+	tests := []struct {
+		name string
+		lib  string
+		use  string
+		want []string
+		not  []string
+	}{
+		{
+			name: "exported const",
+			lib:  "export const first = () => {\n  return 1;\n}, second = () => {\n  return 2;\n};\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "exported in a list",
+			lib:  "const first = () => {\n  return 1;\n}, second = () => {\n  return 2;\n};\n\nexport { first, second };\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "var",
+			lib:  "export var second = () => {\n  return 2;\n};\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "default import of the other binding on the line",
+			lib:  "const first = () => 1, second = () => {\n  return 2;\n};\n\nexport { first as default, second };\n",
+			use: "import one, { second as run } from './lib';\n\nexport function aliased() {\n  return run();\n}\n\n" +
+				"export function other() {\n  return one();\n}\n",
+			want: []string{"aliased calls second"},
+			not:  []string{"other calls second"},
+		},
+		{
+			name: "inside a function",
+			lib: "export function outer() {\n  const first = () => 1, second = () => {\n    return 2;\n  };\n\n  return first() + second();\n}\n\n" +
+				"export function apart(second: () => number) {\n  return second();\n}\n",
+			use: use,
+			not: []string{"aliased calls second", "apart calls second"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/lib.ts": tt.lib, "src/use.ts": tt.use}
+
+			assertCallers(t, repo, "src/lib.ts", "return 2", tt.want, tt.not)
+		})
+	}
+}
+
 // Two fields on one line: the one holding the call is the caller, on
 // every run (members are a map). When both call it, the class is.
 func TestCallers_FieldsSharingALine(t *testing.T) {

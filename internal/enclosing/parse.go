@@ -793,11 +793,19 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 	if p := n.Parent(); k.outer != "" && p != nil && p.Type(lang) == k.outer && p.NamedChildCount() == 1 {
 		shown = p
 	}
+
+	// A binding is as top-level as its declaration, also when it is shown
+	// alone (const a = () => {}, b = () => {}).
+	top := shown
+	if t == "variable_declarator" {
+		top = n.Parent()
+	}
+
 	return decl{
 		name:     name.Text(src),
 		callable: k.callable,
 		isType:   k.isType,
-		topLevel: isTopLevel(shown, lang),
+		topLevel: isTopLevel(top, lang),
 		start:    int(shown.StartPoint().Row) + 1,
 		end:      int(shown.EndPoint().Row) + 1,
 	}, true
@@ -964,7 +972,7 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 	var out []string
 	for _, local := range locals {
 		ds, ok := r.resolveImport(call{name: local}, f)
-		if ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+		if ok && slices.ContainsFunc(ds, d.same) {
 			out = append(out, local)
 		}
 	}

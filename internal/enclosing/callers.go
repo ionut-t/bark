@@ -543,7 +543,7 @@ func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
 			return true
 		}
 
-		if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+		if ds, ok := r.resolveImport(c, f); ok && slices.ContainsFunc(ds, d.same) {
 			return true
 		}
 	}
@@ -727,7 +727,7 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) 
 		}
 
 		ds, ok := r.resolveImport(c, f)
-		if !ok || slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+		if !ok || slices.ContainsFunc(ds, d.same) {
 			return false
 		}
 	}
