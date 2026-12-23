@@ -1,13 +1,13 @@
 package enclosing
 
 import (
-	"fmt"
 	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // deletedAboveLines returns, per file, the new-side lines that only
@@ -37,11 +37,11 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 		case strings.HasPrefix(l, "@@ "):
 			line = -1
 			reset()
-			if parts := strings.Split(l, " "); len(parts) >= 3 {
-				start, _, _ := strings.Cut(strings.TrimPrefix(parts[2], "+"), ",")
-				var n int
-				if _, err := fmt.Sscan(start, &n); err == nil {
-					line = n - 1
+			if h, ok := hunkheader.Parse(l); ok && !h.Overflow {
+				// The line before the hunk, as in ModifiedLinesFromDiff.
+				line = h.NewStart
+				if h.NewCount > 0 {
+					line--
 				}
 			}
 		case file == "" || line < 0:

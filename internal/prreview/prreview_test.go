@@ -52,6 +52,28 @@ func TestCommentableLines(t *testing.T) {
 	}, got)
 }
 
+func TestCommentableLinesHunkHeaders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		hunk string
+		want map[int]diffLine
+	}{
+		{"missing counts are 1", "@@ -5 +7 @@\n-a\n+b\n+past the hunk\n", map[int]diffLine{7: {1, "b"}}},
+		{"no new lines", "@@ -5 +4,0 @@\n-a\n+past the hunk\n", nil},
+		{"text right after the closing @@", "@@ -0,0 +1 @@junk\n+b\n", map[int]diffLine{1: {1, "b"}}},
+		{"a line that only looks like a header", "@@ nonsense @@\n+b\n", nil},
+		{"a count too large to read runs to the end", "@@ -0,0 +1,99999999999999999999 @@\n+a\n+b\n", map[int]diffLine{1: {1, "a"}, 2: {1, "b"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, commentableLines("--- a/a.go\n+++ b/a.go\n" + tt.hunk)["a.go"])
+		})
+	}
+}
+
 func finding(line, endLine int, suggestion string) findings.Event {
 	return fix(line, endLine, "", suggestion)
 }

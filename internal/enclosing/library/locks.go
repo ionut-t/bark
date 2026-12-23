@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -611,50 +611,21 @@ type hunkLine struct {
 	text string
 }
 
-func parseHunkHeader(line string) (diffHunk, bool) {
-	rest, ok := strings.CutPrefix(line, "@@ -")
-	if !ok {
-		return diffHunk{}, false
-	}
-	oldPart, rest, ok := strings.Cut(rest, " +")
-	if !ok {
-		return diffHunk{}, false
-	}
-	newPart, _, ok := strings.Cut(rest, " @@")
-	if !ok {
-		return diffHunk{}, false
+// newDiffHunk returns the hunk that header line l starts. One that doesn't
+// parse, or with a number out of range, gets counts of -1, which
+// reverseApplyHunks refuses: what the diff changes is then unknown.
+func newDiffHunk(l string) *diffHunk {
+	h, ok := hunkheader.Parse(l)
+	if !ok || h.Overflow {
+		return &diffHunk{oldCount: -1, newCount: -1}
 	}
 
-	parseRange := func(s string) (start, count int, ok bool) {
-		a, b, hasComma := strings.Cut(s, ",")
-		start, err := strconv.Atoi(a)
-		if err != nil || start < 0 {
-			return 0, 0, false
-		}
-		if !hasComma {
-			return start, 1, true
-		}
-		count, err = strconv.Atoi(b)
-		if err != nil || count < 0 {
-			return 0, 0, false
-		}
-		return start, count, true
+	return &diffHunk{
+		oldStart: h.OldStart,
+		oldCount: h.OldCount,
+		newStart: h.NewStart,
+		newCount: h.NewCount,
 	}
-
-	os, oc, ok := parseRange(oldPart)
-	if !ok {
-		return diffHunk{}, false
-	}
-	ns, nc, ok := parseRange(newPart)
-	if !ok {
-		return diffHunk{}, false
-	}
-	return diffHunk{
-		oldStart: os,
-		oldCount: oc,
-		newStart: ns,
-		newCount: nc,
-	}, true
 }
 
 func cargoDiffSections(diff string) []cargoDiffSection {
@@ -713,21 +684,13 @@ func cargoDiffSections(diff string) []cargoDiffSection {
 				}
 			case strings.HasPrefix(l, "@@ "):
 				inHunk = true
-				if h, ok := parseHunkHeader(l); ok {
-					curHunk = &h
-				} else {
-					curHunk = &diffHunk{oldCount: -1, newCount: -1}
-				}
+				curHunk = newDiffHunk(l)
 			}
 			continue
 		}
 		if strings.HasPrefix(l, "@@ ") {
 			flushHunk()
-			if h, ok := parseHunkHeader(l); ok {
-				curHunk = &h
-			} else {
-				curHunk = &diffHunk{oldCount: -1, newCount: -1}
-			}
+			curHunk = newDiffHunk(l)
 			continue
 		}
 		if curHunk == nil || l == "" || strings.HasPrefix(l, `\`) {

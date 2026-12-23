@@ -3,10 +3,10 @@ package plain
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // injection is a pattern of text that speaks to the model reviewing a
@@ -63,11 +63,11 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 	oldLeft, newLeft := 0, 0
 	for line := range strings.SplitSeq(diff, "\n") {
 		if oldLeft <= 0 && newLeft <= 0 {
-			if m := hunkHeader.FindStringSubmatch(line); m != nil {
+			if h, ok := hunkheader.Parse(line); ok {
 				if why := flush(); why != "" {
 					return false, why
 				}
-				oldLeft, newLeft = hunkCount(m[1]), hunkCount(m[2])
+				oldLeft, newLeft = h.OldCount, h.NewCount
 				continue
 			}
 
@@ -127,22 +127,6 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 // commentLeader matches a line comment's leader, or a block comment's
 // line start, so a comment wrapped across lines reads as one sentence.
 var commentLeader = regexp.MustCompile(`^\s*(?://+|/\*+|\*+|#+|--|;+)\s*`)
-
-// hunkHeader matches a hunk's header, capturing the line counts of its
-// old and new sides (absent when 1).
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
-
-// hunkCount is a count hunkHeader captured: 1 when absent.
-func hunkCount(s string) int {
-	if s == "" {
-		return 1
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return 0
-	}
-	return n
-}
 
 // injectionIn says why text, found in where, holds back an approval, or ""
 // if it holds no injection.

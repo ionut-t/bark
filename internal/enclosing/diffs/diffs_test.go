@@ -391,6 +391,18 @@ func TestAddedLinesSections(t *testing.T) {
 			want: map[string]map[int]bool{},
 		},
 		{
+			name: "a hunk header number too large to read",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,99999999999999999999 @@\n a\n+x\n",
+			want: map[string]map[int]bool{},
+		},
+		{
+			// The old start isn't used, but a header with a number Bark
+			// can't read isn't trusted for the others.
+			name: "a hunk header's old start too large to read",
+			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -99999999999999999999 +1,2 @@\n a\n+x\n",
+			want: map[string]map[int]bool{},
+		},
+		{
 			name: "function name after the closing @@",
 			diff: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@ func f()\n a\n+x\n",
 			want: map[string]map[int]bool{"a.go": {2: true}},

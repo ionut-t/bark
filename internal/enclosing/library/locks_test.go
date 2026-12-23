@@ -1544,3 +1544,27 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 		assert.Equal(t, "0.2.0", root.Version)
 	})
 }
+
+func TestCargoDiffSections_HunkHeaders(t *testing.T) {
+	unknown := diffHunk{oldCount: -1, newCount: -1}
+	tests := []struct {
+		name   string
+		header string
+		want   diffHunk
+	}{
+		{"all four numbers", "@@ -1,2 +3,4 @@ [dependencies]", diffHunk{oldStart: 1, oldCount: 2, newStart: 3, newCount: 4}},
+		{"missing counts are 1", "@@ -5 +7 @@", diffHunk{oldStart: 5, oldCount: 1, newStart: 7, newCount: 1}},
+		{"zero counts", "@@ -5,0 +7,0 @@", diffHunk{oldStart: 5, newStart: 7}},
+		{"text right after the closing @@", "@@ -5 +7 @@junk", diffHunk{oldStart: 5, oldCount: 1, newStart: 7, newCount: 1}},
+		{"nonsense", "@@ nonsense @@", unknown},
+		{"no closing @@", "@@ -5 +7", unknown},
+		{"a number too large to read", "@@ -5 +7,99999999999999999999 @@", unknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secs := cargoDiffSections("diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n" + tt.header + "\n")
+			require.Len(t, secs, 1)
+			assert.Equal(t, []diffHunk{tt.want}, secs[0].hunks)
+		})
+	}
+}

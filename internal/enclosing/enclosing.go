@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/git"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -431,15 +431,20 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 		}
 
 		if strings.HasPrefix(line, "@@ ") {
-			// Parse hunk header: "@@ -12,5 +12,12 @@"
-			// We look for the "+newStart" part.
-			parts := strings.Split(line, " ")
-			if len(parts) >= 3 {
-				newPart := strings.TrimPrefix(parts[2], "+") // e.g. "12,12" or "12"
-				before, _, _ := strings.Cut(newPart, ",")
-				if startLine, err := strconv.Atoi(before); err == nil {
-					currentLine = startLine - 1 // We'll increment when processing lines
-				}
+			h, ok := hunkheader.Parse(line)
+			if !ok || h.Overflow {
+				// The lines that follow have no known number: leave out the
+				// rest of the file rather than guess.
+				skipFile = true
+				continue
+			}
+
+			// The line before the hunk; processing its lines increments it.
+			// Without new lines (a deletion in a diff without context), the
+			// header's start already is that line.
+			currentLine = h.NewStart
+			if h.NewCount > 0 {
+				currentLine--
 			}
 			continue
 		}

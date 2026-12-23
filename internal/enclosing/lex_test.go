@@ -63,6 +63,19 @@ func TestDeletedAboveLines(t *testing.T) {
 		diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -2,2 +2,2 @@\n-old\n+new\n kept\n"
 		assert.Empty(t, deletedAboveLines(diff)["a.go"])
 	})
+
+	const header = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+
+	// With no new lines, git gives the line before the deletion.
+	t.Run("a deletion without context", func(t *testing.T) {
+		assert.Equal(t, map[string]map[int]bool{"a.go": {3: true}}, deletedAboveLines(header+"@@ -3 +2,0 @@\n-old\n"))
+		assert.Equal(t, map[string]map[int]bool{"a.go": {1: true}}, deletedAboveLines(header+"@@ -1 +0,0 @@\n-old\n"))
+	})
+
+	t.Run("a hunk header that doesn't parse", func(t *testing.T) {
+		assert.Empty(t, deletedAboveLines(header+"@@ nonsense @@\n-old\n"))
+		assert.Empty(t, deletedAboveLines(header+"@@ -1 +99999999999999999999 @@\n-old\n"))
+	})
 }
 
 func TestRustChar(t *testing.T) {

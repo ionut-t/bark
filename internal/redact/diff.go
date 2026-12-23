@@ -2,8 +2,9 @@ package redact
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // Secret is a secret a diff adds.
@@ -85,12 +86,8 @@ func addedLines(diff string) map[int]newSide {
 	// left is how many new-side lines the hunk still has.
 	var next, left int
 	for i, l := range strings.Split(diff, "\n") {
-		if m := hunkLine.FindStringSubmatch(l); m != nil {
-			next, _ = strconv.Atoi(m[1])
-			left = 1
-			if m[2] != "" {
-				left, _ = strconv.Atoi(m[2])
-			}
+		if h, ok := hunkheader.Parse(l); ok {
+			next, left = h.NewStart, h.NewCount
 			continue
 		}
 		if strings.HasPrefix(l, "diff --git ") {

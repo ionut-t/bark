@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 	"github.com/ionut-t/bark/v2/internal/redact"
 )
 
@@ -441,10 +441,7 @@ func commentBody(f findings.Finding, applicable bool) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-var (
-	newFileHeader = regexp.MustCompile(`^\+\+\+ (?:b/)?(.+?)\t?$`)
-	hunkHeader    = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
-)
+var newFileHeader = regexp.MustCompile(`^\+\+\+ (?:b/)?(.+?)\t?$`)
 
 // diffLine is an added or context line of a diff: its text without the
 // diff marker, and the index of the hunk it's in.
@@ -473,11 +470,9 @@ func commentableLines(diff string) map[string]map[int]diffLine {
 			}
 		}
 
-		if m := hunkHeader.FindStringSubmatch(l); m != nil {
+		if h, ok := hunkheader.Parse(l); ok {
 			hunk++
-			oldLeft = count(m[1])
-			newLine, _ = strconv.Atoi(m[2])
-			newLeft = count(m[3])
+			newLine, oldLeft, newLeft = h.NewStart, h.OldCount, h.NewCount
 			continue
 		}
 
@@ -508,13 +503,4 @@ func commentableLines(diff string) map[string]map[int]diffLine {
 	}
 
 	return lines
-}
-
-// count parses a hunk header's line count, which is 1 when omitted.
-func count(s string) int {
-	if s == "" {
-		return 1
-	}
-	n, _ := strconv.Atoi(s)
-	return n
 }

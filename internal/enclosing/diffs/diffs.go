@@ -21,10 +21,11 @@ package diffs
 
 import (
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // NewFilePath extracts the new-side path from a `+++ ` diff header line.
@@ -138,32 +139,16 @@ func MovedFiles(diff string) []Move {
 	return out
 }
 
-// hunkHeader matches a unified hunk header. It doesn't match the combined
-// diff form `@@@ -a -b +c @@@`.
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)`)
-
-// parseHunk reads a hunk header's new start and its old and new line counts,
-// which are 1 when omitted.
-func parseHunk(l string) (start, oldN, newN int, ok bool) {
-	m := hunkHeader.FindStringSubmatch(l)
-	if m == nil {
-		return 0, 0, 0, false
+// parseHunk reads a hunk header as hunkheader.Parse does, but refuses one
+// with a number out of range or text right after its closing @@: the lines
+// of such a hunk are credited to no line number.
+func parseHunk(l string) (hunkheader.Header, bool) {
+	h, ok := hunkheader.Parse(l)
+	if !ok || h.Overflow || h.After != "" && !strings.HasPrefix(h.After, " ") {
+		return hunkheader.Header{}, false
 	}
 
-	count := func(s string) (int, bool) {
-		if s == "" {
-			return 1, true
-		}
-		n, err := strconv.Atoi(s)
-
-		return n, err == nil
-	}
-
-	start, ok1 := count(m[2])
-	oldN, ok2 := count(m[1])
-	newN, ok3 := count(m[3])
-
-	return start, oldN, newN, ok1 && ok2 && ok3 && m[2] != ""
+	return h, true
 }
 
 // section is one file's part of a diff: its headers and its hunks.
@@ -336,14 +321,14 @@ func sections(diff string) []*section {
 				continue
 			}
 
-			start, oldN, newN, ok := parseHunk(l)
+			h, ok := parseHunk(l)
 			if !ok {
 				// Don't credit the lines that follow to a guess.
 				lost = true
 
 				continue
 			}
-			newLine, oldLeft, newLeft = start, oldN, newN
+			newLine, oldLeft, newLeft = h.NewStart, h.OldCount, h.NewCount
 		case strings.HasPrefix(l, "deleted file mode"):
 			cur.deleted = true
 		case strings.HasPrefix(l, "rename from "):
