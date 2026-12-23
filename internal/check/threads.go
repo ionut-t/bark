@@ -266,6 +266,38 @@ func orNil[V any](m map[int]V) map[int]V {
 	return m
 }
 
+// linkThreads turns the verdict on each finding the check kept, but said
+// reports the problem of a thread that's still there, into a drop as a
+// repeat of that thread's point, as if the check had said "Raised before":
+// Apply then sets it aside, or escalates it if it's worse now. The check
+// judges the findings before the threads, so it may see only then that
+// they're the same. The finding must be on the thread's lines.
+func linkThreads(in Input, fs []findings.Finding, verdicts, threads map[int]Verdict) {
+	points := priorPoints(in.Prior)
+	for i, t := range in.Threads {
+		tv := threads[i+1]
+		n := int(tv.Finding)
+		if tv.Verdict != "still" || n < 1 || n > len(fs) || verdicts[n].Verdict != "keep" || !t.holds(fs[n-1]) {
+			continue
+		}
+
+		point := slices.IndexFunc(points, func(p findings.Finding) bool { return priorKey(p) == priorKey(t.Point) })
+		if point < 0 {
+			continue
+		}
+		v := verdicts[n]
+		v.Verdict = "drop"
+		v.Reason = fmt.Sprintf("Raised before (%d): %s", point+1, v.Reason)
+		verdicts[n] = v
+	}
+}
+
+// holds reports whether f is on lines t's code is on now.
+func (t Thread) holds(f findings.Finding) bool {
+	return f.File == t.Point.File && t.Line > 0 && f.Line > 0 &&
+		f.Line <= max(t.EndLine, t.Line) && t.Line <= max(f.EndLine, f.Line)
+}
+
 // withoutRepeated moves the fixed threads whose point a finding was
 // dropped as a repeat of, by the verdicts, to open: the check can't find
 // the point both fixed and raised again, so those threads stay open.

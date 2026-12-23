@@ -805,3 +805,104 @@ func TestPromptShowsThreadSeverity(t *testing.T) {
 
 	assert.Contains(t, Prompt(threadInput(thread), nil), "1. `a.go:4` [low] Nil map: m may be nil. It panics.\n")
 }
+
+// The check may keep a finding as new and then call the thread of the same
+// problem still there. When it says they're the same, the finding is a
+// repeat of the thread's point, not posted a second time.
+func TestRunLinksFindingToThreadStillThere(t *testing.T) {
+	t.Parallel()
+
+	keep := func(severity string) string {
+		return `{"id":1,"verdict":"keep","severity":"` + severity + `","evidence":"m[\"x\"] = 1","reason":"It panics."}`
+	}
+	still := func(finding string) string {
+		return `{"thread":1,"verdict":"still","severity":"low","finding":` + finding + `,"evidence":"m[\"x\"] = 1","reason":"m is written."}`
+	}
+
+	tests := []struct {
+		name        string
+		finding     findings.Finding
+		prior       []findings.Finding
+		output      string
+		wantRepeat  bool
+		wantWorse   bool
+		wantNoStill bool
+	}{
+		{
+			name:       "same problem",
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name:       "number as a string",
+			output:     keep("low") + "\n" + still(`"1"`),
+			wantRepeat: true,
+		},
+		{
+			name:      "same problem, now worse",
+			output:    keep("high") + "\n" + still("1"),
+			wantWorse: true,
+		},
+		{
+			name:   "no finding named",
+			output: keep("low") + "\n" + still("null"),
+		},
+		{
+			name:   "not a number",
+			output: keep("low") + "\n" + still(`"none"`),
+		},
+		{
+			name:   "no such finding",
+			output: keep("low") + "\n" + still("2"),
+		},
+		{
+			name:    "a finding on other lines",
+			finding: findings.Finding{File: "a.go", Line: 1},
+			output:  keep("low") + "\n" + still("1"),
+		},
+		{
+			name:    "a finding in another file",
+			finding: findings.Finding{File: "b.go", Line: 7},
+			output:  keep("low") + "\n" + still("1"),
+		},
+		{
+			name:        "a thread that isn't still there",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"open","finding":1,"reason":"Can't tell."}`,
+			wantNoStill: true,
+		},
+		{
+			name:   "a point the reviews didn't record",
+			prior:  []findings.Finding{{File: "a.go", Line: 4, Title: "Other"}},
+			output: keep("low") + "\n" + still("1"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tt.finding
+			if f.File == "" {
+				f.File, f.Line = "a.go", 7
+			}
+			f.Title, f.Severity = "Map may be nil", findings.Low
+			in := threadInput(nilMapThread())
+			in.Prior = tt.prior
+			if in.Prior == nil {
+				in.Prior = []findings.Finding{{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low, Commit: postedOn}}
+			}
+			calls := 0
+
+			res, err := Run(t.Context(), fakeLLM{output: tt.output, calls: &calls}, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			got := res.Events[0].Finding
+			assert.Equal(t, tt.wantRepeat, got.RaisedBefore != "")
+			assert.Equal(t, tt.wantRepeat, got.Repeats != nil)
+			assert.Equal(t, tt.wantWorse, got.Escalates != nil)
+			assert.Empty(t, got.Doubt)
+			assert.Equal(t, !tt.wantNoStill, res.Still != nil)
+			assert.Empty(t, res.Unreadable)
+		})
+	}
+}

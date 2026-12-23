@@ -107,8 +107,9 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Usage: resp.Usage}, fmt.Errorf("error checking findings: %w", err)
 	}
 
-	outcomes := Apply(in, fs, ParseVerdicts(resp.Content))
-	threadVerdicts := parseThreadVerdicts(resp.Content)
+	verdicts, threadVerdicts := ParseVerdicts(resp.Content), parseThreadVerdicts(resp.Content)
+	linkThreads(in, fs, verdicts, threadVerdicts)
+	outcomes := Apply(in, fs, verdicts)
 	// A verdict Bark couldn't read looks like none at all; say so.
 	unreadable := eachVerdict(resp.Content, func(Verdict) {})
 	unread := unreadableNote(len(unreadable))
@@ -128,7 +129,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage, Unreadable: unreadable}
 	fixed, open, still := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
 	res.Still = still
-	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, ParseVerdicts(resp.Content))
+	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, verdicts)
 	i := 0
 	for j, e := range events {
 		if e.Finding != nil {
@@ -673,13 +674,29 @@ type Verdict struct {
 	ID int `json:"id"`
 	// Thread is the number of the open thread a verdict is on, instead of
 	// ID; its Verdict is "fixed", "still" or "open".
-	Thread   int    `json:"thread"`
-	Verdict  string `json:"verdict"`
-	Severity string `json:"severity"`
+	Thread int `json:"thread"`
+	// Finding is, on a thread still there, the number of the finding that
+	// reports the same problem, or 0.
+	Finding  findingNumber `json:"finding"`
+	Verdict  string        `json:"verdict"`
+	Severity string        `json:"severity"`
 	// Suggestion is "ok" or "broken" for a kept finding (or a "Raised before" drop) with a suggestion.
 	Suggestion string `json:"suggestion"`
 	Evidence   string `json:"evidence"`
 	Reason     string `json:"reason"`
+}
+
+// findingNumber is a finding's number, or 0 for anything that isn't one: it
+// only adds to a verdict, so a bad one mustn't make the rest unreadable.
+type findingNumber int
+
+func (n *findingNumber) UnmarshalJSON(b []byte) error {
+	i, err := strconv.Atoi(strings.Trim(string(b), `"`))
+	if err != nil {
+		i = 0
+	}
+	*n = findingNumber(i)
+	return nil
 }
 
 // ParseVerdicts reads the check's output: JSON Lines, or a JSON array of
