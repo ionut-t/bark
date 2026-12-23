@@ -1095,7 +1095,10 @@ func TestRunFindingKeepsItsFirstThread(t *testing.T) {
 			res, err := Run(t.Context(), client, in, []findings.Event{{Finding: &f}}, nil)
 
 			require.NoError(t, err)
-			assert.Equal(t, "T1", res.Events[0].Finding.Thread)
+			assert.Len(t, res.Still, 2, "both threads could take the finding")
+			got := res.Events[0].Finding
+			assert.NotEmpty(t, got.RaisedBefore)
+			assert.Equal(t, "T1", got.Thread)
 		})
 	}
 }
