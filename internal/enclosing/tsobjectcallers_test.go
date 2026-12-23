@@ -362,6 +362,54 @@ func TestRelated_CallersFollowTheLibraryCallsValue(t *testing.T) {
 			want:  []string{"viaDefault"},
 		},
 		{
+			name:  "this in another argument",
+			store: "mount({\n    add(x) {\n      return x;\n    },\n}, {\n    run() {\n      this.add(1);\n    },\n});\n",
+		},
+		{
+			name: "a field set after the call",
+			store: "export class Page {\n  early() {\n    this.store?.add(1);\n    this.store = " + made + ";\n  }\n\n" +
+				"  viaField() {\n    this.store.add(1);\n  }\n}\n",
+			want: []string{"viaField"},
+		},
+		{
+			name: "cleared or deleted before the call",
+			store: "const o = { store: " + made + " };\n" + fn("viaCleared", "o.store.add = null;\n  o.store.add?.(1);") +
+				fn("viaDeleted", "delete o.store;\n  o.store?.add(1);") + fn("clear", "o.store = null;") + fn("viaStore", "o.store.add(1);"),
+			want: []string{"viaStore"},
+		},
+		{
+			name: "spread into another object",
+			store: "const s = { items: old, ..." + made + ", list: [] };\n" + fn("viaSpread", "s.add(1);") +
+				fn("viaBefore", "s.items.add(1);") + fn("viaAfter", "s.list.add(1);"),
+			want: []string{"viaSpread"},
+		},
+		{
+			name:  "replaced after a spread",
+			store: "const s = { ..." + made + ", add: old };\n" + fn("viaReplaced", "s.add(1);"),
+		},
+		{
+			name: "selectors of another value",
+			store: "const useStore = " + made + ";\n" + fn("viaPattern", "const add = useStore(({ items }) => items.add);\n  add(1);") +
+				fn("viaRebound", "const add = useStore((s) => {\n    s = c;\n    return s.add;\n  });\n  add(1);"),
+		},
+		{
+			name: "names in the object",
+			store: "const s = reactive({\n    add(x) {\n      return x;\n    },\n    reset() {\n      const local = { actions: [] };\n      local.actions = [];\n    },\n" +
+				"    data() {\n      return { items: [] };\n    },\n    0: old,\n});\n" +
+				fn("viaActions", "s.actions.add(1);") + fn("viaItems", "s.items.add(1);") + fn("viaZero", "s[0].add(1);"),
+			want: []string{"viaActions"},
+		},
+		{
+			name:  "a member starting with a digit",
+			store: "const s = " + made + ";\n" + fn("viaDigit", "s['2fa'].add(1);") + fn("viaIndex", "s[2].add(1);"),
+			want:  []string{"viaDigit"},
+		},
+		{
+			name:  "a quoted getter",
+			store: "const o = {\n  get 'store'() {\n    return " + made + ";\n  },\n};\n" + fn("viaGetter", "o.store.add(1);"),
+			want:  []string{"viaGetter"},
+		},
+		{
 			name:  "a namespace exported again",
 			store: "export const store = " + made + ";\n",
 			files: fakeRepo{

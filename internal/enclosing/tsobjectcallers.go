@@ -40,9 +40,11 @@ import (
 // the call's result, also through the expression around it. These are left
 // out, as any value Bark can't follow is:
 //   - a parameter, a dynamic import, a CommonJS export, a global's member;
-//   - a variable or property set again, unless after the read in the same
-//     function (loops aren't read), and so one set apart from its
-//     declaration (let s; beforeEach(() => { s = useStore(); }));
+//   - a variable or property set again, even if to the result last, unless
+//     after the read in the same function (loops aren't read), and so one
+//     set apart from its declaration (let s; beforeEach(() => { s =
+//     useStore(); }));
+//   - a variable put in an object or array (const o = { store });
 //   - a local read in a function above its declaration;
 //   - a result passed to another function, or a class extends or is
 //     decorated with;
@@ -54,7 +56,8 @@ import (
 //     useStore()): callers are searched by the method's name.
 //
 // A property set from another file, or through another name of its object,
-// isn't seen.
+// isn't seen, nor is a promise told from its value: an async function's
+// result is taken to be awaited.
 
 // tsPath is what is read from a value, in order: member names, tsCalled for
 // its result when called, an array's index, and tsAnyKey for a member that
@@ -137,10 +140,25 @@ func (v tsName) from(path tsPath) (tsRoot, bool) {
 	return root, root.name != ""
 }
 
-// tsSet is an assignment at at to a member of a name or of this.
+// tsSet is an assignment at at to a member of a name or of this. cleared
+// reports one that is deleted, or set to null or undefined: often when its
+// owner is done with it, so only a read after it in the same function sees
+// that.
 type tsSet struct {
-	root tsRoot
-	at   pos
+	root    tsRoot
+	at      pos
+	cleared bool
+}
+
+// hides reports whether m, in f, sets what path reads at read to something
+// else than o's result, o being a call in the file p.
+func (m tsSet) hides(f *parsedFile, path tsPath, read pos, p string, o *tsLibraryObject) bool {
+	switch {
+	case !path.mayRead(m.root.path), f.before(read, m.at), f.path == p && slices.Contains(o.sets, m.at):
+		return false
+	}
+
+	return !m.cleared || f.before(m.at, read)
 }
 
 // tsRoot is the name an expression starts with, or this, and what the
@@ -172,6 +190,10 @@ type tsLibraryObject struct {
 	// extent the call's.
 	callee call
 	extent scope
+	// arg is where the argument with the object starts, and method the
+	// name of its member the call was read for.
+	arg    pos
+	method string
 	// place is where in the value of the declaration at holder the result
 	// is, or, for isDefault, in the file's default export.
 	place     tsPlace
@@ -183,9 +205,11 @@ type tsLibraryObject struct {
 	fields []tsField
 	// sets are the assignments that hold the call.
 	sets []pos
-	// keys are the names of all properties in the object passed, and within
-	// those the object with the method is under.
+	// keys are the names of all properties in the object passed, others
+	// those of the objects its result is spread into, and within those the
+	// object with the method is under.
 	keys   map[string]bool
+	others []string
 	within []string
 }
 
@@ -229,12 +253,19 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 	switch t {
 	case "assignment_expression", "augmented_assignment_expression":
 		right := n.ChildByFieldName("right", lang)
-		if right != nil && (right.Type(lang) == "null" || right.Type(lang) == "undefined") {
-			return // cleared: no call reaches that
+		cleared := right != nil && (right.Text(src) == "null" || right.Text(src) == "undefined")
+		if root := readTSRoot(n.ChildByFieldName("left", lang), lang, src); len(root.path) > 0 {
+			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n), cleared: cleared})
+		}
+		return
+
+	case "unary_expression":
+		if !imports.HasToken(n, "delete", lang) {
+			return
 		}
 
-		if root := readTSRoot(n.ChildByFieldName("left", lang), lang, src); len(root.path) > 0 {
-			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n)})
+		if root := readTSRoot(n.ChildByFieldName("argument", lang), lang, src); len(root.path) > 0 {
+			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n), cleared: true})
 		}
 		return
 
@@ -480,34 +511,29 @@ func selectedPath(n *node, lang *gotreesitter.Language, src []byte) tsPath {
 		param = args[0].ChildByFieldName("parameters", lang)
 	}
 
-	ids := boundParams(param, lang, src)
+	if param != nil && param.Type(lang) != "identifier" { // (s) => s.add, (s: Store) => s.add
+		ps := namedChildren(param)
+		if len(ps) != 1 {
+			return nil
+		}
+
+		param = ps[0]
+		if p := param.ChildByFieldName("pattern", lang); p != nil {
+			param = p
+		}
+	}
+
+	if body := args[0].ChildByFieldName("body", lang); param == nil || param.Type(lang) != "identifier" ||
+		body == nil || (body.Type(lang) == "statement_block" && len(namedChildren(body)) != 1) {
+		return nil
+	}
+
 	root := readTSRoot(returned(args[0], lang), lang, src)
-	if len(ids) != 1 || root.name != ids[0] || slices.Contains(root.path, tsCalled) {
+	if root.name != param.Text(src) || slices.Contains(root.path, tsCalled) {
 		return nil
 	}
 
 	return root.path
-}
-
-// boundParams returns the names an arrow function's parameters bind.
-func boundParams(n *node, lang *gotreesitter.Language, src []byte) []string {
-	if n == nil {
-		return nil
-	}
-
-	if n.Type(lang) == "identifier" {
-		return []string{n.Text(src)}
-	}
-
-	var out []string
-	for _, c := range namedChildren(n) {
-		if p := c.ChildByFieldName("pattern", lang); p != nil { // TypeScript's grammar
-			c = p
-		}
-		out = append(out, boundNames(c, lang, src)...)
-	}
-
-	return out
 }
 
 // readLibraryObject returns the call the object literal with the member n is
@@ -565,6 +591,8 @@ climb:
 	o := &tsLibraryObject{
 		callee: c,
 		extent: scopeOf(called),
+		arg:    startPos(arg),
+		method: propertyName(n, lang, src),
 		keys:   f.keysIn(arg, lang, src),
 		within: within,
 	}
@@ -586,17 +614,16 @@ func (f *parsedFile) keysIn(n *node, lang *gotreesitter.Language, src []byte) ma
 	keys := map[string]bool{}
 	var walk func(n *node)
 	walk = func(n *node) {
-		var key *node
-		switch n.Type(lang) {
-		case "pair":
-			key = n.ChildByFieldName("key", lang)
-		case "method_definition":
-			key = n.ChildByFieldName("name", lang)
-		case "shorthand_property_identifier":
-			key = n
+		t := n.Type(lang)
+		if name := propertyName(n, lang, src); name != "" {
+			keys[name] = true
 		}
-		if key != nil {
-			keys[strings.Trim(key.Text(src), "'\"")] = true
+
+		if funcScopes[famJS][t] { // state: () => ({ items: [] })
+			if v := returned(n, lang); v != nil {
+				walk(v)
+			}
+			return
 		}
 
 		for _, c := range namedChildren(n) {
@@ -611,6 +638,47 @@ func (f *parsedFile) keysIn(n *node, lang *gotreesitter.Language, src []byte) ma
 	f.tsKeys[at] = keys
 
 	return keys
+}
+
+// propertyName returns the name of the property n of an object literal, or
+// "".
+func propertyName(n *node, lang *gotreesitter.Language, src []byte) string {
+	switch n.Type(lang) {
+	case "pair":
+		n = n.ChildByFieldName("key", lang)
+	case "method_definition":
+		n = n.ChildByFieldName("name", lang)
+	case "shorthand_property_identifier":
+	default:
+		return ""
+	}
+
+	if n == nil || n.Type(lang) == "computed_property_name" {
+		return ""
+	}
+
+	return strings.Trim(n.Text(src), "'\"")
+}
+
+// readSpread records in o the properties around the spread n of its result
+// in an object literal. It reports false when one after it replaces the
+// method, or may.
+func (o *tsLibraryObject) readSpread(n *node, lang *gotreesitter.Language, src []byte) bool {
+	after := false
+	for _, c := range namedChildren(n.Parent()) {
+		if scopeOf(c) == scopeOf(n) {
+			after = true
+			continue
+		}
+
+		name := propertyName(c, lang, src)
+		if after && (name == "" || name == o.method) {
+			return false
+		}
+		o.others = append(o.others, name)
+	}
+
+	return true
 }
 
 // addHolder records in o that the expression n, a name, a field of this or
@@ -643,7 +711,12 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 	for p := f.parent(n); p != nil; n, p = p, f.parent(p) {
 		t := p.Type(lang)
 		switch {
-		case tsWrappers[t], t == "object", t == "spread_element":
+		case tsWrappers[t], t == "spread_element":
+
+		case t == "object":
+			if n.Type(lang) == "spread_element" && !o.readSpread(n, lang, src) {
+				return
+			}
 
 		case t == "binary_expression":
 			op, right := p.ChildByFieldName("operator", lang), p.ChildByFieldName("right", lang)
@@ -730,9 +803,9 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 				}
 
 				if up := f.parent(fn); up != nil && up.Type(lang) == "object" {
-					within(name.Text(src))
+					within(propertyName(fn, lang, src))
 				} else {
-					o.fields = append(o.fields, tsField{name: name.Text(src), static: imports.HasToken(fn, "static", lang), place: place})
+					o.fields = append(o.fields, tsField{name: propertyName(fn, lang, src), static: imports.HasToken(fn, "static", lang), place: place})
 					return
 				}
 
@@ -754,7 +827,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 				name = p.ChildByFieldName("property", lang) // JavaScript's grammar
 			}
 			if name != nil {
-				o.fields = append(o.fields, tsField{name: name.Text(src), static: imports.HasToken(p, "static", lang), place: place})
+				o.fields = append(o.fields, tsField{name: strings.Trim(name.Text(src), "'\""), static: imports.HasToken(p, "static", lang), place: place})
 			}
 			return
 
@@ -888,13 +961,16 @@ func (o *tsLibraryObject) reads(p tsPlace, path tsPath, name string) bool {
 	}
 
 	return !slices.ContainsFunc(all[:len(all)-1], func(k string) bool {
-		switch {
-		case k == tsCalled || k == "0": // const [state, setState] = createStore({ ... })
+		if k == tsCalled {
 			return false
-		case k == tsAnyKey || k[0] >= '1' && k[0] <= '9':
+		}
+
+		if k == tsAnyKey || slices.Contains(o.others, k) || (o.keys[k] && !slices.Contains(o.within, k)) {
 			return true
 		}
-		return o.keys[k] && !slices.Contains(o.within, k)
+
+		i, err := strconv.Atoi(k)
+		return err == nil && i != 0 // const [state, setState] = createStore({ ... })
 	})
 }
 
@@ -908,7 +984,7 @@ func (f *parsedFile) thisReaches(root tsRoot, d decl, o *tsLibraryObject) bool {
 		return false
 	}
 
-	if s.library != nil && s.library.extent == o.extent {
+	if s.library != nil && s.library.extent == o.extent && s.library.arg == o.arg {
 		prop, own := s.props[d.name]
 		return len(root.path) == 1 && root.path[0] == d.name && (!own || prop.at == d.at)
 	}
@@ -921,7 +997,7 @@ func (f *parsedFile) thisReaches(root tsRoot, d decl, o *tsLibraryObject) bool {
 	static := f.isStatic(root.at)
 
 	if slices.ContainsFunc(f.tsSets, func(m tsSet) bool {
-		if m.root.name != "this" || slices.Contains(o.sets, m.at) || !root.path.mayRead(m.root.path) || f.before(root.at, m.at) {
+		if m.root.name != "this" || !m.hides(f, root.path, root.at, d.path, o) {
 			return false
 		}
 		in, ok := f.thisAt(m.root.at)
@@ -977,7 +1053,7 @@ func (f *parsedFile) setAgain(v tsName, read pos, p string, o *tsLibraryObject) 
 // other than after that or to o's result, o being a call in the file p.
 func (f *parsedFile) memberSet(v tsName, path tsPath, read pos, p string, o *tsLibraryObject) bool {
 	return slices.ContainsFunc(f.tsSets, func(m tsSet) bool {
-		if m.root.name != v.name || f.path == p && slices.Contains(o.sets, m.at) || !path.mayRead(m.root.path) || f.before(read, m.at) {
+		if m.root.name != v.name || !m.hides(f, path, read, p, o) {
 			return false
 		}
 
