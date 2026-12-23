@@ -114,12 +114,13 @@ func (s Still) raises() bool {
 }
 
 // Reply replies on the open threads whose points the review's findings
-// repeat, or the check found still there, with something new to say. span finds the threads' lines now.
+// repeat, or the check found still there, with something new to say. span
+// finds the threads' lines now.
 //
 // A finding whose reply failed is left as it was, to go in the review. The
 // errors, those of span too, are joined.
-func Reply(ctx context.Context, p ReplyParams, span Span) (Replies, error) {
-	return replyOnThreads(ctx, github.New(), p, span)
+func Reply(ctx context.Context, params ReplyParams, span Span) (Replies, error) {
+	return replyOnThreads(ctx, github.New(), params, span)
 }
 
 func replyOnThreads(ctx context.Context, gh client, params ReplyParams, span Span) (Replies, error) {
@@ -128,54 +129,54 @@ func replyOnThreads(ctx context.Context, gh client, params ReplyParams, span Spa
 	if !commitHash.MatchString(scope.Head) {
 		return out, nil
 	}
-	plan, err := planReplies(params, span)
+	plan, unmatched, err := planReplies(params, span)
 	if len(plan) == 0 {
 		return out, err
 	}
 	errs := []error{err}
 
 	out.Events = slices.Clone(events)
-	only := !params.NeedReview && !scope.Partial && onlyReplies(events, plan)
-	for i, p := range plan {
-		s := p.said
-		s.Commit = scope.Head
+	only := !params.NeedReview && !scope.Partial && !unmatched && onlyReplies(events, plan)
+	for i, planned := range plan {
+		record := planned.said
+		record.Commit = scope.Head
 		// Only the last reply, once the others are posted: if one fails,
 		// the review is posted and records the head itself.
 		last := only && i == len(plan)-1 && len(out.Threads) == i
 		if last {
-			s.Head, s.Base = scope.Head, scope.Base
+			record.Head, record.Base = scope.Head, scope.Base
 		}
 
-		if err := gh.Reply(ctx, p.thread.pull, p.thread.Comment, p.body(s)); err != nil {
-			errs = append(errs, fmt.Errorf("failed to reply on the thread of %q: %w", p.thread.Point.Title, err))
+		if err := gh.Reply(ctx, planned.thread.pull, planned.thread.Comment, planned.body(record)); err != nil {
+			errs = append(errs, fmt.Errorf("failed to reply on the thread of %q: %w", planned.thread.Point.Title, err))
 			continue
 		}
-		if p.finding != nil {
-			f := *p.finding
+		for _, i := range planned.events {
+			f := *events[i].Finding
 			f.Replied = true
-			out.Events[p.event].Finding = &f
+			out.Events[i].Finding = &f
 		}
-		out.Threads = append(out.Threads, p.thread)
+		out.Threads = append(out.Threads, planned.thread)
 		out.NoReview = last
 	}
 	return out, errors.Join(errs...)
 }
 
-// ReplyCommits returns the commits Reply compares with the head for p: those
-// of the threads still there, or whose points p's events may repeat.
-func ReplyCommits(p ReplyParams) []string {
+// ReplyCommits returns the commits Reply compares with the head: those of
+// the threads still there, or whose points the review's events may repeat.
+func ReplyCommits(params ReplyParams) []string {
 	var commits []string
-	for _, s := range p.Still {
-		if commit, _, _ := s.Thread.lastSaid(); !slices.Contains(commits, commit) {
+	for _, still := range params.Still {
+		if commit, _, _ := still.Thread.lastSaid(); !slices.Contains(commits, commit) {
 			commits = append(commits, commit)
 		}
 	}
-	for _, e := range p.Events {
+	for _, e := range params.Events {
 		point := earlierPoint(e.Finding)
 		if point == nil {
 			continue
 		}
-		for _, t := range p.History.replyThreads() {
+		for _, t := range params.History.replyThreads() {
 			if commit, _, _ := t.lastSaid(); samePoint(t.Point, *point) && !slices.Contains(commits, commit) {
 				commits = append(commits, commit)
 			}
@@ -184,112 +185,171 @@ func ReplyCommits(p ReplyParams) []string {
 	return commits
 }
 
-// plannedReply is a reply to post on thread: for finding, the event's by
-// index, or, when that's nil, for reason, the check's.
+// plannedReply is a reply to post on thread: for finding, or, when that's
+// nil, for reason, the check's.
 type plannedReply struct {
-	event   int
+	thread  Thread
 	finding *findings.Finding
 	reason  string
-	thread  Thread
+	// events are the indexes of the events the reply covers: every finding
+	// of the thread's point.
+	events []int
 	// said is what it records, without the commits.
 	said said
 }
 
-// body is the reply, which records s.
-func (p plannedReply) body(s said) string {
-	if p.finding != nil {
-		return stillBody(*p.finding, s)
+// body is the reply, with record in it.
+func (p plannedReply) body(record said) string {
+	if p.finding == nil {
+		return stillStart(record, p.thread.Point.Severity) + quotedReason(p.reason)
 	}
-	return stillStart(s, p.thread.Point.Severity) + quotedReason(p.reason)
+
+	f := *p.finding
+	if record.Severity != "" {
+		f.Severity = findings.Severity(record.Severity)
+		if f.Escalates == nil {
+			f.Escalates = &p.thread.Point
+		}
+	}
+	return stillBody(f, record)
 }
 
-func planReplies(p ReplyParams, span Span) ([]plannedReply, error) {
+// threadNews is what a run found of one open thread's point.
+type threadNews struct {
+	thread Thread
+	// changed is whether the thread's lines changed since Bark last said
+	// something there.
+	changed bool
+	// events are the indexes of the findings that repeat the point.
+	events []int
+	// still is what the check said of the thread, if it's still there, and
+	// line and end where its lines are now.
+	still     *Still
+	line, end int
+}
+
+// planReplies returns the replies to post, one a thread at most, and whether
+// a repeat has no thread it belongs to: only the review shows it.
+func planReplies(params ReplyParams, span Span) (plan []plannedReply, unmatched bool, err error) {
+	news, unmatched, err := findNews(params, span)
+	for _, n := range news {
+		if reply, ok := n.reply(params.Events); ok {
+			plan = append(plan, reply)
+		}
+	}
+	return plan, unmatched, err
+}
+
+// findNews gathers what the run says of each open thread, in the order it's
+// said.
+func findNews(params ReplyParams, span Span) (news []*threadNews, unmatched bool, err error) {
 	var open []Thread
-	for _, t := range p.History.replyThreads() {
-		if !slices.ContainsFunc(p.Resolved, func(r Thread) bool { return r.ID == t.ID }) {
+	for _, t := range params.History.replyThreads() {
+		if !slices.ContainsFunc(params.Resolved, func(r Thread) bool { return r.ID == t.ID }) {
 			open = append(open, t)
 		}
 	}
+	newsOf := func(t Thread) *threadNews {
+		if i := slices.IndexFunc(news, func(n *threadNews) bool { return n.thread.ID == t.ID }); i >= 0 {
+			return news[i]
+		}
+		return nil
+	}
 
-	var plan []plannedReply
 	var errs []error
 	addErr := func(err error) {
-		if !slices.ContainsFunc(errs, func(o error) bool { return o.Error() == err.Error() }) {
+		if err != nil && !slices.ContainsFunc(errs, func(o error) bool { return o.Error() == err.Error() }) {
 			errs = append(errs, err)
 		}
 	}
-	used := map[string]bool{}
-	// A thread gets one reply a run; the escalations come first, as they
-	// say more than that the point is still there.
-	for _, escalations := range []bool{true, false} {
-		for i, e := range p.Events {
-			point := earlierPoint(e.Finding)
-			if point == nil || (e.Finding.Escalates != nil) != escalations {
-				continue
-			}
-			t, changed, err := threadOf(*e.Finding, *point, open, p.History.Findings, span)
-			if err != nil {
-				addErr(err)
-			}
-			if t == nil || used[t.ID] {
-				continue
-			}
-			if !escalations && (!changed || e.Finding.Line <= 0) {
-				continue
-			}
-			used[t.ID] = true
 
-			s := said{Line: e.Finding.Line, EndLine: e.Finding.EndLine}
-			if escalations {
-				s.Severity = severityName(e.Finding.Severity)
-			}
-			plan = append(plan, plannedReply{event: i, finding: e.Finding, thread: *t, said: s})
+	// The points of escalations without a thread: the review posts those as
+	// comments, which a reply would only repeat.
+	var posted []findings.Finding
+	for i, e := range params.Events {
+		point := earlierPoint(e.Finding)
+		if point == nil {
+			continue
 		}
-	}
-
-	// What the review missed. The findings' replies say more.
-	for _, still := range p.Still {
-		t := still.Thread
-		if used[t.ID] || !slices.ContainsFunc(open, func(o Thread) bool { return o.ID == t.ID }) || escalatedInReview(p.Events, plan, t) {
+		t, changed, err := threadOf(*e.Finding, *point, open, params.History.Findings, span)
+		addErr(err)
+		if t == nil {
+			if e.Finding.Escalates != nil {
+				posted = append(posted, *point)
+			} else {
+				unmatched = true
+			}
 			continue
 		}
 
-		commit, line, end := t.lastSaid()
-		var s said
-		changed := false
-		if line > 0 {
-			var err error
-			s.Line, s.EndLine, changed, err = span(commit, t.Point.File, line, end)
-			if err != nil {
-				addErr(err)
-				s.Line, s.EndLine, changed = 0, 0, false
-			}
+		n := newsOf(*t)
+		if n == nil {
+			n = &threadNews{thread: *t, changed: changed}
+			news = append(news, n)
 		}
-		if still.raises() {
-			s.Severity = severityName(still.Severity)
-		} else if !changed {
+		n.events = append(n.events, i)
+	}
+
+	for _, still := range params.Still {
+		n := newsOf(still.Thread)
+		if n == nil {
+			isOpen := slices.ContainsFunc(open, func(t Thread) bool { return t.ID == still.Thread.ID })
+			if !isOpen || slices.ContainsFunc(posted, func(f findings.Finding) bool { return samePoint(f, still.Thread.Point) }) {
+				continue
+			}
+			n = &threadNews{thread: still.Thread}
+			news = append(news, n)
+		}
+		n.still = &still
+
+		commit, line, end := n.thread.lastSaid()
+		if line <= 0 {
 			continue
 		}
-
-		used[t.ID] = true
-		plan = append(plan, plannedReply{event: -1, reason: still.Reason, thread: t, said: s})
+		start, newEnd, changed, err := span(commit, n.thread.Point.File, line, end)
+		if err != nil {
+			addErr(err)
+			continue
+		}
+		n.line, n.end, n.changed = start, newEnd, changed
 	}
-	return plan, errors.Join(errs...)
+	return news, unmatched, errors.Join(errs...)
 }
 
-// escalatedInReview reports whether a finding of events that plan has no
-// reply for raises t's point at a higher severity: it's posted as a comment
-// of its own, which a reply on t would only repeat.
-func escalatedInReview(events []findings.Event, plan []plannedReply, t Thread) bool {
-	for i, e := range events {
-		if e.Finding == nil || e.Finding.SetAside() || e.Finding.Escalates == nil || !samePoint(t.Point, *e.Finding.Escalates) {
-			continue
-		}
-		if !slices.ContainsFunc(plan, func(p plannedReply) bool { return p.event == i }) {
-			return true
+// reply returns the reply for n, or false when there's nothing new to say:
+// the thread's lines didn't change, and nothing found the point more severe.
+// The most severe finding says it, at the highest severity found.
+func (n *threadNews) reply(events []findings.Event) (plannedReply, bool) {
+	out := plannedReply{thread: n.thread, events: n.events}
+
+	var severity findings.Severity
+	for _, i := range n.events {
+		f := events[i].Finding
+		switch {
+		case f.Escalates != nil:
+			if severity == "" || f.Severity.Raises(severity) {
+				out.finding, severity = f, f.Severity
+			}
+		case severity == "" && out.finding == nil && f.Line > 0:
+			out.finding = f
 		}
 	}
-	return false
+
+	if n.still != nil {
+		out.reason = n.still.Reason
+		if n.still.raises() && (severity == "" || n.still.Severity.Raises(severity)) {
+			severity = n.still.Severity
+		}
+	}
+	if (out.finding == nil && n.still == nil) || (severity == "" && !n.changed) {
+		return plannedReply{}, false
+	}
+
+	out.said = said{Line: n.line, EndLine: n.end, Severity: severityName(severity)}
+	if out.finding != nil {
+		out.said.Line, out.said.EndLine = out.finding.Line, out.finding.EndLine
+	}
+	return out, true
 }
 
 func severityName(s findings.Severity) string {
@@ -318,8 +378,8 @@ func earlierPoint(f *findings.Finding) *findings.Finding {
 // the point's.
 func threadOf(f, point findings.Finding, open []Thread, prior []findings.Finding, span Span) (*Thread, bool, error) {
 	raised := 0
-	for _, p := range prior {
-		if samePoint(p, point) && !p.Fixed && p.Doubt == "" {
+	for _, earlier := range prior {
+		if samePoint(earlier, point) && !earlier.Fixed && earlier.Doubt == "" {
 			raised++
 		}
 	}
@@ -373,7 +433,7 @@ func onlyReplies(events []findings.Event, plan []plannedReply) bool {
 		if e.Finding == nil || e.Finding.SetAside() {
 			continue
 		}
-		if !slices.ContainsFunc(plan, func(p plannedReply) bool { return p.event == i }) {
+		if !slices.ContainsFunc(plan, func(planned plannedReply) bool { return slices.Contains(planned.events, i) }) {
 			return false
 		}
 	}
@@ -396,38 +456,38 @@ func (t Thread) lastSaid() (commit string, line, end int) {
 	return t.Point.Commit, t.Point.Line, max(t.Point.EndLine, t.Point.Line)
 }
 
-// stillBody is the reply for f, which records s. A suggestion is shown as
+// stillBody is the reply for f, with record in it. A suggestion is shown as
 // plain code: GitHub would apply it to the lines the thread was started on.
-func stillBody(f findings.Finding, s said) string {
+func stillBody(f findings.Finding, record said) string {
 	var earlier findings.Severity
 	if f.Escalates != nil {
 		earlier = f.Escalates.Severity
 	}
 
 	f.Escalates = nil
-	return stillStart(s, earlier) + commentBody(f, false)
+	return stillStart(record, earlier) + commentBody(f, false)
 }
 
-// stillStart starts a reply that records s: that the point is still there,
-// where, and if s raises its severity, that it was earlier.
-func stillStart(s said, earlier findings.Severity) string {
+// stillStart starts a reply with record in it: that the point is still
+// there, where, and if record raises its severity, what it was earlier.
+func stillStart(record said, earlier findings.Severity) string {
 	// json.Marshal escapes < and >, so nothing can end the comment early.
-	record, _ := json.Marshal(s)
+	encoded, _ := json.Marshal(record)
 
 	where := ""
 	switch {
-	case s.EndLine > s.Line && s.Line > 0:
-		where = fmt.Sprintf(", now on lines %d-%d", s.Line, s.EndLine)
-	case s.Line > 0:
-		where = fmt.Sprintf(", now on line %d", s.Line)
+	case record.EndLine > record.Line && record.Line > 0:
+		where = fmt.Sprintf(", now on lines %d-%d", record.Line, record.EndLine)
+	case record.Line > 0:
+		where = fmt.Sprintf(", now on line %d", record.Line)
 	}
 
-	head := s.Commit[:min(shortHash, len(s.Commit))]
+	head := record.Commit[:min(shortHash, len(record.Commit))]
 	still := fmt.Sprintf("Still there after `%s`%s.", head, where)
-	if s.Severity != "" {
+	if record.Severity != "" {
 		still = fmt.Sprintf("Still there at `%s`%s, and worse than first raised: %s, not %s.",
-			head, where, s.Severity, severityName(earlier))
+			head, where, record.Severity, severityName(earlier))
 	}
 
-	return stillMarker + string(record) + " -->\n" + still + "\n\n"
+	return stillMarker + string(encoded) + " -->\n" + still + "\n\n"
 }

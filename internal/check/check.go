@@ -63,8 +63,8 @@ type Result struct {
 	// they stay open: the check's reason, or why Bark didn't accept its
 	// verdict.
 	Open map[int]string
-	// Still are the threads of Open whose code changed and whose problem
-	// the check found still there, by index.
+	// Still are the threads of Open whose problem the check found still
+	// there, by index.
 	Still map[int]Still
 	// Usage is the check call's token usage, if the provider reported it
 	// (also on a failed call, which may still be billed).
@@ -108,7 +108,6 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 	}
 
 	verdicts, threadVerdicts := ParseVerdicts(resp.Content), parseThreadVerdicts(resp.Content)
-	linkThreads(in, fs, verdicts, threadVerdicts)
 	outcomes := Apply(in, fs, verdicts)
 	// A verdict Bark couldn't read looks like none at all; say so.
 	unreadable := eachVerdict(resp.Content, func(Verdict) {})
@@ -129,6 +128,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage, Unreadable: unreadable}
 	fixed, open, still := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
 	res.Still = still
+	linkThreads(in, fs, outcomes, verdicts, threadVerdicts, still)
 	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, verdicts)
 	i := 0
 	for j, e := range events {
@@ -911,12 +911,7 @@ type Outcome struct {
 // point's. A repeat of a dismissed point stays dismissed, whatever its
 // severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
-	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
-	if len(in.ReviewCode) > 0 {
-		var review corpus
-		review.addMasked(in.ReviewCode)
-		code = code.with(review)
-	}
+	code := in.evidence(fs)
 	points := priorPoints(in.Prior)
 	out := make([]Outcome, len(fs))
 	for i, f := range fs {
@@ -927,51 +922,7 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 		case v.Verdict != "keep":
 			out[i] = Outcome{Finding: f, Reason: v.Reason}
 			if p, ok := raisedBefore(v.Reason, f, points); ok {
-				point := fmt.Sprintf("%s (`%s`)", oneLine(p.Title), location(p))
-				s := findings.Severity(v.Severity)
-				switch {
-				case p.Dismissed != "":
-					out[i].Dismissed = point
-				case isScale(s) && s.Raises(p.Severity) && code.contains(v.Evidence):
-					f.Severity = s
-					if v.Suggestion == "broken" {
-						f.Suggestion, f.Original = "", ""
-					}
-					p.Escalates = nil
-					f.Escalates = &p
-					out[i] = Outcome{
-						Finding: f,
-						Kept:    true,
-						Reason:  v.Reason,
-					}
-				default:
-					// A repeat takes the check's severity if it's no higher
-					// than the earlier point's (raising the review's
-					// severity needs evidence), or only lowers the
-					// finding's when the earlier point has no known
-					// severity; otherwise it's capped at the earlier
-					// point's.
-					if isScale(p.Severity) {
-						withinEarlier := isScale(s) && !s.Raises(p.Severity)
-						needsEvidence := s.Raises(f.Severity)
-
-						if withinEarlier && (!needsEvidence || code.contains(v.Evidence)) {
-							f.Severity = s
-						} else if f.Severity.Raises(p.Severity) {
-							f.Severity = p.Severity
-						}
-					} else if isScale(s) && f.Severity.Raises(s) {
-						f.Severity = s
-					}
-
-					out[i] = Outcome{
-						Finding:      f,
-						Reason:       v.Reason,
-						RaisedBefore: point,
-						RaisedAt:     p.Severity,
-						Repeats:      &p,
-					}
-				}
+				out[i] = repeatOutcome(f, v, p, code)
 			}
 		case !code.contains(v.Evidence):
 			out[i] = Outcome{Finding: f, Reason: "the check couldn't quote code that backs it"}
@@ -986,6 +937,65 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 		}
 	}
 	return out
+}
+
+// evidence is the code a verdict on one of findings may quote.
+func (in Input) evidence(fs []findings.Finding) corpus {
+	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
+	if len(in.ReviewCode) > 0 {
+		var review corpus
+		review.addMasked(in.ReviewCode)
+		code = code.with(review)
+	}
+
+	return code
+}
+
+// repeatOutcome is the outcome of a finding that repeats point, raised
+// before, going by its verdict (see Apply). code is what the verdict's
+// evidence is looked up in.
+func repeatOutcome(finding findings.Finding, verdict Verdict, point findings.Finding, code corpus) Outcome {
+	name := fmt.Sprintf("%s (`%s`)", oneLine(point.Title), location(point))
+	if point.Dismissed != "" {
+		return Outcome{Finding: finding, Reason: verdict.Reason, Dismissed: name}
+	}
+
+	severity := findings.Severity(verdict.Severity)
+	backed := code.contains(verdict.Evidence)
+	if isScale(severity) && severity.Raises(point.Severity) && backed {
+		finding.Severity = severity
+		if verdict.Suggestion == "broken" {
+			finding.Suggestion, finding.Original = "", ""
+		}
+		point.Escalates = nil
+		finding.Escalates = &point
+		return Outcome{Finding: finding, Kept: true, Reason: verdict.Reason}
+	}
+
+	// A repeat takes the check's severity if it's no higher than the earlier
+	// point's (raising the review's severity needs evidence), or only lowers
+	// the finding's when the earlier point has no known severity; otherwise
+	// it's capped at the earlier point's.
+	if isScale(point.Severity) {
+		withinEarlier := isScale(severity) && !severity.Raises(point.Severity)
+		needsEvidence := severity.Raises(finding.Severity)
+
+		if withinEarlier && (!needsEvidence || backed) {
+			finding.Severity = severity
+		} else if finding.Severity.Raises(point.Severity) {
+			finding.Severity = point.Severity
+		}
+	} else if isScale(severity) && finding.Severity.Raises(severity) {
+		finding.Severity = severity
+	}
+
+	return Outcome{
+		Finding:      finding,
+		Reason:       verdict.Reason,
+		RaisedBefore: name,
+		RaisedAt:     point.Severity,
+		Repeats:      &point,
+	}
 }
 
 func isScale(s findings.Severity) bool {

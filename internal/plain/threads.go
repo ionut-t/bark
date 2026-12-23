@@ -249,19 +249,19 @@ func stillApproval(still []prreview.Still, threshold findings.Severity) (bool, s
 	return true, ""
 }
 
-// replyStillThere replies on the open threads whose points the review in p
-// repeats, or the check found still there, with something new to say (see prreview.Reply), and says on w how
-// it went.
-func replyStillThere(w io.Writer, p prreview.ReplyParams, maps *lineMaps) prreview.Replies {
-	commits := prreview.ReplyCommits(p)
-	if len(commits) == 0 || p.Scope.Head == "" {
-		return prreview.Replies{Events: p.Events}
+// replyStillThere replies on the open threads whose points the review in
+// params repeats, or the check found still there, with something new to say
+// (see prreview.Reply), and says on w how it went.
+func replyStillThere(w io.Writer, params prreview.ReplyParams, maps *lineMaps) prreview.Replies {
+	commits := prreview.ReplyCommits(params)
+	if len(commits) == 0 || params.Scope.Head == "" {
+		return prreview.Replies{Events: params.Events}
 	}
 	maps.fetchMissing(context.Background(), w, commits)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	replies, err := prreview.Reply(ctx, p, threadCodeAt(maps, "").span)
+	replies, err := prreview.Reply(ctx, params, threadCodeAt(maps, "").span)
 	if len(replies.Threads) > 0 {
 		titles := make([]string, len(replies.Threads))
 		for i, t := range replies.Threads {

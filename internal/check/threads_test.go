@@ -758,6 +758,13 @@ func TestApplyThreadsStillThere(t *testing.T) {
 			name:     "its code didn't change",
 			thread:   elsewhere,
 			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+			want:     map[int]Still{0: {Reason: "m is written."}},
+			wantOpen: "m is written.",
+		},
+		{
+			name:     "its code didn't change and wasn't shown",
+			thread:   elsewhere,
+			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"gone\"] = 1","reason":"m is written."}`,
 			wantOpen: "m is written.",
 		},
 		{
@@ -871,9 +878,29 @@ func TestRunLinksFindingToThreadStillThere(t *testing.T) {
 			wantNoStill: true,
 		},
 		{
-			name:   "a point the reviews didn't record",
-			prior:  []findings.Finding{{File: "a.go", Line: 4, Title: "Other"}},
-			output: keep("low") + "\n" + still("1"),
+			name:       "a point the reviews didn't record",
+			prior:      []findings.Finding{{File: "a.go", Line: 4, Title: "Other"}},
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name: "another point with its title was dismissed",
+			prior: []findings.Finding{
+				{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low},
+				{File: "a.go", Line: 90, Title: "Nil map", Severity: findings.High, Dismissed: "👎"},
+			},
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name:        "a thread verdict without a reason",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"still","finding":1,"evidence":"m[\"x\"] = 1"}`,
+			wantNoStill: true,
+		},
+		{
+			name:        "a thread verdict that quotes other code",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"still","finding":1,"evidence":"m[\"gone\"] = 1","reason":"m is written."}`,
+			wantNoStill: true,
 		},
 	}
 
@@ -886,7 +913,9 @@ func TestRunLinksFindingToThreadStillThere(t *testing.T) {
 				f.File, f.Line = "a.go", 7
 			}
 			f.Title, f.Severity = "Map may be nil", findings.Low
-			in := threadInput(nilMapThread())
+			thread := nilMapThread()
+			thread.Point.Severity = findings.Low
+			in := threadInput(thread)
 			in.Prior = tt.prior
 			if in.Prior == nil {
 				in.Prior = []findings.Finding{{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low, Commit: postedOn}}
@@ -901,8 +930,22 @@ func TestRunLinksFindingToThreadStillThere(t *testing.T) {
 			assert.Equal(t, tt.wantRepeat, got.Repeats != nil)
 			assert.Equal(t, tt.wantWorse, got.Escalates != nil)
 			assert.Empty(t, got.Doubt)
+			assert.Empty(t, got.Dismissed)
 			assert.Equal(t, !tt.wantNoStill, res.Still != nil)
 			assert.Empty(t, res.Unreadable)
 		})
 	}
+}
+
+// The code of a thread whose lines didn't change is shown when a finding is
+// in its file: what the check quotes from it can be verified like any other.
+func TestApplyThreadsStillThereUnchanged(t *testing.T) {
+	t.Parallel()
+
+	thread := nilMapThread()
+	thread.Elsewhere = true
+	verdicts := parseThreadVerdicts(`{"thread":1,"verdict":"still","severity":"high","evidence":"m[\"x\"] = 1","reason":"m is written."}`)
+
+	_, _, still := applyThreads(threadInput(thread), []findings.Finding{{File: "a.go", Line: 1}}, verdicts, "")
+	assert.Equal(t, map[int]Still{0: {Reason: "m is written.", Severity: findings.High}}, still)
 }

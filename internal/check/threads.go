@@ -144,7 +144,7 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 //
 // still are the open threads the check found still there: with a reason, and
 // with evidence quoted from the thread's file as it is now, not just because
-// the check couldn't tell. One whose lines didn't change is only open.
+// the check couldn't tell.
 //
 // noVerdict is the reason a thread the check gave no verdict on stays open.
 func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string, still map[int]Still) {
@@ -188,8 +188,13 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 			open[i] = noVerdict
 		case v.Verdict == "still" && reason == "":
 			open[i] = "the check called it still there without a reason"
-		case v.Verdict == "still" && !t.Elsewhere:
+		case v.Verdict == "still":
 			if !inFile(t.Point.File).contains(v.Evidence) {
+				if t.Elsewhere {
+					// Its file may not have been shown.
+					open[i] = reason
+					continue
+				}
 				open[i] = "the check called it still there, but the code it quoted isn't in its file now"
 				continue
 			}
@@ -266,29 +271,30 @@ func orNil[V any](m map[int]V) map[int]V {
 	return m
 }
 
-// linkThreads turns the verdict on each finding the check kept, but said
-// reports the problem of a thread that's still there, into a drop as a
-// repeat of that thread's point, as if the check had said "Raised before":
-// Apply then sets it aside, or escalates it if it's worse now. The check
-// judges the findings before the threads, so it may see only then that
-// they're the same. The finding must be on the thread's lines.
-func linkThreads(in Input, fs []findings.Finding, verdicts, threads map[int]Verdict) {
-	points := priorPoints(in.Prior)
-	for i, t := range in.Threads {
-		tv := threads[i+1]
-		n := int(tv.Finding)
-		if tv.Verdict != "still" || n < 1 || n > len(fs) || verdicts[n].Verdict != "keep" || !t.holds(fs[n-1]) {
-			continue
-		}
+// linkThreads makes each finding the check kept, but said reports the
+// problem of a thread in still, a repeat of that thread's point, as if it
+// had said "Raised before": it's set aside, or escalated if it's worse now.
+// The check judges the findings before the threads, so it may see only then
+// that they're the same. The finding must be on the thread's lines.
+//
+// The point is the thread's own, not one of priorPoints, which has one point
+// for all with the same file and title: another's dismissal isn't its.
+func linkThreads(in Input, fs []findings.Finding, outcomes []Outcome, verdicts, threads map[int]Verdict, still map[int]Still) {
+	if len(still) == 0 {
+		return
+	}
 
-		point := slices.IndexFunc(points, func(p findings.Finding) bool { return priorKey(p) == priorKey(t.Point) })
-		if point < 0 {
+	code := in.evidence(fs)
+	for i, t := range in.Threads {
+		number := int(threads[i+1].Finding)
+		if _, ok := still[i]; !ok || number < 1 || number > len(fs) || !t.holds(fs[number-1]) {
 			continue
 		}
-		v := verdicts[n]
-		v.Verdict = "drop"
-		v.Reason = fmt.Sprintf("Raised before (%d): %s", point+1, v.Reason)
-		verdicts[n] = v
+		outcome := outcomes[number-1]
+		if !outcome.Kept || outcome.Unchecked || outcome.Finding.Escalates != nil {
+			continue
+		}
+		outcomes[number-1] = repeatOutcome(fs[number-1], verdicts[number], t.Point, code)
 	}
 }
 

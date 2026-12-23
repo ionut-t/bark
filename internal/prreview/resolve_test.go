@@ -435,3 +435,35 @@ func TestResolveUsesGH(t *testing.T) {
 	assert.ErrorContains(t, err, `failed to resolve the thread of "Nil map"`)
 	assert.NotEmpty(t, calls(t, log))
 }
+
+// Of findings with one title whose lines overlap, a comment is the one's
+// whose lines are exactly its own; otherwise it can't tell.
+func TestPostedIndexOverlappingFindings(t *testing.T) {
+	t.Parallel()
+
+	wide := findings.Finding{File: "a.go", Line: 10, EndLine: 20, Title: "Leak"}
+	inner := findings.Finding{File: "a.go", Line: 15, Title: "Leak"}
+	wider := findings.Finding{File: "a.go", Line: 5, EndLine: 30, Title: "Leak"}
+
+	tests := []struct {
+		name     string
+		start    int
+		end      int
+		recorded []findings.Finding
+		want     int
+	}{
+		{name: "the inner one", start: 15, end: 15, recorded: []findings.Finding{wide, inner}, want: 1},
+		{name: "the wide one", start: 10, end: 20, recorded: []findings.Finding{wider, wide, inner}, want: 1},
+		{name: "part of one", start: 10, end: 10, recorded: []findings.Finding{wide, inner}, want: 0},
+		{name: "part of two", start: 12, end: 12, recorded: []findings.Finding{wide, wider}, want: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := reviewComment{Path: "a.go", Line: tt.start, EndLine: tt.end, Body: "**[LOW] Leak**\n\nx."}
+			assert.Equal(t, tt.want, postedIndex(c, tt.recorded))
+		})
+	}
+}

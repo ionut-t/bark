@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -147,12 +146,30 @@ func recordedLines(c reviewComment, title string, recorded []findings.Finding) (
 }
 
 // recordedIndex returns the index in recorded, the findings of its review,
-// of the one comment c, titled title, posted, if its lines hold c's, or -1.
+// of the one comment c, titled title, posted: the one on exactly c's lines,
+// or else the only one whose lines hold them. It's -1 if there's none, or if
+// it can't tell.
 func recordedIndex(c reviewComment, title string, recorded []findings.Finding) int {
-	return slices.IndexFunc(recorded, func(f findings.Finding) bool {
-		return postedAs(f, c, title) &&
-			f.Line <= c.Line && max(c.EndLine, c.Line) <= max(f.EndLine, f.Line)
-	})
+	end := max(c.EndLine, c.Line)
+	found, holding := -1, 0
+	for i, f := range recorded {
+		if !postedAs(f, c, title) {
+			continue
+		}
+		fEnd := max(f.EndLine, f.Line)
+		if f.Line == c.Line && fEnd == end {
+			return i
+		}
+		if f.Line <= c.Line && end <= fEnd {
+			found = i
+			holding++
+		}
+	}
+
+	if holding > 1 {
+		return -1
+	}
+	return found
 }
 
 // postedAs reports whether comment c, titled title, can be the one that

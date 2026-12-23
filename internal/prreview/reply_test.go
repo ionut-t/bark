@@ -1,6 +1,7 @@
 package prreview
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -94,6 +95,8 @@ func TestReply(t *testing.T) {
 		want       []int64
 		noReview   bool
 		wantErr    string
+		// covered is how many findings the replies cover, if not one each.
+		covered int
 	}{
 		{name: "changed repeat", events: []findings.Event{repeatOf(nilMap, 3), verdict}, want: []int64{101}, noReview: true},
 		{name: "unchanged repeat", events: []findings.Event{repeatOf(nilMap, 3)}, span: spanOf(false)},
@@ -108,8 +111,8 @@ func TestReply(t *testing.T) {
 		{name: "review needed anyway", events: []findings.Event{repeatOf(nilMap, 3)}, needReview: true, want: []int64{101}},
 		{name: "partial review", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, Partial: true}, want: []int64{101}},
 		{name: "unknown head", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: "main"}},
-		{name: "one reply a thread, the escalation first", events: []findings.Event{repeatOf(nilMap, 3), escalationOf(nilMap, 3)},
-			want: []int64{101}, noReview: true},
+		{name: "one reply a thread, for both findings", events: []findings.Event{repeatOf(nilMap, 3), escalationOf(nilMap, 3)},
+			want: []int64{101}, noReview: true, covered: 2},
 		{name: "a failed reply needs a review", events: []findings.Event{repeatOf(nilMap, 3), repeatOf(leak, 9)},
 			fail: map[int64]bool{101: true}, want: []int64{102}, wantErr: "HTTP 502"},
 		{name: "the last reply fails", events: []findings.Event{repeatOf(nilMap, 3), repeatOf(leak, 9)},
@@ -151,7 +154,7 @@ func TestReply(t *testing.T) {
 					assert.False(t, tt.events[i].Finding.Replied, "the events passed in are left alone")
 				}
 			}
-			assert.Equal(t, len(tt.want), replied)
+			assert.Equal(t, cmp.Or(tt.covered, len(tt.want)), replied)
 
 			// Only a run without a review says where the next one starts.
 			for i, body := range gh.bodies {
@@ -465,4 +468,108 @@ func TestReplyCommitsOfThreadsStillThere(t *testing.T) {
 
 	got := ReplyCommits(ReplyParams{Still: []Still{{Thread: threadOn(101, "Nil map", 3)}}})
 	assert.Equal(t, []string{postedOn}, got)
+}
+
+// Everything a run says of one thread goes in one reply, at the highest
+// severity it was found at, and that reply covers every finding of it.
+func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
+	t.Parallel()
+
+	nilMap := pointAt("Nil map", 3, findings.Low)
+	thread := threadOn(101, "Nil map", 3)
+	thread.Point.Severity = findings.Low
+	medium, high := escalationOf(nilMap, 3), escalationOf(nilMap, 3)
+	medium.Finding.Severity, medium.Finding.Body = findings.Medium, "It may panic."
+
+	tests := []struct {
+		name     string
+		events   []findings.Event
+		still    []Still
+		span     Span
+		wantBody string
+	}{
+		{
+			name:     "two escalations",
+			events:   []findings.Event{medium, high},
+			span:     spanOf(true),
+			wantBody: "high, not low.\n\n**[HIGH] Worse**\n\nIt panics.",
+		},
+		{
+			name:     "a repeat the check found worse",
+			events:   []findings.Event{repeatOf(nilMap, 3)},
+			still:    []Still{{Thread: thread, Reason: "m is written.", Severity: findings.High}},
+			span:     spanOf(false),
+			wantBody: "high, not low.\n\n**[HIGH] Again**\n\nStill broken.",
+		},
+		{
+			name:     "an escalation the check found worse still",
+			events:   []findings.Event{medium},
+			still:    []Still{{Thread: thread, Reason: "m is written.", Severity: findings.High}},
+			span:     spanOf(true),
+			wantBody: "high, not low.\n\n**[HIGH] Worse**\n\nIt may panic.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gh := &fakeReplies{}
+			got, err := replyOnThreads(context.Background(), gh, ReplyParams{
+				Events:  tt.events,
+				Scope:   Scope{Head: replyHead},
+				History: History{Findings: []findings.Finding{nilMap}, Threads: []Thread{thread}},
+				Still:   tt.still,
+			}, tt.span)
+
+			require.NoError(t, err)
+			require.Len(t, gh.bodies, 1)
+			assert.Contains(t, gh.bodies[0], tt.wantBody)
+			s, ok := parseSaid(gh.bodies[0])
+			require.True(t, ok)
+			assert.Equal(t, "high", s.Severity)
+			assert.True(t, got.NoReview)
+			for _, e := range got.Events {
+				assert.True(t, e.Finding.Replied)
+			}
+		})
+	}
+}
+
+// A repeat with no thread to reply on is only shown in the review's "Raised
+// before" block, so a reply on another thread doesn't stand in for it.
+func TestReplyKeepsReviewForRepeatWithoutThread(t *testing.T) {
+	t.Parallel()
+
+	nilMap, leak, bodyOnly := pointAt("Nil map", 3, findings.Low), pointAt("Leak", 9, findings.Low), pointAt("Body only", 20, findings.Low)
+	hist := History{
+		Findings: []findings.Finding{nilMap, leak, bodyOnly},
+		Threads:  []Thread{threadOn(101, "Nil map", 3), threadOn(102, "Leak", 9)},
+	}
+	// Only the first thread's lines changed: the second stays quiet.
+	span := func(_, _ string, start, end int) (int, int, bool, error) { return start, end, start == 3, nil }
+
+	for _, tt := range []struct {
+		name  string
+		other findings.Finding
+		want  bool
+	}{
+		{name: "no thread", other: bodyOnly, want: false},
+		{name: "a quiet thread", other: leak, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gh := &fakeReplies{}
+			got, err := replyOnThreads(context.Background(), gh, ReplyParams{
+				Events:  []findings.Event{repeatOf(nilMap, 3), repeatOf(tt.other, tt.other.Line)},
+				Scope:   Scope{Head: replyHead},
+				History: hist,
+			}, span)
+
+			require.NoError(t, err)
+			assert.Equal(t, []int64{101}, gh.ids)
+			assert.Equal(t, tt.want, got.NoReview)
+		})
+	}
 }
