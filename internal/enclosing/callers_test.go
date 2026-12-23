@@ -420,6 +420,96 @@ func TestCallers_DefaultImportUnderAnotherName(t *testing.T) {
 	)
 }
 
+// Each function of a TypeScript declaration with several bindings is as
+// top-level as the declaration: its callers under an import alias are
+// found, and only its own.
+func TestCallers_SeveralBindingsInOneDeclaration(t *testing.T) {
+	const use = "import { second as run } from './lib';\n\nexport function aliased() {\n  return run();\n}\n"
+
+	tests := []struct {
+		name string
+		lib  string
+		use  string
+		want []string
+		not  []string
+	}{
+		{
+			name: "exported const",
+			lib:  "export const first = () => {\n  return 1;\n}, second = () => {\n  return 2;\n};\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "exported in a list",
+			lib:  "const first = () => {\n  return 1;\n}, second = () => {\n  return 2;\n};\n\nexport { first, second };\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "var",
+			lib:  "export var second = () => {\n  return 2;\n};\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "default import of the other binding on the line",
+			lib:  "const first = () => 1, second = () => {\n  return 2;\n};\n\nexport { first as default, second };\n",
+			use: "import one, { second as run } from './lib';\n\nexport function aliased() {\n  return run();\n}\n\n" +
+				"export function other() {\n  return one();\n}\n",
+			want: []string{"aliased calls second"},
+			not:  []string{"other calls second"},
+		},
+		{
+			name: "default import of the other binding under this one's name",
+			lib:  "const first = () => 1, second = () => {\n  return 2;\n};\n\nexport { first as default, second };\n",
+			use: "import second from './lib';\nimport { second as run } from './lib';\n\nexport function aliased() {\n  return run();\n}\n\n" +
+				"export function other() {\n  return second();\n}\n",
+			want: []string{"aliased calls second"},
+			not:  []string{"other calls second"},
+		},
+		{
+			name: "var in a block of the module",
+			lib:  "if (globalThis.fast) {\n  try {\n    var first = () => 1, second = () => {\n      return 2;\n    };\n  } catch {}\n}\n\nexport { first, second };\n",
+			use:  use,
+			want: []string{"aliased calls second"},
+		},
+		{
+			name: "const in a block of the module",
+			lib:  "export const second = () => 1;\n\nif (globalThis.fast) {\n  const second = () => {\n    return 2;\n  };\n}\n",
+			use:  use,
+			not:  []string{"aliased calls second"},
+		},
+		{
+			name: "var in a block of a function",
+			lib:  "export const second = () => 1;\n\nexport function outer() {\n  if (globalThis.fast) {\n    var second = () => {\n      return 2;\n    };\n  }\n}\n",
+			use:  use,
+			not:  []string{"aliased calls second"},
+		},
+		{
+			name: "var in a namespace",
+			lib:  "export const second = () => 1;\n\nnamespace inner {\n  var second = () => {\n    return 2;\n  };\n}\n",
+			use:  use,
+			not:  []string{"aliased calls second"},
+		},
+		{
+			name: "inside a function",
+			lib: "export function outer() {\n  const first = () => 1, second = () => {\n    return 2;\n  };\n\n  return first() + second();\n}\n\n" +
+				"export function apart(second: () => number) {\n  return second();\n}\n",
+			use:  use + "\nimport { outer } from './lib';\n\nexport function around() {\n  return outer();\n}\n",
+			want: []string{"around calls outer"}, // second is local: its change is outer's
+			not:  []string{"aliased calls second", "apart calls second"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"src/lib.ts": tt.lib, "src/use.ts": tt.use}
+
+			assertCallers(t, repo, "src/lib.ts", "return 2", tt.want, tt.not)
+		})
+	}
+}
+
 // Two fields on one line: the one holding the call is the caller, on
 // every run (members are a map). When both call it, the class is.
 func TestCallers_FieldsSharingALine(t *testing.T) {

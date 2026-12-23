@@ -793,11 +793,19 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 	if p := n.Parent(); k.outer != "" && p != nil && p.Type(lang) == k.outer && p.NamedChildCount() == 1 {
 		shown = p
 	}
+
+	// A binding is as top-level as its declaration, also when it is shown
+	// alone (const a = () => {}, b = () => {}).
+	top := shown
+	if t == "variable_declarator" {
+		top = n.Parent()
+	}
+
 	return decl{
 		name:     name.Text(src),
 		callable: k.callable,
 		isType:   k.isType,
-		topLevel: isTopLevel(shown, lang),
+		topLevel: isTopLevel(top, lang),
 		start:    int(shown.StartPoint().Row) + 1,
 		end:      int(shown.EndPoint().Row) + 1,
 	}, true
@@ -840,11 +848,35 @@ func objectOwner(obj *gotreesitter.Node, lang *gotreesitter.Language, src []byte
 	return ""
 }
 
-// isTopLevel reports whether n is at the top of its file, exported or not.
+// varBlocks are the TypeScript nodes a var declared in them outlives: it
+// belongs to the function, namespace, static block or module around them.
+var varBlocks = set("statement_block", "if_statement", "else_clause", "for_statement", "for_in_statement",
+	"while_statement", "do_statement", "try_statement", "catch_clause", "finally_clause", "switch_statement",
+	"switch_body", "switch_case", "switch_default", "labeled_statement", "with_statement")
+
+// varStatement returns the outermost statement around the TypeScript
+// declaration n that n's bindings are visible after: for a var in blocks,
+// the statement of its function or module holding them, else n itself.
+func varStatement(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	if n == nil || n.Type(lang) != "variable_declaration" {
+		return n // let and const are their block's
+	}
+
+	for p := n.Parent(); p != nil && varBlocks[p.Type(lang)]; p = n.Parent() {
+		n = p
+	}
+
+	return n
+}
+
+// isTopLevel reports whether n is at the top of its file, exported or not,
+// or is a TypeScript var in blocks there.
 func isTopLevel(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
+	n = varStatement(n, lang)
 	if n == nil {
 		return false
 	}
+
 	p := n.Parent()
 	if p != nil && (p.Type(lang) == "export_statement" || p.Type(lang) == "decorated_definition") {
 		p = p.Parent()
@@ -964,7 +996,7 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 	var out []string
 	for _, local := range locals {
 		ds, ok := r.resolveImport(call{name: local}, f)
-		if ok && slices.ContainsFunc(ds, func(o decl) bool { return o.path == d.path && o.start == d.start }) {
+		if ok && slices.ContainsFunc(ds, d.same) {
 			out = append(out, local)
 		}
 	}
