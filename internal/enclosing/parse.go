@@ -185,6 +185,9 @@ type decl struct {
 	// and setter reports a TypeScript set accessor.
 	template *componentTemplate
 	setter   bool
+	// library is the call the object literal with a TypeScript method is
+	// passed to, if any (see tsobjectcallers.go).
+	library *tsLibraryObject
 	// static reports a TypeScript class's static method or field.
 	static bool
 	// incomplete reports whether a type's values may have methods neither
@@ -278,6 +281,19 @@ type parsedFile struct {
 	// by the call's qualifier (see tsvalues.go).
 	writes map[string][]tsWrite
 	loads  map[string]tsLoad
+	// tsNames are a TypeScript file's variables and functions, by name,
+	// tsCalls what its calls call, by line as in uses, and tsFuncs and
+	// tsStatics the extents of its functions and of its classes' static
+	// members. tsDefault is the value of its default export, when that is
+	// an expression, tsSets the assignments to members, and tsKeys the
+	// property names in objects passed to a call, by where they start (see
+	// tsobjectcallers.go).
+	tsNames            map[string][]tsName
+	tsCalls            map[int][]tsCallee
+	tsFuncs, tsStatics []scope
+	tsDefault          tsName
+	tsSets             []tsSet
+	tsKeys             map[pos]map[string]bool
 	// py is what a Python file imports.
 	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
@@ -474,6 +490,7 @@ func parse(p string, src []byte) *parsedFile {
 	if sp.family == famJS {
 		f.ts = &imports.TSModule{Imports: map[string]imports.TSImport{}, LocalExports: map[string]string{}}
 		f.tsValues = map[int][]call{}
+		f.tsCalls = map[int][]tsCallee{}
 	}
 	if sp.family == famPython {
 		f.py = imports.NewPyModule()
@@ -525,6 +542,10 @@ func parse(p string, src []byte) *parsedFile {
 						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
+					if t == "method_definition" {
+						d.library = f.readLibraryObject(n, lang, src)
+					}
+
 					d.static = sp.family == famJS && imports.HasToken(n, "static", lang)
 					d.setter = t == "method_definition" && imports.HasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
@@ -549,6 +570,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if f.ts != nil {
 			readTSVars(f, n, t, lang, src)
+			readTSNames(f, n, t, lang, src)
 		}
 		if f.rs != nil {
 			readRustNode(f, n, t, lang, src)
@@ -631,6 +653,9 @@ func parse(p string, src []byte) *parsedFile {
 				}
 
 				f.uses[at] = append(f.uses[at], c)
+				if f.ts != nil {
+					f.tsCalls[at] = append(f.tsCalls[at], tsCallee{name: c.name, tsRoot: readTSRoot(fn, lang, src)})
+				}
 			}
 		}
 
