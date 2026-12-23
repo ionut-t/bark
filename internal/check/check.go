@@ -63,6 +63,9 @@ type Result struct {
 	// they stay open: the check's reason, or why Bark didn't accept its
 	// verdict.
 	Open map[int]string
+	// Still are the threads of Open whose problem the check found still
+	// there, by index.
+	Still map[int]Still
 	// Usage is the check call's token usage, if the provider reported it
 	// (also on a failed call, which may still be billed).
 	Usage *llm.Usage
@@ -104,8 +107,8 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Usage: resp.Usage}, fmt.Errorf("error checking findings: %w", err)
 	}
 
-	outcomes := Apply(in, fs, ParseVerdicts(resp.Content))
-	threadVerdicts := parseThreadVerdicts(resp.Content)
+	verdicts, threadVerdicts := ParseVerdicts(resp.Content), parseThreadVerdicts(resp.Content)
+	outcomes := Apply(in, fs, verdicts)
 	// A verdict Bark couldn't read looks like none at all; say so.
 	unreadable := eachVerdict(resp.Content, func(Verdict) {})
 	unread := unreadableNote(len(unreadable))
@@ -123,8 +126,10 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Usage: resp.Usage, Unreadable: unreadable}, noVerdict
 	}
 	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage, Unreadable: unreadable}
-	fixed, open := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
-	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, ParseVerdicts(resp.Content))
+	fixed, open, still := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
+	res.Still = still
+	linkThreads(in, fs, outcomes, verdicts, threadVerdicts, still)
+	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, verdicts)
 	i := 0
 	for j, e := range events {
 		if e.Finding != nil {
@@ -143,7 +148,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 				f.Dismissed = o.Dismissed
 			case o.RaisedBefore != "":
 				res.RaisedBefore++
-				f.RaisedBefore, f.RaisedAt = o.RaisedBefore, o.RaisedAt
+				f.RaisedBefore, f.RaisedAt, f.Repeats = o.RaisedBefore, o.RaisedAt, o.Repeats
 			case f.Escalates != nil:
 				res.Escalated++
 			case !o.Kept:
@@ -272,7 +277,8 @@ type Input struct {
 	// to flag isn't a preference.
 	Instructions string
 	// Threads are open threads of Bark's inline comments whose code
-	// changed since they were posted; the check says which are fixed. Their
+	// changed since they were posted; the check says which are fixed
+	// or still there. Their
 	// files must be in Files, as the findings' are.
 	Threads []Thread
 }
@@ -667,14 +673,30 @@ func findingJSON(f findings.Finding) string {
 type Verdict struct {
 	ID int `json:"id"`
 	// Thread is the number of the open thread a verdict is on, instead of
-	// ID; its Verdict is "fixed" or "open".
-	Thread   int    `json:"thread"`
-	Verdict  string `json:"verdict"`
-	Severity string `json:"severity"`
+	// ID; its Verdict is "fixed", "still" or "open".
+	Thread int `json:"thread"`
+	// Finding is, on a thread still there, the number of the finding that
+	// reports the same problem, or 0.
+	Finding  findingNumber `json:"finding"`
+	Verdict  string        `json:"verdict"`
+	Severity string        `json:"severity"`
 	// Suggestion is "ok" or "broken" for a kept finding (or a "Raised before" drop) with a suggestion.
 	Suggestion string `json:"suggestion"`
 	Evidence   string `json:"evidence"`
 	Reason     string `json:"reason"`
+}
+
+// findingNumber is a finding's number, or 0 for anything that isn't one: it
+// only adds to a verdict, so a bad one mustn't make the rest unreadable.
+type findingNumber int
+
+func (n *findingNumber) UnmarshalJSON(b []byte) error {
+	i, err := strconv.Atoi(strings.Trim(string(b), `"`))
+	if err != nil {
+		i = 0
+	}
+	*n = findingNumber(i)
+	return nil
 }
 
 // ParseVerdicts reads the check's output: JSON Lines, or a JSON array of
@@ -868,6 +890,8 @@ type Outcome struct {
 	RaisedBefore string
 	// RaisedAt is that point's severity, if its review recorded one.
 	RaisedAt findings.Severity
+	// Repeats is that point.
+	Repeats *findings.Finding
 	// Dismissed is set instead of RaisedBefore when that point was
 	// dismissed on the pull request.
 	Dismissed string
@@ -887,12 +911,7 @@ type Outcome struct {
 // point's. A repeat of a dismissed point stays dismissed, whatever its
 // severity: someone decided not to fix it.
 func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome {
-	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
-	if len(in.ReviewCode) > 0 {
-		var review corpus
-		review.addMasked(in.ReviewCode)
-		code = code.with(review)
-	}
+	code := in.evidence(fs)
 	points := priorPoints(in.Prior)
 	out := make([]Outcome, len(fs))
 	for i, f := range fs {
@@ -903,50 +922,7 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 		case v.Verdict != "keep":
 			out[i] = Outcome{Finding: f, Reason: v.Reason}
 			if p, ok := raisedBefore(v.Reason, f, points); ok {
-				point := fmt.Sprintf("%s (`%s`)", oneLine(p.Title), location(p))
-				s := findings.Severity(v.Severity)
-				switch {
-				case p.Dismissed != "":
-					out[i].Dismissed = point
-				case isScale(s) && s.Raises(p.Severity) && code.contains(v.Evidence):
-					f.Severity = s
-					if v.Suggestion == "broken" {
-						f.Suggestion, f.Original = "", ""
-					}
-					p.Escalates = nil
-					f.Escalates = &p
-					out[i] = Outcome{
-						Finding: f,
-						Kept:    true,
-						Reason:  v.Reason,
-					}
-				default:
-					// A repeat takes the check's severity if it's no higher
-					// than the earlier point's (raising the review's
-					// severity needs evidence), or only lowers the
-					// finding's when the earlier point has no known
-					// severity; otherwise it's capped at the earlier
-					// point's.
-					if isScale(p.Severity) {
-						withinEarlier := isScale(s) && !s.Raises(p.Severity)
-						needsEvidence := s.Raises(f.Severity)
-
-						if withinEarlier && (!needsEvidence || code.contains(v.Evidence)) {
-							f.Severity = s
-						} else if f.Severity.Raises(p.Severity) {
-							f.Severity = p.Severity
-						}
-					} else if isScale(s) && f.Severity.Raises(s) {
-						f.Severity = s
-					}
-
-					out[i] = Outcome{
-						Finding:      f,
-						Reason:       v.Reason,
-						RaisedBefore: point,
-						RaisedAt:     p.Severity,
-					}
-				}
+				out[i] = repeatOutcome(f, v, p, code)
 			}
 		case !code.contains(v.Evidence):
 			out[i] = Outcome{Finding: f, Reason: "the check couldn't quote code that backs it"}
@@ -961,6 +937,66 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 		}
 	}
 	return out
+}
+
+// evidence is the code a verdict on one of findings may quote.
+func (in Input) evidence(fs []findings.Finding) corpus {
+	code := newCorpus(in.Diff, in.excerpts(fs), in.Related)
+	if len(in.ReviewCode) > 0 {
+		var review corpus
+		review.addMasked(in.ReviewCode)
+		code = code.with(review)
+	}
+
+	return code
+}
+
+// repeatOutcome is the outcome of a finding that repeats point, raised
+// before, going by its verdict (see Apply). code is what the verdict's
+// evidence is looked up in.
+func repeatOutcome(finding findings.Finding, verdict Verdict, point findings.Finding, code corpus) Outcome {
+	name := fmt.Sprintf("%s (`%s`)", oneLine(point.Title), location(point))
+	if point.Dismissed != "" {
+		return Outcome{Finding: finding, Reason: verdict.Reason, Dismissed: name}
+	}
+
+	if verdict.Suggestion == "broken" {
+		finding.Suggestion, finding.Original = "", ""
+	}
+
+	severity := findings.Severity(verdict.Severity)
+	backed := code.contains(verdict.Evidence)
+	if isScale(severity) && severity.Raises(point.Severity) && backed {
+		finding.Severity = severity
+		point.Escalates = nil
+		finding.Escalates = &point
+		return Outcome{Finding: finding, Kept: true, Reason: verdict.Reason}
+	}
+
+	// A repeat takes the check's severity if it's no higher than the earlier
+	// point's (raising the review's severity needs evidence), or only lowers
+	// the finding's when the earlier point has no known severity; otherwise
+	// it's capped at the earlier point's.
+	if isScale(point.Severity) {
+		withinEarlier := isScale(severity) && !severity.Raises(point.Severity)
+		needsEvidence := severity.Raises(finding.Severity)
+
+		if withinEarlier && (!needsEvidence || backed) {
+			finding.Severity = severity
+		} else if finding.Severity.Raises(point.Severity) {
+			finding.Severity = point.Severity
+		}
+	} else if isScale(severity) && finding.Severity.Raises(severity) {
+		finding.Severity = severity
+	}
+
+	return Outcome{
+		Finding:      finding,
+		Reason:       verdict.Reason,
+		RaisedBefore: name,
+		RaisedAt:     point.Severity,
+		Repeats:      &point,
+	}
 }
 
 func isScale(s findings.Severity) bool {

@@ -89,7 +89,7 @@ func TestApplyThreads(t *testing.T) {
 		`{"thread":11,"verdict":"fixed","evidence":"}\n\tm[\"x\"] = 1","reason":"The nil check comes first."}`,
 	}, "\n"))
 
-	fixed, open := applyThreads(threadInput(threads...), nil, verdicts, "the check gave no verdict")
+	fixed, open, _ := applyThreads(threadInput(threads...), nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "f returns early on a nil map.", 10: "The nil check comes first."}, fixed)
 	const old = "the check called it fixed, but the code it quoted was already there when the point was raised"
 	assert.Equal(t, map[int]string{
@@ -167,7 +167,7 @@ func TestApplyThreadsFixedElsewhere(t *testing.T) {
 	}, "\n"))
 
 	in := Input{Diff: elsewhereDiff, Files: map[string]string{"b.go": fileB}, Threads: threads}
-	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	fixed, open, _ := applyThreads(in, nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "load returns early on an empty path."}, fixed)
 	const notAdded = "the check called it fixed, but its code didn't change and the code it quoted isn't all in lines the diff adds"
 	assert.Equal(t, map[int]string{1: notAdded, 2: notAdded, 3: notAdded, 4: notAdded}, open)
@@ -193,7 +193,7 @@ func TestApplyThreadsFixedElsewhereNumberedBlank(t *testing.T) {
 	}, "\n"))
 
 	in := Input{Diff: diff, Files: map[string]string{"b.go": fileB}, Threads: threads}
-	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	fixed, open, _ := applyThreads(in, nil, verdicts, "the check gave no verdict")
 	assert.Empty(t, fixed)
 	assert.Len(t, open, 3)
 }
@@ -495,7 +495,7 @@ func TestApplyThreadsFixedByTrimmingLine(t *testing.T) {
 		`{"thread":4,"verdict":"fixed","evidence":"5\t- x","reason":"The obsolete text was removed from the bullet."}`,
 	}, "\n"))
 
-	fixed, open := applyThreads(in, nil, verdicts, "the check gave no verdict")
+	fixed, open, _ := applyThreads(in, nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{
 		0: "The sentence was removed from the paragraph.",
 		2: "The obsolete suffix was removed.",
@@ -613,7 +613,7 @@ func TestApplyThreadsFixedInNewHelper(t *testing.T) {
 			verdict, err := json.Marshal(Verdict{Thread: 1, Verdict: "fixed", Evidence: tt.evidence, Reason: "The loop stops."})
 			require.NoError(t, err)
 			in := Input{Diff: diff, Files: map[string]string{"a.go": now}, Threads: []Thread{thread}}
-			fixed, open := applyThreads(in, nil, parseThreadVerdicts(string(verdict)), "the check gave no verdict")
+			fixed, open, _ := applyThreads(in, nil, parseThreadVerdicts(string(verdict)), "the check gave no verdict")
 			if tt.open == "" {
 				assert.Equal(t, map[int]string{0: "The loop stops."}, fixed)
 				assert.Empty(t, open)
@@ -639,7 +639,7 @@ func TestApplyThreadsFixedInFileTheDiffAddsWhole(t *testing.T) {
 	verdicts := parseThreadVerdicts(`{"thread":1,"verdict":"fixed","evidence":"func guard(m map[string]int) bool {\n\treturn m != nil","reason":"Guarded."}`)
 
 	require.NotContains(t, Prompt(in, fs), "### guard.go")
-	fixed, open := applyThreads(in, fs, verdicts, "the check gave no verdict")
+	fixed, open, _ := applyThreads(in, fs, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "Guarded."}, fixed)
 	assert.Empty(t, open)
 }
@@ -699,4 +699,406 @@ func TestRunReadsThreadVerdictsFromJSONArray(t *testing.T) {
 	assert.Equal(t, map[int]string{1: "the check called it fixed, but the code it quoted isn't in the code now"}, res.Open,
 		"fixed still needs evidence")
 	assert.Empty(t, res.Unreadable)
+}
+
+// A thread is still there only when the check quotes the code of its file
+// that shows the problem now; otherwise it's just open.
+func TestApplyThreadsStillThere(t *testing.T) {
+	t.Parallel()
+
+	elsewhere := nilMapThread()
+	elsewhere.Elsewhere = true
+
+	tests := []struct {
+		name     string
+		thread   Thread
+		verdict  string
+		want     map[int]Still
+		wantOpen string
+	}{
+		{
+			name:     "quotes the code now",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","severity":"High","evidence":"m[\"x\"] = 1","reason":" m is written. "}`,
+			want:     map[int]Still{0: {Reason: "m is written.", Severity: findings.High}},
+			wantOpen: "m is written.",
+		},
+		{
+			name:     "severity off the scale",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","severity":"bad","evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+			want:     map[int]Still{0: {Reason: "m is written."}},
+			wantOpen: "m is written.",
+		},
+		{
+			name:     "code that isn't there",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"gone\"] = 1","reason":"m is written."}`,
+			wantOpen: "the check called it still there, but the code it quoted isn't in its file now",
+		},
+		{
+			name:     "code of another file",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","evidence":"other := load()","reason":"m is written."}`,
+			wantOpen: "the check called it still there, but the code it quoted isn't in its file now",
+		},
+		{
+			name:     "no evidence",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","reason":"m is written."}`,
+			wantOpen: "the check called it still there, but the code it quoted isn't in its file now",
+		},
+		{
+			name:     "no reason",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"x\"] = 1"}`,
+			wantOpen: "the check called it still there without a reason",
+		},
+		{
+			name:     "its code didn't change",
+			thread:   elsewhere,
+			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+			want:     map[int]Still{0: {Reason: "m is written."}},
+			wantOpen: "m is written.",
+		},
+		{
+			name:     "its code didn't change and wasn't shown",
+			thread:   elsewhere,
+			verdict:  `{"thread":1,"verdict":"still","evidence":"m[\"gone\"] = 1","reason":"m is written."}`,
+			wantOpen: "m is written.",
+		},
+		{
+			name:     "can't tell",
+			thread:   nilMapThread(),
+			verdict:  `{"thread":1,"verdict":"open","severity":"high","evidence":"m[\"x\"] = 1","reason":"Can't tell."}`,
+			wantOpen: "Can't tell.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := threadInput(tt.thread)
+			in.Files["b.go"] = "package a\n\nother := load()\n"
+			fs := []findings.Finding{{File: "b.go", Line: 3}}
+
+			fixed, open, still := applyThreads(in, fs, parseThreadVerdicts(tt.verdict), "the check gave no verdict")
+
+			assert.Nil(t, fixed)
+			assert.Equal(t, tt.want, still)
+			assert.Equal(t, map[int]string{0: tt.wantOpen}, open)
+		})
+	}
+}
+
+func TestRunReportsThreadsStillThere(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	client := fakeLLM{
+		calls:  &calls,
+		output: `{"thread":1,"verdict":"still","severity":"high","evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+	}
+	res, err := Run(t.Context(), client, threadInput(nilMapThread()), nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[int]Still{0: {Reason: "m is written.", Severity: findings.High}}, res.Still)
+}
+
+// The severity a point has now is what the check judges "worse" against.
+func TestPromptShowsThreadSeverity(t *testing.T) {
+	t.Parallel()
+
+	thread := nilMapThread()
+	thread.Point.Severity = findings.Low
+
+	assert.Contains(t, Prompt(threadInput(thread), nil), "1. `a.go:4` [low] Nil map: m may be nil. It panics.\n")
+}
+
+// The check may keep a finding as new and then call the thread of the same
+// problem still there. When it says they're the same, the finding is a
+// repeat of the thread's point, not posted a second time.
+func TestRunLinksFindingToThreadStillThere(t *testing.T) {
+	t.Parallel()
+
+	keep := func(severity string) string {
+		return `{"id":1,"verdict":"keep","severity":"` + severity + `","evidence":"m[\"x\"] = 1","reason":"It panics."}`
+	}
+	still := func(finding string) string {
+		return `{"thread":1,"verdict":"still","severity":"low","finding":` + finding + `,"evidence":"m[\"x\"] = 1","reason":"m is written."}`
+	}
+
+	tests := []struct {
+		name        string
+		finding     findings.Finding
+		prior       []findings.Finding
+		output      string
+		wantRepeat  bool
+		wantWorse   bool
+		wantNoStill bool
+	}{
+		{
+			name:       "same problem",
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name:       "number as a string",
+			output:     keep("low") + "\n" + still(`"1"`),
+			wantRepeat: true,
+		},
+		{
+			name:      "same problem, now worse",
+			output:    keep("high") + "\n" + still("1"),
+			wantWorse: true,
+		},
+		{
+			name:   "no finding named",
+			output: keep("low") + "\n" + still("null"),
+		},
+		{
+			name:   "not a number",
+			output: keep("low") + "\n" + still(`"none"`),
+		},
+		{
+			name:   "no such finding",
+			output: keep("low") + "\n" + still("2"),
+		},
+		{
+			name:    "a finding on other lines",
+			finding: findings.Finding{File: "a.go", Line: 1},
+			output:  keep("low") + "\n" + still("1"),
+		},
+		{
+			name:    "a finding in another file",
+			finding: findings.Finding{File: "b.go", Line: 7},
+			output:  keep("low") + "\n" + still("1"),
+		},
+		{
+			name:        "a thread that isn't still there",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"open","finding":1,"reason":"Can't tell."}`,
+			wantNoStill: true,
+		},
+		{
+			name:       "a point the reviews didn't record",
+			prior:      []findings.Finding{{File: "a.go", Line: 4, Title: "Other"}},
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name: "another point with its title was dismissed",
+			prior: []findings.Finding{
+				{
+					File:     "a.go",
+					Line:     4,
+					Title:    "Nil map",
+					Severity: findings.Low,
+				},
+				{
+					File:      "a.go",
+					Line:      90,
+					Title:     "Nil map",
+					Severity:  findings.High,
+					Dismissed: "👎",
+				},
+			},
+			output:     keep("low") + "\n" + still("1"),
+			wantRepeat: true,
+		},
+		{
+			name:        "a thread verdict without a reason",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"still","finding":1,"evidence":"m[\"x\"] = 1"}`,
+			wantNoStill: true,
+		},
+		{
+			name:        "a thread verdict that quotes other code",
+			output:      keep("low") + "\n" + `{"thread":1,"verdict":"still","finding":1,"evidence":"m[\"gone\"] = 1","reason":"m is written."}`,
+			wantNoStill: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tt.finding
+			if f.File == "" {
+				f.File, f.Line = "a.go", 7
+			}
+			f.Title, f.Severity = "Map may be nil", findings.Low
+			thread := nilMapThread()
+			thread.Point.Severity = findings.Low
+			in := threadInput(thread)
+			in.Prior = tt.prior
+			if in.Prior == nil {
+				in.Prior = []findings.Finding{{
+					File:     "a.go",
+					Line:     4,
+					Title:    "Nil map",
+					Severity: findings.Low,
+					Commit:   postedOn,
+				}}
+			}
+			calls := 0
+
+			res, err := Run(t.Context(), fakeLLM{output: tt.output, calls: &calls}, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			got := res.Events[0].Finding
+			assert.Equal(t, tt.wantRepeat, got.RaisedBefore != "")
+			assert.Equal(t, tt.wantRepeat, got.Repeats != nil)
+			assert.Equal(t, tt.wantWorse, got.Escalates != nil)
+			assert.Empty(t, got.Doubt)
+			assert.Empty(t, got.Dismissed)
+			assert.Equal(t, !tt.wantNoStill, res.Still != nil)
+			assert.Empty(t, res.Unreadable)
+		})
+	}
+}
+
+// The code of a thread whose lines didn't change is shown when a finding is
+// in its file: what the check quotes from it can be verified like any other.
+func TestApplyThreadsStillThereUnchanged(t *testing.T) {
+	t.Parallel()
+
+	thread := nilMapThread()
+	thread.Elsewhere = true
+	verdicts := parseThreadVerdicts(`{"thread":1,"verdict":"still","severity":"high","evidence":"m[\"x\"] = 1","reason":"m is written."}`)
+
+	_, _, still := applyThreads(threadInput(thread), []findings.Finding{{File: "a.go", Line: 1}}, verdicts, "")
+	assert.Equal(t, map[int]Still{0: {Reason: "m is written.", Severity: findings.High}}, still)
+}
+
+// Linking a finding to its thread names the thread, and doesn't bring back
+// the suggestion the check found broken.
+func TestRunLinkedFindingNamesItsThread(t *testing.T) {
+	t.Parallel()
+
+	thread := nilMapThread()
+	thread.ID = "T1"
+	thread.Point.Severity = findings.Low
+	f := findings.Finding{
+		File:       "a.go",
+		Line:       7,
+		Title:      "Map may be nil",
+		Severity:   findings.Low,
+		Suggestion: "x",
+		Original:   "y",
+	}
+	calls := 0
+	client := fakeLLM{
+		calls: &calls,
+		output: `{"id":1,"verdict":"keep","severity":"low","suggestion":"broken","evidence":"m[\"x\"] = 1","reason":"It panics."}` + "\n" +
+			`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+	}
+
+	res, err := Run(t.Context(), client, threadInput(thread), []findings.Event{{Finding: &f}}, nil)
+
+	require.NoError(t, err)
+	got := res.Events[0].Finding
+	assert.NotEmpty(t, got.RaisedBefore)
+	assert.Equal(t, "T1", got.Thread)
+	assert.Empty(t, got.Suggestion)
+	assert.Empty(t, got.Original)
+}
+
+// A finding the check already called a repeat gets the thread it named too,
+// but only a thread of the point it repeats.
+func TestRunRepeatNamesItsThread(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		severity      string
+		title         string
+		wantEscalated bool
+		want          string
+	}{
+		{name: "repeat", severity: "low", title: "Nil map", want: "T1"},
+		{name: "escalation", severity: "high", title: "Nil map", wantEscalated: true, want: "T1"},
+		{name: "repeat of another point", severity: "low", title: "Other"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			thread := nilMapThread()
+			thread.ID = "T1"
+			in := threadInput(thread)
+			in.Prior = []findings.Finding{{
+				File:     "a.go",
+				Line:     4,
+				Title:    tt.title,
+				Severity: findings.Low,
+			}}
+			f := findings.Finding{
+				File:     "a.go",
+				Line:     7,
+				Title:    "Map may be nil",
+				Severity: findings.Low,
+			}
+			calls := 0
+			client := fakeLLM{
+				calls: &calls,
+				output: `{"id":1,"verdict":"drop","severity":"` + tt.severity + `","evidence":"m[\"x\"] = 1","reason":"Raised before (1): it panics."}` + "\n" +
+					`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+			}
+
+			res, err := Run(t.Context(), client, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			got := res.Events[0].Finding
+			assert.Equal(t, tt.wantEscalated, got.Escalates != nil)
+			assert.Equal(t, !tt.wantEscalated, got.RaisedBefore != "")
+			assert.Equal(t, tt.want, got.Thread)
+		})
+	}
+}
+
+// A finding belongs to one thread: the first the check named it for.
+func TestRunFindingKeepsItsFirstThread(t *testing.T) {
+	t.Parallel()
+
+	first, second := nilMapThread(), nilMapThread()
+	first.ID, second.ID = "T1", "T2"
+	still := func(thread string) string {
+		return `{"thread":` + thread + `,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`
+	}
+
+	for name, verdict := range map[string]string{
+		"kept":   `{"id":1,"verdict":"keep","severity":"low","evidence":"m[\"x\"] = 1","reason":"It panics."}`,
+		"repeat": `{"id":1,"verdict":"drop","severity":"low","evidence":"m[\"x\"] = 1","reason":"Raised before (1): it panics."}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			in := threadInput(first, second)
+			in.Prior = []findings.Finding{
+				{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low},
+				{File: "a.go", Line: 90, Title: "Nil map", Severity: findings.Low},
+			}
+			assert.Len(t, priorPoints(in.Prior), 1, "the check is shown one point for both")
+			f := findings.Finding{
+				File:     "a.go",
+				Line:     7,
+				Title:    "Map may be nil",
+				Severity: findings.Low,
+			}
+			calls := 0
+			client := fakeLLM{
+				calls:  &calls,
+				output: verdict + "\n" + still("1") + "\n" + still("2"),
+			}
+
+			res, err := Run(t.Context(), client, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			assert.Len(t, res.Still, 2, "both threads could take the finding")
+			got := res.Events[0].Finding
+			assert.NotEmpty(t, got.RaisedBefore)
+			assert.Equal(t, "T1", got.Thread)
+		})
+	}
 }

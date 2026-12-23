@@ -421,7 +421,7 @@ func RunReview(opts ReviewOptions) error {
 	if opts.Comment && !opts.NoResolve && histOK {
 		threads, toCheck = threadsToCheck(os.Stderr, hist, checking, reviewDiff.PRHead(), reviewDiff.Since, maps)
 	}
-	var fixed map[int]string
+	var verdicts threadVerdicts
 	checked := 0
 
 	var checkFn func([]findings.Event) ([]findings.Event, int)
@@ -458,7 +458,7 @@ func RunReview(opts ReviewOptions) error {
 		checkReview.ExtraFindings = secrets
 
 		checkFn = func(events []findings.Event) ([]findings.Event, int) {
-			events, checked, fixed = checkFindings(checkReview, events, minSeverity, meter, opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))
+			events, checked, verdicts = checkFindings(checkReview, events, minSeverity, meter, opts.Config.GetLLMTimeout(config.DefaultLLMTimeout))
 			return events, checked
 		}
 	}
@@ -479,7 +479,9 @@ func RunReview(opts ReviewOptions) error {
 			scope := postScope(reviewDiff, truncated, reviewer.DisplayName(), model)
 			// Before approving: a point fixed and resolved no longer
 			// holds an incremental approval back.
-			hist.MarkResolved(resolveFixed(os.Stderr, fixedThreads(threads, fixed), scope.Head), scope.Head)
+			resolved := resolveFixed(os.Stderr, fixedThreads(threads, verdicts.fixed), scope.Head)
+			hist.MarkResolved(resolved, scope.Head)
+			still := stillThreads(threads, verdicts.still)
 			approve := false
 			if opts.Approve {
 				var why string
@@ -488,6 +490,9 @@ func RunReview(opts ReviewOptions) error {
 					// The whole pull request's diff: an incremental
 					// review relies on the earlier ones, which read it.
 					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
+				}
+				if approve {
+					approve, why = stillApproval(still, approveThreshold)
 				}
 				if approve {
 					approve, why = settings.result()
@@ -500,6 +505,19 @@ func RunReview(opts ReviewOptions) error {
 					withdrawApprovals(os.Stderr, hist.Approvals, scope.Head, why, prreview.Withdraw)
 				}
 			}
+			replies := replyStillThere(os.Stderr, prreview.ReplyParams{
+				Events:     events,
+				Scope:      scope,
+				History:    hist,
+				Resolved:   resolved,
+				Still:      still,
+				NeedReview: approve,
+			}, maps)
+			if replies.NoReview {
+				fmt.Fprintln(os.Stderr, "bark: no new review posted: it had nothing to add to the replies")
+				return nil
+			}
+			events := replies.Events
 			// An approval changes the pull request's review state, so it
 			// is posted even when the review adds no new finding.
 			if !approve && skipPost(os.Stderr, events, scope, hist) {
@@ -1047,11 +1065,10 @@ func fullResponse(ctx context.Context, client llm.LLM, system, promptText string
 
 // checkFindings runs Bark's check on the findings in events, and on the open
 // threads of r, and returns the events with the doubted findings marked,
-// how many findings were checked, and the threads it found fixed (see
-// check.Result.Fixed). The check may take up to timeout. Progress and errors
+// how many findings were checked, and what it found of the threads. The check may take up to timeout. Progress and errors
 // go to stderr; if the check fails, events are returned with every finding
 // marked unchecked.
-func checkFindings(r check.Review, events []findings.Event, minSeverity findings.Severity, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, map[int]string) {
+func checkFindings(r check.Review, events []findings.Event, minSeverity findings.Severity, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, threadVerdicts) {
 	n := check.Count(events)
 	if n == 0 && !slices.ContainsFunc(r.Threads, func(t check.Thread) bool { return !t.Elsewhere }) {
 		// Threads whose code didn't change ride along with a check that
@@ -1059,7 +1076,7 @@ func checkFindings(r check.Review, events []findings.Event, minSeverity findings
 		if len(r.Threads) > 0 {
 			fmt.Fprintf(os.Stderr, "bark: left %d open thread(s) whose code didn't change unchecked: with no findings and no changed thread, the check doesn't run for them alone\n", len(r.Threads))
 		}
-		return events, 0, nil
+		return events, 0, threadVerdicts{}
 	}
 	what := fmt.Sprintf("%d finding(s)", n)
 	if len(r.Threads) > 0 {
@@ -1088,7 +1105,7 @@ func checkFindings(r check.Review, events []findings.Event, minSeverity findings
 			left = append(left, "no thread is resolved")
 		}
 		fmt.Fprintf(os.Stderr, "bark: %v; %s\n", err, strings.Join(left, ", and "))
-		return findings.MarkUnchecked(events, "it failed."), 0, nil
+		return findings.MarkUnchecked(events, "it failed."), 0, threadVerdicts{}
 	}
 	if n > 0 {
 		fmt.Fprint(os.Stderr, checkSummary(res))
@@ -1117,7 +1134,7 @@ func checkFindings(r check.Review, events []findings.Event, minSeverity findings
 		fmt.Fprintln(os.Stderr, "bark: rewrote the intro and verdict to match the checked findings")
 	}
 
-	return rev.Events, res.Checked, res.Fixed
+	return rev.Events, res.Checked, threadVerdicts{fixed: res.Fixed, still: res.Still}
 }
 
 // checkSummary is the stderr line saying what the check kept. Kept means
@@ -1131,7 +1148,7 @@ func checkSummary(res check.Result) string {
 		s += fmt.Sprintf("; %d raised before on this pull request, not posted again", res.RaisedBefore)
 	}
 	if res.Escalated > 0 {
-		s += fmt.Sprintf("; %d raised before at a lower severity, posted again", res.Escalated)
+		s += fmt.Sprintf("; %d raised before at a lower severity, reported again", res.Escalated)
 	}
 	if res.Dismissed > 0 {
 		s += fmt.Sprintf("; %d dismissed on this pull request, not posted", res.Dismissed)

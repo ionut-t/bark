@@ -67,6 +67,7 @@ func TestApplyRaisedBefore(t *testing.T) {
 	in := input()
 	in.Prior = prior()
 	finding := findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "t"}
+	point := prior()[0]
 
 	tests := []struct {
 		name    string
@@ -79,13 +80,18 @@ func TestApplyRaisedBefore(t *testing.T) {
 			finding: finding,
 			verdict: Verdict{Verdict: "drop", Reason: "Raised before (1): the same nil map write."},
 			want: Outcome{Finding: finding, Reason: "Raised before (1): the same nil map write.",
-				RaisedBefore: "Nil map write (`a.go:3`)"},
+				RaisedBefore: "Nil map write (`a.go:3`)", Repeats: &point},
 		},
 		{
 			name:    "prefix in another case and spacing",
 			finding: finding,
 			verdict: Verdict{Verdict: "drop", Reason: "  raised before(1) - same point"},
-			want:    Outcome{Finding: finding, Reason: "  raised before(1) - same point", RaisedBefore: "Nil map write (`a.go:3`)"},
+			want: Outcome{
+				Finding:      finding,
+				Reason:       "  raised before(1) - same point",
+				RaisedBefore: "Nil map write (`a.go:3`)",
+				Repeats:      &point,
+			},
 		},
 		{
 			name:    "a point in another file isn't the same point",
@@ -136,9 +142,10 @@ func TestRunMarksRaisedBefore(t *testing.T) {
 	assert.Equal(t, 2, res.Checked)
 	assert.Equal(t, 1, res.Doubted)
 	assert.Equal(t, 1, res.RaisedBefore)
+	point := prior()[0]
 	assert.Equal(t, []findings.Event{
 		{Finding: &findings.Finding{File: "a.go", Line: 4, Severity: findings.High, Title: "Nil map",
-			RaisedBefore: "Nil map write (`a.go:3`)"}},
+			RaisedBefore: "Nil map write (`a.go:3`)", Repeats: &point}},
 		{Finding: &findings.Finding{File: "a.go", Line: 3, Severity: findings.Low, Title: "Style", Doubt: "A preference."}},
 		{Verdict: "Bye."},
 	}, res.Events)

@@ -53,6 +53,8 @@ func TestSecretFindingsRaisedBefore(t *testing.T) {
 	raised := secretFindings(secretDiff, []findings.Finding{{File: "aws.go", Line: 3, Title: secretTitle}})
 	require.Len(t, raised, 1)
 	assert.Equal(t, secretTitle+" (`aws.go:3`)", raised[0].Finding.RaisedBefore)
+	require.NotNil(t, raised[0].Finding.Repeats)
+	assert.Equal(t, 3, raised[0].Finding.Repeats.Line)
 	assert.Empty(t, raised[0].Finding.Dismissed)
 	assert.Len(t, findings.Blocking(raised, findings.Critical), 1)
 
@@ -63,6 +65,68 @@ func TestSecretFindingsRaisedBefore(t *testing.T) {
 
 	other := secretFindings(secretDiff, []findings.Finding{{File: "other.go", Line: 2, Title: secretTitle}})
 	assert.Empty(t, other[0].Finding.RaisedBefore)
+}
+
+// A secret back after Bark resolved its thread as fixed is a regression, so
+// it's posted again; after that it repeats the newer point.
+func TestSecretFindingsAfterFix(t *testing.T) {
+	t.Parallel()
+
+	fixed := findings.Finding{
+		File:  "aws.go",
+		Line:  3,
+		Title: secretTitle,
+		Fixed: true,
+	}
+	again := findings.Finding{File: "aws.go", Line: 2, Title: secretTitle}
+	dismissed := findings.Finding{
+		File:      "aws.go",
+		Line:      2,
+		Title:     secretTitle,
+		Dismissed: "👎",
+		Fixed:     true,
+	}
+
+	tests := []struct {
+		name          string
+		prior         []findings.Finding
+		wantRaised    string
+		wantDismissed string
+	}{
+		{
+			name:  "fixed",
+			prior: []findings.Finding{fixed},
+		},
+		{
+			name:       "fixed, then raised again",
+			prior:      []findings.Finding{fixed, again},
+			wantRaised: secretTitle + " (`aws.go:2`)",
+		},
+		{
+			name:       "another copy fixed later",
+			prior:      []findings.Finding{again, fixed},
+			wantRaised: secretTitle + " (`aws.go:2`)",
+		},
+		{
+			name:          "dismissed too",
+			prior:         []findings.Finding{dismissed},
+			wantDismissed: secretTitle + " (`aws.go:2`)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			events := secretFindings(secretDiff, tt.prior)
+
+			require.Len(t, events, 1)
+			f := events[0].Finding
+			assert.Equal(t, tt.wantRaised, f.RaisedBefore)
+			assert.Equal(t, tt.wantRaised != "", f.Repeats != nil)
+			assert.Equal(t, tt.wantDismissed, f.Dismissed)
+		})
+	}
 }
 
 // Secret findings come first in the review, and aren't sent to the check.

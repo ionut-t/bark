@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/check"
+	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/prreview"
 )
@@ -105,7 +106,13 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 		}
 
 		kept = append(kept, t)
-		toCheck = append(toCheck, check.Thread{Point: p, Line: start, EndLine: end, Before: string(before)})
+		toCheck = append(toCheck, check.Thread{
+			ID:      t.ID,
+			Point:   p,
+			Line:    start,
+			EndLine: end,
+			Before:  string(before),
+		})
 	}
 
 	// Comment ids grow, so the newest threads come first. Files are read
@@ -129,7 +136,14 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 
 		picked++
 		kept = append(kept, c.thread)
-		toCheck = append(toCheck, check.Thread{Point: p, Line: c.start, EndLine: c.end, Before: string(before), Elsewhere: true})
+		toCheck = append(toCheck, check.Thread{
+			ID:        c.thread.ID,
+			Point:     p,
+			Line:      c.start,
+			EndLine:   c.end,
+			Before:    string(before),
+			Elsewhere: true,
+		})
 	}
 
 	for _, title := range uncovered {
@@ -210,6 +224,69 @@ func resolveFixed(w io.Writer, fixed []prreview.Fixed, head string) []prreview.T
 		_, _ = fmt.Fprintf(w, "bark: warning: couldn't resolve %d fixed thread(s): %v\n", len(fixed)-len(resolved), err)
 	}
 	return resolved
+}
+
+// threadVerdicts is what the check found of the open threads it was given,
+// by index (see check.Result).
+type threadVerdicts struct {
+	fixed map[int]string
+	still map[int]check.Still
+}
+
+// stillThreads returns the threads the check found still there (by index),
+// in order.
+func stillThreads(threads []prreview.Thread, still map[int]check.Still) []prreview.Still {
+	var out []prreview.Still
+	for i, t := range threads {
+		if s, ok := still[i]; ok {
+			out = append(out, prreview.Still{Thread: t, Reason: s.Reason, Severity: s.Severity})
+		}
+	}
+	return out
+}
+
+// stillApproval reports whether a review may approve the pull request when
+// the check found the points of still still there, or why not: like a
+// finding, one at or above threshold holds it back.
+func stillApproval(still []prreview.Still, threshold findings.Severity) (bool, string) {
+	blocking := 0
+	for _, s := range still {
+		severity := cmp.Or(s.Severity, s.Thread.Point.Severity)
+		if threshold != "" && severity.AtLeast(threshold) {
+			blocking++
+		}
+	}
+	if blocking > 0 {
+		return false, fmt.Sprintf("Bark's check found %d point(s) raised earlier, at or above %s severity, still there", blocking, threshold)
+	}
+	return true, ""
+}
+
+// replyStillThere replies on the open threads whose points the review in
+// params repeats, or the check found still there, with something new to say
+// (see prreview.Reply), and says on w how it went.
+func replyStillThere(w io.Writer, params prreview.ReplyParams, maps *lineMaps) prreview.Replies {
+	commits := prreview.ReplyCommits(params)
+	if len(commits) == 0 || params.Scope.Head == "" {
+		return prreview.Replies{Events: params.Events}
+	}
+	maps.fetchMissing(context.Background(), w, commits)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	replies, err := prreview.Reply(ctx, params, threadCodeAt(maps, "").span)
+	if len(replies.Threads) > 0 {
+		titles := make([]string, len(replies.Threads))
+		for i, t := range replies.Threads {
+			titles[i] = fmt.Sprintf("%q", t.Point.Title)
+		}
+		_, _ = fmt.Fprintf(w, "bark: replied on %d earlier thread(s) whose point is still there: %s\n", len(titles), strings.Join(titles, ", "))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "bark: warning: couldn't reply on some earlier threads, so those findings stay in the review: %v\n", err)
+	}
+
+	return replies
 }
 
 // threadsToCheck returns the open threads of hist for Bark's check to say

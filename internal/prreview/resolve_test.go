@@ -298,22 +298,141 @@ func TestResolveUnresolvesAfterTimeout(t *testing.T) {
 	assert.Empty(t, gh.resolved)
 }
 
-// A point whose thread Bark resolved no longer counts as open.
+// sameTitleHistory reads two reviews that raised "Nil map" in a.go: the first
+// on lines 2 and 5, doubting another on 5, the second on line 2 again.
+// resolved are the comments whose thread is resolved, and fixed those
+// Bark said were fixed.
+func sameTitleHistory(t *testing.T, resolved, fixed []int64) History {
+	t.Helper()
+
+	point := func(line int) findings.Event {
+		return findings.Event{Finding: &findings.Finding{
+			File:  "a.go",
+			Line:  line,
+			Title: "Nil map",
+			Body:  "x.",
+		}}
+	}
+	doubted := point(5)
+	doubted.Finding.Doubt = "No."
+	second := postedComment(103, 2, 2, "**[LOW] nil  MAP**\n\nx.")
+	second.ReviewID = 2
+
+	gh := &fakeReviews{
+		bodies: []string{
+			Build([]findings.Event{doubted, point(2), point(5)}, diff).Body,
+			Build([]findings.Event{point(2)}, diff).Body,
+		},
+		comments: []github.ReviewComment{
+			postedComment(101, 2, 2, "**[LOW] Nil map**\n\nx."),
+			postedComment(102, 5, 5, "**[LOW] Nil map**\n\nx."),
+			second,
+		},
+	}
+	for _, c := range []int64{101, 102, 103} {
+		gh.threads = append(gh.threads, thread(fmt.Sprintf("T%d", c), c, slices.Contains(resolved, c)))
+	}
+	for _, c := range fixed {
+		gh.comments = append(gh.comments, reply(100+c, c, "github-actions[bot]", "Bot", "NONE", fixedMarker+"\nFixed."))
+	}
+
+	h, err := history(context.Background(), gh, "7")
+	require.NoError(t, err)
+	require.NoError(t, h.ThreadsErr)
+	require.Len(t, h.Findings, 4)
+	return h
+}
+
+func fixedPoints(h History) []bool {
+	out := make([]bool, len(h.Findings))
+	for i, f := range h.Findings {
+		out[i] = f.Fixed
+	}
+	return out
+}
+
+// A resolved thread settles its own point, not others with the same title
+// in the file: one elsewhere, one raised again since, or a doubted one.
+func TestHistoryResolvedThreadMarksItsOwnPoint(t *testing.T) {
+	t.Parallel()
+
+	h := sameTitleHistory(t, []int64{101}, []int64{101})
+	assert.Equal(t, []bool{false, true, false, false}, fixedPoints(h))
+	assert.Empty(t, h.Findings[3].Resolved)
+
+	h = sameTitleHistory(t, []int64{102}, nil)
+	assert.Equal(t, resolvedNote, h.Findings[2].Resolved, "resolved by someone")
+	assert.Equal(t, []bool{false, false, false, false}, fixedPoints(h))
+	assert.Empty(t, h.Findings[0].Resolved)
+	assert.Empty(t, h.Findings[1].Resolved)
+	assert.Empty(t, h.Findings[3].Resolved)
+}
+
+// So does a thread Bark resolves in this run.
 func TestHistoryMarkResolved(t *testing.T) {
 	t.Parallel()
 
-	h := History{Findings: []findings.Finding{
-		{File: "a.go", Title: "Nil map"},
-		{File: "b.go", Title: "Nil map"},
-		{File: "a.go", Title: "Other"},
-		{File: "a.go", Title: "nil  MAP", Resolved: "resolved on the pull request"},
+	h := sameTitleHistory(t, []int64{101}, nil)
+	h.MarkResolved([]Thread{openThread("T102", 102, "Nil map"), openThread("T101", 101, "Nil map"), openThread("T9", 9, "Nil map")}, "abcdef1234")
+	assert.Equal(t, []bool{false, false, true, false}, fixedPoints(h))
+	assert.Equal(t, "fixed in abcdef1", h.Findings[2].Resolved)
+	assert.Equal(t, resolvedNote, h.Findings[1].Resolved, "how it was resolved first stands")
+}
+
+// A comment moved to the lines its suggestion replaces isn't on the
+// finding's own: it's still that finding's when no other shares its title.
+func TestHistoryResolvedMovedComment(t *testing.T) {
+	t.Parallel()
+
+	one := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  2,
+		Title: "One",
+		Body:  "b",
 	}}
-	h.MarkResolved([]Thread{openThread("T101", 101, "Nil map")}, "abcdef1234")
-	assert.Equal(t, []string{"fixed in abcdef1", "", "", "resolved on the pull request"}, []string{
-		h.Findings[0].Resolved, h.Findings[1].Resolved, h.Findings[2].Resolved, h.Findings[3].Resolved,
-	})
-	assert.True(t, h.Findings[0].Fixed)
-	assert.False(t, h.Findings[3].Fixed)
+	other := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  8,
+		Title: "One",
+		Body:  "b",
+	}}
+	for _, tt := range []struct {
+		events []findings.Event
+		want   []bool
+	}{
+		{[]findings.Event{one}, []bool{true}},
+		{[]findings.Event{one, other}, []bool{false, false}},
+	} {
+		gh := &fakeReviews{
+			bodies: []string{Build(tt.events, diff).Body},
+			comments: []github.ReviewComment{
+				postedComment(101, 4, 4, "**[LOW] One**\n\nb"),
+				reply(201, 101, "github-actions[bot]", "Bot", "NONE", fixedMarker+"\nFixed."),
+			},
+			threads: []github.ReviewThread{thread("T101", 101, true)},
+		}
+		h, err := history(context.Background(), gh, "7")
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, fixedPoints(h))
+	}
+}
+
+// A bug Bark resolved as fixed that came back under the same title, and is
+// still there after another push, gets a reply on its new thread.
+func TestReplyOnRegressionThread(t *testing.T) {
+	t.Parallel()
+
+	h := sameTitleHistory(t, []int64{101, 102}, []int64{101, 102})
+	assert.Equal(t, []bool{false, true, true, false}, fixedPoints(h), "the check still sees the new point as raised")
+
+	gh := &fakeReplies{}
+	_, err := replyOnThreads(context.Background(), gh, ReplyParams{
+		Events:  []findings.Event{repeatOf(h.Findings[3], 4)},
+		Scope:   Scope{Head: replyHead},
+		History: h,
+	}, spanOf(true))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{103}, gh.ids)
 }
 
 func TestResolveUsesGH(t *testing.T) {
@@ -330,4 +449,52 @@ func TestResolveUsesGH(t *testing.T) {
 	assert.Empty(t, got)
 	assert.ErrorContains(t, err, `failed to resolve the thread of "Nil map"`)
 	assert.NotEmpty(t, calls(t, log))
+}
+
+// Of findings with one title whose lines overlap, a comment is the one's
+// whose lines are exactly its own; otherwise it can't tell.
+func TestPostedIndexOverlappingFindings(t *testing.T) {
+	t.Parallel()
+
+	wide := findings.Finding{
+		File:    "a.go",
+		Line:    10,
+		EndLine: 20,
+		Title:   "Leak",
+	}
+	inner := findings.Finding{File: "a.go", Line: 15, Title: "Leak"}
+	wider := findings.Finding{
+		File:    "a.go",
+		Line:    5,
+		EndLine: 30,
+		Title:   "Leak",
+	}
+
+	tests := []struct {
+		name     string
+		start    int
+		end      int
+		recorded []findings.Finding
+		want     int
+	}{
+		{name: "the inner one", start: 15, end: 15, recorded: []findings.Finding{wide, inner}, want: 1},
+		{name: "the wide one", start: 10, end: 20, recorded: []findings.Finding{wider, wide, inner}, want: 1},
+		{name: "part of one", start: 10, end: 10, recorded: []findings.Finding{wide, inner}, want: 0},
+		{name: "two on its lines", start: 15, end: 15, recorded: []findings.Finding{wide, inner, inner}, want: -1},
+		{name: "part of two", start: 12, end: 12, recorded: []findings.Finding{wide, wider}, want: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := reviewComment{
+				Path:    "a.go",
+				Line:    tt.start,
+				EndLine: tt.end,
+				Body:    "**[LOW] Leak**\n\nx.",
+			}
+			assert.Equal(t, tt.want, postedIndex(c, tt.recorded))
+		})
+	}
 }

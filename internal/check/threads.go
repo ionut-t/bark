@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,9 +13,12 @@ import (
 
 // Thread is an open thread of one of Bark's inline comments from an earlier
 // review of the pull request, whose code changed since (or, if Elsewhere,
-// didn't). The check says
-// whether the point it raised is fixed; Bark resolves it if so.
+// didn't). The check says whether the point it raised is fixed, and Bark
+// resolves it if so, or still there.
 type Thread struct {
+	// ID identifies the thread; a finding linked to it gets it (see
+	// linkThreads).
+	ID string
 	// Point is what the comment raised: its file, title and body, and the
 	// lines it covered (Line to EndLine) on Commit, the commit it was
 	// posted on.
@@ -31,6 +35,15 @@ type Thread struct {
 	// every change since the point was raised. Its file isn't shown, and
 	// it is found fixed only with evidence from lines the diff adds.
 	Elsewhere bool
+}
+
+// Still is what the check says of a thread whose problem is still there.
+type Still struct {
+	// Reason says why it's still there.
+	Reason string
+	// Severity is how severe the problem is now, or "" if the check didn't
+	// say.
+	Severity findings.Severity
 }
 
 // at is where t's code is now, as a finding, so the check is shown the
@@ -65,7 +78,11 @@ func writeThreads(b *strings.Builder, threads []Thread) {
 		"The code each was about has changed since, unless it says it's unchanged. Line numbers under \"Then\" are from the commit the point was raised on.\n\n")
 	for i, t := range threads {
 		p := t.Point
-		fmt.Fprintf(b, "%d. `%s` %s: %s\n", i+1, location(p), oneLine(p.Title), oneLine(p.Body))
+		severity := ""
+		if p.Severity != "" {
+			severity = fmt.Sprintf("[%s] ", p.Severity)
+		}
+		fmt.Fprintf(b, "%d. `%s` %s%s: %s\n", i+1, location(p), severity, oneLine(p.Title), oneLine(p.Body))
 		if old := linesOf(t.Before, p.Line, max(p.EndLine, p.Line)); old != "" {
 			fence := "```"
 			for strings.Contains(old, fence) {
@@ -129,13 +146,18 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 // there. A thread whose lines didn't change (Thread.Elsewhere) is fixed
 // only with evidence from lines the diff adds.
 //
+// still are the open threads the check found still there: with a reason, and
+// with evidence quoted from the thread's file as it is now, not just because
+// the check couldn't tell.
+//
 // noVerdict is the reason a thread the check gave no verdict on stays open.
-func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string) {
+func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noVerdict string) (fixed, open map[int]string, still map[int]Still) {
 	if len(in.Threads) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	now := newCorpus("", in.excerpts(fs), in.Related)
+	shown := in.excerpts(fs)
+	now := newCorpus("", shown, in.Related)
 	added := addedLines(in.Diff)
 	// The files the diff adds whole aren't in the excerpts, but the check
 	// sees them all in the diff.
@@ -150,13 +172,42 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		anyAdded.lines = append(anyAdded.lines, c.lines...)
 	}
 
-	fixed, open = map[int]string{}, map[int]string{}
+	// inFile is the code the check was shown of the file at path now.
+	inFile := func(path string) corpus {
+		var own []excerpt
+		for _, e := range shown {
+			if e.path == path {
+				own = append(own, e)
+			}
+		}
+		return newCorpus("", own, nil).with(added[path])
+	}
+
+	fixed, open, still = map[int]string{}, map[int]string{}, map[int]Still{}
 	for i, t := range in.Threads {
 		v, ok := verdicts[i+1]
 		reason := strings.TrimSpace(v.Reason)
 		switch {
 		case !ok:
 			open[i] = noVerdict
+		case v.Verdict == "still" && reason == "":
+			open[i] = "the check called it still there without a reason"
+		case v.Verdict == "still":
+			if !inFile(t.Point.File).contains(v.Evidence) {
+				if t.Elsewhere {
+					// Its file may not have been shown.
+					open[i] = reason
+					continue
+				}
+				open[i] = "the check called it still there, but the code it quoted isn't in its file now"
+				continue
+			}
+			open[i] = reason
+			s := Still{Reason: reason}
+			if severity := findings.Severity(v.Severity); isScale(severity) {
+				s.Severity = severity
+			}
+			still[i] = s
 		case v.Verdict != "fixed":
 			if reason == "" {
 				reason = "the check's verdict was " + v.Verdict
@@ -180,7 +231,7 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 			fixed[i] = reason
 		}
 	}
-	return orNil(fixed), orNil(open)
+	return orNil(fixed), orNil(open), orNil(still)
 }
 
 // addedLines returns the lines diff adds to each file, as NumberDiffLines
@@ -217,11 +268,55 @@ func addedLines(diff string) map[string]corpus {
 }
 
 // orNil returns m, or nil when it's empty.
-func orNil(m map[int]string) map[int]string {
+func orNil[V any](m map[int]V) map[int]V {
 	if len(m) == 0 {
 		return nil
 	}
 	return m
+}
+
+// linkThreads makes each finding the check kept, but said reports the
+// problem of a thread in still, a repeat of that thread's point, as if it
+// had said "Raised before": it's set aside, or escalated if it's worse now.
+// The check judges the findings before the threads, so it may see only then
+// that they're the same. The finding must be on the thread's lines.
+//
+// The point is the thread's own, not one of priorPoints, which has one point
+// for all with the same file and title: another's dismissal isn't its.
+func linkThreads(in Input, fs []findings.Finding, outcomes []Outcome, verdicts, threads map[int]Verdict, still map[int]Still) {
+	if len(still) == 0 {
+		return
+	}
+
+	code := in.evidence(fs)
+	for i, t := range in.Threads {
+		number := int(threads[i+1].Finding)
+		if _, ok := still[i]; !ok || number < 1 || number > len(fs) || !t.holds(fs[number-1]) {
+			continue
+		}
+		outcome := outcomes[number-1]
+		if point := cmp.Or(outcome.Repeats, outcome.Finding.Escalates); point != nil {
+			// The check called it a repeat itself: the thread only says
+			// which copy of that point it repeats, as priorPoints shows the
+			// check one for all with a title. The first thread keeps it.
+			if outcome.Finding.Thread == "" && priorKey(*point) == priorKey(t.Point) {
+				outcomes[number-1].Finding.Thread = t.ID
+			}
+			continue
+		}
+		if !outcome.Kept || outcome.Unchecked {
+			continue
+		}
+		linked := repeatOutcome(fs[number-1], verdicts[number], t.Point, code)
+		linked.Finding.Thread = t.ID
+		outcomes[number-1] = linked
+	}
+}
+
+// holds reports whether f is on lines t's code is on now.
+func (t Thread) holds(f findings.Finding) bool {
+	return f.File == t.Point.File && t.Line > 0 && f.Line > 0 &&
+		f.Line <= max(t.EndLine, t.Line) && t.Line <= max(f.EndLine, f.Line)
 }
 
 // withoutRepeated moves the fixed threads whose point a finding was

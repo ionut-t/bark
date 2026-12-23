@@ -55,7 +55,9 @@ type reviewedCommits struct {
 // dismissed one, are left out: that point is already recorded (and its
 // dismissal is read again from the pull request), while the model gives
 // a repeat a new title on every re-run, so recording it would add a point
-// each time and make the repeat harder for the check to match.
+// each time and make the repeat harder for the check to match. So are
+// findings Bark replied about on the earlier point's thread: the reply
+// records what's new (see said).
 func record(events []findings.Event, scope Scope) string {
 	var b strings.Builder
 	if head := scope.recordedHead(); head != "" {
@@ -66,7 +68,7 @@ func record(events []findings.Event, scope Scope) string {
 	}
 	for _, e := range events {
 		f := e.Finding
-		if f == nil || f.RaisedBefore != "" || f.Dismissed != "" {
+		if f == nil || f.RaisedBefore != "" || f.Dismissed != "" || f.Replied {
 			continue
 		}
 		if b.Len() == 0 {
@@ -99,11 +101,12 @@ func record(events []findings.Event, scope Scope) string {
 func recordBlock(body string) string {
 	// The block is the last thing in the body; a finding shown above it
 	// could quote recordStart.
-	i := strings.LastIndex(body, recordStart)
-	if i < 0 {
+	_, after, ok := strings.CutLast(body, recordStart)
+	if !ok {
 		return ""
 	}
-	block, _, _ := strings.Cut(body[i+len(recordStart):], "-->")
+
+	block, _, _ := strings.Cut(after, "-->")
 	return block
 }
 

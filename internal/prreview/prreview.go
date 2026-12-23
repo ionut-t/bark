@@ -120,7 +120,13 @@ func build(events []findings.Event, diff string, scope Scope) Review {
 	comments := []Comment{}
 	var rest []findings.Event
 	var doubted, repeats, dismissed []findings.Finding
+	replied := 0
+
 	for _, e := range events {
+		if e.Finding != nil && e.Finding.Replied {
+			replied++
+			continue
+		}
 		if e.Finding != nil && e.Finding.Dismissed != "" {
 			dismissed = append(dismissed, *e.Finding)
 			continue
@@ -146,6 +152,10 @@ func build(events []findings.Event, diff string, scope Scope) Review {
 	}
 	rest = beforeVerdict(rest, setAsideBlock(doubted, "Bark's check doubted %d finding(s)",
 		"A second pass checked these against the code and doubts them.", findings.DoubtedList))
+	if replied > 0 {
+		rest = beforeVerdict(rest, &findings.Event{Text: fmt.Sprintf(
+			"Still there from earlier reviews: %d finding(s), each with a new reply on its thread.\n", replied)})
+	}
 	rest = beforeVerdict(rest, setAsideBlock(repeats, "Raised before on this pull request: %d finding(s)",
 		"An earlier review of this pull request already raised these, so they aren't posted again.", findings.RaisedBeforeList))
 	rest = beforeVerdict(rest, setAsideBlock(dismissed, "Dismissed on this pull request: %d finding(s)",
