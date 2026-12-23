@@ -12,44 +12,82 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-var codeFenceEndPattern = regexp.MustCompile("(?m)([^\\n])(\\+```|-```)([^\\n\\s]*)\\s*$")
+// gluedFencePattern matches a line that ends with a +``` or -``` the model
+// should have put on its own line.
+var gluedFencePattern = regexp.MustCompile("^(.*?.)([+-]```\\S*)\\s*$")
 
-// NormaliseCodeFences ensures code blocks and diff lines are not unnecessarily indented.
-// It removes all leading whitespace from code fence markers and diff lines,
-// while preserving internal indentation of the code/diff content.
+// NormaliseCodeFences removes the leading spaces from code fences, and from
+// added and removed lines in diff blocks. It also moves a +``` or -``` that
+// ends a line to its own line. Code in any other block is never changed: there
+// a leading + or - is code, such as a YAML list item, and a fence shorter than
+// the block's own is literal text.
+//
+// Tilde fences are not supported: Bark writes only backtick fences and asks
+// models for the same.
 func NormaliseCodeFences(content string) string {
-	// First pass: split lines that end with +``` or -``` onto separate lines
-	content = codeFenceEndPattern.ReplaceAllString(content, "$1\n$2$3")
+	var lines []string
 
-	lines := strings.Split(content, "\n")
-	inCodeBlock := false
+	openLen := 0 // backticks in the open block's fence, 0 outside a block
+	inDiff := false
 
-	for i, line := range lines {
+	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimLeft(line, " ")
+		fenceLen, info := parseFence(trimmed)
 
-		// Always normalize code fence markers (remove all leading whitespace)
-		if strings.HasPrefix(trimmed, "```") {
-			lines[i] = trimmed
-			inCodeBlock = !inCodeBlock
+		switch {
+		case openLen == 0 && fenceLen > 0:
+			openLen = fenceLen
+			inDiff = isDiff(info)
+			lines = append(lines, trimmed)
+
+			continue
+
+		case openLen > 0 && fenceLen >= openLen && info == "":
+			openLen = 0
+			inDiff = false
+			lines = append(lines, trimmed)
+
+			continue
+
+		case openLen > 0 && !inDiff:
+			lines = append(lines, line)
+
 			continue
 		}
 
-		// Inside code blocks, handle diff markers specially
-		if inCodeBlock {
-			// For diff lines, remove leading whitespace before +/- but preserve everything after
-			if strings.HasPrefix(trimmed, "+") || strings.HasPrefix(trimmed, "-") {
-				// Get the marker symbol
-				symbol := trimmed[0:1]
-				// Everything after the symbol (may include tabs/spaces for indentation)
-				afterSymbol := trimmed[1:]
-				// Reconstruct: symbol at start + preserve rest exactly as-is
-				lines[i] = symbol + afterSymbol
-			}
-			// For non-diff lines inside code blocks, leave unchanged to preserve formatting
+		if inDiff && (strings.HasPrefix(trimmed, "+") || strings.HasPrefix(trimmed, "-")) {
+			line = trimmed
+		}
+
+		if m := gluedFencePattern.FindStringSubmatch(line); m != nil {
+			lines = append(lines, m[1], m[2])
+		} else {
+			lines = append(lines, line)
 		}
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// parseFence returns the number of backticks in the code fence that line is,
+// and the text after them. The number is 0 if line is not a fence, such as
+// inline code in triple backticks.
+func parseFence(line string) (int, string) {
+	info := strings.TrimLeft(line, "`")
+	n := len(line) - len(info)
+
+	if n < 3 || strings.Contains(info, "`") {
+		return 0, ""
+	}
+
+	return n, strings.TrimSpace(info)
+}
+
+// isDiff reports whether a code fence's info string names diff as its language.
+func isDiff(info string) bool {
+	words := strings.Fields(info)
+
+	return len(words) > 0 && words[0] == "diff"
 }
 
 // RemoveCodeFences removes markdown code fences from a given message string.
