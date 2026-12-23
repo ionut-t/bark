@@ -8,6 +8,7 @@ import (
 
 // A TypeScript constant, and a function in an object, are declarations
 // when the variable is the module's: at its top, or a var in its blocks.
+// A function is one anywhere, but top-level only there.
 func TestParse_ModuleVariables(t *testing.T) {
 	tests := []struct {
 		name string
@@ -17,7 +18,7 @@ func TestParse_ModuleVariables(t *testing.T) {
 		{
 			name: "var in a block",
 			src:  "if (on) {\n  var schema = { value: 1 };\n}\n",
-			want: []string{"schema"},
+			want: []string{"top-level schema"},
 		},
 		{
 			name: "const in a block",
@@ -30,11 +31,26 @@ func TestParse_ModuleVariables(t *testing.T) {
 		{
 			name: "an object's function, var in a block",
 			src:  "if (on) {\n  var api = { get: () => 1 };\n}\n",
-			want: []string{"api", "api.get"},
+			want: []string{"top-level api", "api.get"},
 		},
 		{
 			name: "an object's function, const in a block",
 			src:  "if (on) {\n  const api = { get: () => 1 };\n}\n",
+		},
+		{
+			name: "functions, var in a block",
+			src:  "if (on) {\n  var a = () => 1, b = () => 2;\n}\n",
+			want: []string{"top-level a", "top-level b"},
+		},
+		{
+			name: "functions, const in a block",
+			src:  "if (on) {\n  const a = () => 1, b = () => 2;\n}\n",
+			want: []string{"a", "b"},
+		},
+		{
+			name: "functions, var in a function's block",
+			src:  "(function () {\n  if (on) {\n    var a = () => 1, b = () => 2;\n  }\n})();\n",
+			want: []string{"a", "b"},
 		},
 	}
 
@@ -45,6 +61,10 @@ func TestParse_ModuleVariables(t *testing.T) {
 				name := d.name
 				if d.owner != "" {
 					name = d.owner + "." + name
+				}
+
+				if d.topLevel {
+					name = "top-level " + name
 				}
 
 				got = append(got, name)
