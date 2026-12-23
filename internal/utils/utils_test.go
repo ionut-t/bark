@@ -87,6 +87,51 @@ func TestNormaliseCodeFences(t *testing.T) {
 			expected: "````diff title=x\n+a\n````",
 		},
 		{
+			name:     "fences inside a longer fence are literal",
+			input:    "````text\n```\n```diff\n  - item\n```\n````",
+			expected: "````text\n```\n```diff\n  - item\n```\n````",
+		},
+		{
+			name:     "nested fences in a suggestion keep their indentation",
+			input:    "````markdown\n- step:\n\n  ```sh\n  run\n  ```\n````",
+			expected: "````markdown\n- step:\n\n  ```sh\n  run\n  ```\n````",
+		},
+		{
+			name:     "diff after a longer fence is still stripped",
+			input:    "````text\n```\n````\n```diff\n  +a\n```",
+			expected: "````text\n```\n````\n```diff\n+a\n```",
+		},
+		{
+			name:     "fence with a language does not close a block",
+			input:    "```text\n```diff\n  - item\n```\n```diff\n  +a\n```",
+			expected: "```text\n```diff\n  - item\n```\n```diff\n+a\n```",
+		},
+		{
+			name:     "longer fence closes a block",
+			input:    "```text\nx\n````\n```diff\n  +a\n```",
+			expected: "```text\nx\n````\n```diff\n+a\n```",
+		},
+		{
+			name:     "inline code in triple backticks is not a fence",
+			input:    "```x```\n```diff\n  +a\n```",
+			expected: "```x```\n```diff\n+a\n```",
+		},
+		{
+			name:     "backticks after + or - in code are not split",
+			input:    "```js\nconst s = \"a+```\";\nconst t = \"a-```\";\n```",
+			expected: "```js\nconst s = \"a+```\";\nconst t = \"a-```\";\n```",
+		},
+		{
+			name:     "glued fence in a diff block is split",
+			input:    "```diff\n+x+```\n```",
+			expected: "```diff\n+x\n+```\n```",
+		},
+		{
+			name:     "blank lines after a split fence are kept",
+			input:    "text+```go\n\nMore",
+			expected: "text\n+```go\n\nMore",
+		},
+		{
 			name:     "empty content",
 			input:    "",
 			expected: "",
