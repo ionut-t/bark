@@ -185,6 +185,9 @@ type decl struct {
 	// and setter reports a TypeScript set accessor.
 	template *componentTemplate
 	setter   bool
+	// library is the call the object literal with a TypeScript method is
+	// passed to, if any (see tsobjectcallers.go).
+	library *tsLibraryObject
 	// static reports a TypeScript class's static method or field.
 	static bool
 	// incomplete reports whether a type's values may have methods neither
@@ -278,6 +281,11 @@ type parsedFile struct {
 	// by the call's qualifier (see tsvalues.go).
 	writes map[string][]tsWrite
 	loads  map[string]tsLoad
+	// tsNames are a TypeScript file's variables and functions, by name,
+	// and tsRoots the names its calls start with, by where the calls start
+	// (see tsobjectcallers.go).
+	tsNames map[string][]tsName
+	tsRoots map[pos]tsRoot
 	// py is what a Python file imports.
 	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
@@ -474,6 +482,7 @@ func parse(p string, src []byte) *parsedFile {
 	if sp.family == famJS {
 		f.ts = &imports.TSModule{Imports: map[string]imports.TSImport{}, LocalExports: map[string]string{}}
 		f.tsValues = map[int][]call{}
+		f.tsRoots = map[pos]tsRoot{}
 	}
 	if sp.family == famPython {
 		f.py = imports.NewPyModule()
@@ -525,6 +534,10 @@ func parse(p string, src []byte) *parsedFile {
 						d.returns = rustReturns(n, d.owner, lang, src)
 					}
 
+					if t == "method_definition" {
+						d.library = f.readLibraryObject(n, lang, src)
+					}
+
 					d.static = sp.family == famJS && imports.HasToken(n, "static", lang)
 					d.setter = t == "method_definition" && imports.HasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
@@ -549,6 +562,7 @@ func parse(p string, src []byte) *parsedFile {
 		}
 		if f.ts != nil {
 			readTSVars(f, n, t, lang, src)
+			readTSNames(f, n, t, lang, src)
 		}
 		if f.rs != nil {
 			readRustNode(f, n, t, lang, src)
@@ -622,6 +636,10 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
+				if f.ts != nil {
+					f.tsRoots[pos{c.line, c.col}] = readTSRoot(fn, lang, src)
+				}
+
 				if f.ts != nil && c.qualifier != "" {
 					f.readLoad(fn, c.qualifier, lang, src)
 				}

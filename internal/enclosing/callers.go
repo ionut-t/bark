@@ -53,6 +53,10 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 
 	callRe := regexp.MustCompile(pattern)
 
+	// A method of an object passed to a library is called only on what
+	// comes from that call.
+	library := r.libraryObject(d)
+
 	var prod, test []*callSite
 	sites := 0
 	for _, p := range paths {
@@ -109,6 +113,10 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 				continue // another value of a local function's name
 			}
 
+			if library != nil && !r.callsLibraryObject(f, n, d, library) {
+				continue // another value's method of the name
+			}
+
 			if r.otherReceiver(f, n, d) || r.otherFunction(f, n, d, aliases) {
 				continue // a same-named method or imported function
 			}
@@ -130,7 +138,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 				continue
 			}
 
-			s := &callSite{enc: enc, f: f, lines: []int{n}, aliases: aliases, file: !ok}
+			s := &callSite{enc: enc, f: f, lines: []int{n}, aliases: aliases, file: !ok, proven: library != nil}
 			seen[key] = s
 			sites++
 
@@ -172,7 +180,8 @@ type callSite struct {
 	// through is the interface a Go call is made through, if any.
 	through string
 	// proven reports a caller found by what reaches d, not by its name:
-	// a component's template. It is kept past maxCallSites.
+	// a component's template, or a call on what a library made of d's
+	// object. It is kept past maxCallSites.
 	proven bool
 }
 

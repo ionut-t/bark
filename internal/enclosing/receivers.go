@@ -246,6 +246,8 @@ type thisScope struct {
 	// props are the properties of the object literal whose method this
 	// is in (see objectProps).
 	props map[string]tsProp
+	// library is the call that object is passed to, if any.
+	library *tsLibraryObject
 }
 
 // thisClass returns the class this is a value of at p: in a class's body,
@@ -400,11 +402,16 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		s := thisScope{scope: scopeOf(n)}
 		if p := n.Parent(); p != nil && p.Type(lang) == "pair" {
 			s.props = f.propsAround(p, lang, src) // { run: function () {} }
+			s.library = f.readLibraryObject(p, lang, src)
 		}
 		f.thisScopes = append(f.thisScopes, s)
 	case "method_definition":
 		if p := n.Parent(); p == nil || p.Type(lang) != "class_body" {
-			f.thisScopes = append(f.thisScopes, thisScope{scope: scopeOf(n), props: f.propsAround(n, lang, src)}) // an object's method
+			f.thisScopes = append(f.thisScopes, thisScope{ // an object's method
+				scope:   scopeOf(n),
+				props:   f.propsAround(n, lang, src),
+				library: f.readLibraryObject(n, lang, src),
+			})
 		}
 	}
 }
