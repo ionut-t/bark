@@ -798,7 +798,7 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 	// alone (const a = () => {}, b = () => {}).
 	top := shown
 	if t == "variable_declarator" {
-		top = n.Parent()
+		top = varStatement(n.Parent(), lang)
 	}
 
 	return decl{
@@ -846,6 +846,27 @@ func objectOwner(obj *gotreesitter.Node, lang *gotreesitter.Language, src []byte
 		return name.Text(src)
 	}
 	return ""
+}
+
+// varBlocks are the TypeScript nodes a var declared in them outlives: it
+// belongs to the function, namespace, static block or module around them.
+var varBlocks = set("statement_block", "if_statement", "else_clause", "for_statement", "for_in_statement",
+	"while_statement", "do_statement", "try_statement", "catch_clause", "finally_clause", "switch_statement",
+	"switch_body", "switch_case", "switch_default", "labeled_statement", "with_statement")
+
+// varStatement returns the outermost statement around the TypeScript
+// declaration n that n's bindings are visible after: for a var in blocks,
+// the statement of its function or module holding them, else n itself.
+func varStatement(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	if n == nil || n.Type(lang) != "variable_declaration" {
+		return n // let and const are their block's
+	}
+
+	for p := n.Parent(); p != nil && varBlocks[p.Type(lang)]; p = n.Parent() {
+		n = p
+	}
+
+	return n
 }
 
 // isTopLevel reports whether n is at the top of its file, exported or not.
