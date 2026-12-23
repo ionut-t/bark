@@ -1056,3 +1056,46 @@ func TestRunRepeatNamesItsThread(t *testing.T) {
 		})
 	}
 }
+
+// A finding belongs to one thread: the first the check named it for.
+func TestRunFindingKeepsItsFirstThread(t *testing.T) {
+	t.Parallel()
+
+	first, second := nilMapThread(), nilMapThread()
+	first.ID, second.ID = "T1", "T2"
+	still := func(thread string) string {
+		return `{"thread":` + thread + `,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`
+	}
+
+	for name, verdict := range map[string]string{
+		"kept":   `{"id":1,"verdict":"keep","severity":"low","evidence":"m[\"x\"] = 1","reason":"It panics."}`,
+		"repeat": `{"id":1,"verdict":"drop","severity":"low","evidence":"m[\"x\"] = 1","reason":"Raised before (1): it panics."}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			in := threadInput(first, second)
+			in.Prior = []findings.Finding{
+				{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low},
+				{File: "a.go", Line: 90, Title: "Nil map", Severity: findings.Low},
+			}
+			assert.Len(t, priorPoints(in.Prior), 1, "the check is shown one point for both")
+			f := findings.Finding{
+				File:     "a.go",
+				Line:     7,
+				Title:    "Map may be nil",
+				Severity: findings.Low,
+			}
+			calls := 0
+			client := fakeLLM{
+				calls:  &calls,
+				output: verdict + "\n" + still("1") + "\n" + still("2"),
+			}
+
+			res, err := Run(t.Context(), client, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, "T1", res.Events[0].Finding.Thread)
+		})
+	}
+}

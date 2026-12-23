@@ -297,8 +297,9 @@ func linkThreads(in Input, fs []findings.Finding, outcomes []Outcome, verdicts, 
 		outcome := outcomes[number-1]
 		if point := cmp.Or(outcome.Repeats, outcome.Finding.Escalates); point != nil {
 			// The check called it a repeat itself: the thread only says
-			// which copy of that point it repeats.
-			if priorKey(*point) == priorKey(t.Point) {
+			// which copy of that point it repeats, as priorPoints shows the
+			// check one for all with a title. The first thread keeps it.
+			if outcome.Finding.Thread == "" && priorKey(*point) == priorKey(t.Point) {
 				outcomes[number-1].Finding.Thread = t.ID
 			}
 			continue
