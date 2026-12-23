@@ -69,6 +69,9 @@ type Finding struct {
 	RaisedAt Severity `json:"-"`
 	// Repeats is, on a repeat (RaisedBefore set), that earlier point.
 	Repeats *Finding `json:"-"`
+	// Thread is the id of the open thread whose point this finding repeats,
+	// when Bark's check named the thread itself.
+	Thread string `json:"-"`
 	// Replied is true on a finding that repeats a point raised before
 	// (RaisedBefore or Escalates set) once Bark said so in a reply on that
 	// point's thread: the review doesn't show it again.

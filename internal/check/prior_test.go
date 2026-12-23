@@ -86,7 +86,12 @@ func TestApplyRaisedBefore(t *testing.T) {
 			name:    "prefix in another case and spacing",
 			finding: finding,
 			verdict: Verdict{Verdict: "drop", Reason: "  raised before(1) - same point"},
-			want:    Outcome{Finding: finding, Reason: "  raised before(1) - same point", RaisedBefore: "Nil map write (`a.go:3`)", Repeats: &point},
+			want: Outcome{
+				Finding:      finding,
+				Reason:       "  raised before(1) - same point",
+				RaisedBefore: "Nil map write (`a.go:3`)",
+				Repeats:      &point,
+			},
 		},
 		{
 			name:    "a point in another file isn't the same point",

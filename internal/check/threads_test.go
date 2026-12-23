@@ -886,8 +886,19 @@ func TestRunLinksFindingToThreadStillThere(t *testing.T) {
 		{
 			name: "another point with its title was dismissed",
 			prior: []findings.Finding{
-				{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low},
-				{File: "a.go", Line: 90, Title: "Nil map", Severity: findings.High, Dismissed: "👎"},
+				{
+					File:     "a.go",
+					Line:     4,
+					Title:    "Nil map",
+					Severity: findings.Low,
+				},
+				{
+					File:      "a.go",
+					Line:      90,
+					Title:     "Nil map",
+					Severity:  findings.High,
+					Dismissed: "👎",
+				},
 			},
 			output:     keep("low") + "\n" + still("1"),
 			wantRepeat: true,
@@ -918,7 +929,13 @@ func TestRunLinksFindingToThreadStillThere(t *testing.T) {
 			in := threadInput(thread)
 			in.Prior = tt.prior
 			if in.Prior == nil {
-				in.Prior = []findings.Finding{{File: "a.go", Line: 4, Title: "Nil map", Severity: findings.Low, Commit: postedOn}}
+				in.Prior = []findings.Finding{{
+					File:     "a.go",
+					Line:     4,
+					Title:    "Nil map",
+					Severity: findings.Low,
+					Commit:   postedOn,
+				}}
 			}
 			calls := 0
 
@@ -948,4 +965,34 @@ func TestApplyThreadsStillThereUnchanged(t *testing.T) {
 
 	_, _, still := applyThreads(threadInput(thread), []findings.Finding{{File: "a.go", Line: 1}}, verdicts, "")
 	assert.Equal(t, map[int]Still{0: {Reason: "m is written.", Severity: findings.High}}, still)
+}
+
+// Linking a finding to its thread names the thread, and doesn't bring back
+// the suggestion the check found broken.
+func TestRunLinkedFindingNamesItsThread(t *testing.T) {
+	t.Parallel()
+
+	thread := nilMapThread()
+	thread.ID = "T1"
+	thread.Point.Severity = findings.Low
+	f := findings.Finding{
+		File:       "a.go",
+		Line:       7,
+		Title:      "Map may be nil",
+		Severity:   findings.Low,
+		Suggestion: "x",
+		Original:   "y",
+	}
+	calls := 0
+	client := fakeLLM{calls: &calls, output: `{"id":1,"verdict":"keep","severity":"low","suggestion":"broken","evidence":"m[\"x\"] = 1","reason":"It panics."}` + "\n" +
+		`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`}
+
+	res, err := Run(t.Context(), client, threadInput(thread), []findings.Event{{Finding: &f}}, nil)
+
+	require.NoError(t, err)
+	got := res.Events[0].Finding
+	assert.NotEmpty(t, got.RaisedBefore)
+	assert.Equal(t, "T1", got.Thread)
+	assert.Empty(t, got.Suggestion)
+	assert.Empty(t, got.Original)
 }

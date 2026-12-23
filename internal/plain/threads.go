@@ -106,7 +106,13 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 		}
 
 		kept = append(kept, t)
-		toCheck = append(toCheck, check.Thread{Point: p, Line: start, EndLine: end, Before: string(before)})
+		toCheck = append(toCheck, check.Thread{
+			ID:      t.ID,
+			Point:   p,
+			Line:    start,
+			EndLine: end,
+			Before:  string(before),
+		})
 	}
 
 	// Comment ids grow, so the newest threads come first. Files are read
@@ -130,7 +136,14 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 
 		picked++
 		kept = append(kept, c.thread)
-		toCheck = append(toCheck, check.Thread{Point: p, Line: c.start, EndLine: c.end, Before: string(before), Elsewhere: true})
+		toCheck = append(toCheck, check.Thread{
+			ID:        c.thread.ID,
+			Point:     p,
+			Line:      c.start,
+			EndLine:   c.end,
+			Before:    string(before),
+			Elsewhere: true,
+		})
 	}
 
 	for _, title := range uncovered {

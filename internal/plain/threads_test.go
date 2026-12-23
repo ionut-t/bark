@@ -62,7 +62,13 @@ func TestChangedThreads(t *testing.T) {
 	kept, toCheck := changedThreads(&w, threads, code)
 
 	assert.Equal(t, []prreview.Thread{threads[0]}, kept)
-	assert.Equal(t, []check.Thread{{Point: threads[0].Point, Line: 12, EndLine: 16, Before: "old a.go"}}, toCheck)
+	assert.Equal(t, []check.Thread{{
+		ID:      threads[0].ID,
+		Point:   threads[0].Point,
+		Line:    12,
+		EndLine: 16,
+		Before:  "old a.go",
+	}}, toCheck)
 	assert.Equal(t, "bark: left unchecked: \"untouched\": its code didn't change, and this run's diff doesn't start at or after the commit it was raised on\n"+
 		"bark: warning: couldn't compare 2 open thread(s) with the code now, so they're left open: "+
 		"commit isn't in the local repository: c0ffee1\ngone\n", w.String())
@@ -119,7 +125,14 @@ func TestChangedThreadsFixedElsewhere(t *testing.T) {
 	for i, th := range kept[2:] {
 		want := int64(100 + n - 2 - i)
 		assert.Equal(t, want, th.Comment, "newest readable first")
-		assert.Equal(t, check.Thread{Point: th.Point, Line: 21, EndLine: 22, Before: "old " + th.Point.File, Elsewhere: true}, toCheck[i+2])
+		assert.Equal(t, check.Thread{
+			ID:        th.ID,
+			Point:     th.Point,
+			Line:      21,
+			EndLine:   22,
+			Before:    "old " + th.Point.File,
+			Elsewhere: true,
+		}, toCheck[i+2])
 	}
 	assert.Equal(t, 1, reads["a.go"], "a file is read once for threads sharing it")
 	assert.Equal(t, 1, reads[unreadable])
@@ -847,15 +860,39 @@ func TestReplyStillThereOnRepeats(t *testing.T) {
 	log := fakeGH(t)
 	posted, head := replyRepo(t)
 
-	point := findings.Finding{File: "a.go", Line: 2, Title: "Nil map", Commit: posted, Severity: findings.Low}
-	untouched := findings.Finding{File: "a.go", Line: 5, Title: "Leak", Commit: posted, Severity: findings.Low}
+	point := findings.Finding{
+		File:     "a.go",
+		Line:     2,
+		Title:    "Nil map",
+		Commit:   posted,
+		Severity: findings.Low,
+	}
+	untouched := findings.Finding{
+		File:     "a.go",
+		Line:     5,
+		Title:    "Leak",
+		Commit:   posted,
+		Severity: findings.Low,
+	}
 	hist := prreview.History{
 		Findings: []findings.Finding{point, untouched},
 		Threads:  []prreview.Thread{{ID: "T1", Comment: 1, Point: point}, {ID: "T2", Comment: 2, Point: untouched}},
 	}
 	events := []findings.Event{
-		{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "Again", RaisedBefore: "Nil map", Repeats: &point}},
-		{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Again too", RaisedBefore: "Leak", Repeats: &untouched}},
+		{Finding: &findings.Finding{
+			File:         "a.go",
+			Line:         2,
+			Title:        "Again",
+			RaisedBefore: "Nil map",
+			Repeats:      &point,
+		}},
+		{Finding: &findings.Finding{
+			File:         "a.go",
+			Line:         5,
+			Title:        "Again too",
+			RaisedBefore: "Leak",
+			Repeats:      &untouched,
+		}},
 	}
 
 	var w strings.Builder
@@ -917,7 +954,13 @@ func TestReplyStillThereFoundByCheck(t *testing.T) {
 	thread := prreview.Thread{
 		ID:      "T1",
 		Comment: 1,
-		Point:   findings.Finding{File: "a.go", Line: 2, Title: "Nil map", Commit: posted, Severity: findings.Low},
+		Point: findings.Finding{
+			File:     "a.go",
+			Line:     2,
+			Title:    "Nil map",
+			Commit:   posted,
+			Severity: findings.Low,
+		},
 	}
 
 	var w strings.Builder

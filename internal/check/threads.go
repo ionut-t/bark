@@ -15,6 +15,9 @@ import (
 // didn't). The check says whether the point it raised is fixed, and Bark
 // resolves it if so, or still there.
 type Thread struct {
+	// ID identifies the thread; a finding linked to it gets it (see
+	// linkThreads).
+	ID string
 	// Point is what the comment raised: its file, title and body, and the
 	// lines it covered (Line to EndLine) on Commit, the commit it was
 	// posted on.
@@ -294,7 +297,9 @@ func linkThreads(in Input, fs []findings.Finding, outcomes []Outcome, verdicts, 
 		if !outcome.Kept || outcome.Unchecked || outcome.Finding.Escalates != nil {
 			continue
 		}
-		outcomes[number-1] = repeatOutcome(fs[number-1], verdicts[number], t.Point, code)
+		linked := repeatOutcome(fs[number-1], verdicts[number], t.Point, code)
+		linked.Finding.Thread = t.ID
+		outcomes[number-1] = linked
 	}
 }
 

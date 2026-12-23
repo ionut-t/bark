@@ -72,9 +72,20 @@ func TestSecretFindingsRaisedBefore(t *testing.T) {
 func TestSecretFindingsAfterFix(t *testing.T) {
 	t.Parallel()
 
-	fixed := findings.Finding{File: "aws.go", Line: 3, Title: secretTitle, Fixed: true}
+	fixed := findings.Finding{
+		File:  "aws.go",
+		Line:  3,
+		Title: secretTitle,
+		Fixed: true,
+	}
 	again := findings.Finding{File: "aws.go", Line: 2, Title: secretTitle}
-	dismissed := findings.Finding{File: "aws.go", Line: 2, Title: secretTitle, Dismissed: "👎", Fixed: true}
+	dismissed := findings.Finding{
+		File:      "aws.go",
+		Line:      2,
+		Title:     secretTitle,
+		Dismissed: "👎",
+		Fixed:     true,
+	}
 
 	tests := []struct {
 		name          string

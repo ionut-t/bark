@@ -41,12 +41,23 @@ func threadOn(comment int64, title string, line int) Thread {
 		ID:      "T" + title + string(rune('0'+comment%10)),
 		Comment: comment,
 		pull:    testPull,
-		Point:   findings.Finding{File: "a.go", Line: line, EndLine: line, Title: title, Commit: postedOn},
+		Point: findings.Finding{
+			File:    "a.go",
+			Line:    line,
+			EndLine: line,
+			Title:   title,
+			Commit:  postedOn,
+		},
 	}
 }
 
 func pointAt(title string, line int, severity findings.Severity) findings.Finding {
-	return findings.Finding{File: "a.go", Line: line, Title: title, Severity: severity}
+	return findings.Finding{
+		File:     "a.go",
+		Line:     line,
+		Title:    title,
+		Severity: severity,
+	}
 }
 
 func repeatOf(point findings.Finding, line int) findings.Event {
@@ -77,8 +88,18 @@ func TestReply(t *testing.T) {
 		Threads:  []Thread{threadOn(101, "Nil map", 3)},
 		Answered: []Thread{threadOn(102, "Leak", 9)},
 	}
-	fresh := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "New", Severity: findings.Low}}
-	doubted := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Hmm", Doubt: "No."}}
+	fresh := findings.Event{Finding: &findings.Finding{
+		File:     "a.go",
+		Line:     5,
+		Title:    "New",
+		Severity: findings.Low,
+	}}
+	doubted := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  5,
+		Title: "Hmm",
+		Doubt: "No.",
+	}}
 	verdict := findings.Event{Verdict: "Bye."}
 	scope := Scope{Head: replyHead, Base: replyBase}
 	fails := func(string, string, int, int) (int, int, bool, error) { return 0, 0, false, errors.New("no commit") }
@@ -213,7 +234,12 @@ func TestStillBody(t *testing.T) {
 	point := pointAt("Nil map", 3, findings.Low)
 	e := *escalationOf(point, 4).Finding
 	e.EndLine = 6
-	body := stillBody(e, said{Commit: replyHead, Line: 4, EndLine: 6, Severity: "high"})
+	body := stillBody(e, said{
+		Commit:   replyHead,
+		Line:     4,
+		EndLine:  6,
+		Severity: "high",
+	})
 	assert.Contains(t, body, "\nStill there at `abcdef1`, now on lines 4-6, and worse than first raised: high, not low.\n\n**[HIGH] Worse**\n\nIt panics.")
 	assert.NotContains(t, body, "```suggestion", "GitHub would apply it to the thread's old lines")
 	assert.NotContains(t, body, findings.EscalatedNote)
@@ -225,7 +251,14 @@ func TestStillBody(t *testing.T) {
 func TestParseSaid(t *testing.T) {
 	t.Parallel()
 
-	want := said{Commit: replyHead, Line: 4, EndLine: 5, Severity: "high", Head: replyHead, Base: replyBase}
+	want := said{
+		Commit:   replyHead,
+		Line:     4,
+		EndLine:  5,
+		Severity: "high",
+		Head:     replyHead,
+		Base:     replyBase,
+	}
 	got, ok := parseSaid(" \n" + stillBody(findings.Finding{}, want))
 	assert.True(t, ok)
 	assert.Equal(t, want, got)
@@ -250,14 +283,31 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 
 	const reviewHead = "fc4cb814c9a4b110f6b03b5f77182099e9f1dfee"
 	body := build([]findings.Event{
-		{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "Nil map", Body: "x.", Severity: findings.Low}},
-		{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Leak", Body: "x.", Severity: findings.Low}},
+		{Finding: &findings.Finding{
+			File:     "a.go",
+			Line:     2,
+			Title:    "Nil map",
+			Body:     "x.",
+			Severity: findings.Low,
+		}},
+		{Finding: &findings.Finding{
+			File:     "a.go",
+			Line:     5,
+			Title:    "Leak",
+			Body:     "x.",
+			Severity: findings.Low,
+		}},
 	}, diff, Scope{Head: reviewHead}).Body
 
 	raised := stillBody(*escalationOf(pointAt("Nil map", 2, findings.Low), 7).Finding,
 		said{Commit: reviewHead, Line: 6, Severity: "high"}) + "\n\nThis won't fix itself."
 	last := stillBody(*repeatOf(pointAt("Nil map", 2, findings.Low), 7).Finding,
-		said{Commit: replyHead, Line: 7, Head: replyHead, Base: replyBase})
+		said{
+			Commit: replyHead,
+			Line:   7,
+			Head:   replyHead,
+			Base:   replyBase,
+		})
 
 	read := func(association string, votes int) History {
 		escalation := reply(201, 101, "maint", "User", association, raised)
@@ -365,8 +415,18 @@ func TestReplyStillThere(t *testing.T) {
 	thread.Point.Severity = findings.Medium
 	leak := threadOn(102, "Leak", 9)
 	unplaced := escalationOf(nilMap, 30)
-	fresh := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "New", Severity: findings.Low}}
-	doubted := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Hmm", Doubt: "No."}}
+	fresh := findings.Event{Finding: &findings.Finding{
+		File:     "a.go",
+		Line:     5,
+		Title:    "New",
+		Severity: findings.Low,
+	}}
+	doubted := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  5,
+		Title: "Hmm",
+		Doubt: "No.",
+	}}
 
 	tests := []struct {
 		name       string
@@ -419,11 +479,13 @@ func TestReplyStillThere(t *testing.T) {
 			wantNoPost: true,
 		},
 		{
-			name:   "an escalation posted as a comment says it already",
-			events: []findings.Event{unplaced},
-			still:  []Still{{Thread: thread, Reason: "m is written."}},
-			prior:  []findings.Finding{nilMap, pointAt("Nil map", 30, findings.Medium)},
-			span:   spanOf(true),
+			name:     "an escalation of another point with its title",
+			events:   []findings.Event{unplaced},
+			still:    []Still{{Thread: thread, Reason: "m is written."}},
+			prior:    []findings.Finding{nilMap, pointAt("Nil map", 30, findings.Medium)},
+			span:     spanOf(true),
+			want:     []int64{101},
+			wantBody: "m is written.",
 		},
 		{
 			name:     "resolved in this run",
@@ -480,19 +542,37 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 	thread.Point.Severity = findings.Low
 	medium, high := escalationOf(nilMap, 3), escalationOf(nilMap, 3)
 	medium.Finding.Severity, medium.Finding.Body = findings.Medium, "It may panic."
+	low, repeatHigh := repeatOf(nilMap, 3), repeatOf(nilMap, 3)
+	low.Finding.Title, low.Finding.Body = "Minor", "Barely\nmatters."
+	repeatHigh.Finding.Severity = findings.High
+	wasHigh := thread
+	wasHigh.Point.Severity = findings.High
 
 	tests := []struct {
 		name     string
 		events   []findings.Event
 		still    []Still
 		span     Span
+		thread   Thread
 		wantBody string
+		wantEnd  string
+		notWorse bool
 	}{
 		{
 			name:     "two escalations",
 			events:   []findings.Event{medium, high},
 			span:     spanOf(true),
 			wantBody: "high, not low.\n\n**[HIGH] Worse**\n\nIt panics.",
+			wantEnd:  "\n\nAlso reported here:\n\n- **[MEDIUM] Worse**: It may panic.",
+		},
+		{
+			name:     "two repeats, the milder first",
+			events:   []findings.Event{low, repeatHigh},
+			span:     spanOf(true),
+			thread:   wasHigh,
+			wantBody: "now on line 3.\n\n**[HIGH] Again**\n\nStill broken.",
+			wantEnd:  "\n\nAlso reported here:\n\n- **[LOW] Minor**: Barely matters.",
+			notWorse: true,
 		},
 		{
 			name:     "a repeat the check found worse",
@@ -500,6 +580,7 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 			still:    []Still{{Thread: thread, Reason: "m is written.", Severity: findings.High}},
 			span:     spanOf(false),
 			wantBody: "high, not low.\n\n**[HIGH] Again**\n\nStill broken.",
+			wantEnd:  "\n\nBark's check: m is written.",
 		},
 		{
 			name:     "an escalation the check found worse still",
@@ -507,6 +588,7 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 			still:    []Still{{Thread: thread, Reason: "m is written.", Severity: findings.High}},
 			span:     spanOf(true),
 			wantBody: "high, not low.\n\n**[HIGH] Worse**\n\nIt may panic.",
+			wantEnd:  "\n\nBark's check: m is written.",
 		},
 	}
 
@@ -514,20 +596,24 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			if tt.thread.ID == "" {
+				tt.thread = thread
+			}
 			gh := &fakeReplies{}
 			got, err := replyOnThreads(context.Background(), gh, ReplyParams{
 				Events:  tt.events,
 				Scope:   Scope{Head: replyHead},
-				History: History{Findings: []findings.Finding{nilMap}, Threads: []Thread{thread}},
+				History: History{Findings: []findings.Finding{nilMap}, Threads: []Thread{tt.thread}},
 				Still:   tt.still,
 			}, tt.span)
 
 			require.NoError(t, err)
 			require.Len(t, gh.bodies, 1)
 			assert.Contains(t, gh.bodies[0], tt.wantBody)
+			assert.True(t, strings.HasSuffix(gh.bodies[0], tt.wantEnd), gh.bodies[0])
 			s, ok := parseSaid(gh.bodies[0])
 			require.True(t, ok)
-			assert.Equal(t, "high", s.Severity)
+			assert.Equal(t, !tt.notWorse, s.Severity == "high")
 			assert.True(t, got.NoReview)
 			for _, e := range got.Events {
 				assert.True(t, e.Finding.Replied)
@@ -572,4 +658,25 @@ func TestReplyKeepsReviewForRepeatWithoutThread(t *testing.T) {
 			assert.Equal(t, tt.want, got.NoReview)
 		})
 	}
+}
+
+// When the check says which thread a finding is of, that's the one, even if
+// a newer thread with the same title is on the same lines.
+func TestReplyOnTheThreadTheCheckNamed(t *testing.T) {
+	t.Parallel()
+
+	nilMap := pointAt("Nil map", 3, findings.Low)
+	older, newer := threadOn(101, "Nil map", 3), threadOn(102, "Nil map", 3)
+	linked := repeatOf(nilMap, 3)
+	linked.Finding.Thread = older.ID
+
+	gh := &fakeReplies{}
+	_, err := replyOnThreads(context.Background(), gh, ReplyParams{
+		Events:  []findings.Event{linked},
+		Scope:   Scope{Head: replyHead},
+		History: History{Findings: []findings.Finding{nilMap, nilMap}, Threads: []Thread{older, newer}},
+	}, spanOf(true))
+
+	require.NoError(t, err)
+	assert.Equal(t, []int64{101}, gh.ids)
 }

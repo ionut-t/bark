@@ -190,7 +190,11 @@ func ReplyCommits(params ReplyParams) []string {
 type plannedReply struct {
 	thread  Thread
 	finding *findings.Finding
-	reason  string
+	// reason is left out of a reply for finding, unless it's why the point
+	// is more severe than finding says.
+	reason string
+	// others are the other findings the reply covers: it sums them up.
+	others []*findings.Finding
 	// events are the indexes of the events the reply covers: every finding
 	// of the thread's point.
 	events []int
@@ -211,7 +215,19 @@ func (p plannedReply) body(record said) string {
 			f.Escalates = &p.thread.Point
 		}
 	}
-	return stillBody(f, record)
+
+	var b strings.Builder
+	b.WriteString(stillBody(f, record))
+	if p.reason != "" {
+		fmt.Fprintf(&b, "\n\nBark's check: %s", quotedReason(p.reason))
+	}
+	for i, other := range p.others {
+		if i == 0 {
+			b.WriteString("\n\nAlso reported here:\n")
+		}
+		fmt.Fprintf(&b, "\n- **[%s] %s**: %s", strings.ToUpper(string(other.Severity)), oneLine(other.Title), oneLine(other.Body))
+	}
+	return b.String()
 }
 
 // threadNews is what a run found of one open thread's point.
@@ -263,9 +279,6 @@ func findNews(params ReplyParams, span Span) (news []*threadNews, unmatched bool
 		}
 	}
 
-	// The points of escalations without a thread: the review posts those as
-	// comments, which a reply would only repeat.
-	var posted []findings.Finding
 	for i, e := range params.Events {
 		point := earlierPoint(e.Finding)
 		if point == nil {
@@ -274,11 +287,9 @@ func findNews(params ReplyParams, span Span) (news []*threadNews, unmatched bool
 		t, changed, err := threadOf(*e.Finding, *point, open, params.History.Findings, span)
 		addErr(err)
 		if t == nil {
-			if e.Finding.Escalates != nil {
-				posted = append(posted, *point)
-			} else {
-				unmatched = true
-			}
+			// An escalation is posted as a comment, so the review isn't
+			// left out anyway.
+			unmatched = true
 			continue
 		}
 
@@ -293,8 +304,7 @@ func findNews(params ReplyParams, span Span) (news []*threadNews, unmatched bool
 	for _, still := range params.Still {
 		n := newsOf(still.Thread)
 		if n == nil {
-			isOpen := slices.ContainsFunc(open, func(t Thread) bool { return t.ID == still.Thread.ID })
-			if !isOpen || slices.ContainsFunc(posted, func(f findings.Finding) bool { return samePoint(f, still.Thread.Point) }) {
+			if !slices.ContainsFunc(open, func(t Thread) bool { return t.ID == still.Thread.ID }) {
 				continue
 			}
 			n = &threadNews{thread: still.Thread}
@@ -318,27 +328,37 @@ func findNews(params ReplyParams, span Span) (news []*threadNews, unmatched bool
 
 // reply returns the reply for n, or false when there's nothing new to say:
 // the thread's lines didn't change, and nothing found the point more severe.
-// The most severe finding says it, at the highest severity found.
+// The most severe finding says it, an escalation before a repeat, at the
+// highest severity found.
 func (n *threadNews) reply(events []findings.Event) (plannedReply, bool) {
 	out := plannedReply{thread: n.thread, events: n.events}
 
-	var severity findings.Severity
 	for _, i := range n.events {
 		f := events[i].Finding
-		switch {
-		case f.Escalates != nil:
-			if severity == "" || f.Severity.Raises(severity) {
-				out.finding, severity = f, f.Severity
-			}
-		case severity == "" && out.finding == nil && f.Line > 0:
+		if f.Escalates == nil && f.Line <= 0 {
+			continue
+		}
+		if out.finding == nil || saysMore(f, out.finding) {
 			out.finding = f
 		}
 	}
+	for _, i := range n.events {
+		if f := events[i].Finding; f != out.finding {
+			out.others = append(out.others, f)
+		}
+	}
 
+	var severity findings.Severity
+	if out.finding != nil && out.finding.Escalates != nil {
+		severity = out.finding.Severity
+	}
 	if n.still != nil {
-		out.reason = n.still.Reason
-		if n.still.raises() && (severity == "" || n.still.Severity.Raises(severity)) {
+		raised := n.still.raises() && (severity == "" || n.still.Severity.Raises(severity))
+		if raised {
 			severity = n.still.Severity
+		}
+		if raised || out.finding == nil {
+			out.reason = n.still.Reason
 		}
 	}
 	if (out.finding == nil && n.still == nil) || (severity == "" && !n.changed) {
@@ -350,6 +370,15 @@ func (n *threadNews) reply(events []findings.Event) (plannedReply, bool) {
 		out.said.Line, out.said.EndLine = out.finding.Line, out.finding.EndLine
 	}
 	return out, true
+}
+
+// saysMore reports whether a reply is better written for f than for other:
+// it's an escalation and other isn't, or it's more severe.
+func saysMore(f, other *findings.Finding) bool {
+	if escalates := f.Escalates != nil; escalates != (other.Escalates != nil) {
+		return escalates
+	}
+	return f.Severity.Raises(other.Severity)
 }
 
 func severityName(s findings.Severity) string {
@@ -375,7 +404,8 @@ func earlierPoint(f *findings.Finding) *findings.Finding {
 // It's nil when there's none, or when it can't tell which it is: earlier
 // reviews may have raised points with the same title in one file, some
 // without an open thread, and then only the thread whose lines f is on is
-// the point's.
+// the point's. The thread the check named (f.Thread) is the one, whatever
+// else is open.
 func threadOf(f, point findings.Finding, open []Thread, prior []findings.Finding, span Span) (*Thread, bool, error) {
 	raised := 0
 	for _, earlier := range prior {
@@ -390,6 +420,9 @@ func threadOf(f, point findings.Finding, open []Thread, prior []findings.Finding
 		}
 	}
 	byLine := raised > 1 || len(same) > 1
+	if i := slices.IndexFunc(same, func(t Thread) bool { return f.Thread != "" && t.ID == f.Thread }); i >= 0 {
+		same, byLine = same[i:i+1], false
+	}
 
 	var found *Thread
 	var foundChanged bool

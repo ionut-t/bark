@@ -306,7 +306,12 @@ func sameTitleHistory(t *testing.T, resolved, fixed []int64) History {
 	t.Helper()
 
 	point := func(line int) findings.Event {
-		return findings.Event{Finding: &findings.Finding{File: "a.go", Line: line, Title: "Nil map", Body: "x."}}
+		return findings.Event{Finding: &findings.Finding{
+			File:  "a.go",
+			Line:  line,
+			Title: "Nil map",
+			Body:  "x.",
+		}}
 	}
 	doubted := point(5)
 	doubted.Finding.Doubt = "No."
@@ -379,8 +384,18 @@ func TestHistoryMarkResolved(t *testing.T) {
 func TestHistoryResolvedMovedComment(t *testing.T) {
 	t.Parallel()
 
-	one := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "One", Body: "b"}}
-	other := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 8, Title: "One", Body: "b"}}
+	one := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  2,
+		Title: "One",
+		Body:  "b",
+	}}
+	other := findings.Event{Finding: &findings.Finding{
+		File:  "a.go",
+		Line:  8,
+		Title: "One",
+		Body:  "b",
+	}}
 	for _, tt := range []struct {
 		events []findings.Event
 		want   []bool
@@ -441,9 +456,19 @@ func TestResolveUsesGH(t *testing.T) {
 func TestPostedIndexOverlappingFindings(t *testing.T) {
 	t.Parallel()
 
-	wide := findings.Finding{File: "a.go", Line: 10, EndLine: 20, Title: "Leak"}
+	wide := findings.Finding{
+		File:    "a.go",
+		Line:    10,
+		EndLine: 20,
+		Title:   "Leak",
+	}
 	inner := findings.Finding{File: "a.go", Line: 15, Title: "Leak"}
-	wider := findings.Finding{File: "a.go", Line: 5, EndLine: 30, Title: "Leak"}
+	wider := findings.Finding{
+		File:    "a.go",
+		Line:    5,
+		EndLine: 30,
+		Title:   "Leak",
+	}
 
 	tests := []struct {
 		name     string
@@ -455,6 +480,7 @@ func TestPostedIndexOverlappingFindings(t *testing.T) {
 		{name: "the inner one", start: 15, end: 15, recorded: []findings.Finding{wide, inner}, want: 1},
 		{name: "the wide one", start: 10, end: 20, recorded: []findings.Finding{wider, wide, inner}, want: 1},
 		{name: "part of one", start: 10, end: 10, recorded: []findings.Finding{wide, inner}, want: 0},
+		{name: "two on its lines", start: 15, end: 15, recorded: []findings.Finding{wide, inner, inner}, want: -1},
 		{name: "part of two", start: 12, end: 12, recorded: []findings.Finding{wide, wider}, want: -1},
 	}
 
@@ -462,7 +488,12 @@ func TestPostedIndexOverlappingFindings(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			c := reviewComment{Path: "a.go", Line: tt.start, EndLine: tt.end, Body: "**[LOW] Leak**\n\nx."}
+			c := reviewComment{
+				Path:    "a.go",
+				Line:    tt.start,
+				EndLine: tt.end,
+				Body:    "**[LOW] Leak**\n\nx.",
+			}
 			assert.Equal(t, tt.want, postedIndex(c, tt.recorded))
 		})
 	}

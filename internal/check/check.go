@@ -960,13 +960,14 @@ func repeatOutcome(finding findings.Finding, verdict Verdict, point findings.Fin
 		return Outcome{Finding: finding, Reason: verdict.Reason, Dismissed: name}
 	}
 
+	if verdict.Suggestion == "broken" {
+		finding.Suggestion, finding.Original = "", ""
+	}
+
 	severity := findings.Severity(verdict.Severity)
 	backed := code.contains(verdict.Evidence)
 	if isScale(severity) && severity.Raises(point.Severity) && backed {
 		finding.Severity = severity
-		if verdict.Suggestion == "broken" {
-			finding.Suggestion, finding.Original = "", ""
-		}
 		point.Escalates = nil
 		finding.Escalates = &point
 		return Outcome{Finding: finding, Kept: true, Reason: verdict.Reason}

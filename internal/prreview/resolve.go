@@ -146,11 +146,12 @@ func recordedLines(c reviewComment, title string, recorded []findings.Finding) (
 }
 
 // recordedIndex returns the index in recorded, the findings of its review,
-// of the one comment c, titled title, posted: the one on exactly c's lines,
-// or else the only one whose lines hold them. It's -1 if there's none, or if
+// of the one comment c, titled title, posted: the only one on exactly
+// c's lines, or if none is, the only one whose lines hold them. It's -1 if there's none, or if
 // it can't tell.
 func recordedIndex(c reviewComment, title string, recorded []findings.Finding) int {
 	end := max(c.EndLine, c.Line)
+	exact, exactly := -1, 0
 	found, holding := -1, 0
 	for i, f := range recorded {
 		if !postedAs(f, c, title) {
@@ -158,7 +159,8 @@ func recordedIndex(c reviewComment, title string, recorded []findings.Finding) i
 		}
 		fEnd := max(f.EndLine, f.Line)
 		if f.Line == c.Line && fEnd == end {
-			return i
+			exact = i
+			exactly++
 		}
 		if f.Line <= c.Line && end <= fEnd {
 			found = i
@@ -166,10 +168,13 @@ func recordedIndex(c reviewComment, title string, recorded []findings.Finding) i
 		}
 	}
 
-	if holding > 1 {
-		return -1
+	switch {
+	case exactly == 1:
+		return exact
+	case holding == 1:
+		return found
 	}
-	return found
+	return -1
 }
 
 // postedAs reports whether comment c, titled title, can be the one that
