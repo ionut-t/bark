@@ -2,12 +2,10 @@ package prompt
 
 import (
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
-)
 
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
+)
 
 // NumberDiffLines prefixes every added and context line of a unified diff
 // with its line number in the new file, so the model reads line numbers off
@@ -21,10 +19,8 @@ func NumberDiffLines(diff string) string {
 
 	lines := strings.SplitAfter(diff, "\n")
 	for _, l := range lines {
-		if m := hunkHeader.FindStringSubmatch(l); m != nil {
-			oldLeft = count(m[1])
-			newLine, _ = strconv.Atoi(m[2])
-			newLeft = count(m[3])
+		if h, ok := hunkheader.Parse(l); ok {
+			newLine, oldLeft, newLeft = h.NewStart, h.OldCount, h.NewCount
 			b.WriteString(l)
 			continue
 		}
@@ -55,13 +51,4 @@ func NumberDiffLines(diff string) string {
 	}
 
 	return b.String()
-}
-
-// count parses a hunk header's line count, which is 1 when omitted.
-func count(s string) int {
-	if s == "" {
-		return 1
-	}
-	n, _ := strconv.Atoi(s)
-	return n
 }

@@ -1,6 +1,7 @@
 package git
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,4 +151,26 @@ func TestLineMapSpan(t *testing.T) {
 	// A whole file deleted: there's nothing left, and its span is empty.
 	start, end := parseLineMap("@@ -1,3 +0,0 @@\n-a\n-b\n-c\n").Span(2, 3)
 	assert.Equal(t, [2]int{0, 0}, [2]int{start, end})
+}
+
+func TestParseLineMap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		diff string
+		want []hunk
+	}{
+		{"missing counts are 1", "@@ -6 +8 @@ func a() {\n", []hunk{{6, 1, 8, 1}}},
+		{"zero counts", "@@ -1,0 +2,2 @@\n@@ -9 +10,0 @@\n", []hunk{{1, 0, 2, 2}, {9, 1, 10, 0}}},
+		{"text right after the closing @@", "@@ -1,2 +3,4 @@junk\n", []hunk{{1, 2, 3, 4}}},
+		{"lines that only look like headers", "@@ nonsense @@\n@@@ -1 -1 +1 @@@\n@@ -1 +1\n+@@ -1 +1 @@\n", nil},
+		{"a count too large to read", "@@ -1 +1,99999999999999999999 @@\n", []hunk{{1, 1, 1, math.MaxInt}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, parseLineMap(tt.diff).hunks)
+		})
+	}
 }

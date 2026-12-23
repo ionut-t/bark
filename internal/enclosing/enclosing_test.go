@@ -475,6 +475,13 @@ func TestDeclarationsForDiff_DeletionAboveADeclaration(t *testing.T) {
 		assert.Contains(t, declsFor(t, src, diff), "func kept() int {")
 	})
 
+	t.Run("a function deleted between two, in a diff without context", func(t *testing.T) {
+		src := "package app\n\nfunc before() int {\n\treturn 1\n}\n\nfunc after() int {\n\treturn 2\n}\n"
+		diff := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n" +
+			"@@ -6,4 +5,0 @@\n-\n-func old() int {\n-\treturn 0\n-}\n"
+		assert.Empty(t, declsFor(t, src, diff))
+	})
+
 	t.Run("its decorator deleted", func(t *testing.T) {
 		src := "def kept():\n    return 1\n"
 		diff := "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" +
@@ -1247,4 +1254,35 @@ class Item:
 			"@@ -1,2 +1,1 @@\n-@old\n @keep\n"
 		assert.Contains(t, declsFor(t, srcKeep, diffDec), "@keep\ndef kept():\n    return 1")
 	})
+}
+
+func TestModifiedLinesFromDiff_HunkHeaders(t *testing.T) {
+	const header = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+	tests := []struct {
+		name string
+		diff string
+		want map[string][]int
+	}{
+		{"missing counts", header + "@@ -5 +7 @@\n-a\n+b\n", map[string][]int{"a.go": {7, 7}}},
+		// With no new lines, git gives the line before the deletion.
+		{"a deletion without context", header + "@@ -3,2 +2,0 @@\n-a\n-b\n", map[string][]int{"a.go": {3}}},
+		{"the first lines deleted without context", header + "@@ -1,2 +0,0 @@\n-a\n-b\n", map[string][]int{"a.go": {1}}},
+		// The lines after a header Bark can't read have no known number.
+		{"a bad header after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@ nonsense @@\n+c\n", map[string][]int{"a.go": {2}}},
+		{"a huge number after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@ -9 +99999999999999999999 @@\n+c\n", map[string][]int{"a.go": {2}}},
+		{"content that looks like a file header after a bad one", header + "@@ nonsense @@\n+++ b/fake.go\n@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{}},
+		{"a bad header without a space after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@bad @@\n+c\n", map[string][]int{"a.go": {2}}},
+		// A combined diff's lines are not credited, to its file or to the
+		// one before it.
+		{"a combined section after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n" +
+			"diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,1 -1,1 +1,2 @@@\n  a\n++b\n", map[string][]int{"a.go": {2}}},
+		{"a combined section between two files", "diff --combined c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,1 -1,1 +1,2 @@@\n  a\n++b\n" +
+			header + "@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{"a.go": {2}}},
+		{"the file after a bad header", header + "@@ nonsense @@\n+c\n" + strings.ReplaceAll(header, "a.go", "b.go") + "@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{"b.go": {2}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ModifiedLinesFromDiff(tt.diff))
+		})
+	}
 }

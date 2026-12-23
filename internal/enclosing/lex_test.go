@@ -63,6 +63,36 @@ func TestDeletedAboveLines(t *testing.T) {
 		diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -2,2 +2,2 @@\n-old\n+new\n kept\n"
 		assert.Empty(t, deletedAboveLines(diff)["a.go"])
 	})
+
+	const header = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+
+	// With no new lines, git gives the line before the deletion.
+	t.Run("a deletion without context", func(t *testing.T) {
+		assert.Equal(t, map[string]map[int]bool{"a.go": {3: true}}, deletedAboveLines(header+"@@ -3 +2,0 @@\n-old\n"))
+		assert.Equal(t, map[string]map[int]bool{"a.go": {1: true}}, deletedAboveLines(header+"@@ -1 +0,0 @@\n-old\n"))
+	})
+
+	t.Run("a hunk header that doesn't parse", func(t *testing.T) {
+		assert.Empty(t, deletedAboveLines(header+"@@ nonsense @@\n-old\n"))
+		assert.Empty(t, deletedAboveLines(header+"@@ -1 +99999999999999999999 @@\n-old\n"))
+	})
+
+	const hunk = "@@ -5,2 +5 @@\n-old\n kept\n"
+	want := map[string]map[int]bool{"a.go": {5: true}}
+
+	t.Run("content that looks like a file header after a bad one", func(t *testing.T) {
+		assert.Empty(t, deletedAboveLines(header+"@@ nonsense @@\n+++ b/fake.go\n"+hunk))
+	})
+
+	t.Run("a bad header without a space after a good hunk", func(t *testing.T) {
+		assert.Equal(t, want, deletedAboveLines(header+hunk+"@@bad @@\n-old\n"))
+	})
+
+	t.Run("a combined section", func(t *testing.T) {
+		combined := "diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -2,2 -2,2 +2,1 @@@\n--old\n  kept\n"
+		assert.Equal(t, want, deletedAboveLines(header+hunk+combined))
+		assert.Equal(t, want, deletedAboveLines(combined+header+hunk))
+	})
 }
 
 func TestRustChar(t *testing.T) {

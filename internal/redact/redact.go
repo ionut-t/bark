@@ -13,6 +13,8 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // Match is one secret Mask found.
@@ -138,10 +140,10 @@ func Mask(s string) (string, []Match) {
 		if isFile {
 			file = f
 		}
-		if isFile || hunkLine.MatchString(l) {
-			if pem != nil {
-				// A new file or hunk: the key ended without an END line
-				// (a diff cut short, say).
+		if pem != nil {
+			// At a new file or hunk, the key ended without an END line (a
+			// diff cut short, say).
+			if _, isHunk := hunkheader.Parse(l); isFile || isHunk {
 				endPEM()
 			}
 		}
@@ -229,10 +231,6 @@ func maskBody(l string) string {
 	p := len(linePrefix.FindString(l))
 	return l[:p] + pemBodyRE.ReplaceAllLiteralString(l[p:], placeholder(privateKey))
 }
-
-// hunkLine is a diff's hunk header; a private key's body doesn't run past
-// one.
-var hunkLine = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 // fileOf returns the file a line starts, if it's a diff's file header or
 // a "### path" heading (the check's files and related code), and whether

@@ -52,6 +52,42 @@ func TestCommentableLines(t *testing.T) {
 	}, got)
 }
 
+func TestCommentableLinesHunkHeaders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		hunk string
+		want map[int]diffLine
+	}{
+		{"missing counts are 1", "@@ -5 +7 @@\n-a\n+b\n+past the hunk\n", map[int]diffLine{7: {1, "b"}}},
+		{"no new lines", "@@ -5 +4,0 @@\n-a\n+past the hunk\n", nil},
+		{"text right after the closing @@", "@@ -0,0 +1 @@junk\n+b\n", map[int]diffLine{1: {1, "b"}}},
+		{"a line that only looks like a header", "@@ nonsense @@\n+b\n", nil},
+		{"a count too large to read runs to the end", "@@ -0,0 +1,99999999999999999999 @@\n+a\n+b\n", map[int]diffLine{1: {1, "a"}, 2: {1, "b"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, commentableLines("--- a/a.go\n+++ b/a.go\n" + tt.hunk)["a.go"])
+		})
+	}
+}
+
+// A new file ends the hunk before it, even if the hunk's counts promise more
+// lines, so its lines aren't credited to the previous file.
+func TestCommentableLinesUnfinishedHunk(t *testing.T) {
+	t.Parallel()
+
+	const next = "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-x\n+y\n"
+	want := map[string]map[int]diffLine{"a.go": {1: {1, "a"}}, "b.go": {1: {2, "y"}}}
+
+	for _, header := range []string{"@@ -1,5 +1,5 @@", "@@ -0,0 +1,99999999999999999999 @@"} {
+		got := commentableLines("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n" + header + "\n+a\n" + next)
+		assert.Equal(t, want, got, header)
+	}
+}
+
 func finding(line, endLine int, suggestion string) findings.Event {
 	return fix(line, endLine, "", suggestion)
 }

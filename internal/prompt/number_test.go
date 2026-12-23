@@ -66,6 +66,22 @@ func TestNumberDiffLines(t *testing.T) {
 				"\\ No newline at end of file\n",
 		},
 		{
+			// Not a header Bark can read: its lines stay unnumbered.
+			name: "a line that only looks like a hunk header",
+			diff: "@@ nonsense @@\n+x\n@@@ -1 -1 +1,2 @@@\n++y\n@@ -1 +1\n+z\n",
+			want: "@@ nonsense @@\n+x\n@@@ -1 -1 +1,2 @@@\n++y\n@@ -1 +1\n+z\n",
+		},
+		{
+			name: "text right after the closing @@",
+			diff: "@@ -1,0 +2 @@junk\n+x\n",
+			want: "@@ -1,0 +2 @@junk\n     2 +x\n",
+		},
+		{
+			name: "a count too large to read runs to the end",
+			diff: "@@ -1,0 +2,99999999999999999999 @@\n+x\n+y\n",
+			want: "@@ -1,0 +2,99999999999999999999 @@\n     2 +x\n     3 +y\n",
+		},
+		{
 			name: "no hunks",
 			diff: "Binary files a/x.png and b/x.png differ\n",
 			want: "Binary files a/x.png and b/x.png differ\n",

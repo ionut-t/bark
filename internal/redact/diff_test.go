@@ -50,3 +50,44 @@ func TestLeftOutWarning(t *testing.T) {
 		LeftOutWarning(first+section("z.go"), first))
 	assert.NotContains(t, LeftOutWarning(first+section(awsKeyID+".go"), first), awsKeyID, "a path can hold a secret")
 }
+
+func TestAddedHunkHeaders(t *testing.T) {
+	added := "+k := \"" + awsKeyID + "\"\n"
+	tests := []struct {
+		name string
+		hunk string
+		want []int // the secrets' lines
+	}{
+		{"a missing count is 1", "@@ -5,0 +7 @@\n" + added + added, []int{7}},
+		{"no new lines", "@@ -5 +4,0 @@\n-x\n" + added, nil},
+		{"text right after the closing @@", "@@ -5,0 +7 @@junk\n" + added, []int{7}},
+		{"a line that only looks like a header", "@@ nonsense @@\n" + added, nil},
+		{"a count too large to read still reports the secret", "@@ -5,0 +7,99999999999999999999 @@\n" + added, []int{7}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []int
+			for _, s := range Added("--- a/a.go\n+++ b/a.go\n" + tt.hunk) {
+				got = append(got, s.Line)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A private key cut short ends at a hunk header, so the next hunk's lines
+// aren't masked as its body; a line that only looks like one doesn't end it.
+func TestMaskKeyEndsAtHunkHeader(t *testing.T) {
+	key := "+" + pemBegin + "\n"
+	body := "+" + pemBody1 + "\n"
+
+	for _, header := range []string{"@@ -1 +1 @@", "@@ -1,2 +3,0 @@ f()", "@@ -1 +1 @@junk", "@@ -1 +1,99999999999999999999 @@"} {
+		got, _ := Mask(key + header + "\n" + body)
+		assert.Contains(t, got, pemBody1, header)
+	}
+
+	for _, line := range []string{"@@ nonsense @@", "@@@ -1 -1 +1 @@@", "@@ -1 +1"} {
+		got, _ := Mask(key + line + "\n" + body)
+		assert.NotContains(t, got, pemBody1, line)
+	}
+}

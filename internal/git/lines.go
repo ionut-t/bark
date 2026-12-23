@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/execx"
+	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // ErrCommitMissing is returned when a commit isn't in the local repository
@@ -46,28 +45,19 @@ func GetLineMap(ctx context.Context, from, to, path string) (LineMap, error) {
 	return parseLineMap(string(out)), nil
 }
 
-// hunkHeader matches a hunk header: old start and count, new start and
-// count (a missing count is 1).
-var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
-
-func count(s string) int {
-	if s == "" {
-		return 1
-	}
-	n, _ := strconv.Atoi(s)
-	return n
-}
-
 func parseLineMap(diff string) LineMap {
 	var m LineMap
 	for l := range strings.Lines(diff) {
-		h := hunkHeader.FindStringSubmatch(l)
-		if h == nil {
+		h, ok := hunkheader.Parse(l)
+		if !ok {
 			continue
 		}
-		start, _ := strconv.Atoi(h[1])
-		newStart, _ := strconv.Atoi(h[3])
-		m.hunks = append(m.hunks, hunk{oldStart: start, oldCount: count(h[2]), newStart: newStart, newCount: count(h[4])})
+		m.hunks = append(m.hunks, hunk{
+			oldStart: h.OldStart,
+			oldCount: h.OldCount,
+			newStart: h.NewStart,
+			newCount: h.NewCount,
+		})
 	}
 	return m
 }
