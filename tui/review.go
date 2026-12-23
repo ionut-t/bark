@@ -615,10 +615,14 @@ func (m *reviewModel) startReview(ctx context.Context) tea.Cmd {
 	m.truncated = false
 	m.raw = &strings.Builder{}
 	m.contentBuilder = &strings.Builder{}
+
 	if m.diffNote != "" {
-		m.contentBuilder.WriteString(m.diffNote + "\n")
+		m.contentBuilder.WriteString(m.diffNote)
+		m.contentBuilder.WriteString("\n")
 	}
+
 	m.renderer = nil
+
 	if m.structured {
 		m.renderer = &findings.Renderer{Min: m.minSeverity}
 		if len(m.secrets) > 0 {
@@ -911,20 +915,14 @@ func noteLines(lines []string, h int) int {
 	return 0
 }
 
-func reviewHelp(width int, forCommits bool, s styles.Styles) string {
+func reviewHelp(width int, s styles.Styles) string {
 	commands := []struct {
 		Command, Description string
 	}{
 		{"tab", "toggle between review and prompt"},
-		{"c", "generate commit message (for staged changes)"},
-		{"C", "generate commit message for all changes (staged and unstaged)"},
 		{"ctrl+t", "show LLM usage stats"},
 		{"esc", "close help"},
 		{"ctrl+c", "quit"},
-	}
-
-	if forCommits {
-		commands = slices.Delete(commands, 1, 3)
 	}
 
 	title := s.Text.Bold(true).Margin(1, 0, 0, 1).Render("Help")
@@ -933,8 +931,4 @@ func reviewHelp(width int, forCommits bool, s styles.Styles) string {
 		title,
 		help.RenderCmdHelp(s, width, commands),
 	)
-}
-
-func (m *reviewModel) canGenerateCommitMessage() bool {
-	return !m.editor.IsSearchMode()
 }
