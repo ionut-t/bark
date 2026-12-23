@@ -25,7 +25,8 @@ type Thread struct {
 	// Comment is the id of the inline comment that starts it.
 	Comment int64
 	// Point is what the comment raised: its file, title and body, and the
-	// lines it covered on Commit, the commit it was posted on.
+	// lines it covered on Commit, the commit it was posted on. Its Severity
+	// is the one it has now: a reply may have raised it.
 	Point findings.Finding
 
 	// said is what Bark's last reply that the point is still there
@@ -111,6 +112,10 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 			Point: findings.Finding{
 				File: c.Path, Line: line, EndLine: end, Title: title, Body: body, Commit: c.Commit,
 			},
+		}
+
+		if i, ok := h.points[c.ID]; ok {
+			open.Point.Severity = h.Findings[i].Severity
 		}
 
 		if s, ok := inline.said[c.ID]; ok {
@@ -263,15 +268,21 @@ func unresolve(ctx context.Context, gh client, id string) error {
 	return gh.UnresolveThread(ctx, id)
 }
 
-// maxReason caps the check's reason Bark quotes on a thread it resolves.
+// maxReason caps the check's reason Bark quotes on a thread.
 const maxReason = 600
 
 // fixedBody is the reply Bark posts on a thread before resolving it.
 func fixedBody(reason, head string) string {
+	return fmt.Sprintf("%s\nFixed in `%s`: %s\n\n_Bark's check found this fixed, so it resolved the thread. Unresolve it if it isn't fixed._",
+		fixedMarker, head[:min(shortHash, len(head))], quotedReason(reason))
+}
+
+// quotedReason is the check's reason as Bark quotes it on a thread: one
+// line, cut to maxReason.
+func quotedReason(reason string) string {
 	reason = oneLine(reason)
 	if len(reason) > maxReason {
 		reason = strings.ToValidUTF8(reason[:maxReason], "") + "…"
 	}
-	return fmt.Sprintf("%s\nFixed in `%s`: %s\n\n_Bark's check found this fixed, so it resolved the thread. Unresolve it if it isn't fixed._",
-		fixedMarker, head[:min(shortHash, len(head))], reason)
+	return reason
 }

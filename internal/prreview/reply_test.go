@@ -210,12 +210,12 @@ func TestStillBody(t *testing.T) {
 	point := pointAt("Nil map", 3, findings.Low)
 	e := *escalationOf(point, 4).Finding
 	e.EndLine = 6
-	body := stillBody(e, said{Commit: replyHead, Severity: "high"})
+	body := stillBody(e, said{Commit: replyHead, Line: 4, EndLine: 6, Severity: "high"})
 	assert.Contains(t, body, "\nStill there at `abcdef1`, now on lines 4-6, and worse than first raised: high, not low.\n\n**[HIGH] Worse**\n\nIt panics.")
 	assert.NotContains(t, body, "```suggestion", "GitHub would apply it to the thread's old lines")
 	assert.NotContains(t, body, findings.EscalatedNote)
 
-	body = stillBody(*repeatOf(point, 4).Finding, said{Commit: replyHead})
+	body = stillBody(*repeatOf(point, 4).Finding, said{Commit: replyHead, Line: 4})
 	assert.Contains(t, body, "\nStill there after `abcdef1`, now on line 4.\n\n**[LOW] Again**")
 }
 
@@ -280,6 +280,7 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 
 	got := read("OWNER", 0)
 	require.Len(t, got.Threads, 1, "Bark's own reply doesn't answer the point")
+	assert.Equal(t, findings.High, got.Threads[0].Point.Severity, "as the reply raised it")
 	commit, line, end := got.Threads[0].lastSaid()
 	assert.Equal(t, replyHead, commit)
 	assert.Equal(t, []int{7, 7}, []int{line, end})
@@ -349,4 +350,119 @@ func TestBuildLeavesOutReplied(t *testing.T) {
 	note := strings.Index(got.Body, "Still there from earlier reviews: 2 finding(s)")
 	assert.Positive(t, note)
 	assert.Less(t, note, strings.Index(got.Body, "Bye."))
+}
+
+// The check may find a point still there that the review didn't raise
+// again: its thread gets a reply all the same, on the same conditions.
+func TestReplyStillThere(t *testing.T) {
+	t.Parallel()
+
+	nilMap := pointAt("Nil map", 3, findings.Medium)
+	thread := threadOn(101, "Nil map", 3)
+	thread.Point.Severity = findings.Medium
+	leak := threadOn(102, "Leak", 9)
+	unplaced := escalationOf(nilMap, 30)
+	fresh := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "New", Severity: findings.Low}}
+	doubted := findings.Event{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Hmm", Doubt: "No."}}
+
+	tests := []struct {
+		name       string
+		events     []findings.Event
+		still      []Still
+		prior      []findings.Finding
+		resolved   []Thread
+		span       Span
+		want       []int64
+		wantBody   string
+		wantNoPost bool
+	}{
+		{
+			name:       "changed",
+			events:     []findings.Event{doubted, {Verdict: "Fine."}},
+			still:      []Still{{Thread: thread, Reason: "m is\nwritten.", Severity: findings.Medium}},
+			span:       spanOf(true),
+			want:       []int64{101},
+			wantBody:   "Still there after `abcdef1`, now on line 3.\n\nm is written.",
+			wantNoPost: true,
+		},
+		{
+			name:  "unchanged",
+			still: []Still{{Thread: thread, Reason: "m is written.", Severity: findings.Low}},
+			span:  spanOf(false),
+		},
+		{
+			name:       "unchanged but worse",
+			still:      []Still{{Thread: thread, Reason: "m is written.", Severity: findings.High}},
+			span:       spanOf(false),
+			want:       []int64{101},
+			wantBody:   "Still there at `abcdef1`, now on line 3, and worse than first raised: high, not medium.\n\nm is written.",
+			wantNoPost: true,
+		},
+		{
+			name:     "a new finding needs a review",
+			events:   []findings.Event{fresh},
+			still:    []Still{{Thread: thread, Reason: "m is written."}},
+			span:     spanOf(true),
+			want:     []int64{101},
+			wantBody: "Still there after `abcdef1`",
+		},
+		{
+			name:       "raised again too: one reply, the finding's",
+			events:     []findings.Event{repeatOf(nilMap, 3)},
+			still:      []Still{{Thread: thread, Reason: "m is written."}},
+			span:       spanOf(true),
+			want:       []int64{101},
+			wantBody:   "Still broken.",
+			wantNoPost: true,
+		},
+		{
+			name:   "an escalation posted as a comment says it already",
+			events: []findings.Event{unplaced},
+			still:  []Still{{Thread: thread, Reason: "m is written."}},
+			prior:  []findings.Finding{nilMap, pointAt("Nil map", 30, findings.Medium)},
+			span:   spanOf(true),
+		},
+		{
+			name:     "resolved in this run",
+			still:    []Still{{Thread: thread, Reason: "m is written."}},
+			resolved: []Thread{thread},
+			span:     spanOf(true),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gh := &fakeReplies{}
+			got, err := replyOnThreads(context.Background(), gh, ReplyParams{
+				Events:   tt.events,
+				Scope:    Scope{Head: replyHead, Base: replyBase},
+				History:  History{Findings: tt.prior, Threads: []Thread{thread, leak}},
+				Resolved: tt.resolved,
+				Still:    tt.still,
+			}, tt.span)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, gh.ids)
+			assert.Equal(t, tt.wantNoPost, got.NoReview)
+			if len(tt.want) == 0 {
+				return
+			}
+
+			require.Len(t, gh.bodies, 1)
+			assert.Contains(t, gh.bodies[0], tt.wantBody)
+			s, ok := parseSaid(gh.bodies[0])
+			require.True(t, ok)
+			assert.Equal(t, 3, s.Line)
+			assert.Equal(t, tt.wantNoPost, s.Head != "", "a run without a review records where the next one starts")
+		})
+	}
+}
+
+func TestReplyCommitsOfThreadsStillThere(t *testing.T) {
+	t.Parallel()
+
+	got := ReplyCommits(ReplyParams{Still: []Still{{Thread: threadOn(101, "Nil map", 3)}}})
+	assert.Equal(t, []string{postedOn}, got)
 }

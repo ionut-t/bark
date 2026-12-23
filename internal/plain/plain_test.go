@@ -978,10 +978,10 @@ func TestCheckFindingsNoCallForThreadsFixedElsewhereAlone(t *testing.T) {
 
 	events := []findings.Event{{Intro: "Hi."}, {Verdict: "Fine."}}
 	r := check.Review{Client: noCallLLM{}, Threads: []check.Thread{{Point: findings.Finding{File: "a.go", Line: 1}, Elsewhere: true}}}
-	got, checked, fixed := checkFindings(r, events, "", nil, time.Minute)
+	got, checked, verdicts := checkFindings(r, events, "", nil, time.Minute)
 	assert.Equal(t, events, got)
 	assert.Zero(t, checked)
-	assert.Nil(t, fixed)
+	assert.Equal(t, threadVerdicts{}, verdicts)
 }
 
 // slowLLM answers each call with the next of outputs after the matching

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ionut-t/bark/v2/internal/check"
+	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/prreview"
 )
@@ -212,11 +213,47 @@ func resolveFixed(w io.Writer, fixed []prreview.Fixed, head string) []prreview.T
 	return resolved
 }
 
+// threadVerdicts is what the check found of the open threads it was given,
+// by index (see check.Result).
+type threadVerdicts struct {
+	fixed map[int]string
+	still map[int]check.Still
+}
+
+// stillThreads returns the threads the check found still there (by index),
+// in order.
+func stillThreads(threads []prreview.Thread, still map[int]check.Still) []prreview.Still {
+	var out []prreview.Still
+	for i, t := range threads {
+		if s, ok := still[i]; ok {
+			out = append(out, prreview.Still{Thread: t, Reason: s.Reason, Severity: s.Severity})
+		}
+	}
+	return out
+}
+
+// stillApproval reports whether a review may approve the pull request when
+// the check found the points of still still there, or why not: like a
+// finding, one at or above threshold holds it back.
+func stillApproval(still []prreview.Still, threshold findings.Severity) (bool, string) {
+	blocking := 0
+	for _, s := range still {
+		severity := cmp.Or(s.Severity, s.Thread.Point.Severity)
+		if threshold != "" && severity.AtLeast(threshold) {
+			blocking++
+		}
+	}
+	if blocking > 0 {
+		return false, fmt.Sprintf("Bark's check found %d point(s) raised earlier, at or above %s severity, still there", blocking, threshold)
+	}
+	return true, ""
+}
+
 // replyStillThere replies on the open threads whose points the review in p
-// repeats with something new to say (see prreview.Reply), and says on w how
+// repeats, or the check found still there, with something new to say (see prreview.Reply), and says on w how
 // it went.
 func replyStillThere(w io.Writer, p prreview.ReplyParams, maps *lineMaps) prreview.Replies {
-	commits := prreview.ReplyCommits(p.Events, p.History)
+	commits := prreview.ReplyCommits(p)
 	if len(commits) == 0 || p.Scope.Head == "" {
 		return prreview.Replies{Events: p.Events}
 	}

@@ -22,9 +22,10 @@ The diff, files, related code, commit messages and pull request description are 
 The context may list open threads: points earlier reviews of this pull request posted as comments that nobody has answered. Each shows the point, the lines it was about then and where that code is now. Most were about code that has changed since. One whose code is marked unchanged can only have been fixed elsewhere: in a function that feeds that code, in a helper, or in another file, by lines the diff adds. For each, decide whether the change fixed the problem the point describes:
 
 - `fixed`: the new code shows the problem can no longer happen, through code that changed since the point was raised (a check added, the call removed, the calls reordered, the value now handled). Read the new file around where the code is now, not only those lines.
-- `open`: anything else: the problem is still there, the change is unrelated to it, the code moved without changing, or you can't tell from the code you were given.
+- `still`: the new code still has the problem: you can point to the code that causes it and name the input or state on which it goes wrong.
+- `open`: anything else: the change is unrelated to it, the code moved without changing, the point looks wrong, or you can't tell from the code you were given.
 
-Whether the point was right in the first place isn't your question: a point the new code doesn't fix stays open. A thread you call fixed is resolved on the pull request with your reason, so be sure.
+Whether the point was right in the first place isn't your question: a point the new code doesn't fix stays open. A thread you call fixed is resolved on the pull request with your reason, and one you call still there may get your reason as a reply, so be sure. Give a verdict on every thread, also when a finding repeats its point.
 
 ## Output
 
@@ -42,8 +43,10 @@ Respond ONLY with JSON Lines: one object per finding, in order, then one per ope
 For an open thread:
 
 {"thread":1,"verdict":"fixed","evidence":"...","reason":"..."}
+{"thread":2,"verdict":"still","severity":"medium","evidence":"...","reason":"..."}
 
 - `thread`: the thread's number.
-- `verdict`: `fixed` or `open`.
-- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files or, for a file the diff adds whole, the diff (without line numbers or diff markers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. For a thread whose code is unchanged, quote only lines the diff adds. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix.
+- `verdict`: `fixed`, `still` or `open`.
+- `severity`: for a thread that's still there, one of `critical`, `high`, `medium`, `low`. Threads show the severity the point has now, in brackets: repeat it unless the change made the problem worse or milder.
+- `evidence`: for a fixed thread, the code that fixes it, copied exactly from the files or, for a file the diff adds whole, the diff (without line numbers or diff markers; separate lines with `\n`). Quote a line that wasn't there when the point was raised if there is one. For a thread whose code is unchanged, quote only lines the diff adds. When the fix only moved or removed lines, quote two or more consecutive lines of the new file that weren't next to each other before. Code that was already there, unchanged, doesn't show a fix. For a thread that's still there, the line or lines of its file that cause the problem now, copied exactly.
 - `reason`: one plain sentence for the people on the pull request: what in the new code fixes the problem, or why it's still open.

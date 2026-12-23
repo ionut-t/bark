@@ -843,7 +843,7 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 
 // The lines a thread is on are compared with real history: a repeat gets a
 // reply when they changed, and not when only the rest of the file did.
-func TestReplyStillThere(t *testing.T) {
+func TestReplyStillThereOnRepeats(t *testing.T) {
 	log := fakeGH(t)
 	posted, head := replyRepo(t)
 
@@ -908,4 +908,58 @@ func fakeGH(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
+}
+
+// The review may miss a point its check still sees in the thread's code.
+func TestReplyStillThereFoundByCheck(t *testing.T) {
+	log := fakeGH(t)
+	posted, head := replyRepo(t)
+	thread := prreview.Thread{
+		ID:      "T1",
+		Comment: 1,
+		Point:   findings.Finding{File: "a.go", Line: 2, Title: "Nil map", Commit: posted, Severity: findings.Low},
+	}
+
+	var w strings.Builder
+	got := replyStillThere(&w, prreview.ReplyParams{
+		Events:  []findings.Event{{Verdict: "Fine."}},
+		Scope:   prreview.Scope{Head: head},
+		History: prreview.History{Threads: []prreview.Thread{thread}},
+		Still:   stillThreads([]prreview.Thread{{ID: "T0"}, thread}, map[int]check.Still{1: {Reason: "m is written."}}),
+	}, newLineMaps(head))
+
+	assert.True(t, got.NoReview)
+	assert.Equal(t, "bark: replied on 1 earlier thread(s) whose point is still there: \"Nil map\"\n", w.String())
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(calls), "/comments/1/replies")
+}
+
+func TestStillApproval(t *testing.T) {
+	t.Parallel()
+
+	still := func(point, now findings.Severity) []prreview.Still {
+		return []prreview.Still{{Thread: prreview.Thread{Point: findings.Finding{Severity: point}}, Severity: now}}
+	}
+	tests := []struct {
+		name  string
+		still []prreview.Still
+		want  bool
+	}{
+		{name: "none", want: true},
+		{name: "below", still: still(findings.Low, findings.Low), want: true},
+		{name: "raised at it", still: still(findings.High, ""), want: false},
+		{name: "worse now", still: still(findings.Low, findings.High), want: false},
+		{name: "milder now", still: still(findings.High, findings.Low), want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ok, why := stillApproval(tt.still, findings.Medium)
+			assert.Equal(t, tt.want, ok)
+			assert.Equal(t, tt.want, why == "")
+		})
+	}
 }

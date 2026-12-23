@@ -63,6 +63,9 @@ type Result struct {
 	// they stay open: the check's reason, or why Bark didn't accept its
 	// verdict.
 	Open map[int]string
+	// Still are the threads of Open whose code changed and whose problem
+	// the check found still there, by index.
+	Still map[int]Still
 	// Usage is the check call's token usage, if the provider reported it
 	// (also on a failed call, which may still be billed).
 	Usage *llm.Usage
@@ -123,7 +126,8 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 		return Result{Usage: resp.Usage, Unreadable: unreadable}, noVerdict
 	}
 	res := Result{Events: make([]findings.Event, len(events)), Usage: resp.Usage, Unreadable: unreadable}
-	fixed, open := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
+	fixed, open, still := applyThreads(in, fs, threadVerdicts, "the check gave no verdict"+unread)
+	res.Still = still
 	res.Fixed, res.Open = withoutRepeated(fixed, open, in, fs, ParseVerdicts(resp.Content))
 	i := 0
 	for j, e := range events {
@@ -272,7 +276,8 @@ type Input struct {
 	// to flag isn't a preference.
 	Instructions string
 	// Threads are open threads of Bark's inline comments whose code
-	// changed since they were posted; the check says which are fixed. Their
+	// changed since they were posted; the check says which are fixed
+	// or still there. Their
 	// files must be in Files, as the findings' are.
 	Threads []Thread
 }
@@ -667,7 +672,7 @@ func findingJSON(f findings.Finding) string {
 type Verdict struct {
 	ID int `json:"id"`
 	// Thread is the number of the open thread a verdict is on, instead of
-	// ID; its Verdict is "fixed" or "open".
+	// ID; its Verdict is "fixed", "still" or "open".
 	Thread   int    `json:"thread"`
 	Verdict  string `json:"verdict"`
 	Severity string `json:"severity"`
