@@ -26,25 +26,10 @@ func TestReviewModelSetSize(t *testing.T) {
 func TestReviewHelp(t *testing.T) {
 	s := styles.New(true)
 
-	all := reviewHelp(120, false, s)
+	all := reviewHelp(120, s)
 	assert.Contains(t, all, "Help")
 	assert.Contains(t, all, "toggle between review and prompt")
-	assert.Contains(t, all, "generate commit message (for staged changes)")
 	assert.Contains(t, all, "show LLM usage stats")
-
-	commits := reviewHelp(120, true, s)
-	assert.Contains(t, commits, "toggle between review and prompt")
-	assert.NotContains(t, commits, "generate commit message", "reviewing a commit can't make a commit message")
-	assert.Contains(t, commits, "show LLM usage stats")
-}
-
-func TestReviewModelCanGenerateCommitMessage(t *testing.T) {
-	m := newReviewModel(reviewers.Reviewer{Name: "Spock"}, "s", "p", 80, 24, nil)
-	assert.True(t, m.canGenerateCommitMessage())
-
-	m.editor, _ = m.editor.Update(keyPress('/'))
-	require.True(t, m.editor.IsSearchMode())
-	assert.False(t, m.canGenerateCommitMessage(), "not while searching")
 }
 
 func TestReviewModelInit(t *testing.T) {

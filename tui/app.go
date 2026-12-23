@@ -801,8 +801,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.message = ""
 			m.error = nil
 
-			if (m.selectedTask == TaskCommit && m.currentView != viewCommitChanges) ||
-				(m.currentView == viewReview && !m.selectCommit && m.review.canGenerateCommitMessage()) {
+			if m.selectedTask == TaskCommit && m.currentView != viewCommitChanges {
 				return m.handleCommitMessage(msg.String() == "C")
 			}
 		}
@@ -939,7 +938,7 @@ func (m Model) createView() string {
 
 	case viewReview:
 		if m.showHelp {
-			return reviewHelp(m.width, m.selectCommit, m.styles)
+			return reviewHelp(m.width, m.styles)
 		}
 
 		return m.review.View()
@@ -1225,11 +1224,7 @@ func (m *Model) handleCommitDataLoaded(msg commitDataLoadedMsg) (tea.Model, tea.
 			m.message += "Tip: use 'C' to commit all changes, including unstaged ones.\n"
 		}
 
-		if m.selectedTask != TaskCommit {
-			m.message += "Press Esc to go back, or ctrl+c to exit."
-		} else {
-			m.message += "Press ctrl+c to exit."
-		}
+		m.message += "Press ctrl+c to exit."
 
 		m.message = m.styles.Info.Padding(2).Render(m.message)
 
