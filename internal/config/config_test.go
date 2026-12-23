@@ -596,20 +596,30 @@ func TestGetCommitInstructions(t *testing.T) {
 
 func TestGetPRInstructions(t *testing.T) {
 	dir := isolate(t)
+	cfg := New("", Data{})
+
+	assert.Equal(t, templates.GetDefaultPRInstructions(), cfg.GetPRInstructions(), "missing file")
+
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	path := filepath.Join(dir, prInstructionsFileName)
+	require.NoError(t, os.WriteFile(path, nil, 0o644))
+	assert.Equal(t, templates.GetDefaultPRInstructions(), cfg.GetPRInstructions(), "empty file")
+
+	require.NoError(t, os.WriteFile(path, []byte("User PR rules."), 0o644))
+	assert.Equal(t, "User PR rules.", cfg.GetPRInstructions())
+}
+
+func TestGetPRInstructions_IgnoresWorkingDir(t *testing.T) {
+	dir := isolate(t)
 	t.Chdir(t.TempDir())
 	cfg := New("", Data{})
 
+	require.NoError(t, os.WriteFile(prInstructionsFileName, []byte("Stray file."), 0o644))
 	assert.Equal(t, templates.GetDefaultPRInstructions(), cfg.GetPRInstructions(), "nothing configured")
 
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, prInstructionsFileName), []byte("User PR rules."), 0o644))
 	assert.Equal(t, "User PR rules.", cfg.GetPRInstructions(), "config dir file")
-
-	require.NoError(t, os.WriteFile(prInstructionsFileName, nil, 0o644))
-	assert.Equal(t, "User PR rules.", cfg.GetPRInstructions(), "an empty file in the working dir is skipped")
-
-	require.NoError(t, os.WriteFile(prInstructionsFileName, []byte("Repo PR rules."), 0o644))
-	assert.Equal(t, "Repo PR rules.", cfg.GetPRInstructions(), "working dir file wins")
 }
 
 func TestLLMTimeout(t *testing.T) {
