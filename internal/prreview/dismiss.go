@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
@@ -12,9 +13,10 @@ import (
 )
 
 // A finding Bark posted as an inline comment is dismissed on the pull
-// request by a 👎 on that comment from someone with write access, or by a
-// reply saying "won't fix" from an owner, member or collaborator. Resolving
-// the thread doesn't count: threads are also resolved after a fix.
+// request by a 👎 on that comment, or on Bark's reply that it's still there,
+// from someone with write access, or by a reply saying "won't fix" from an
+// owner, member or collaborator. Resolving the thread doesn't count: threads
+// are also resolved after a fix.
 
 // barkReview is a review Bark posted, from a trusted reviewer: the commit
 // it was posted on (if it's a valid hash) and the findings it recorded.
@@ -46,6 +48,17 @@ type inlineComments struct {
 	answered map[int64]bool
 	// fixed are those Bark said were fixed, by comment id.
 	fixed map[int64]bool
+	// said is what Bark's last reply saying each is still there recorded,
+	// by comment id, with the last severity such a reply raised it to.
+	said map[int64]said
+	// head and base are the commits the newest such reply that stood in
+	// for a review recorded, at headAt.
+	head, base, headAt string
+}
+
+// isDismissed reports whether comment c was dismissed.
+func (in inlineComments) isDismissed(c reviewComment) bool {
+	return slices.ContainsFunc(in.dismissed[c.ReviewID], func(d dismissedComment) bool { return d.comment.ID == c.ID })
 }
 
 // readInline reads the inline comments of the reviews in bark (by id) on
@@ -75,6 +88,10 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	how := map[int64]string{}
 	in.answered = map[int64]bool{}
 	in.fixed = map[int64]bool{}
+	in.said = map[int64]said{}
+	// The comments whose 👎 count: Bark's own, and its replies saying a
+	// point is still there.
+	voted := slices.Clone(barks)
 	for _, c := range comments {
 		if !isBark[c.InReplyTo] {
 			continue
@@ -86,9 +103,27 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 			in.fixed[c.InReplyTo] = true
 			continue
 		}
+
+		// Nor is one saying it's still there, which doesn't answer the
+		// point either. Anyone can write the marker, so who did matters.
+		if s, ok := parseSaid(c.Body); ok && trustedReviewer(c.UserType, c.Association) {
+			if s.Head != "" && c.CreatedAt >= in.headAt {
+				in.head, in.base, in.headAt = s.Head, s.Base, c.CreatedAt
+			}
+
+			if s.Severity == "" {
+				s.Severity = in.said[c.InReplyTo].Severity
+			}
+
+			in.said[c.InReplyTo] = s
+			voted = append(voted, c)
+			continue
+		}
+
 		if c.UserType != "Bot" {
 			in.answered[c.InReplyTo] = true
 		}
+
 		if how[c.InReplyTo] == "" && c.UserType != "Bot" &&
 			trustedReviewer(c.UserType, c.Association) && wontFix(c.Body) {
 			how[c.InReplyTo] = fmt.Sprintf("%q from %s", "won't fix", c.User)
@@ -108,8 +143,13 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 		trusted[login] = ok
 		return ok
 	}
-	for _, c := range barks {
-		if c.ThumbsDown == 0 || how[c.ID] != "" {
+
+	for _, c := range voted {
+		root := c.ID
+		if c.InReplyTo != 0 {
+			root = c.InReplyTo
+		}
+		if c.ThumbsDown == 0 || how[root] != "" {
 			continue
 		}
 		reactors, err := gh.ThumbsDown(ctx, pull.Repo, c.ID)
@@ -122,7 +162,7 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 				continue
 			}
 			if canWrite(r.User) {
-				how[c.ID] = "👎 from " + r.User
+				how[root] = "👎 from " + r.User
 				break
 			}
 		}

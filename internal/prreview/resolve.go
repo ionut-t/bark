@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,9 @@ type Thread struct {
 	// lines it covered on Commit, the commit it was posted on.
 	Point findings.Finding
 
+	// said is what Bark's last reply that the point is still there
+	// recorded, or nil without one.
+	said *said
 	// pull is the pull request it's on.
 	pull github.Pull
 }
@@ -56,7 +60,7 @@ const (
 
 // readThreads reads the review threads of pull and, of Bark's inline comments in inline, marks the findings
 // whose thread is resolved and keeps the open threads nobody answered as
-// h.Threads. recorded are the findings each of Bark's reviews recorded, by
+// h.Threads, and those someone did as h.Answered. recorded are the findings each of Bark's reviews recorded, by
 // review id: a thread covers every line its finding did (see recordedLines).
 func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, inline inlineComments, recorded map[int64][]findings.Finding) error {
 	all, err := gh.ReviewThreads(ctx, pull)
@@ -83,24 +87,43 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 			// Bark's reply saying it's fixed, on a resolved thread: Bark
 			// resolved it, and nobody reopened it.
 			if inline.fixed[c.ID] {
-				h.markResolved(c.Path, title, fixedNote, true)
+				h.markResolved(c.ID, fixedNote, true)
 			} else {
-				h.markResolved(c.Path, title, resolvedNote, false)
+				h.markResolved(c.ID, resolvedNote, false)
 			}
 			continue
 		}
+
 		// The commit is read back into git commands: take only a hash.
-		if inline.answered[c.ID] || c.Line <= 0 || !commitHash.MatchString(c.Commit) {
+		if c.Line <= 0 || !commitHash.MatchString(c.Commit) {
 			continue
 		}
+
+		// Someone reopened a thread Bark resolved, or dismissed the point:
+		// Bark leaves it alone.
+		if inline.fixed[c.ID] || inline.isDismissed(c) {
+			continue
+		}
+
 		line, end := recordedLines(c, title, recorded[c.ReviewID])
-		h.Threads = append(h.Threads, Thread{
+		open := Thread{
 			ID: t.ID, Comment: c.ID, pull: pull,
 			Point: findings.Finding{
 				File: c.Path, Line: line, EndLine: end, Title: title, Body: body, Commit: c.Commit,
 			},
-		})
+		}
+
+		if s, ok := inline.said[c.ID]; ok {
+			open.said = &s
+		}
+
+		if inline.answered[c.ID] {
+			h.Answered = append(h.Answered, open)
+		} else {
+			h.Threads = append(h.Threads, open)
+		}
 	}
+
 	return nil
 }
 
@@ -111,32 +134,87 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 // hunks is posted on its first line alone; a fix further down its lines
 // is still a change to its code.
 func recordedLines(c reviewComment, title string, recorded []findings.Finding) (int, int) {
-	line, end := c.Line, max(c.EndLine, c.Line)
-	for _, f := range recorded {
-		fEnd := max(f.EndLine, f.Line)
-		if f.File == c.Path && strings.EqualFold(oneLine(f.Title), oneLine(title)) &&
-			f.Line <= line && end <= fEnd {
-			return f.Line, fEnd
+	if i := recordedIndex(c, title, recorded); i >= 0 {
+		return recorded[i].Line, max(recorded[i].EndLine, recorded[i].Line)
+	}
+
+	return c.Line, max(c.EndLine, c.Line)
+}
+
+// recordedIndex returns the index in recorded, the findings of its review,
+// of the one comment c, titled title, posted, if its lines hold c's, or -1.
+func recordedIndex(c reviewComment, title string, recorded []findings.Finding) int {
+	return slices.IndexFunc(recorded, func(f findings.Finding) bool {
+		return postedAs(f, c, title) &&
+			f.Line <= c.Line && max(c.EndLine, c.Line) <= max(f.EndLine, f.Line)
+	})
+}
+
+// postedAs reports whether comment c, titled title, can be the one that
+// posted f. A doubted finding gets no comment.
+func postedAs(f findings.Finding, c reviewComment, title string) bool {
+	return f.File == c.Path && f.Doubt == "" && strings.EqualFold(oneLine(f.Title), oneLine(title))
+}
+
+// postedIndex returns the index in recorded, the findings of its review, of
+// the one comment c posted, or -1 if it can't tell. A comment may be off its
+// finding's lines, moved to where its suggestion fits (see locate): it's
+// still that finding's when no other in the review could be.
+func postedIndex(c reviewComment, recorded []findings.Finding) int {
+	title, _, ok := commentParts(c.Body)
+	if !ok {
+		return -1
+	}
+	if i := recordedIndex(c, title, recorded); i >= 0 {
+		return i
+	}
+
+	found := -1
+	for i, f := range recorded {
+		if !postedAs(f, c, title) {
+			continue
+		}
+		if found >= 0 {
+			return -1
+		}
+		found = i
+	}
+
+	return found
+}
+
+// raiseSeverities gives the findings review r recorded the severity Bark's
+// replies on their threads raised them to.
+func (in inlineComments) raiseSeverities(r barkReview) {
+	for _, c := range in.bark {
+		s := findings.Severity(in.said[c.ID].Severity)
+		if c.ReviewID != r.id || s == "" {
+			continue
+		}
+		if i := postedIndex(c, r.findings); i >= 0 && s.Raises(r.findings[i].Severity) {
+			r.findings[i].Severity = s
 		}
 	}
-	return line, end
 }
 
 // MarkResolved marks the points of h that the threads Bark resolved, as
-// of commit head, raised (matched by file and title).
+// of commit head, raised.
 func (h *History) MarkResolved(threads []Thread, head string) {
 	for _, t := range threads {
-		h.markResolved(t.Point.File, t.Point.Title, "fixed in "+head[:min(shortHash, len(head))], true)
+		h.markResolved(t.Comment, "fixed in "+head[:min(shortHash, len(head))], true)
 	}
 }
 
-func (h *History) markResolved(file, title, how string, fixed bool) {
-	for i, f := range h.Findings {
-		if f.File == file && f.Resolved == "" && strings.EqualFold(oneLine(f.Title), oneLine(title)) {
-			h.Findings[i].Resolved = how
-			h.Findings[i].Fixed = fixed
-		}
+// markResolved marks the point inline comment id posted, and no other with
+// its title: the same problem elsewhere in the file, or back since, has a
+// thread of its own.
+func (h *History) markResolved(id int64, how string, fixed bool) {
+	i, ok := h.points[id]
+	if !ok || h.Findings[i].Resolved != "" {
+		return
 	}
+	h.Findings[i].Resolved = how
+	h.Findings[i].Fixed = fixed
 }
 
 // Resolve resolves each fixed thread, then replies on it that it's fixed

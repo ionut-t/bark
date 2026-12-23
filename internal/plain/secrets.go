@@ -20,21 +20,29 @@ func secretFindings(diff string, prior []findings.Finding) []findings.Event {
 	return events
 }
 
-// markRepeat marks f raised before, or dismissed, if it repeats a point in
-// prior: the same file and title. A dismissal of any copy wins.
+// markRepeat marks finding raised before, or dismissed, if it repeats a point in
+// prior: the same file and title. A dismissal of any copy wins. A point
+// Bark resolved as fixed isn't repeated: the secret is back, so finding is new.
 func markRepeat(f *findings.Finding, prior []findings.Finding) {
 	for _, p := range prior {
 		if p.File != f.File || !strings.EqualFold(strings.TrimSpace(p.Title), f.Title) {
 			continue
 		}
+
 		point := fmt.Sprintf("%s (`%s`)", p.Title, p.File)
 		if p.Line > 0 {
 			point = fmt.Sprintf("%s (`%s:%d`)", p.Title, p.File, p.Line)
 		}
+
 		if p.Dismissed != "" {
-			f.Dismissed, f.RaisedBefore = point, ""
+			f.Dismissed, f.RaisedBefore, f.Repeats = point, "", nil
 			return
 		}
-		f.RaisedBefore = point
+
+		if p.Fixed {
+			continue
+		}
+
+		f.RaisedBefore, f.Repeats = point, &p
 	}
 }

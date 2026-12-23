@@ -143,7 +143,7 @@ func Run(ctx context.Context, client llm.LLM, in Input, events []findings.Event,
 				f.Dismissed = o.Dismissed
 			case o.RaisedBefore != "":
 				res.RaisedBefore++
-				f.RaisedBefore, f.RaisedAt = o.RaisedBefore, o.RaisedAt
+				f.RaisedBefore, f.RaisedAt, f.Repeats = o.RaisedBefore, o.RaisedAt, o.Repeats
 			case f.Escalates != nil:
 				res.Escalated++
 			case !o.Kept:
@@ -868,6 +868,8 @@ type Outcome struct {
 	RaisedBefore string
 	// RaisedAt is that point's severity, if its review recorded one.
 	RaisedAt findings.Severity
+	// Repeats is that point.
+	Repeats *findings.Finding
 	// Dismissed is set instead of RaisedBefore when that point was
 	// dismissed on the pull request.
 	Dismissed string
@@ -945,6 +947,7 @@ func Apply(in Input, fs []findings.Finding, verdicts map[int]Verdict) []Outcome 
 						Reason:       v.Reason,
 						RaisedBefore: point,
 						RaisedAt:     p.Severity,
+						Repeats:      &p,
 					}
 				}
 			}

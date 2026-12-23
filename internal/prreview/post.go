@@ -165,12 +165,21 @@ type History struct {
 	// answered or dismissed: the points Bark may resolve once its check
 	// finds them fixed (see Resolve).
 	Threads []Thread
+	// Answered are the other open threads of Bark's inline comments that
+	// weren't dismissed: someone replied, so Bark doesn't resolve them, but
+	// it may say there that the point is still there (see Reply).
+	Answered []Thread
 	// ThreadsErr is set when the review threads couldn't be read: Threads
-	// is empty, and no finding has Resolved.
+	// and Answered are empty, and no finding has Resolved.
 	ThreadsErr error
 	// Approvals are Bark's approving reviews still in force (not
 	// dismissed), oldest first.
 	Approvals []Approval
+
+	// points are the indexes in Findings of the points Bark's inline
+	// comments posted, by comment id. A comment whose point can't be told
+	// has none.
+	points map[int64]int
 }
 
 // Dismissed returns how many of h's findings were dismissed.
@@ -204,6 +213,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	}
 	var h History
 	var reviews []barkReview
+	headAt := ""
 	// Logins known to have write access, so their 👎 needs no lookup.
 	trusted := map[string]bool{}
 	for _, r := range all {
@@ -225,7 +235,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 			h.Approvals = append(h.Approvals, Approval{ID: r.ID, Commit: r.CommitID, pull: pull})
 		}
 		if s := RecordedScope(r.Body); s.Head != "" {
-			h.Head, h.Base = s.Head, s.Base
+			h.Head, h.Base, headAt = s.Head, s.Base, r.SubmittedAt
 		}
 	}
 	if len(reviews) == 0 {
@@ -238,7 +248,26 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	}
 	inline, err := readInline(ctx, gh, pull, ids, trusted)
 	h.DismissalsErr = err
+	// A run that only replied on threads posted no review, so its last
+	// reply says where the next one starts.
+	if inline.head != "" && inline.headAt >= headAt {
+		h.Head, h.Base = inline.head, inline.base
+	}
 	for _, r := range reviews {
+		inline.raiseSeverities(r)
+	}
+	h.points = map[int64]int{}
+	for _, r := range reviews {
+		for _, c := range inline.bark {
+			if c.ReviewID != r.id {
+				continue
+			}
+			if i := postedIndex(c, r.findings); i >= 0 {
+				h.points[c.ID] = len(h.Findings) + i
+			}
+		}
+		// It only adds findings after the recorded ones, so the indexes
+		// hold.
 		h.Findings = append(h.Findings, markDismissed(r.findings, inline.dismissed[r.id], r.commit)...)
 	}
 	if len(inline.bark) > 0 {

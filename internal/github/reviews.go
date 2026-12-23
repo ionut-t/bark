@@ -21,10 +21,12 @@ type Review struct {
 	// Association is the poster's author_association with the repository,
 	// such as OWNER, MEMBER, COLLABORATOR or CONTRIBUTOR.
 	Association string `json:"author_association"`
+	// SubmittedAt is when it was posted, in RFC 3339 and UTC.
+	SubmittedAt string `json:"submitted_at"`
 }
 
 // reviewsQuery prints each review as a JSON object on a line of its own.
-const reviewsQuery = `.[] | {id, commit_id, state, body, user_type: .user.type, author_association} | @json`
+const reviewsQuery = `.[] | {id, commit_id, state, body, user_type: .user.type, author_association, submitted_at} | @json`
 
 // Reviews lists the reviews of pull, oldest first.
 func (c *Client) Reviews(ctx context.Context, pull Pull) ([]Review, error) {
@@ -85,6 +87,8 @@ type ReviewComment struct {
 	Association string `json:"author_association"`
 	// ThumbsDown is how many 👎 it has.
 	ThumbsDown int `json:"thumbs_down"`
+	// CreatedAt is when it was posted, in RFC 3339 and UTC.
+	CreatedAt string `json:"created_at"`
 }
 
 // reviewCommentsQuery prints each inline comment as a JSON object on a
@@ -92,7 +96,7 @@ type ReviewComment struct {
 // it was posted on, as the review recorded it.
 const reviewCommentsQuery = `.[] | {id, review_id: .pull_request_review_id, in_reply_to: .in_reply_to_id, path, ` +
 	`line: (.original_start_line // .original_line), end_line: .original_line, commit: .original_commit_id, ` +
-	`body, user: .user.login, user_type: .user.type, author_association, thumbs_down: .reactions["-1"]} | @json`
+	`body, user: .user.login, user_type: .user.type, author_association, thumbs_down: .reactions["-1"], created_at} | @json`
 
 // ReviewComments lists the inline comments of pull's reviews, replies
 // included.

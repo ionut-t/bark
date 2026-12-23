@@ -479,7 +479,8 @@ func RunReview(opts ReviewOptions) error {
 			scope := postScope(reviewDiff, truncated, reviewer.DisplayName(), model)
 			// Before approving: a point fixed and resolved no longer
 			// holds an incremental approval back.
-			hist.MarkResolved(resolveFixed(os.Stderr, fixedThreads(threads, fixed), scope.Head), scope.Head)
+			resolved := resolveFixed(os.Stderr, fixedThreads(threads, fixed), scope.Head)
+			hist.MarkResolved(resolved, scope.Head)
 			approve := false
 			if opts.Approve {
 				var why string
@@ -500,6 +501,18 @@ func RunReview(opts ReviewOptions) error {
 					withdrawApprovals(os.Stderr, hist.Approvals, scope.Head, why, prreview.Withdraw)
 				}
 			}
+			replies := replyStillThere(os.Stderr, prreview.ReplyParams{
+				Events:     events,
+				Scope:      scope,
+				History:    hist,
+				Resolved:   resolved,
+				NeedReview: approve,
+			}, maps)
+			if replies.NoReview {
+				fmt.Fprintln(os.Stderr, "bark: no new review posted: it had nothing to add to the replies")
+				return nil
+			}
+			events := replies.Events
 			// An approval changes the pull request's review state, so it
 			// is posted even when the review adds no new finding.
 			if !approve && skipPost(os.Stderr, events, scope, hist) {
@@ -1131,7 +1144,7 @@ func checkSummary(res check.Result) string {
 		s += fmt.Sprintf("; %d raised before on this pull request, not posted again", res.RaisedBefore)
 	}
 	if res.Escalated > 0 {
-		s += fmt.Sprintf("; %d raised before at a lower severity, posted again", res.Escalated)
+		s += fmt.Sprintf("; %d raised before at a lower severity, reported again", res.Escalated)
 	}
 	if res.Dismissed > 0 {
 		s += fmt.Sprintf("; %d dismissed on this pull request, not posted", res.Dismissed)

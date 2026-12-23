@@ -212,6 +212,33 @@ func resolveFixed(w io.Writer, fixed []prreview.Fixed, head string) []prreview.T
 	return resolved
 }
 
+// replyStillThere replies on the open threads whose points the review in p
+// repeats with something new to say (see prreview.Reply), and says on w how
+// it went.
+func replyStillThere(w io.Writer, p prreview.ReplyParams, maps *lineMaps) prreview.Replies {
+	commits := prreview.ReplyCommits(p.Events, p.History)
+	if len(commits) == 0 || p.Scope.Head == "" {
+		return prreview.Replies{Events: p.Events}
+	}
+	maps.fetchMissing(context.Background(), w, commits)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	replies, err := prreview.Reply(ctx, p, threadCodeAt(maps, "").span)
+	if len(replies.Threads) > 0 {
+		titles := make([]string, len(replies.Threads))
+		for i, t := range replies.Threads {
+			titles[i] = fmt.Sprintf("%q", t.Point.Title)
+		}
+		_, _ = fmt.Fprintf(w, "bark: replied on %d earlier thread(s) whose point is still there: %s\n", len(titles), strings.Join(titles, ", "))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "bark: warning: couldn't reply on some earlier threads, so those findings stay in the review: %v\n", err)
+	}
+
+	return replies
+}
+
 // threadsToCheck returns the open threads of hist for Bark's check to say
 // which are fixed (see changedThreads), or none when it can't: the threads
 // couldn't be read, the check is off, or the pull request's head is

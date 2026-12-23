@@ -194,7 +194,7 @@ There's no reviewer unless you ask for one with `--as`; `.bark/reviewer.md` and 
 LLMs are confident. Not always right, but confident. So before a structured review is shown in full or posted, Bark makes a second model call to check it. The check reads the files the findings point at (whole, or just the lines around each finding for files over 1,500 lines) and has to quote the code each finding relies on. Three kinds of findings get set aside:
 
 - **Doesn't hold up.** Goes in a "Doubted by Bark's check" section, with the reason.
-- **Already raised** (`--pr` only). Goes in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same PR, whether it's still open or someone resolved it. Three exceptions: a point Bark [resolved as fixed](#resolving-fixed-threads) that shows up again is a regression, a point the check doubted last time is judged afresh, and a repeat at a higher severity than the point was posted at (a low nit now found high) is still there and worse. All three get posted like new findings; the last one has a note naming the earlier point, which then counts at the new severity. A repeat of a dismissed point stays dismissed, whatever its severity. Bark finds the earlier points through a hidden comment each posted review leaves behind, and compares against the 40 most recent. They aren't posted again, but they're still in the code, so the verdict still asks for a fix and `--fail-on` still counts them.
+- **Already raised** (`--pr` only). Goes in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same PR, whether it's still open or someone resolved it. Three exceptions: a point Bark [resolved as fixed](#resolving-fixed-threads) that shows up again is a regression, a point the check doubted last time is judged afresh, and a repeat at a higher severity than the point was posted at (a low nit now found high) is still there and worse. All three get posted like new findings; the last one has a note naming the earlier point, which then counts at the new severity. With `--comment`, a point whose thread is still open may get [a reply there](#replying-on-earlier-threads) instead. A repeat of a dismissed point stays dismissed, whatever its severity. Bark finds the earlier points through a hidden comment each posted review leaves behind, and compares against the 40 most recent. They aren't posted again, but they're still in the code, so the verdict still asks for a fix and `--fail-on` still counts them.
 - **Dismissed** (`--pr` only). Goes in a "Dismissed on this pull request" block. See [Dismissing a finding](#dismissing-a-finding).
 
 In a posted review those sections are collapsed and get no inline comments.
@@ -303,11 +303,11 @@ Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone 
 bark review --pr 42 --comment --full
 ```
 
-A full review of a PR whose head hasn't moved since the last review is shown but not posted when it has nothing new to say (no findings, or only repeats and dismissed ones). `--fail-on` still applies.
+A full review of a PR whose head hasn't moved since the last review is shown but not posted when it has nothing new to say (no findings, or only repeats and dismissed ones). Nor is a review posted when [replies on earlier threads](#replying-on-earlier-threads) are all it has to say. `--fail-on` still applies.
 
 ### Dismissing a finding
 
-Disagree with the robot? React 👎 to its inline comment or reply "won't fix". Later repeats aren't posted and `--fail-on` stops counting them.
+Disagree with the robot? React 👎 to its inline comment (or to its "Still there" reply) or reply "won't fix". Later repeats aren't posted and `--fail-on` stops counting them.
 
 - Only people with write access can dismiss (owners, members, collaborators). Bots can't.
 - Resolving a thread doesn't dismiss it, because threads also get resolved after a fix (see below).
@@ -332,6 +332,15 @@ bark review --pr 42 --comment --no-resolve
 
 In the `bark-review` action, that's `resolve-fixed: false`.
 
+### Replying on earlier threads
+
+With `--comment`, when a finding repeats a point whose thread is still open, Bark replies on that thread instead of raising it again, if there's something new to say:
+
+- the thread's lines changed since Bark last spoke there and the problem is still there ("Still there after `abc1234`");
+- or it's now more severe than the point was posted at. The point then counts at the new severity.
+
+Any other repeat stays quiet, so a push doesn't notify every open thread. A run with nothing to add to its replies posts no new review, and the next one still starts from the commit it reviewed. Bark also replies on threads someone answered, but not on dismissed or resolved ones. When it can't tell which thread a point belongs to, it goes in the review as before. The check matches the repeats, so this is off when the check is (`--check=false`), except for the secrets Bark finds itself.
+
 ### Failing on findings
 
 Want Bark to block a merge? Give it `--fail-on` with a severity:
@@ -344,7 +353,7 @@ bark config --fail-on high   # for good (plain reviews only)
 If the review keeps a finding at that severity or above, Bark exits with **status 3** and lists them on stderr. Every other error exits 1, so your script can tell "your code is bad" from "Bark is broken".
 
 - Findings the check doubts don't count. If the check is off or fails, everything counts.
-- Repeats of points raised in earlier reviews **do** count. They aren't posted again, but the model found them again, so they're still there. Stderr marks them "raised before, still there".
+- Repeats of points raised in earlier reviews **do** count. They aren't posted as new findings, but the model found them again, so they're still there. Stderr marks them "raised before, still there".
 - `--fail-on` implies structured findings and plain output, since the TUI has no exit status to give. A `fail_on` in a config file only applies when the review is in plain mode anyway.
 - With `--comment`, the review is posted before Bark exits, so it's on the PR when the job goes red.
 - Findings below `min_severity` are dropped before counting, so a `fail_on` lower than `min_severity` warns and behaves like `min_severity`.

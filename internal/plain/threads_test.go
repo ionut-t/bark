@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -838,4 +839,73 @@ func TestLineMapsFetchesMissingCommit(t *testing.T) {
 		maps.fetchMissing(t.Context(), nil, []string{orphaned})
 		assert.True(t, git.HasCommit(t.Context(), orphaned))
 	})
+}
+
+// The lines a thread is on are compared with real history: a repeat gets a
+// reply when they changed, and not when only the rest of the file did.
+func TestReplyStillThere(t *testing.T) {
+	log := fakeGH(t)
+	posted, head := replyRepo(t)
+
+	point := findings.Finding{File: "a.go", Line: 2, Title: "Nil map", Commit: posted, Severity: findings.Low}
+	untouched := findings.Finding{File: "a.go", Line: 5, Title: "Leak", Commit: posted, Severity: findings.Low}
+	hist := prreview.History{
+		Findings: []findings.Finding{point, untouched},
+		Threads:  []prreview.Thread{{ID: "T1", Comment: 1, Point: point}, {ID: "T2", Comment: 2, Point: untouched}},
+	}
+	events := []findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "Again", RaisedBefore: "Nil map", Repeats: &point}},
+		{Finding: &findings.Finding{File: "a.go", Line: 5, Title: "Again too", RaisedBefore: "Leak", Repeats: &untouched}},
+	}
+
+	var w strings.Builder
+	got := replyStillThere(&w, prreview.ReplyParams{
+		Events:  events,
+		Scope:   prreview.Scope{Head: head},
+		History: hist,
+	}, newLineMaps(head))
+
+	assert.True(t, got.NoReview)
+	assert.True(t, got.Events[0].Finding.Replied)
+	assert.False(t, got.Events[1].Finding.Replied)
+	assert.Equal(t, "bark: replied on 1 earlier thread(s) whose point is still there: \"Nil map\"\n", w.String())
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(calls), "/comments/1/replies")
+	assert.NotContains(t, string(calls), "/comments/2/replies")
+}
+
+// replyRepo makes a repository of a.go and changes its line 2, returning the
+// commits before and after. The test runs in it.
+func replyRepo(t *testing.T) (posted, head string) {
+	t.Helper()
+	gittest.IsolateConfig(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	runGitCmd(t, dir, "init", "-b", "main")
+	runGitCmd(t, dir, "config", "user.email", "t@example.com")
+	runGitCmd(t, dir, "config", "user.name", "t")
+
+	commit := func(content string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte(content), 0o644))
+		runGitCmd(t, dir, "add", "a.go")
+		runGitCmd(t, dir, "commit", "-m", "change")
+		return strings.TrimSpace(runGitCmd(t, dir, "rev-parse", "HEAD"))
+	}
+	return commit("1\n2\n3\n4\n5\n"), commit("1\ntwo\n3\n4\n5\n")
+}
+
+// fakeGH puts a gh on PATH that accepts every call and logs its arguments
+// to the returned file.
+func fakeGH(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as gh")
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$@\" >> '" + log + "'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
 }
