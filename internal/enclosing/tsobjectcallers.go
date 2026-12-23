@@ -50,8 +50,9 @@ import (
 //     decorated with;
 //   - a field of this read outside its class's body, or in another method of
 //     an object literal;
-//   - a selector wrapped in a call (useShallow) or destructuring its
-//     parameter, and a function called where it is written;
+//   - a selector wrapped in a call (useShallow), destructuring its parameter
+//     or doing more than reading it, and a function called where it is
+//     written;
 //   - a method called under another name (const { add: insert } =
 //     useStore()): callers are searched by the method's name.
 //
@@ -499,22 +500,58 @@ func readTSRoot(n *node, lang *gotreesitter.Language, src []byte) tsRoot {
 }
 
 // selectedPath returns what a selector, the call n's first argument, reads:
-// add for useStore((s) => s.add). None for any other argument.
+// add for useStore((s) => s.add). That can't be told for any other function,
+// or a call wrapping one (useStore(useShallow((s) => s.items))); any other
+// argument selects nothing.
 func selectedPath(n *node, lang *gotreesitter.Language, src []byte) tsPath {
 	args := namedChildren(n.ChildByFieldName("arguments", lang))
-	if len(args) == 0 || args[0].Type(lang) != "arrow_function" {
+	if len(args) == 0 {
 		return nil
 	}
 
-	param := args[0].ChildByFieldName("parameter", lang) // s => s.add
+	arg := tsUnwrap(args[0], lang)
+	if path, ok := selectorPath(arg, lang, src); ok {
+		return path
+	}
+
+	if holdsFunction(arg, lang) {
+		return tsPath{tsAnyKey}
+	}
+
+	return nil
+}
+
+// holdsFunction reports whether n is a function, or a call passed one.
+func holdsFunction(n *node, lang *gotreesitter.Language) bool {
+	if n == nil {
+		return false
+	}
+
+	if n.Type(lang) == "call_expression" {
+		return slices.ContainsFunc(namedChildren(n.ChildByFieldName("arguments", lang)), func(a *node) bool {
+			return holdsFunction(a, lang)
+		})
+	}
+
+	return funcScopes[famJS][n.Type(lang)]
+}
+
+// selectorPath returns the members the arrow function fn reads from its one
+// parameter and returns, doing nothing else.
+func selectorPath(fn *node, lang *gotreesitter.Language, src []byte) (tsPath, bool) {
+	if fn == nil || fn.Type(lang) != "arrow_function" {
+		return nil, false
+	}
+
+	param := fn.ChildByFieldName("parameter", lang) // s => s.add
 	if param == nil {
-		param = args[0].ChildByFieldName("parameters", lang)
+		param = fn.ChildByFieldName("parameters", lang)
 	}
 
 	if param != nil && param.Type(lang) != "identifier" { // (s) => s.add, (s: Store) => s.add
 		ps := namedChildren(param)
 		if len(ps) != 1 {
-			return nil
+			return nil, false
 		}
 
 		param = ps[0]
@@ -523,17 +560,17 @@ func selectedPath(n *node, lang *gotreesitter.Language, src []byte) tsPath {
 		}
 	}
 
-	if body := args[0].ChildByFieldName("body", lang); param == nil || param.Type(lang) != "identifier" ||
+	if body := fn.ChildByFieldName("body", lang); param == nil || param.Type(lang) != "identifier" ||
 		body == nil || (body.Type(lang) == "statement_block" && len(namedChildren(body)) != 1) {
-		return nil
+		return nil, false
 	}
 
-	root := readTSRoot(returned(args[0], lang), lang, src)
+	root := readTSRoot(returned(fn, lang), lang, src)
 	if root.name != param.Text(src) || slices.Contains(root.path, tsCalled) {
-		return nil
+		return nil, false
 	}
 
-	return root.path
+	return root.path, true
 }
 
 // readLibraryObject returns the call the object literal with the member n is

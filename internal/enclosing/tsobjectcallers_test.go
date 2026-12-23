@@ -410,6 +410,14 @@ func TestRelated_CallersFollowTheLibraryCallsValue(t *testing.T) {
 			want:  []string{"viaGetter"},
 		},
 		{
+			// What it returns can't be told: not the whole store.
+			name: "selectors that can't be read",
+			store: "const useStore = " + made + ";\n" + fn("viaShallow", "useStore(shallow((s) => s.items)).add(1);") +
+				fn("viaPattern", "const items = useStore(({ items }) => items);\n  items.add(1);") +
+				fn("viaObject", "useStore(() => ({ add: c })).add(1);") + fn("viaInstance", "useStore(c).add(1);"),
+			want: []string{"viaInstance"},
+		},
+		{
 			name:  "a namespace exported again",
 			store: "export const store = " + made + ";\n",
 			files: fakeRepo{
