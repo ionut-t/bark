@@ -179,7 +179,7 @@ func (f *fakeReviews) ReviewThreads(_ context.Context, pull github.Pull) ([]gith
 	return f.threads, f.threadsErr
 }
 
-func TestEarlier(t *testing.T) {
+func TestHistoryFindings(t *testing.T) {
 	t.Parallel()
 
 	first := Build([]findings.Event{
@@ -190,21 +190,21 @@ func TestEarlier(t *testing.T) {
 	}, diff).Body
 	gh := &fakeReviews{bodies: []string{first, Marker + "\nAn old review without records.\n", second}}
 
-	got, err := earlier(context.Background(), gh, "7")
+	got, err := history(context.Background(), gh, "7")
 	require.NoError(t, err)
 	assert.Equal(t, []findings.Finding{
 		{File: "a.go", Line: 2, Title: "One", Body: "b"},
 		{File: "a.go", Line: 3, Title: "Two", Body: "c", Doubt: findings.DoubtedEarlier},
-	}, got)
+	}, got.Findings)
 
 	assert.Equal(t, []string{"Reviews 7", "ReviewComments 7"}, gh.calls, "the inline comments, for dismissals")
 }
 
-func TestEarlierError(t *testing.T) {
+func TestHistoryError(t *testing.T) {
 	t.Parallel()
 
 	gh := &fakeReviews{err: errors.New("HTTP 404")}
-	_, err := earlier(context.Background(), gh, "7")
+	_, err := history(context.Background(), gh, "7")
 	assert.ErrorContains(t, err, "HTTP 404")
 }
 

@@ -260,18 +260,9 @@ func withAttrSource(supported bool, rev string, args ...string) []string {
 	return append([]string{"--attr-source=" + rev}, args...)
 }
 
-// GetDiff returns the diff for a given commit hash.
-func GetDiff(ctx context.Context, hash string) (string, error) {
-	if !IsGitRepo() {
-		return "", ErrNotAGitRepository
-	}
-	return commitDiff(ctx, "", hash)
-}
-
-// commitDiff returns the diff for commit hash, reading attributes from
-// attrSource when non-empty.
-func commitDiff(ctx context.Context, attrSource, hash string) (string, error) {
-	args := attrArgs(attrSource, append([]string{"show", hash, "--"}, excludes(ctx)...)...)
+// commitDiff returns the diff for commit hash, reading attributes from it.
+func commitDiff(ctx context.Context, hash string) (string, error) {
+	args := attrArgs(hash, append([]string{"show", hash, "--"}, excludes(ctx)...)...)
 	cmd := execx.CommandContext(ctx, "git", args...)
 	output, err := cmd.Output()
 	if err != nil {
@@ -455,12 +446,6 @@ func branchRange(branch string) string {
 	return branch + "...HEAD"
 }
 
-// GetBranchDiffStat returns the --stat summary for the changes on the current branch since it
-// forked from branch.
-func GetBranchDiffStat(ctx context.Context, branch string) string {
-	return rangeStat(ctx, "", branchRange(branch))
-}
-
 // rangeStat returns the --stat summary for the diff of rng, a range such
 // as "<base>...<head>", or "" if git can't make it.
 func rangeStat(ctx context.Context, attrSource, rng string) string {
@@ -472,13 +457,10 @@ func rangeStat(ctx context.Context, attrSource, rng string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GetCommitStat returns the --stat summary for a single commit.
-func GetCommitStat(ctx context.Context, hash string) string {
-	return commitStat(ctx, "", hash)
-}
-
-func commitStat(ctx context.Context, attrSource, hash string) string {
-	args := attrArgs(attrSource, append([]string{"show", "--stat", hash, "--"}, excludes(ctx)...)...)
+// commitStat returns the --stat summary for commit hash, reading
+// attributes from it, or "" if git can't make it.
+func commitStat(ctx context.Context, hash string) string {
+	args := attrArgs(hash, append([]string{"show", "--stat", hash, "--"}, excludes(ctx)...)...)
 	out, err := execx.CommandContext(ctx, "git", args...).Output()
 	if err != nil {
 		return ""
@@ -2112,13 +2094,13 @@ func GetReviewDiff(ctx context.Context, params ReviewDiffParams) (ReviewDiff, er
 
 		r.source = commit
 		r.pathsArgs = attrArgs(commit, "show", "--format=", "--no-ext-diff", commit)
-		diff, err := commitDiff(ctx, commit, commit)
+		diff, err := commitDiff(ctx, commit)
 		if err != nil {
 			return r, err
 		}
 
 		r.setDiff(diff, params.limit)
-		r.Stat = commitStat(ctx, commit, commit)
+		r.Stat = commitStat(ctx, commit)
 		r.setIgnored(ctx, changedPaths(execx.CommandContext(ctx, "git", "show", "--name-only", "--no-renames", "-z", "--format=", commit)))
 
 	default:

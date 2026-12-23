@@ -10,7 +10,7 @@ import (
 	"github.com/odvcencio/gotreesitter"
 )
 
-// Rust use, path and shadow tracking for LibraryCalls and Related.
+// Rust use, path and shadow tracking for libraryCalls and Related.
 
 // rustUse is a binding created by a Rust use declaration in scope.
 type rustUse struct {
@@ -610,7 +610,7 @@ var rustPreludeTraitMethods = set(
 var rustRepoPrefixes = set("crate", "self", "super", "Self")
 
 // rustStdRelatedCrates are Rust standard library roots whose calls
-// Related leaves out (LibraryCalls still omits all standard crates).
+// Related leaves out (libraryCalls still omits all standard crates).
 // proc_macro and test are left out so local test modules aren't hidden.
 var rustStdRelatedCrates = set("std", "core", "alloc")
 

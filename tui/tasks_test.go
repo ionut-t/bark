@@ -9,7 +9,6 @@ import (
 
 func TestTasksModel(t *testing.T) {
 	m := newTasksModel(styles.New(true), true)
-	m.setStyles(styles.New(false), false)
 	assert.Nil(t, m.Init())
 
 	for _, task := range []Task{TaskReview, TaskCommit, TaskPRDescription} {

@@ -242,7 +242,7 @@ func (f *finder) useFunc(fn *types.Func, s *types.Selection, p string) {
 
 	via := iface
 	if s != nil {
-		via, _ = viaInterface(s)
+		via = viaInterface(s)
 	}
 
 	f.access(iface.Obj(), fn.Name())

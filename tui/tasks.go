@@ -52,11 +52,6 @@ func newTasksModel(s styles.Styles, isDarkMode bool) tasksModel {
 	}
 }
 
-func (m *tasksModel) setStyles(s styles.Styles, isDarkMode bool) {
-	m.list = newListModel("Select a task", tasks, s, isDarkMode)
-	m.list.SetFilteringEnabled(false)
-}
-
 func (m tasksModel) Init() tea.Cmd {
 	return nil
 }

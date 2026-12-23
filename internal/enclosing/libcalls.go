@@ -13,14 +13,6 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
 
-// LibraryCalls returns the calls on the diff's added and modified lines
-// of functions from outside the repository, by the tests Related uses to
-// leave them out (see packageImport, pyOutsideModule and inRepo). A call
-// whose receiver's type can't be told isn't one.
-func LibraryCalls(ctx context.Context, diff string, repo piece.Repo) []library.Call {
-	return newLibraryLookup(ctx, diff, repo).libraryCalls(diff)
-}
-
 func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *related {
 	return &related{
 		ctx: ctx, repo: repo, diffFiles: diffs.ChangedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
@@ -30,6 +22,10 @@ func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *relate
 	}
 }
 
+// libraryCalls returns the calls on the diff's added and modified lines
+// of functions from outside the repository, by the tests Related uses to
+// leave them out (see packageImport, pyOutsideModule and inRepo). A call
+// whose receiver's type can't be told isn't one.
 func (r *related) libraryCalls(diff string) []library.Call {
 	targets := diffs.AddedLines(diff)
 	for p, ls := range ModifiedLinesFromDiff(diff) {

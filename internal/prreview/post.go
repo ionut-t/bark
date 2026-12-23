@@ -118,14 +118,6 @@ func post(ctx context.Context, gh client, pr string, events []findings.Event, di
 	return Result{}, fmt.Errorf("failed to post review: %w", errors.Join(errs...))
 }
 
-// Earlier returns the findings that reviews Bark posted earlier on pull
-// request pr (a number, URL or branch, as gh accepts) recorded, oldest
-// first: the points already raised there. Reviews posted before Bark
-// recorded findings add none.
-func Earlier(ctx context.Context, pr string) ([]findings.Finding, error) {
-	return earlier(ctx, github.New(), pr)
-}
-
 // trustedReviewer reports whether a review posted by a user of userType
 // with association to the repository (GitHub's author_association) can be
 // Bark's: one posted by a bot (GitHub Actions) or by someone with write
@@ -140,11 +132,6 @@ func trustedReviewer(userType, association string) bool {
 		return true
 	}
 	return false
-}
-
-func earlier(ctx context.Context, gh client, pr string) ([]findings.Finding, error) {
-	h, err := history(ctx, gh, pr)
-	return h.Findings, err
 }
 
 // History is what the reviews Bark posted earlier on a pull request
@@ -195,7 +182,8 @@ func (h History) Dismissed() int {
 
 // ReadHistory returns what the reviews Bark posted earlier on pull request
 // pr (a number, URL or branch, as gh accepts) recorded. Reviews posted by
-// anyone but a bot or someone with write access are skipped.
+// anyone but a bot or someone with write access are skipped; those posted
+// before Bark recorded findings add none.
 func ReadHistory(ctx context.Context, pr string) (History, error) {
 	return history(ctx, github.New(), pr)
 }

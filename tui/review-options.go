@@ -63,17 +63,12 @@ var reviewOptionsItems = []list.Item{
 }
 
 func newReviewOptionsModel(s styles.Styles, isDarkMode bool) reviewOptionsModel {
-	l := newListModel("Select review option", reviewOptionsItems, s, isDarkMode)
+	l := newListModel("Select a review option", reviewOptionsItems, s, isDarkMode)
 	l.SetFilteringEnabled(false)
 
 	return reviewOptionsModel{
 		list: l,
 	}
-}
-
-func (m *reviewOptionsModel) setStyles(s styles.Styles, isDarkMode bool) {
-	m.list = newListModel("Select a review option", reviewOptionsItems, s, isDarkMode)
-	m.list.SetFilteringEnabled(false)
 }
 
 func (m reviewOptionsModel) Init() tea.Cmd {

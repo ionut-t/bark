@@ -202,13 +202,6 @@ func (b *blobReader) idleClose() {
 	b.stop()
 }
 
-// close stops the process, if running.
-func (b *blobReader) close() {
-	_ = b.lock(context.Background())
-	defer b.unlock()
-	b.stop()
-}
-
 // stop stops the git process (lock held). It's killed, not only sent EOF:
 // after a broken read it may be blocked writing output nobody reads.
 // Our pipe ends are closed explicitly before reaping it. Wait doesn't wait
