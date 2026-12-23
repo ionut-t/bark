@@ -1271,6 +1271,13 @@ func TestModifiedLinesFromDiff_HunkHeaders(t *testing.T) {
 		{"a bad header after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@ nonsense @@\n+c\n", map[string][]int{"a.go": {2}}},
 		{"a huge number after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@ -9 +99999999999999999999 @@\n+c\n", map[string][]int{"a.go": {2}}},
 		{"content that looks like a file header after a bad one", header + "@@ nonsense @@\n+++ b/fake.go\n@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{}},
+		{"a bad header without a space after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n@@bad @@\n+c\n", map[string][]int{"a.go": {2}}},
+		// A combined diff's lines are not credited, to its file or to the
+		// one before it.
+		{"a combined section after a good hunk", header + "@@ -1 +1,2 @@\n a\n+b\n" +
+			"diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,1 -1,1 +1,2 @@@\n  a\n++b\n", map[string][]int{"a.go": {2}}},
+		{"a combined section between two files", "diff --combined c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -1,1 -1,1 +1,2 @@@\n  a\n++b\n" +
+			header + "@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{"a.go": {2}}},
 		{"the file after a bad header", header + "@@ nonsense @@\n+c\n" + strings.ReplaceAll(header, "a.go", "b.go") + "@@ -1 +1,2 @@\n a\n+b\n", map[string][]int{"b.go": {2}}},
 	}
 	for _, tt := range tests {

@@ -76,6 +76,23 @@ func TestDeletedAboveLines(t *testing.T) {
 		assert.Empty(t, deletedAboveLines(header+"@@ nonsense @@\n-old\n"))
 		assert.Empty(t, deletedAboveLines(header+"@@ -1 +99999999999999999999 @@\n-old\n"))
 	})
+
+	const hunk = "@@ -5,2 +5 @@\n-old\n kept\n"
+	want := map[string]map[int]bool{"a.go": {5: true}}
+
+	t.Run("content that looks like a file header after a bad one", func(t *testing.T) {
+		assert.Empty(t, deletedAboveLines(header+"@@ nonsense @@\n+++ b/fake.go\n"+hunk))
+	})
+
+	t.Run("a bad header without a space after a good hunk", func(t *testing.T) {
+		assert.Equal(t, want, deletedAboveLines(header+hunk+"@@bad @@\n-old\n"))
+	})
+
+	t.Run("a combined section", func(t *testing.T) {
+		combined := "diff --cc c.go\nindex 1,2..3\n--- a/c.go\n+++ b/c.go\n@@@ -2,2 -2,2 +2,1 @@@\n--old\n  kept\n"
+		assert.Equal(t, want, deletedAboveLines(header+hunk+combined))
+		assert.Equal(t, want, deletedAboveLines(combined+header+hunk))
+	})
 }
 
 func TestRustChar(t *testing.T) {

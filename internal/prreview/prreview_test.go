@@ -74,6 +74,20 @@ func TestCommentableLinesHunkHeaders(t *testing.T) {
 	}
 }
 
+// A new file ends the hunk before it, even if the hunk's counts promise more
+// lines, so its lines aren't credited to the previous file.
+func TestCommentableLinesUnfinishedHunk(t *testing.T) {
+	t.Parallel()
+
+	const next = "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-x\n+y\n"
+	want := map[string]map[int]diffLine{"a.go": {1: {1, "a"}}, "b.go": {1: {2, "y"}}}
+
+	for _, header := range []string{"@@ -1,5 +1,5 @@", "@@ -0,0 +1,99999999999999999999 @@"} {
+		got := commentableLines("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n" + header + "\n+a\n" + next)
+		assert.Equal(t, want, got, header)
+	}
+}
+
 func finding(line, endLine int, suggestion string) findings.Event {
 	return fix(line, endLine, "", suggestion)
 }

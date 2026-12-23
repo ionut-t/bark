@@ -387,6 +387,15 @@ func firstNonWhitespaceColumn(lines []string, row uint32) uint32 {
 	return 0
 }
 
+// startsFileSection reports whether a diff's line starts a file's section in
+// git's output. Hunk content never does: it starts with a space, + or -. A
+// plain diff's file, which only has --- and +++ lines, isn't covered.
+func startsFileSection(line string) bool {
+	return strings.HasPrefix(line, "diff --git ") ||
+		strings.HasPrefix(line, "diff --cc ") ||
+		strings.HasPrefix(line, "diff --combined ")
+}
+
 // ModifiedLinesFromDiff parses a unified diff and returns a map of filename -> modified line numbers.
 func ModifiedLinesFromDiff(diffText string) map[string][]int {
 	result := make(map[string][]int)
@@ -402,7 +411,7 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 		// so a previous file's state can never leak into the next one. The
 		// path itself is taken from the `+++ ` line below, which is easier to
 		// parse robustly.
-		if strings.HasPrefix(line, "diff --git ") {
+		if startsFileSection(line) {
 			currentFile = ""
 			skipFile = false
 			currentLine = -1
@@ -430,7 +439,9 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 			continue
 		}
 
-		if strings.HasPrefix(line, "@@ ") {
+		// Any @@, as a combined diff's @@@ starts a hunk too, one that
+		// doesn't parse.
+		if strings.HasPrefix(line, "@@") {
 			h, ok := hunkheader.Parse(line)
 			if !ok || h.Overflow {
 				// The lines that follow have no known number: leave out the

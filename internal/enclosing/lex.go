@@ -20,6 +20,9 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 	out := map[string]map[int]bool{}
 	var file string
 	line := -1
+	// lost is set after a hunk header that doesn't parse: nothing is
+	// recorded until the next file.
+	lost := false
 	// stmt is the current deleted block's last statement: its lines from
 	// one that starts outside brackets, joined; depth its open brackets.
 	var stmt strings.Builder
@@ -28,21 +31,25 @@ func deletedAboveLines(diff string) map[string]map[int]bool {
 	var syntax lexSyntax
 	for l := range strings.SplitSeq(diff, "\n") {
 		switch {
-		case strings.HasPrefix(l, "diff --git "):
-			file, line = "", -1
+		case startsFileSection(l):
+			file, line, lost = "", -1, false
 			reset()
+		case lost:
 		case line == -1 && strings.HasPrefix(l, "+++ "):
 			file = diffs.NewFilePath(l)
 			syntax = syntaxOf(file)
-		case strings.HasPrefix(l, "@@ "):
-			line = -1
+		case strings.HasPrefix(l, "@@"):
 			reset()
-			if h, ok := hunkheader.Parse(l); ok && !h.Overflow {
-				// The line before the hunk, as in ModifiedLinesFromDiff.
-				line = h.NewStart
-				if h.NewCount > 0 {
-					line--
-				}
+			h, ok := hunkheader.Parse(l)
+			if !ok || h.Overflow {
+				lost = true
+				continue
+			}
+
+			// The line before the hunk, as in ModifiedLinesFromDiff.
+			line = h.NewStart
+			if h.NewCount > 0 {
+				line--
 			}
 		case file == "" || line < 0:
 		case strings.HasPrefix(l, "-"):

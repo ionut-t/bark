@@ -460,6 +460,12 @@ func commentableLines(diff string) map[string]map[int]diffLine {
 	for l := range strings.Lines(diff) {
 		l = strings.TrimRight(l, "\r\n")
 
+		if strings.HasPrefix(l, "diff --git ") {
+			// A new file, even if the hunk's counts were wrong.
+			file, oldLeft, newLeft = "", 0, 0
+			continue
+		}
+
 		if oldLeft == 0 && newLeft == 0 {
 			if m := newFileHeader.FindStringSubmatch(l); m != nil {
 				file = m[1]
