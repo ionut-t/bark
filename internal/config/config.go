@@ -515,12 +515,7 @@ func (c *config) GetCommitInstructions() string {
 }
 
 func (c *config) GetPRInstructions() string {
-	content, err := getInstructionsFromCurrentDir(prInstructionsFileName)
-	if err != nil {
-		return getInstructions(prInstructionsFileName, templates.GetDefaultPRInstructions())
-	}
-
-	return content
+	return getInstructions(prInstructionsFileName, templates.GetDefaultPRInstructions())
 }
 
 func (c *config) SetRelativeNumber(relative bool) error {
@@ -1015,25 +1010,6 @@ func getInstructions(fileName, defaultContent string) string {
 	}
 
 	return string(content)
-}
-
-func getInstructionsFromCurrentDir(fileName string) (string, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-
-	path := filepath.Join(dir, fileName)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-
-	if len(content) == 0 {
-		return "", fmt.Errorf("file %s is empty", path)
-	}
-
-	return string(content), nil
 }
 
 func isValidProvider(provider string) bool {
