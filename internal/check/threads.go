@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -294,7 +295,15 @@ func linkThreads(in Input, fs []findings.Finding, outcomes []Outcome, verdicts, 
 			continue
 		}
 		outcome := outcomes[number-1]
-		if !outcome.Kept || outcome.Unchecked || outcome.Finding.Escalates != nil {
+		if point := cmp.Or(outcome.Repeats, outcome.Finding.Escalates); point != nil {
+			// The check called it a repeat itself: the thread only says
+			// which copy of that point it repeats.
+			if priorKey(*point) == priorKey(t.Point) {
+				outcomes[number-1].Finding.Thread = t.ID
+			}
+			continue
+		}
+		if !outcome.Kept || outcome.Unchecked {
 			continue
 		}
 		linked := repeatOutcome(fs[number-1], verdicts[number], t.Point, code)

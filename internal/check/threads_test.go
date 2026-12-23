@@ -796,7 +796,10 @@ func TestRunReportsThreadsStillThere(t *testing.T) {
 	t.Parallel()
 
 	calls := 0
-	client := fakeLLM{calls: &calls, output: `{"thread":1,"verdict":"still","severity":"high","evidence":"m[\"x\"] = 1","reason":"m is written."}`}
+	client := fakeLLM{
+		calls:  &calls,
+		output: `{"thread":1,"verdict":"still","severity":"high","evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+	}
 	res, err := Run(t.Context(), client, threadInput(nilMapThread()), nil, nil)
 
 	require.NoError(t, err)
@@ -984,8 +987,11 @@ func TestRunLinkedFindingNamesItsThread(t *testing.T) {
 		Original:   "y",
 	}
 	calls := 0
-	client := fakeLLM{calls: &calls, output: `{"id":1,"verdict":"keep","severity":"low","suggestion":"broken","evidence":"m[\"x\"] = 1","reason":"It panics."}` + "\n" +
-		`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`}
+	client := fakeLLM{
+		calls: &calls,
+		output: `{"id":1,"verdict":"keep","severity":"low","suggestion":"broken","evidence":"m[\"x\"] = 1","reason":"It panics."}` + "\n" +
+			`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+	}
 
 	res, err := Run(t.Context(), client, threadInput(thread), []findings.Event{{Finding: &f}}, nil)
 
@@ -995,4 +1001,58 @@ func TestRunLinkedFindingNamesItsThread(t *testing.T) {
 	assert.Equal(t, "T1", got.Thread)
 	assert.Empty(t, got.Suggestion)
 	assert.Empty(t, got.Original)
+}
+
+// A finding the check already called a repeat gets the thread it named too,
+// but only a thread of the point it repeats.
+func TestRunRepeatNamesItsThread(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		severity      string
+		title         string
+		wantEscalated bool
+		want          string
+	}{
+		{name: "repeat", severity: "low", title: "Nil map", want: "T1"},
+		{name: "escalation", severity: "high", title: "Nil map", wantEscalated: true, want: "T1"},
+		{name: "repeat of another point", severity: "low", title: "Other"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			thread := nilMapThread()
+			thread.ID = "T1"
+			in := threadInput(thread)
+			in.Prior = []findings.Finding{{
+				File:     "a.go",
+				Line:     4,
+				Title:    tt.title,
+				Severity: findings.Low,
+			}}
+			f := findings.Finding{
+				File:     "a.go",
+				Line:     7,
+				Title:    "Map may be nil",
+				Severity: findings.Low,
+			}
+			calls := 0
+			client := fakeLLM{
+				calls: &calls,
+				output: `{"id":1,"verdict":"drop","severity":"` + tt.severity + `","evidence":"m[\"x\"] = 1","reason":"Raised before (1): it panics."}` + "\n" +
+					`{"thread":1,"verdict":"still","severity":"low","finding":1,"evidence":"m[\"x\"] = 1","reason":"m is written."}`,
+			}
+
+			res, err := Run(t.Context(), client, in, []findings.Event{{Finding: &f}}, nil)
+
+			require.NoError(t, err)
+			got := res.Events[0].Finding
+			assert.Equal(t, tt.wantEscalated, got.Escalates != nil)
+			assert.Equal(t, !tt.wantEscalated, got.RaisedBefore != "")
+			assert.Equal(t, tt.want, got.Thread)
+		})
+	}
 }

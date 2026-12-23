@@ -193,7 +193,7 @@ type plannedReply struct {
 	// reason is left out of a reply for finding, unless it's why the point
 	// is more severe than finding says.
 	reason string
-	// others are the other findings the reply covers: it sums them up.
+	// others are the other findings the reply covers, shown after it.
 	others []*findings.Finding
 	// events are the indexes of the events the reply covers: every finding
 	// of the thread's point.
@@ -204,6 +204,21 @@ type plannedReply struct {
 
 // body is the reply, with record in it.
 func (p plannedReply) body(record said) string {
+	var b strings.Builder
+	b.WriteString(p.lead(record))
+	for i, other := range p.others {
+		if i == 0 {
+			b.WriteString("\n\nAlso reported here:")
+		}
+		f := *other
+		f.Escalates = nil
+		b.WriteString("\n\n" + commentBody(f, false))
+	}
+	return b.String()
+}
+
+// lead is the reply without the other findings it covers.
+func (p plannedReply) lead(record said) string {
 	if p.finding == nil {
 		return stillStart(record, p.thread.Point.Severity) + quotedReason(p.reason)
 	}
@@ -216,18 +231,11 @@ func (p plannedReply) body(record said) string {
 		}
 	}
 
-	var b strings.Builder
-	b.WriteString(stillBody(f, record))
+	body := stillBody(f, record)
 	if p.reason != "" {
-		fmt.Fprintf(&b, "\n\nBark's check: %s", quotedReason(p.reason))
+		body += "\n\nBark's check: " + quotedReason(p.reason)
 	}
-	for i, other := range p.others {
-		if i == 0 {
-			b.WriteString("\n\nAlso reported here:\n")
-		}
-		fmt.Fprintf(&b, "\n- **[%s] %s**: %s", strings.ToUpper(string(other.Severity)), oneLine(other.Title), oneLine(other.Body))
-	}
-	return b.String()
+	return body
 }
 
 // threadNews is what a run found of one open thread's point.

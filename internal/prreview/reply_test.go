@@ -545,6 +545,7 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 	low, repeatHigh := repeatOf(nilMap, 3), repeatOf(nilMap, 3)
 	low.Finding.Title, low.Finding.Body = "Minor", "Barely\nmatters."
 	repeatHigh.Finding.Severity = findings.High
+	noLine := repeatOf(nilMap, 0)
 	wasHigh := thread
 	wasHigh.Point.Severity = findings.High
 
@@ -563,7 +564,7 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 			events:   []findings.Event{medium, high},
 			span:     spanOf(true),
 			wantBody: "high, not low.\n\n**[HIGH] Worse**\n\nIt panics.",
-			wantEnd:  "\n\nAlso reported here:\n\n- **[MEDIUM] Worse**: It may panic.",
+			wantEnd:  "\n\nAlso reported here:\n\n**[MEDIUM] Worse**\n\nIt may panic.\n\n```\nx := 1\n```",
 		},
 		{
 			name:     "two repeats, the milder first",
@@ -571,7 +572,16 @@ func TestReplyMergesWhatIsSaidOfAThread(t *testing.T) {
 			span:     spanOf(true),
 			thread:   wasHigh,
 			wantBody: "now on line 3.\n\n**[HIGH] Again**\n\nStill broken.",
-			wantEnd:  "\n\nAlso reported here:\n\n- **[LOW] Minor**: Barely matters.",
+			wantEnd:  "\n\nAlso reported here:\n\n**[LOW] Minor**\n\nBarely\nmatters.",
+			notWorse: true,
+		},
+		{
+			name:     "a repeat on no line, under the check's reason",
+			events:   []findings.Event{noLine},
+			still:    []Still{{Thread: thread, Reason: "m is written."}},
+			span:     spanOf(true),
+			wantBody: "now on line 3.\n\nm is written.",
+			wantEnd:  "\n\nAlso reported here:\n\n**[LOW] Again**\n\nStill broken.",
 			notWorse: true,
 		},
 		{
