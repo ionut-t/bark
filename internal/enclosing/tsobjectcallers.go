@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
@@ -23,40 +24,145 @@ import (
 // the search by name: a function of the repository, a global (Object.assign),
 // a call's result (create()({ ... })) or a value made by a library
 // (app.use({ ... })), which may hold the repository's functions. So does a
-// call that may copy the methods to a class's values (_.extend(this, { ... }),
-// _.extend(Page.prototype, { ... })), and an
-// object a function returns to the library (create(() => ({ ... }))).
+// library's function that copies methods to another object (see
+// copyingFuncs), and an object a function returns to the library (create(()
+// => ({ ... }))).
 //
-// A value is followed by its name: through variables, destructuring one
-// level deep, imports and re-exports. What a function of the repository
-// returns is followed only when the library's call is in that function. A
-// parameter, a variable set again, an object's or another class's field, a
-// dynamic import and a CommonJS export aren't followed.
+// What a library makes of the object isn't known. Its result is taken to have
+// the method, on itself, on what calling it returns or on any of its members
+// (slice.actions.add) but those the object passed has under other names
+// (items, for { add() {}, items: [] }). Nothing else is taken to have it, the
+// call's other arguments included.
+//
+// A value is followed by the names and properties it is read through:
+// variables, destructuring one level deep, selectors (useStore((s) =>
+// s.add)), functions with one return, at their end, imports and re-exports;
+// the call's result, also through the expression around it. These are left
+// out, as any value Bark can't follow is:
+//   - a parameter, a dynamic import, a CommonJS export, a global's member;
+//   - a variable or property set again, unless after the read in the same
+//     function (loops aren't read), and so one set apart from its
+//     declaration (let s; beforeEach(() => { s = useStore(); }));
+//   - a local read in a function above its declaration;
+//   - a result passed to another function, or a class extends or is
+//     decorated with;
+//   - a field of this read outside its class's body, or in another method of
+//     an object literal;
+//   - a selector wrapped in a call (useShallow) or destructuring its
+//     parameter, and a function called where it is written;
+//   - a method called under another name (const { add: insert } =
+//     useStore()): callers are searched by the method's name.
+//
+// A property set from another file, or through another name of its object,
+// isn't seen.
+
+// tsPath is what is read from a value, in order: member names, tsCalled for
+// its result when called, an array's index, and tsAnyKey for a member that
+// can't be told, which is no other's.
+type tsPath []string
+
+const (
+	tsCalled = "()"
+	tsAnyKey = ""
+)
+
+// after returns what of p is read from the value it reaches through q, and
+// whether it goes through q.
+func (p tsPath) after(q tsPath) (tsPath, bool) {
+	if len(p) < len(q) {
+		return nil, false
+	}
+
+	for i, k := range q {
+		if p[i] != k || k == tsAnyKey {
+			return nil, false
+		}
+	}
+
+	return p[len(q):], true
+}
+
+// mayRead reports whether p reads the value at q, or may.
+func (p tsPath) mayRead(q tsPath) bool {
+	if len(p) < len(q) {
+		return false
+	}
+
+	for i, k := range q {
+		if p[i] != k && p[i] != tsAnyKey && k != tsAnyKey {
+			return false
+		}
+	}
+
+	return true
+}
 
 // tsName is a TypeScript variable or function, and what its value is read
 // from.
 type tsName struct {
 	name string
 	// at is where the declaration starts, as in binding.at, and top
-	// whether it is at the top of the file.
-	at  pos
-	top bool
-	// member is the member of that value it holds: a for const { a: b } =
-	// x and const b = x.a, and otherwise its own name, which const add =
-	// useStore((s) => s.add) usually keeps.
-	member string
-	// destructured reports a name an object or array pattern binds.
-	destructured bool
-	// root is what the value is read from, if a name.
-	root tsRoot
+	// whether it is at the top of the file, exported in place or not.
+	at            pos
+	top, exported bool
+	// bind is what the name takes of the declaration's value: a for
+	// const { a: b } = x.
+	bind tsPath
+	// taken are the members a rest element leaves out: a for const { a,
+	// ...rest } = x.
+	taken []string
+	// root is what the declaration's value is read from, if a name, or,
+	// for result, what calling it returns is.
+	root   tsRoot
+	result bool
 }
 
-// tsRoot is the name an expression starts with: useStore, for
-// useStore().actions.add. member is what is read from it first, unless that
-// is a call's result: ns.useStore() has useStore.
+// from returns what path, read from v, reads from v.root.
+func (v tsName) from(path tsPath) (tsRoot, bool) {
+	if len(path) > 0 && slices.Contains(v.taken, path[0]) {
+		return tsRoot{}, false
+	}
+
+	path = slices.Concat(v.bind, path)
+	if v.result {
+		var ok bool
+		if path, ok = path.after(tsPath{tsCalled}); !ok {
+			return tsRoot{}, false
+		}
+	}
+
+	root := v.root
+	root.path = slices.Concat(root.path, path)
+
+	return root, root.name != ""
+}
+
+// tsSet is an assignment at at to a member of a name or of this.
+type tsSet struct {
+	root tsRoot
+	at   pos
+}
+
+// tsRoot is the name an expression starts with, or this, and what the
+// expression reads from it: useStore, and (), actions and add, for
+// useStore().actions.add.
 type tsRoot struct {
-	name, member string
-	at           pos
+	name string
+	path tsPath
+	at   pos
+}
+
+// tsCallee is the function a TypeScript call calls, by the name it was
+// recorded under in parsedFile.uses.
+type tsCallee struct {
+	name string
+	tsRoot
+}
+
+// tsPlace is where the result of a library's call goes: the property path of
+// a declaration's value, a name's or a field of this holds read of it.
+type tsPlace struct {
+	path, read tsPath
 }
 
 // tsLibraryObject is a call passing an object literal, directly or nested in
@@ -66,32 +172,79 @@ type tsLibraryObject struct {
 	// extent the call's.
 	callee call
 	extent scope
-	// holders are where the variables and functions around the call start:
-	// their value is, holds or returns its result.
-	holders []pos
-	// isDefault reports a call in the file's default export.
+	// place is where in the value of the declaration at holder the result
+	// is, or, for isDefault, in the file's default export.
+	place     tsPlace
+	holder    pos
 	isDefault bool
-	// names are what the result is assigned to, and the call's other
-	// arguments, which it may copy the object's methods to
-	// (_.extend(api, { ... })).
-	names []tsRoot
+	// names are what the result is assigned to, and fields those that are
+	// fields of this.
+	names  []tsHolder
+	fields []tsField
 	// sets are the assignments that hold the call.
 	sets []pos
-	// fields are the fields of this that hold the result, or that are
-	// other arguments.
-	fields []string
+	// keys are the names of all properties in the object passed, and within
+	// those the object with the method is under.
+	keys   map[string]bool
+	within []string
 }
 
-// tsTarget is a declaration at at in the file path, or the file's default
-// export, when no name is declared for it.
+// copyingFuncs are the names of functions that copy an object's methods to
+// another argument or to the library: _.extend(api, { ... }),
+// expect.extend({ ... }), $.fn.extend({ ... }).
+var copyingFuncs = set("assign", "assignIn", "defaults", "extend", "merge", "mixin", "mixins")
+
+// tsHolder is a place in a name's value.
+type tsHolder struct {
+	root  tsRoot
+	place tsPlace
+}
+
+// tsField is a place in a field of this, static or not.
+type tsField struct {
+	name   string
+	static bool
+	place  tsPlace
+}
+
+// tsTarget is the name declared at at in the file path, or the file's
+// default export, when no name is declared for it.
 type tsTarget struct {
-	path      string
-	at        pos
-	isDefault bool
+	path, name string
+	at         pos
+	isDefault  bool
 }
 
-// readTSNames records the names the node n, of type t, declares.
+// readTSNames records the names the node n, of type t, declares, and the
+// extents of functions and static members.
 func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
+	if funcScopes[famJS][t] {
+		f.tsFuncs = append(f.tsFuncs, scopeOf(n))
+	}
+
+	if t == "class_static_block" || isTSMember(t) && imports.HasToken(n, "static", lang) {
+		f.tsStatics = append(f.tsStatics, scopeOf(n))
+	}
+
+	switch t {
+	case "assignment_expression", "augmented_assignment_expression":
+		right := n.ChildByFieldName("right", lang)
+		if right != nil && (right.Type(lang) == "null" || right.Type(lang) == "undefined") {
+			return // cleared: no call reaches that
+		}
+
+		if root := readTSRoot(n.ChildByFieldName("left", lang), lang, src); len(root.path) > 0 {
+			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n)})
+		}
+		return
+
+	case "export_statement": // export default slice.actions
+		if v := n.ChildByFieldName("value", lang); v != nil && imports.HasToken(n, "default", lang) {
+			f.tsDefault.root, f.tsDefault.result = readTSValue(v, lang, src)
+		}
+		return
+	}
+
 	name := n.ChildByFieldName("name", lang)
 	if name == nil {
 		return
@@ -99,7 +252,7 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 
 	add := func(v tsName, block bool) {
 		_, scoped := f.enclosingScope(n, block, lang)
-		v.at, v.top = startPos(n), !scoped
+		v.at, v.top, v.exported = startPos(n), !scoped, inExport(n, lang)
 
 		if f.tsNames == nil {
 			f.tsNames = map[string][]tsName{}
@@ -108,87 +261,253 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 	}
 
 	switch t {
-	case "function_declaration", "generator_function_declaration":
+	case "function_declaration":
+		add(tsName{name: name.Text(src), root: readTSRoot(returned(n, lang), lang, src), result: true}, true)
+
+	case "generator_function_declaration":
 		add(tsName{name: name.Text(src)}, true)
 
 	case "variable_declarator":
 		p := f.parent(n)
 		block := p != nil && p.Type(lang) == "lexical_declaration"
-		value := tsUnwrap(n.ChildByFieldName("value", lang), lang)
-		root := readTSRoot(value, lang, src)
+		root, result := readTSValue(n.ChildByFieldName("value", lang), lang, src)
 
 		switch name.Type(lang) {
 		case "identifier":
-			v := tsName{name: name.Text(src), member: name.Text(src), root: root}
-			if _, member, ok := memberOf(value, lang, src); ok {
-				v.member = member
-			}
-			add(v, block)
+			add(tsName{name: name.Text(src), root: root, result: result}, block)
 
 		case "object_pattern":
-			for local, member := range importedNames(name, lang, src) {
-				add(tsName{name: local, member: member, destructured: true, root: root}, block)
+			members := importedNames(name, lang, src)
+			for local, member := range members {
+				add(tsName{name: local, bind: tsPath{member}, root: root}, block)
+			}
+
+			for _, c := range namedChildren(name) {
+				if ids := boundNames(c, lang, src); c.Type(lang) == "rest_pattern" && len(ids) == 1 {
+					add(tsName{name: ids[0], taken: takenKeys(name, lang, src), root: root}, block)
+				}
 			}
 
 		case "array_pattern": // const [state, setState] = createStore({ ... })
-			for _, c := range namedChildren(name) {
+			if hasHole(name, lang) {
+				return // const [, b]: which is which isn't read
+			}
+
+			for i, c := range namedChildren(name) {
 				if c.Type(lang) == "identifier" {
-					add(tsName{name: c.Text(src), member: c.Text(src), destructured: true, root: root}, block)
+					add(tsName{name: c.Text(src), bind: tsPath{strconv.Itoa(i)}, root: root}, block)
 				}
 			}
 		}
 	}
 }
 
-// tsUnwrap returns the expression n awaits, casts or puts in parentheses,
-// or n.
-func tsUnwrap(n *node, lang *gotreesitter.Language) *node {
-	for n != nil {
-		switch n.Type(lang) {
-		case "await_expression", "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression":
-		default:
-			return n
+// takenKeys returns the names of the properties the object pattern pat
+// reads.
+func takenKeys(pat *node, lang *gotreesitter.Language, src []byte) []string {
+	var out []string
+	for _, c := range namedChildren(pat) {
+		if c.Type(lang) == "object_assignment_pattern" {
+			c = c.ChildByFieldName("left", lang)
+		}
+		if c == nil || c.Type(lang) == "rest_pattern" {
+			continue
 		}
 
-		cs := namedChildren(n)
-		if len(cs) == 0 {
-			return nil
+		if k := c.ChildByFieldName("key", lang); k != nil {
+			c = k
 		}
-		n = cs[0]
+		out = append(out, strings.Trim(c.Text(src), "'\""))
+	}
+
+	return out
+}
+
+// hasHole reports whether an array or array pattern leaves an element out.
+func hasHole(n *node, lang *gotreesitter.Language) bool {
+	empty := true
+	for i := range n.ChildCount() {
+		switch t := n.Child(i).Type(lang); {
+		case t == "," && empty:
+			return true
+		case t == ",":
+			empty = true
+		case n.Child(i).IsNamed() && t != "comment":
+			empty = false
+		}
+	}
+
+	return false
+}
+
+// returned returns the expression the function fn returns: its body, or that
+// of its only return statement, the last of its body. nil for any other.
+func returned(fn *node, lang *gotreesitter.Language) *node {
+	body := fn.ChildByFieldName("body", lang)
+	if body == nil || body.Type(lang) != "statement_block" {
+		return body
+	}
+
+	cs := namedChildren(body)
+	if len(cs) == 0 || cs[len(cs)-1].Type(lang) != "return_statement" {
+		return nil
+	}
+
+	if slices.ContainsFunc(cs[:len(cs)-1], func(c *node) bool { return returns(c, lang) }) {
+		return nil
+	}
+
+	if vs := namedChildren(cs[len(cs)-1]); len(vs) == 1 {
+		return vs[0]
 	}
 
 	return nil
 }
 
-// readTSRoot returns the name the expression n starts with; none when it
-// doesn't start with one.
+// returns reports whether n is or holds a return statement of the function
+// around it.
+func returns(n *node, lang *gotreesitter.Language) bool {
+	t := n.Type(lang)
+	if t == "return_statement" {
+		return true
+	}
+
+	return !funcScopes[famJS][t] && slices.ContainsFunc(namedChildren(n), func(c *node) bool { return returns(c, lang) })
+}
+
+// readTSValue is readTSRoot for a declaration's value n. For a function, it
+// reads what that returns, and reports true.
+func readTSValue(n *node, lang *gotreesitter.Language, src []byte) (tsRoot, bool) {
+	n = tsUnwrap(n, lang)
+	if n == nil {
+		return tsRoot{}, false
+	}
+
+	switch n.Type(lang) {
+	case "arrow_function", "function_expression", "function":
+		return readTSRoot(returned(n, lang), lang, src), true
+	}
+
+	return readTSRoot(n, lang, src), false
+}
+
+// tsMember is memberOf, with a number in brackets as the member's name.
+func tsMember(n *node, lang *gotreesitter.Language, src []byte) (*node, string, bool) {
+	obj, member, ok := memberOf(n, lang, src)
+	if i := n.ChildByFieldName("index", lang); ok && i != nil && i.Type(lang) == "number" {
+		member = i.Text(src)
+	}
+
+	return obj, member, ok
+}
+
+// isTSMember reports whether t is the type of a class member's node: a
+// method's, or a field's in TypeScript's grammar or JavaScript's.
+func isTSMember(t string) bool {
+	return t == "method_definition" || isTSField(t)
+}
+
+func isTSField(t string) bool {
+	return t == "public_field_definition" || t == "field_definition"
+}
+
+// tsUnwrap returns the expression n awaits, casts or puts in parentheses,
+// or n.
+func tsUnwrap(n *node, lang *gotreesitter.Language) *node {
+	for n != nil && tsWrappers[n.Type(lang)] {
+		cs := namedChildren(n)
+		if len(cs) == 0 {
+			return nil
+		}
+
+		if n.Type(lang) == "type_assertion" {
+			n = cs[len(cs)-1] // <T>value
+		} else {
+			n = cs[0]
+		}
+	}
+
+	return n
+}
+
+// tsWrappers are the expressions whose value is that of one they hold.
+var tsWrappers = set("await_expression", "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression",
+	"type_assertion")
+
+// readTSRoot returns the name the expression n starts with, and what it
+// reads from it; no name when it doesn't start with one.
 func readTSRoot(n *node, lang *gotreesitter.Language, src []byte) tsRoot {
-	member := ""
+	var path tsPath // from the end
 	for n = tsUnwrap(n, lang); n != nil; n = tsUnwrap(n, lang) {
 		switch n.Type(lang) {
-		case "identifier":
-			return tsRoot{name: n.Text(src), member: member, at: startPos(n)}
+		case "identifier", "this":
+			slices.Reverse(path)
+			return tsRoot{name: n.Text(src), path: path, at: startPos(n)}
+
 		case "call_expression":
-			member = ""
+			selected := selectedPath(n, lang, src)
+			slices.Reverse(selected)
+			path = append(append(path, selected...), tsCalled)
 			n = n.ChildByFieldName("function", lang)
+
 		case "new_expression":
-			member = ""
+			path = append(path, tsCalled)
 			n = n.ChildByFieldName("constructor", lang)
-		case "subscript_expression":
-			member = ""
-			n = n.ChildByFieldName("object", lang)
-		case "member_expression":
-			member = ""
-			if p := n.ChildByFieldName("property", lang); p != nil {
-				member = p.Text(src)
-			}
-			n = n.ChildByFieldName("object", lang)
+
 		default:
-			return tsRoot{}
+			obj, member, ok := tsMember(n, lang, src)
+			if !ok {
+				return tsRoot{}
+			}
+			path = append(path, member)
+			n = obj
 		}
 	}
 
 	return tsRoot{}
+}
+
+// selectedPath returns what a selector, the call n's first argument, reads:
+// add for useStore((s) => s.add). None for any other argument.
+func selectedPath(n *node, lang *gotreesitter.Language, src []byte) tsPath {
+	args := namedChildren(n.ChildByFieldName("arguments", lang))
+	if len(args) == 0 || args[0].Type(lang) != "arrow_function" {
+		return nil
+	}
+
+	param := args[0].ChildByFieldName("parameter", lang) // s => s.add
+	if param == nil {
+		param = args[0].ChildByFieldName("parameters", lang)
+	}
+
+	ids := boundParams(param, lang, src)
+	root := readTSRoot(returned(args[0], lang), lang, src)
+	if len(ids) != 1 || root.name != ids[0] || slices.Contains(root.path, tsCalled) {
+		return nil
+	}
+
+	return root.path
+}
+
+// boundParams returns the names an arrow function's parameters bind.
+func boundParams(n *node, lang *gotreesitter.Language, src []byte) []string {
+	if n == nil {
+		return nil
+	}
+
+	if n.Type(lang) == "identifier" {
+		return []string{n.Text(src)}
+	}
+
+	var out []string
+	for _, c := range namedChildren(n) {
+		if p := c.ChildByFieldName("pattern", lang); p != nil { // TypeScript's grammar
+			c = p
+		}
+		out = append(out, boundNames(c, lang, src)...)
+	}
+
+	return out
 }
 
 // readLibraryObject returns the call the object literal with the member n is
@@ -201,11 +520,17 @@ func (f *parsedFile) readLibraryObject(n *node, lang *gotreesitter.Language, src
 		return nil
 	}
 
+	var within []string
 	arg := p
 climb:
 	for p = f.parent(p); p != nil; p = f.parent(p) {
 		switch p.Type(lang) {
-		case "pair", "object", "array", "spread_element", "parenthesized_expression", "as_expression", "satisfies_expression":
+		case "pair":
+			if key := p.ChildByFieldName("key", lang); key != nil {
+				within = append(within, strings.Trim(key.Text(src), "'\""))
+			}
+			arg = p
+		case "object", "array", "spread_element", "parenthesized_expression", "as_expression", "satisfies_expression", "type_assertion":
 			arg = p
 		case "arguments":
 			break climb
@@ -218,7 +543,7 @@ climb:
 		return nil
 	}
 
-	args, called := p, f.parent(p)
+	called := f.parent(p)
 	if called == nil {
 		return nil
 	}
@@ -233,55 +558,227 @@ climb:
 	}
 
 	c, _ := readCall(fn, lang, src) // false for a name IsIdent rejects, such as _
-	o := &tsLibraryObject{callee: c, extent: scopeOf(called)}
-	o.callee.line, o.callee.col = o.extent.start.line, o.extent.start.col
-
-	for _, a := range namedChildren(args) {
-		if startPos(a) == startPos(arg) {
-			continue
-		}
-
-		obj, member, _ := memberOf(a, lang, src)
-		switch {
-		case a.Type(lang) == "this", member == "prototype":
-			return nil // _.extend(this, { ... }): any value of the class has the methods
-		case obj != nil && obj.Type(lang) == "this":
-			o.fields = append(o.fields, member)
-		case isNameChain(a, lang):
-			o.names = append(o.names, readTSRoot(a, lang, src))
-		}
+	if copyingFuncs[c.name] {
+		return nil
 	}
 
-	for p := f.parent(called); p != nil; p = f.parent(p) {
-		switch p.Type(lang) {
-		case "variable_declarator", "function_declaration", "generator_function_declaration":
-			o.holders = append(o.holders, startPos(p))
+	o := &tsLibraryObject{
+		callee: c,
+		extent: scopeOf(called),
+		keys:   f.keysIn(arg, lang, src),
+		within: within,
+	}
+	o.callee.line, o.callee.col = o.extent.start.line, o.extent.start.col
 
-		case "export_statement":
-			o.isDefault = o.isDefault || imports.HasToken(p, "default", lang)
+	f.followResult(o, called, lang, src)
 
-		case "public_field_definition", "field_definition":
+	return o
+}
+
+// keysIn returns the names of the properties of the object literals in n,
+// read once for all the methods in it.
+func (f *parsedFile) keysIn(n *node, lang *gotreesitter.Language, src []byte) map[string]bool {
+	at := startPos(n)
+	if keys, ok := f.tsKeys[at]; ok {
+		return keys
+	}
+
+	keys := map[string]bool{}
+	var walk func(n *node)
+	walk = func(n *node) {
+		var key *node
+		switch n.Type(lang) {
+		case "pair":
+			key = n.ChildByFieldName("key", lang)
+		case "method_definition":
+			key = n.ChildByFieldName("name", lang)
+		case "shorthand_property_identifier":
+			key = n
+		}
+		if key != nil {
+			keys[strings.Trim(key.Text(src), "'\"")] = true
+		}
+
+		for _, c := range namedChildren(n) {
+			walk(c)
+		}
+	}
+	walk(n)
+
+	if f.tsKeys == nil {
+		f.tsKeys = map[pos]map[string]bool{}
+	}
+	f.tsKeys[at] = keys
+
+	return keys
+}
+
+// addHolder records in o that the expression n, a name, a field of this or
+// members of either, holds o's result at place.
+func (f *parsedFile) addHolder(o *tsLibraryObject, n *node, place tsPlace, lang *gotreesitter.Language, src []byte) {
+	root := readTSRoot(n, lang, src)
+	if root.name == "" || slices.Contains(root.path, tsCalled) {
+		return
+	}
+
+	place.path = slices.Concat(root.path, place.path)
+	if root.name != "this" {
+		o.names = append(o.names, tsHolder{root: root, place: place})
+		return
+	}
+
+	if len(place.path) > 0 {
+		name := place.path[0]
+		place.path = place.path[1:]
+		o.fields = append(o.fields, tsField{name: name, static: f.isStatic(root.at), place: place})
+	}
+}
+
+// followResult records in o where the value of the expression n, o's call,
+// goes.
+func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitter.Language, src []byte) {
+	var place tsPlace
+	within := func(k string) { place.path = slices.Insert(place.path, 0, k) }
+
+	for p := f.parent(n); p != nil; n, p = p, f.parent(p) {
+		t := p.Type(lang)
+		switch {
+		case tsWrappers[t], t == "object", t == "spread_element":
+
+		case t == "binary_expression":
+			op, right := p.ChildByFieldName("operator", lang), p.ChildByFieldName("right", lang)
+			if op == nil || right == nil {
+				return
+			}
+
+			switch op.Text(src) {
+			case "||", "??":
+			case "&&":
+				if scopeOf(right) != scopeOf(n) {
+					return
+				}
+			default:
+				return
+			}
+
+		case t == "ternary_expression":
+			if c := p.ChildByFieldName("condition", lang); c != nil && scopeOf(c) == scopeOf(n) {
+				return
+			}
+
+		case t == "array":
+			i := slices.IndexFunc(namedChildren(p), func(c *node) bool { return c.Type(lang) == "spread_element" || scopeOf(c) == scopeOf(n) })
+			if n.Type(lang) == "spread_element" || i < 0 || scopeOf(namedChildren(p)[i]) != scopeOf(n) || hasHole(p, lang) {
+				return // which element can't be told
+			}
+			within(strconv.Itoa(i))
+
+		case t == "pair":
+			key := p.ChildByFieldName("key", lang)
+			if key == nil {
+				return
+			}
+
+			switch key.Type(lang) {
+			case "string":
+				within(stringKey(key, lang, src))
+			case "computed_property_name":
+				within(tsAnyKey)
+			default:
+				within(key.Text(src))
+			}
+
+		case t == "member_expression", t == "subscript_expression":
+			obj, member, ok := tsMember(p, lang, src)
+			if !ok || len(place.path) > 0 || scopeOf(obj) != scopeOf(n) {
+				return
+			}
+			place.read = append(place.read, member)
+
+		case t == "call_expression":
+			fn := p.ChildByFieldName("function", lang)
+			if fn == nil || len(place.path) > 0 || scopeOf(fn) != scopeOf(n) {
+				return
+			}
+			place.read = append(append(place.read, tsCalled), selectedPath(p, lang, src)...)
+
+		case t == "arrow_function": // () => reactive({ ... })
+			within(tsCalled)
+
+		case t == "return_statement":
+			fn, ok := f.enclosingScope(p, false, lang)
+			if !ok {
+				return
+			}
+			if !imports.HasToken(fn, "get", lang) { // a getter is read, not called
+				within(tsCalled)
+			}
+			p = fn
+
+			switch fn.Type(lang) {
+			case "function_expression", "function", "arrow_function":
+
+			case "function_declaration":
+				o.holder, o.place = startPos(fn), place
+				o.isDefault = f.isDefaultExport(fn, lang)
+				return
+
+			case "method_definition":
+				name := fn.ChildByFieldName("name", lang)
+				if name == nil || name.Type(lang) == "computed_property_name" {
+					return
+				}
+
+				if up := f.parent(fn); up != nil && up.Type(lang) == "object" {
+					within(name.Text(src))
+				} else {
+					o.fields = append(o.fields, tsField{name: name.Text(src), static: imports.HasToken(fn, "static", lang), place: place})
+					return
+				}
+
+			default:
+				return // a generator's
+			}
+
+		case t == "variable_declarator":
+			o.holder, o.place = startPos(p), place
+			return
+
+		case t == "export_statement":
+			o.isDefault, o.place = imports.HasToken(p, "default", lang), place
+			return
+
+		case isTSField(t):
 			name := p.ChildByFieldName("name", lang)
 			if name == nil {
 				name = p.ChildByFieldName("property", lang) // JavaScript's grammar
 			}
 			if name != nil {
-				o.fields = append(o.fields, name.Text(src))
+				o.fields = append(o.fields, tsField{name: name.Text(src), static: imports.HasToken(p, "static", lang), place: place})
 			}
+			return
 
-		case "assignment_expression":
-			left := p.ChildByFieldName("left", lang)
+		case t == "assignment_expression", t == "augmented_assignment_expression": // a = b = reactive({ ... })
+			if op := p.ChildByFieldName("operator", lang); op != nil && !logicalSets[op.Text(src)] {
+				return
+			}
 			o.sets = append(o.sets, startPos(p))
+			f.addHolder(o, p.ChildByFieldName("left", lang), place, lang, src)
 
-			if obj, name, ok := memberOf(left, lang, src); ok && obj.Type(lang) == "this" {
-				o.fields = append(o.fields, name)
-			} else if root := readTSRoot(left, lang, src); root.name != "" {
-				o.names = append(o.names, root)
-			}
+		default:
+			return
 		}
 	}
+}
 
-	return o
+// logicalSets are the operators that set a variable to their right side, or
+// leave it.
+var logicalSets = set("=", "??=", "||=", "&&=")
+
+// isDefaultExport reports whether the declaration n is export default's.
+func (f *parsedFile) isDefaultExport(n *node, lang *gotreesitter.Language) bool {
+	p := f.parent(n)
+	return p != nil && p.Type(lang) == "export_statement" && imports.HasToken(p, "default", lang)
 }
 
 // isNameChain reports whether n is an identifier or members of one: a.b.c.
@@ -308,22 +805,67 @@ func (r *related) libraryObject(d decl) *tsLibraryObject {
 // object passed in the library's call o, on a value that comes from o. A call
 // on o's result in place is left out: its caller holds d, so it is shown.
 func (r *related) callsLibraryObject(f *parsedFile, n int, d decl, o *tsLibraryObject) bool {
-	targets := r.libraryTargets(d.path, o)
+	return slices.ContainsFunc(f.tsCalls[n], func(c tsCallee) bool {
+		return c.name == d.name && r.comesFrom(f, c.tsRoot, d, o)
+	})
+}
 
-	for _, c := range f.uses[n] {
-		if c.name != d.name || c.line == 0 {
+// comesFrom reports whether what root reads in f is d, read from o's result.
+func (r *related) comesFrom(f *parsedFile, root tsRoot, d decl, o *tsLibraryObject) bool {
+	for range maxExportDepth {
+		if root.name == "this" {
+			return f.path == d.path && f.thisReaches(root, d, o)
+		}
+
+		t, v, path, ok := r.tsTarget(f, root)
+		if !ok {
+			return false
+		}
+
+		read := root.at
+		if t.path != f.path {
+			read = pos{} // another module's value, once that has run
+		}
+
+		if f = r.file(t.path, false); f == nil {
+			return false
+		}
+
+		if !t.isDefault && (f.setAgain(v, read, d.path, o) || f.memberSet(v, path, read, d.path, o)) {
+			return false
+		}
+
+		if r.holds(t, v, path, read, d, o) {
+			return true
+		}
+
+		if root, ok = v.from(path); !ok {
+			return false
+		}
+	}
+
+	return false
+}
+
+// holds reports whether path, read at read from the declaration t, v, is
+// o's result's member d.
+func (r *related) holds(t tsTarget, v tsName, path tsPath, read pos, d decl, o *tsLibraryObject) bool {
+	if t.path == d.path && (t.isDefault && o.isDefault || !t.isDefault && t.at == o.holder) {
+		if len(path) > 0 && slices.Contains(v.taken, path[0]) {
+			return false
+		}
+		return o.reads(o.place, slices.Concat(v.bind, path), d.name)
+	}
+
+	f := r.files[d.path]
+	for _, h := range o.names {
+		// The assignment comes after the read.
+		if t.path == d.path && f.before(read, o.extent.start) {
 			continue
 		}
 
-		if c.qualifier == "this" || strings.HasPrefix(c.qualifier, "this.") {
-			if f.path == d.path && f.thisReaches(c, d, o) {
-				return true
-			}
-			continue
-		}
-
-		root, ok := f.tsRoots[pos{c.line, c.col}]
-		if ok && r.comesFrom(f, root, c.qualifier == "", d, o, targets) {
+		ht, _, at, ok := r.tsTarget(f, tsRoot{name: h.root.name, path: h.place.path, at: h.root.at})
+		if ok && ht == t && o.reads(tsPlace{path: at, read: h.place.read}, path, d.name) {
 			return true
 		}
 	}
@@ -331,22 +873,44 @@ func (r *related) callsLibraryObject(f *parsedFile, n int, d decl, o *tsLibraryO
 	return false
 }
 
-// thisReaches reports whether c, a call on this in d's file f, reaches d:
-// this is the object with d or another passed in the same call o, without a
-// member of the name of its own, or c is on a field of the class around o
-// that holds o's result.
-func (f *parsedFile) thisReaches(c call, d decl, o *tsLibraryObject) bool {
-	s, ok := f.thisAt(pos{c.line, c.col})
+// reads reports whether path, read from the value p is a place in, is the
+// member name of o's result: its own, or that of a member, or of a call's
+// result, that may have the object's methods.
+func (o *tsLibraryObject) reads(p tsPlace, path tsPath, name string) bool {
+	rest, ok := path.after(p.path)
 	if !ok {
 		return false
 	}
 
-	if c.qualifier == "this" {
-		if s.library == nil || s.library.extent != o.extent {
+	all := slices.Concat(p.read, rest)
+	if len(all) == 0 || all[len(all)-1] != name {
+		return false
+	}
+
+	return !slices.ContainsFunc(all[:len(all)-1], func(k string) bool {
+		switch {
+		case k == tsCalled || k == "0": // const [state, setState] = createStore({ ... })
 			return false
+		case k == tsAnyKey || k[0] >= '1' && k[0] <= '9':
+			return true
 		}
-		prop, own := s.props[c.name]
-		return !own || prop.at == d.at
+		return o.keys[k] && !slices.Contains(o.within, k)
+	})
+}
+
+// thisReaches reports whether root, what a call in d's file f reads from
+// this, is d: this is the object with d or another passed in the same call o,
+// without a member of the name of its own, or root reads a field of the class
+// around o that holds o's result.
+func (f *parsedFile) thisReaches(root tsRoot, d decl, o *tsLibraryObject) bool {
+	s, ok := f.thisAt(root.at)
+	if !ok || len(root.path) == 0 {
+		return false
+	}
+
+	if s.library != nil && s.library.extent == o.extent {
+		prop, own := s.props[d.name]
+		return len(root.path) == 1 && root.path[0] == d.name && (!own || prop.at == d.at)
 	}
 
 	around, ok := f.thisAt(o.extent.start)
@@ -354,82 +918,70 @@ func (f *parsedFile) thisReaches(c call, d decl, o *tsLibraryObject) bool {
 		return false
 	}
 
-	read := strings.TrimPrefix(c.qualifier, "this.")
-	if i := strings.IndexAny(read, ".?!([ \t\r\n"); i >= 0 {
-		read = read[:i]
+	static := f.isStatic(root.at)
+
+	if slices.ContainsFunc(f.tsSets, func(m tsSet) bool {
+		if m.root.name != "this" || slices.Contains(o.sets, m.at) || !root.path.mayRead(m.root.path) || f.before(root.at, m.at) {
+			return false
+		}
+		in, ok := f.thisAt(m.root.at)
+		return ok && in.scope == s.scope && f.isStatic(m.root.at) == static
+	}) {
+		return false
 	}
 
-	return slices.Contains(o.fields, read)
+	return slices.ContainsFunc(o.fields, func(h tsField) bool {
+		return h.name == root.path[0] && h.static == static && o.reads(h.place, root.path[1:], d.name)
+	})
 }
 
-// libraryTargets returns the declarations whose values come from o, a call
-// in the file p.
-func (r *related) libraryTargets(p string, o *tsLibraryObject) []tsTarget {
-	f := r.files[p]
-
-	var out []tsTarget
-	for _, at := range o.holders {
-		out = append(out, tsTarget{path: p, at: at})
-	}
-
-	if o.isDefault {
-		out = append(out, tsTarget{path: p, isDefault: true})
-	}
-
-	for _, root := range o.names {
-		if t, _, ok := r.tsTarget(f, root); ok {
-			out = append(out, t)
-		}
-	}
-
-	return out
+// isStatic reports whether this at p is a class, in a static member, not a
+// value of it.
+func (f *parsedFile) isStatic(p pos) bool {
+	s, ok := f.thisAt(p)
+	return ok && slices.ContainsFunc(f.tsStatics, func(m scope) bool { return m.contains(p) && m.inside(s.scope) })
 }
 
-// comesFrom reports whether the value root names in f comes from o's result,
-// one of targets; for a bare call of d's name, whether it is that result's
-// member d.
-func (r *related) comesFrom(f *parsedFile, root tsRoot, bare bool, d decl, o *tsLibraryObject, targets []tsTarget) bool {
-	for range maxExportDepth {
-		t, v, ok := r.tsTarget(f, root)
-		if !ok {
-			return false
-		}
+// before reports whether p comes before q in the same function of f, or both
+// at the top of the file.
+func (f *parsedFile) before(p, q pos) bool {
+	return p != pos{} && p != q && p.atOrBefore(q) && f.tsFunc(p) == f.tsFunc(q)
+}
 
-		found := slices.Contains(targets, t)
-		if bare && (t.isDefault || v.member != d.name || (found && !v.destructured)) {
-			return false
-		}
-		bare = false
-
-		if f = r.file(t.path, false); f == nil {
-			return false
-		}
-
-		if !t.isDefault && f.setAgain(v, d.path, o) {
-			return false
-		}
-
-		if found {
-			return true
-		}
-
-		if root = v.root; root.name == "" {
-			return false
+// tsFunc returns the extent of the innermost function of f around p, or none.
+func (f *parsedFile) tsFunc(p pos) scope {
+	var best scope
+	for _, s := range f.tsFuncs {
+		if s.contains(p) && (best == scope{} || s.inside(best)) {
+			best = s
 		}
 	}
 
-	return false
+	return best
 }
 
-// setAgain reports whether f assigns to v other than o's result, o being a
-// call in the file p.
-func (f *parsedFile) setAgain(v tsName, p string, o *tsLibraryObject) bool {
+// setAgain reports whether f assigns to v, read at read, other than after
+// that or to o's result, o being a call in the file p.
+func (f *parsedFile) setAgain(v tsName, read pos, p string, o *tsLibraryObject) bool {
 	return slices.ContainsFunc(f.assigns[v.name], func(at pos) bool {
-		if f.path == p && slices.Contains(o.sets, at) {
+		if f.path == p && slices.Contains(o.sets, at) || f.before(read, at) {
 			return false
 		}
 
 		set, ok := f.tsName(v.name, at)
+		return ok && set.at == v.at
+	})
+}
+
+// memberSet reports whether f sets a member of v that path reads at read,
+// other than after that or to o's result, o being a call in the file p.
+func (f *parsedFile) memberSet(v tsName, path tsPath, read pos, p string, o *tsLibraryObject) bool {
+	return slices.ContainsFunc(f.tsSets, func(m tsSet) bool {
+		if m.root.name != v.name || f.path == p && slices.Contains(o.sets, m.at) || !path.mayRead(m.root.path) || f.before(read, m.at) {
+			return false
+		}
+
+		set, ok := f.tsName(v.name, m.root.at)
 		return ok && set.at == v.at
 	})
 }
@@ -457,54 +1009,69 @@ func (f *parsedFile) tsName(name string, p pos) (tsName, bool) {
 	return out[0], true
 }
 
-// tsTarget returns the declaration root names in f, through f's imports.
-func (r *related) tsTarget(f *parsedFile, root tsRoot) (tsTarget, tsName, bool) {
+// tsTarget returns the declaration root names in f, through f's imports, and
+// what root reads from its value.
+func (r *related) tsTarget(f *parsedFile, root tsRoot) (tsTarget, tsName, tsPath, bool) {
 	if f == nil || f.ts == nil || root.name == "" {
-		return tsTarget{}, tsName{}, false
+		return tsTarget{}, tsName{}, nil, false
 	}
 
 	if v, ok := f.tsName(root.name, root.at); ok {
-		return tsTarget{path: f.path, at: v.at}, v, true
+		return tsTarget{path: f.path, name: v.name, at: v.at}, v, root.path, true
 	}
 
-	imp, ok := f.ts.Imports[root.name]
-	if !ok || f.shadows(root.name, root.at.line, root.at.col) {
-		return tsTarget{}, tsName{}, false
+	if root.at != (pos{}) && f.shadows(root.name, root.at.line, root.at.col) {
+		return tsTarget{}, tsName{}, nil, false
 	}
 
-	name := imp.Name
-	if name == "*" {
-		name = root.member
-	}
-
-	return r.exportTarget(r.resolveModule(f.path, imp.Source), name, map[string]bool{})
+	return r.importTarget(f, root.name, root.path, map[string]bool{})
 }
 
-// exportTarget returns the declaration the module p exports as name. It
-// follows re-exports as findExport does.
-func (r *related) exportTarget(p, name string, seen map[string]bool) (tsTarget, tsName, bool) {
+// importTarget is tsTarget for the name f imports as local.
+func (r *related) importTarget(f *parsedFile, local string, path tsPath, seen map[string]bool) (tsTarget, tsName, tsPath, bool) {
+	imp, ok := f.ts.Imports[local]
+	if !ok {
+		return tsTarget{}, tsName{}, nil, false
+	}
+
+	mod := r.resolveModule(f.path, imp.Source)
+	if imp.Name == "*" {
+		return r.namespaceTarget(mod, path, seen)
+	}
+
+	return r.exportTarget(mod, imp.Name, path, seen)
+}
+
+// namespaceTarget is exportTarget for what path reads from p's namespace.
+func (r *related) namespaceTarget(p string, path tsPath, seen map[string]bool) (tsTarget, tsName, tsPath, bool) {
+	if len(path) == 0 || path[0] == tsCalled {
+		return tsTarget{}, tsName{}, nil, false
+	}
+
+	return r.exportTarget(p, path[0], path[1:], seen)
+}
+
+// exportTarget returns the declaration the module p exports as name, and
+// what path reads from its value. It follows re-exports as findExport does.
+func (r *related) exportTarget(p, name string, path tsPath, seen map[string]bool) (tsTarget, tsName, tsPath, bool) {
 	key := p + "\x00" + name
 	if p == "" || name == "" || seen[key] || len(seen) > maxExportDepth {
-		return tsTarget{}, tsName{}, false
+		return tsTarget{}, tsName{}, nil, false
 	}
 	seen[key] = true
 
 	f := r.file(p, false)
 	if f == nil || f.ts == nil {
-		return tsTarget{}, tsName{}, false
+		return tsTarget{}, tsName{}, nil, false
 	}
 
 	// local follows a name of p's own: declared at its top, or imported.
-	local := func(name string) (tsTarget, tsName, bool) {
+	local := func(name string) (tsTarget, tsName, tsPath, bool) {
 		if v, ok := f.tsName(name, pos{}); ok {
-			return tsTarget{path: p, at: v.at}, v, true
+			return tsTarget{path: p, name: name, at: v.at}, v, path, true
 		}
 
-		if imp, ok := f.ts.Imports[name]; ok && imp.Name != "*" {
-			return r.exportTarget(r.resolveModule(p, imp.Source), imp.Name, seen)
-		}
-
-		return tsTarget{}, tsName{}, false
+		return r.importTarget(f, name, path, seen)
 	}
 
 	if orig, ok := f.ts.LocalExports[name]; ok {
@@ -512,30 +1079,34 @@ func (r *related) exportTarget(p, name string, seen map[string]bool) (tsTarget, 
 	}
 
 	for _, re := range f.ts.Reexports {
-		if re.As == name {
-			if re.Namespace {
-				return tsTarget{}, tsName{}, false
-			}
-			return r.exportTarget(r.resolveModule(p, re.Source), re.Name, seen)
+		if re.As != name {
+			continue
 		}
+
+		mod := r.resolveModule(p, re.Source)
+		if re.Namespace {
+			return r.namespaceTarget(mod, path, seen)
+		}
+
+		return r.exportTarget(mod, re.Name, path, seen)
 	}
 
 	if name == "default" {
 		if f.ts.DefaultName != "" {
 			return local(f.ts.DefaultName)
 		}
-		return tsTarget{path: p, isDefault: true}, tsName{}, f.ts.HasDefault
+		return tsTarget{path: p, isDefault: true}, f.tsDefault, path, f.ts.HasDefault
 	}
 
-	if v, ok := f.tsName(name, pos{}); ok {
-		return tsTarget{path: p, at: v.at}, v, true
+	if v, ok := f.tsName(name, pos{}); ok && v.exported {
+		return tsTarget{path: p, name: name, at: v.at}, v, path, true
 	}
 
 	for _, src := range f.ts.ExportAll {
-		if t, v, ok := r.exportTarget(r.resolveModule(p, src), name, seen); ok {
-			return t, v, true
+		if t, v, rest, ok := r.exportTarget(r.resolveModule(p, src), name, path, seen); ok {
+			return t, v, rest, true
 		}
 	}
 
-	return tsTarget{}, tsName{}, false
+	return tsTarget{}, tsName{}, nil, false
 }

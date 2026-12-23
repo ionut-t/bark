@@ -282,10 +282,18 @@ type parsedFile struct {
 	writes map[string][]tsWrite
 	loads  map[string]tsLoad
 	// tsNames are a TypeScript file's variables and functions, by name,
-	// and tsRoots the names its calls start with, by where the calls start
-	// (see tsobjectcallers.go).
-	tsNames map[string][]tsName
-	tsRoots map[pos]tsRoot
+	// tsCalls what its calls call, by line as in uses, and tsFuncs and
+	// tsStatics the extents of its functions and of its classes' static
+	// members. tsDefault is the value of its default export, when that is
+	// an expression, tsSets the assignments to members, and tsKeys the
+	// property names in objects passed to a call, by where they start (see
+	// tsobjectcallers.go).
+	tsNames            map[string][]tsName
+	tsCalls            map[int][]tsCallee
+	tsFuncs, tsStatics []scope
+	tsDefault          tsName
+	tsSets             []tsSet
+	tsKeys             map[pos]map[string]bool
 	// py is what a Python file imports.
 	py *imports.PyModule
 	// rs is what a Rust file imports and shadows.
@@ -482,7 +490,7 @@ func parse(p string, src []byte) *parsedFile {
 	if sp.family == famJS {
 		f.ts = &imports.TSModule{Imports: map[string]imports.TSImport{}, LocalExports: map[string]string{}}
 		f.tsValues = map[int][]call{}
-		f.tsRoots = map[pos]tsRoot{}
+		f.tsCalls = map[int][]tsCallee{}
 	}
 	if sp.family == famPython {
 		f.py = imports.NewPyModule()
@@ -636,10 +644,6 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
-				if f.ts != nil {
-					f.tsRoots[pos{c.line, c.col}] = readTSRoot(fn, lang, src)
-				}
-
 				if f.ts != nil && c.qualifier != "" {
 					f.readLoad(fn, c.qualifier, lang, src)
 				}
@@ -649,6 +653,9 @@ func parse(p string, src []byte) *parsedFile {
 				}
 
 				f.uses[at] = append(f.uses[at], c)
+				if f.ts != nil {
+					f.tsCalls[at] = append(f.tsCalls[at], tsCallee{name: c.name, tsRoot: readTSRoot(fn, lang, src)})
+				}
 			}
 		}
 

@@ -91,30 +91,14 @@ func TestRelated_CallersOfLibraryObjectMethods(t *testing.T) {
 			want: []string{"viaAssigned"},
 		},
 		{
-			name: "copied to another argument",
+			// The methods may end up on another argument, or the library.
+			name: "passed to a function that copies methods",
 			files: fakeRepo{
-				"lib/store.ts": "import _ from 'kit';\nimport { api } from './api';\n\n_.extend(api, {\n    " + method + ",\n});\n",
-				"lib/api.ts":   "export const api = {};\n",
-				"app/use.ts":   "import { api } from '../lib/api';\n\nexport function viaTarget() {\n  return api.add(1);\n}\n",
+				"lib/store.ts": "import { expect } from 'kit';\n\nexpect.extend({\n    " + method + ",\n});\n",
 			},
-			want: []string{"viaTarget"},
+			want: []string{"viaOther", "viaParam"},
 		},
-		{
-			name: "copied to this",
-			files: fakeRepo{
-				"lib/store.ts": "import _ from 'kit';\n\nexport class Page {\n  constructor() {\n    _.extend(this, {\n    " + method + ",\n    });\n  }\n\n" +
-					"  viaThis() {\n    this.add(1);\n  }\n}\n",
-			},
-			want: []string{"viaThis", "viaOther", "viaParam"},
-		},
-		{
-			name: "copied to a field",
-			files: fakeRepo{
-				"lib/store.ts": "import _ from 'kit';\n\nexport class Page {\n  constructor() {\n    _.extend(this.api, {\n    " + method + ",\n    });\n  }\n\n" +
-					"  viaField() {\n    this.api.add(1);\n  }\n\n  viaOtherField() {\n    this.items.add(1);\n  }\n}\n",
-			},
-			want: []string{"viaField"},
-		},
+
 		{
 			name: "destructured from an array",
 			files: fakeRepo{
@@ -123,13 +107,7 @@ func TestRelated_CallersOfLibraryObjectMethods(t *testing.T) {
 			},
 			want: []string{"viaElement"},
 		},
-		{
-			name: "copied to a prototype",
-			files: fakeRepo{
-				"lib/store.ts": "import _ from 'kit';\nimport { Page } from './page';\n\n_.extend(Page.prototype, {\n    " + method + ",\n});\n",
-			},
-			want: []string{"viaOther", "viaParam"},
-		},
+
 		{
 			name: "passed to a function of the repository",
 			files: fakeRepo{
@@ -208,6 +186,196 @@ func TestRelated_CallersThroughALibraryCallsResult(t *testing.T) {
 			}
 
 			assert.ElementsMatch(t, want, addCallers(t, with(repo, fakeRepo{"app/use.ts": use})))
+		})
+	}
+}
+
+func TestRelated_CallersFollowTheLibraryCallsValue(t *testing.T) {
+	// A call sharing a name with the library call's result, but not its
+	// value, isn't a caller: another property, another binding of the same
+	// declaration, the variable before it is set.
+	const (
+		imp  = "import { mount, reactive } from 'kit';\n\n"
+		made = "reactive({\n    add(x) {\n      return x;\n    },\n})"
+	)
+	fn := func(name, body string) string { return "\nexport function " + name + "(c) {\n  " + body + "\n}\n" }
+
+	tests := []struct {
+		name  string
+		store string // lib/store.ts, after its imports
+		files fakeRepo
+		want  []string
+	}{
+		{
+			name:  "a function that doesn't return it",
+			store: "function make(c) {\n  " + made + ";\n  return c;\n}\n" + fn("viaMake", "make(c).add(1);"),
+		},
+		{
+			name:  "a function returning it in an object",
+			store: "const make = () => ({ store: " + made + " });\n" + fn("viaStore", "make().store.add(1);") + fn("viaRest", "make().rest.add(1);"),
+			want:  []string{"viaStore"},
+		},
+		{
+			name: "another property",
+			store: "const options = { store: " + made + ", other: {} };\n" + fn("viaStore", "options.store.add(1);") +
+				fn("viaOther", "options.other.add(1);") + fn("viaPattern", "const { store } = options;\n  store.add(1);"),
+			want: []string{"viaStore", "viaPattern"},
+		},
+
+		{
+			name:  "set after the call",
+			store: "export function early(c) {\n  const use = () => 1;\n  let s = c;\n  s.add(1);\n}\n\nlet store = old;\nconst first = [store.add(1)];\nstore = " + made + ";\n" + fn("viaStore", "store.add(1);"),
+			want:  []string{"viaStore"},
+		},
+		{
+			name:  "set again after the call",
+			store: "const useStore = " + made + ";\n" + fn("viaBefore", "let s = useStore();\n  s.add(1);\n  s = c;") + fn("viaAfter", "let s = useStore();\n  s = c;\n  s.add(1);"),
+			want:  []string{"viaBefore"},
+		},
+		{
+			name: "another binding of the declaration",
+			store: "let { primary, secondary } = sources;\nprimary = " + made + ";\n" +
+				fn("viaPrimary", "primary.add(1);") + fn("viaSecondary", "secondary.add(1);"),
+			want: []string{"viaPrimary"},
+		},
+
+		{
+			name:  "the method read in place",
+			store: "const add = " + made + ".add;\n" + fn("viaRead", "add(1);"),
+			want:  []string{"viaRead"},
+		},
+		{
+			name: "selectors",
+			store: "const useStore = " + made + ";\n" + fn("viaSelected", "const add = useStore((s) => s.add);\n  add(1);") +
+				fn("viaOther", "const add = useStore((s) => s.remove);\n  add(1);") + fn("viaUnknown", "const add = useStore(c);\n  add(1);"),
+			want: []string{"viaSelected"},
+		},
+		{
+			name: "static and instance fields",
+			store: "export class Page {\n  static store = " + made + ";\n  store = other;\n\n  static viaStatic() {\n    this.store.add(1);\n  }\n\n" +
+				"  viaInstance() {\n    this.store.add(1);\n  }\n}\n",
+			want: []string{"viaStatic"},
+		},
+		{
+			name: "a field in brackets, or read from this first",
+			store: "export class Page {\n  store = " + made + ";\n\n  viaBrackets() {\n    this['store'].add(1);\n  }\n\n" +
+				"  viaPattern() {\n    const { store } = this;\n    store.add(1);\n  }\n}\n",
+			want: []string{"viaBrackets", "viaPattern"},
+		},
+		{
+			name:  "a private name of a module exporting another",
+			store: "const store = " + made + ";\nexport * from './public';\n",
+			files: fakeRepo{
+				"lib/public.ts": "export const store = {};\n",
+				"app/use.ts":    "import { store } from '../lib/store';\n" + fn("viaPublic", "store.add(1);"),
+			},
+		},
+		{
+			name: "a value kept in the object",
+			store: "const s = reactive({\n    add(x) {\n      return x;\n    },\n    items: new Set(),\n    state: () => ({ list: [] }),\n});\n" +
+				fn("viaItems", "s.items.add(1);") + fn("viaPattern", "const { items } = s;\n  items.add(1);") +
+				fn("viaList", "s.list.add(1);") + fn("viaActions", "s.actions.add(1);"),
+			want: []string{"viaActions"},
+		},
+		{
+			name:  "another argument",
+			store: "const app = mount();\nmount(app, {\n    add(x) {\n      return x;\n    },\n});\n" + fn("viaArgument", "app.add(1);"),
+		},
+		{
+			name:  "a property set again",
+			store: "const o = { store: " + made + " };\n" + fn("viaSet", "o.store = c;\n  o.store.add(1);"),
+		},
+		{
+			name:  "a field set again",
+			store: "export class Page {\n  store = " + made + ";\n\n  viaSet(c) {\n    this.store = c;\n    this.store.add(1);\n  }\n}\n",
+		},
+		{
+			name: "elements and unknown keys",
+			store: "const o = [{}, " + made + "];\n" + fn("viaElement", "o[1].add(1);") +
+				fn("viaOther", "o[0].add(1);") + fn("viaKey", "o[c].add(1);"),
+			want: []string{"viaElement"},
+		},
+		{
+			name:  "another element of the result",
+			store: "const [state, other] = " + made + ";\n" + fn("viaState", "state.add(1);") + fn("viaOther", "other.add(1);"),
+			want:  []string{"viaState"},
+		},
+		{
+			name:  "the left side of &&",
+			store: "const s = " + made + " && c();\n" + fn("viaRight", "s.add(1);"),
+		},
+		{
+			name:  "compared",
+			store: "const s = old == " + made + ";\n" + fn("viaResult", "s.add(1);"),
+		},
+		{
+			name:  "either value",
+			store: "const s = old ?? " + made + ";\n" + fn("viaResult", "s.add(1);"),
+			want:  []string{"viaResult"},
+		},
+		{
+			name:  "set unless it is",
+			store: "let s;\ns ??= " + made + ";\n" + fn("viaResult", "s.add(1);"),
+			want:  []string{"viaResult"},
+		},
+		{
+			name:  "an angle-bracket cast",
+			store: "const s = <any>" + made + ";\n" + fn("viaResult", "s.add(1);"),
+			want:  []string{"viaResult"},
+		},
+		{
+			name:  "getters",
+			store: "const o = {\n  get store() {\n    return " + made + ";\n  },\n};\n" + fn("viaGetter", "o.store.add(1);"),
+			want:  []string{"viaGetter"},
+		},
+		{
+			name:  "a class's getter",
+			store: "export class Page {\n  get store() {\n    return " + made + ";\n  }\n\n  viaGetter() {\n    this.store.add(1);\n  }\n}\n",
+			want:  []string{"viaGetter"},
+		},
+		{
+			name: "functions returning a name",
+			store: "const useStore = " + made + ";\nconst useCart = () => useStore();\n" +
+				"function either(c) {\n  if (c) {\n    return c;\n  }\n  return useStore();\n}\n" +
+				fn("viaWrapper", "useCart().add(1);") + fn("viaOther", "useCart.add(1);") + fn("viaEither", "either(c).add(1);"),
+			want: []string{"viaWrapper"},
+		},
+		{
+			name:  "a local returned",
+			store: "function makeStore(c) {\n  const s = " + made + ";\n  c(() => {\n    return 1;\n  });\n  return s;\n}\n" + fn("viaMade", "makeStore(c).add(1);"),
+			want:  []string{"viaMade"},
+		},
+		{
+			name:  "a selector's block",
+			store: "const useStore = " + made + ";\n" + fn("viaBlock", "const add = useStore((s) => {\n    return s.add;\n  });\n  add(1);"),
+			want:  []string{"viaBlock"},
+		},
+		{
+			name:  "the rest of the result",
+			store: "const useStore = " + made + ";\n" + fn("viaRest", "const { items, ...actions } = useStore();\n  actions.add(1);") + fn("viaTaken", "const { add, ...rest } = useStore();\n  rest.add(1);"),
+			want:  []string{"viaRest"},
+		},
+		{
+			name:  "an expression exported as default",
+			store: "const slice = " + made + ";\n\nexport default slice.actions;\n",
+			files: fakeRepo{"app/use.ts": "import actions from '../lib/store';\n" + fn("viaDefault", "actions.add(1);")},
+			want:  []string{"viaDefault"},
+		},
+		{
+			name:  "a namespace exported again",
+			store: "export const store = " + made + ";\n",
+			files: fakeRepo{
+				"lib/index.ts": "export * as stores from './store';\n",
+				"app/use.ts":   "import { stores } from '../lib';\n" + fn("viaNamespace", "stores.store.add(1);"),
+			},
+			want: []string{"viaNamespace"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := with(fakeRepo{"package.json": `{"dependencies": {"kit": "^1.0.0"}}`, "lib/store.ts": imp + tt.store}, tt.files)
+			assert.ElementsMatch(t, tt.want, addCallers(t, repo))
 		})
 	}
 }
