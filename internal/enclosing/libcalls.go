@@ -1,7 +1,6 @@
 package enclosing
 
 import (
-	"context"
 	"maps"
 	"slices"
 	"sort"
@@ -9,18 +8,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/library"
-	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
-	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 )
-
-func newLibraryLookup(ctx context.Context, diff string, repo piece.Repo) *related {
-	return &related{
-		ctx: ctx, repo: repo, diffFiles: diffs.ChangedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{},
-		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
-		packageJSONs: map[string]*manifest.PackageJSON{},
-		ignored:      func(string) bool { return false },
-	}
-}
 
 // libraryCalls returns the calls on the diff's added and modified lines
 // of functions from outside the repository, by the tests Related uses to

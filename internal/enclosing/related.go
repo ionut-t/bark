@@ -66,12 +66,7 @@ const (
 // line numbers match the diff's. Files that can't be read, and languages
 // without a spec, are skipped.
 func Related(ctx context.Context, diff string, repo piece.Repo, opt RelatedOptions) []piece.Piece {
-	r := &related{
-		ctx: ctx, repo: repo, diffFiles: diffs.ChangedFiles(diff), files: map[string]*parsedFile{}, greps: map[string][]string{}, respelled: map[string][]string{},
-		imported: map[string][]decl{}, modulePaths: map[string]string{}, tsconfigs: map[string]tsPaths{},
-		packageJSONs: map[string]*manifest.PackageJSON{},
-		ignored:      func(string) bool { return false },
-	}
+	r := newRelated(ctx, diff, repo)
 
 	if ic, ok := repo.(ignoreChecker); ok {
 		r.ignored = ic.IgnoredFiles(ctx)
@@ -751,6 +746,24 @@ type related struct {
 	ignored func(path string) bool
 	// gotypes type-checks the repository's Go code (see gotypes.go).
 	gotypes *golang.Checker
+}
+
+// newRelated returns the lookups for diff, with empty caches. No file is
+// ignored: a caller that honours .barkignore sets ignored itself.
+func newRelated(ctx context.Context, diff string, repo piece.Repo) *related {
+	return &related{
+		ctx:          ctx,
+		repo:         repo,
+		diffFiles:    diffs.ChangedFiles(diff),
+		files:        map[string]*parsedFile{},
+		greps:        map[string][]string{},
+		respelled:    map[string][]string{},
+		imported:     map[string][]decl{},
+		modulePaths:  map[string]string{},
+		tsconfigs:    map[string]tsPaths{},
+		packageJSONs: map[string]*manifest.PackageJSON{},
+		ignored:      func(string) bool { return false },
+	}
 }
 
 // parseAll reads and parses, in parallel, the files of paths that aren't
