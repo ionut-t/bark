@@ -292,7 +292,7 @@ func jsdocBefore(n *node, lang *gotreesitter.Language, src []byte) *node {
 	return nil
 }
 
-// longTSIdent reports whether n holds a name longer than maxLibraryIdent.
+// longTSIdent reports whether n holds a name longer than MaxIdent.
 func longTSIdent(n *node, src []byte) bool {
 	lang := tsLanguage()
 	long := false

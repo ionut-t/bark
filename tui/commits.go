@@ -28,7 +28,6 @@ func newCommitsModel(commits []git.Commit) commitsModel {
 	l.SetShowStatusBar(false)
 
 	l.InfiniteScrolling = true
-	l.SetShowStatusBar(false)
 
 	return commitsModel{
 		list: l,

@@ -1639,8 +1639,6 @@ func warnTruncated(what, consequence string) {
 	fmt.Fprintf(os.Stderr, "bark: warning: the model reached its output limit, so the %s was cut off; %s\n", what, consequence)
 }
 
-// partialReviewNote returns the note that starts a review of a diff cut to
-// fit its limit, or "" if cut is nil.
 // warnReviewDiff writes the warnings about the diff to w (stderr).
 func warnReviewDiff(w io.Writer, r git.ReviewDiff) {
 	for _, warning := range r.Warnings {
@@ -1648,6 +1646,8 @@ func warnReviewDiff(w io.Writer, r git.ReviewDiff) {
 	}
 }
 
+// partialReviewNote returns the note that starts a review of a diff cut to
+// fit its limit, or "" if cut is nil.
 func partialReviewNote(cut *git.DiffCut) string {
 	if cut == nil {
 		return ""
