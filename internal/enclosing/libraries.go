@@ -62,7 +62,7 @@ func LibraryModules(ctx context.Context, diff string, repo piece.Repo) []string 
 type libraryCore struct{ *related }
 
 func newLibraryCore(ctx context.Context, diff string, repo piece.Repo) library.Core {
-	return libraryCore{newLibraryLookup(ctx, diff, repo)}
+	return libraryCore{newRelated(ctx, diff, repo)}
 }
 
 func (c libraryCore) Calls(diff string) []library.Call { return c.libraryCalls(diff) }
