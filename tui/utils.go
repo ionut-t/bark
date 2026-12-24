@@ -46,7 +46,6 @@ func writeFile(filePath *string, content string) (core.WriteJob, error) {
 	return nil, os.WriteFile(*filePath, []byte(content), 0o644)
 }
 
-// handleSaveMsgSuccess handles a successful save message from the editor.
 func handleSaveMsgSuccess(e *editor.Model, msg editor.SaveMsg) tea.Cmd {
 	path := ""
 	if msg.Path != nil {
@@ -56,7 +55,6 @@ func handleSaveMsgSuccess(e *editor.Model, msg editor.SaveMsg) tea.Cmd {
 	return e.DispatchMessage("saved to "+path, saveMessageDuration)
 }
 
-// handleSaveMsgError handles an error message from the editor.
 func handleEditorError(e *editor.Model, msg editor.ErrorMsg) tea.Cmd {
 	if msg.ID == core.ErrFailedToSaveId || msg.ID == core.ErrNoWriteFuncId {
 		return e.DispatchError(msg.Error, saveMessageDuration)

@@ -90,7 +90,8 @@ func isDiff(info string) bool {
 	return len(words) > 0 && words[0] == "diff"
 }
 
-// RemoveCodeFences removes markdown code fences from a given message string.
+// RemoveCodeFences strips the backtick fences from message and keeps the code
+// inside them.
 func RemoveCodeFences(message string) string {
 	if message == "" {
 		return ""
@@ -120,7 +121,8 @@ func OpenEditor(editor, path string) error {
 	return nil
 }
 
-// OpenInEditorCmd returns an exec.Cmd configured to open the specified file in the user's preferred text editor.
+// OpenInEditorCmd returns the command that opens path in editor, without
+// running it. editor may include arguments, such as "code --wait".
 func OpenInEditorCmd(editor, path string) (*exec.Cmd, error) {
 	parts := strings.Fields(editor)
 	if len(parts) == 0 {
