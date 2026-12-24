@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"path"
@@ -203,13 +204,17 @@ func NPMLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
 
 // pnpmLock is the part of a pnpm-lock.yaml document that pins packages.
 type pnpmLock struct {
-	Importers map[string]pnpmDeps
-	Packages  map[string]pnpmPackage
-	Snapshots map[string]pnpmPackage
+	Importers pnpmMap[pnpmDeps]
+	Packages  pnpmMap[pnpmPackage]
+	Snapshots pnpmMap[pnpmPackage]
 
 	// Without workspaces, versions 5 and 6 keep the only importer's
 	// dependencies at the root.
 	Root pnpmDeps `yaml:",inline"`
+
+	// hasImporters is whether the document has importers or a root
+	// dependency group, even an empty or null one.
+	hasImporters bool
 }
 
 // pnpmPackage is an entry of a pnpm-lock.yaml's packages or snapshots.
@@ -217,15 +222,15 @@ type pnpmPackage struct {
 	Resolution struct {
 		Integrity string
 	}
-	Dependencies         map[string]pnpmDep
-	OptionalDependencies map[string]pnpmDep `yaml:"optionalDependencies"`
+	Dependencies         pnpmMap[pnpmDep]
+	OptionalDependencies pnpmMap[pnpmDep] `yaml:"optionalDependencies"`
 }
 
 // pnpmDeps are the dependency groups of a pnpm-lock.yaml importer.
 type pnpmDeps struct {
-	Dependencies         map[string]pnpmDep
-	DevDependencies      map[string]pnpmDep `yaml:"devDependencies"`
-	OptionalDependencies map[string]pnpmDep `yaml:"optionalDependencies"`
+	Dependencies         pnpmMap[pnpmDep]
+	DevDependencies      pnpmMap[pnpmDep] `yaml:"devDependencies"`
+	OptionalDependencies pnpmMap[pnpmDep] `yaml:"optionalDependencies"`
 }
 
 // pnpmDep is the version a pnpm-lock.yaml dependency resolves to, written
@@ -245,13 +250,43 @@ func (d *pnpmDep) UnmarshalYAML(node *yaml.Node) error {
 	return node.Decode((*fields)(d))
 }
 
+// pnpmMap is a map of a pnpm-lock.yaml. yaml/v3 compares every two keys of
+// a map it decodes to find duplicates, which takes most of the time in a
+// lockfile with thousands of packages. This looks each key up instead.
+type pnpmMap[V any] map[string]V
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (m *pnpmMap[V]) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: not a map", node.Line)
+	}
+
+	*m = make(pnpmMap[V], len(node.Content)/2)
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if _, seen := (*m)[key.Value]; seen {
+			return fmt.Errorf("line %d: duplicate key %q", key.Line, key.Value)
+		}
+
+		var v V
+		if err := value.Decode(&v); err != nil {
+			return err
+		}
+		(*m)[key.Value] = v
+	}
+
+	return nil
+}
+
 // PnpmLockPins reads pnpm-lock.yaml's packages, snapshots and importers:
 // keys /name@version (version 6), name@version (9) or /name/version (5),
 // with any peer suffix after ( or _; a package's resolution has its
 // integrity, importers (or v5/v6 root dependencies) map each importer's
 // direct node_modules path to its pinned version, and snapshots (v9) or
 // packages (v5/v6) record each package's direct dependency edges. A file
-// that isn't valid YAML, or not a lockfile's, pins nothing.
+// that isn't valid YAML, or not a lockfile's, or has YAML aliases, pins
+// nothing.
 func PnpmLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
 	docs, err := pnpmDocuments(src)
 	if err != nil {
@@ -269,7 +304,7 @@ func PnpmLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
 		}
 		doc.Root.addPaths(".", lp)
 
-		if doc.Importers != nil || doc.Root.any() {
+		if doc.hasImporters {
 			lp.HasImporters = true
 		}
 	}
@@ -288,8 +323,8 @@ func pnpmDocuments(src []byte) ([]pnpmLock, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 
 	for {
-		var doc pnpmLock
-		err := dec.Decode(&doc)
+		var node yaml.Node
+		err := dec.Decode(&node)
 		if errors.Is(err, io.EOF) {
 			return docs, nil
 		}
@@ -297,8 +332,41 @@ func pnpmDocuments(src []byte) ([]pnpmLock, error) {
 			return nil, err
 		}
 
+		// pnpm writes no aliases, and pnpmMap gets around yaml/v3's limit
+		// on what they expand to.
+		if hasYAMLAlias(&node) {
+			return nil, errors.New("pnpm-lock.yaml has a YAML alias")
+		}
+
+		var doc pnpmLock
+		if err := node.Decode(&doc); err != nil {
+			return nil, err
+		}
+		doc.hasImporters = hasPnpmImporters(&node)
+
 		docs = append(docs, doc)
 	}
+}
+
+// hasYAMLAlias reports whether node is or contains an alias.
+func hasYAMLAlias(node *yaml.Node) bool {
+	return node.Kind == yaml.AliasNode || slices.ContainsFunc(node.Content, hasYAMLAlias)
+}
+
+// hasPnpmImporters reports whether a pnpm-lock.yaml document has importers
+// or a root dependency group, whatever its value: a decoded map doesn't
+// tell a null one from none.
+func hasPnpmImporters(doc *yaml.Node) bool {
+	for _, root := range doc.Content {
+		for i := 0; i < len(root.Content); i += 2 {
+			switch root.Content[i].Value {
+			case "importers", "dependencies", "devDependencies", "optionalDependencies":
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // addPnpmPackages records the pins of pkgs, their integrity in hs unless
@@ -341,11 +409,6 @@ func (g pnpmDeps) addPaths(dir string, lp *LockPathPins) {
 			}
 		}
 	}
-}
-
-// any reports whether g has a dependency group, even an empty one.
-func (g pnpmDeps) any() bool {
-	return g.Dependencies != nil || g.DevDependencies != nil || g.OptionalDependencies != nil
 }
 
 // mergePnpmDeps merges one snapshot/package entry's dependency map into

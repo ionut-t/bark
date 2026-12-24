@@ -176,3 +176,48 @@ snapshots:
 		})
 	}
 }
+
+// A section or dependency group counts even with nothing in it: the
+// packages it doesn't list aren't installed for the importer.
+func TestPnpmLockPins_HasImporters(t *testing.T) {
+	for src, want := range map[string]bool{
+		"packages: {}\n":                  false,
+		"importers: {}\n":                 true,
+		"importers:\npackages: {}\n":      true,
+		"dependencies: {}\n":              true,
+		"dependencies:\n":                 true,
+		"devDependencies: null\n":         true,
+		"packages: {}\n---\nimporters:\n": true,
+	} {
+		var lp LockPathPins
+
+		PnpmLockPins([]byte(src), Pins{}, Hashes{}, &lp)
+
+		assert.Equal(t, want, lp.HasImporters, src)
+	}
+}
+
+// A lockfile Bark can't read in full pins nothing, not the part before the
+// error.
+func TestPnpmLockPins_Unreadable(t *testing.T) {
+	const valid = "importers:\n  .:\n    dependencies:\n      a:\n        version: 1.0.0\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-a}\n"
+
+	for name, src := range map[string]string{
+		"a malformed later document": valid + "---\npackages: [\n",
+		"a package listed twice":     valid + "  a@1.0.0: {}\n",
+		"a dependency listed twice":  valid + "snapshots:\n  a@1.0.0:\n    dependencies:\n      b: 1.0.0\n      b: 2.0.0\n",
+		"a section that isn't a map": valid + "snapshots: [a]\n",
+		"an alias":                   valid + "snapshots:\n  a@1.0.0: &a {}\n  b@1.0.0: *a\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ps, hs := Pins{}, Hashes{}
+			var lp LockPathPins
+
+			PnpmLockPins([]byte(src), ps, hs, &lp)
+
+			assert.Empty(t, ps)
+			assert.Empty(t, hs)
+			assert.Equal(t, LockPathPins{}, lp)
+		})
+	}
+}
