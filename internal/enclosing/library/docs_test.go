@@ -2,91 +2,20 @@ package library
 
 import (
 	"context"
-	"fmt"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/repotest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeRepo is a repository in memory: path -> content.
-type fakeRepo map[string]string
-
-func (f fakeRepo) NewSideFile(_ context.Context, p string) ([]byte, error) {
-	if c, ok := f[p]; ok {
-		return []byte(c), nil
-	}
-	return nil, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
-}
-
-func (f fakeRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
-	return f.NewSideFile(ctx, p)
-}
-
-func (f fakeRepo) Grep(_ context.Context, word string, globs ...string) ([]string, error) {
-	return f.grep("", word, globs)
-}
-
-// GrepFold is Grep ignoring case.
-func (f fakeRepo) GrepFold(_ context.Context, word string, globs ...string) ([]string, error) {
-	return f.grep("(?i)", word, globs)
-}
-
-func (f fakeRepo) grep(flags, word string, globs []string) ([]string, error) {
-	// As git grep -w: no word character either side, so flag$ is a word.
-	return f.search(regexp.MustCompile(flags+`(?:^|\W)`+regexp.QuoteMeta(word)+`(?:\W|$)`), globs)
-}
-
-func (f fakeRepo) search(re *regexp.Regexp, globs []string) ([]string, error) {
-	var out []string
-	for p, c := range f {
-		match := false
-		for _, g := range globs {
-			// As a git pathspec too: * crosses / there.
-			if ok, _ := path.Match(g, path.Base(p)); ok || pathspecMatch(g, p) {
-				match = true
-			}
-		}
-		if match && re.MatchString(c) {
-			out = append(out, p)
-		}
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// pathspecMatch reports whether glob, holding a /, matches p as git
-// pathspecs do, * crossing /, and a character after \ matching itself.
-func pathspecMatch(glob, p string) bool {
-	if !strings.Contains(glob, "/") && !strings.Contains(p, "/") {
-		return false
-	}
-	var re strings.Builder
-	re.WriteString("^")
-	for i := 0; i < len(glob); i++ {
-		switch {
-		case glob[i] == '\\' && i+1 < len(glob):
-			i++
-			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-		case glob[i] == '*':
-			re.WriteString(".*")
-		default:
-			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-		}
-	}
-	re.WriteString("$")
-	return regexp.MustCompile(re.String()).MatchString(p)
-}
+type fakeRepo = repotest.Repo
 
 // testCore is the Core of a fakeRepo: it reads, searches and looks up Cargo
 // as enclosing's related-code lookups do.
