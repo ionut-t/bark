@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/config"
@@ -547,6 +548,159 @@ func TestConfigCmd_InvalidTimeout(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	require.ErrorContains(t, cmd.Execute(), "must be more than 0")
 	assert.Equal(t, "10m", readSavedConfig(t, path).LLMTimeout)
+}
+
+// runConfigCmdWithEditor runs `bark config <args>` against a config file with
+// the given contents and a fake editor. It returns what the file holds after,
+// whether the editor was opened, and the command's error.
+func runConfigCmdWithEditor(t *testing.T, existing string, args ...string) (config.Data, bool, error) {
+	t.Helper()
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "editor.sh")
+	require.NoError(t, os.WriteFile(script, []byte(`: > "$1.opened"`+"\n"), 0o644))
+
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("editor = 'bash "+script+"'\n"+existing), 0o644))
+
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+
+	cmd := configCmd(staticConfig(cfg))
+	cmd.SetArgs(args)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	runErr := cmd.Execute()
+
+	saved, err := readConfigData(path)
+	require.NoError(t, err)
+
+	// Saving writes an unset list as [], which no flag here changes.
+	if len(saved.HouseRulesFiles) == 0 {
+		saved.HouseRulesFiles = nil
+	}
+	if len(saved.PreferredReviewers) == 0 {
+		saved.PreferredReviewers = nil
+	}
+
+	_, statErr := os.Stat(path + ".opened")
+	return saved, statErr == nil, runErr
+}
+
+// Without a setting to save, the command opens the config in the editor. An
+// empty editor, provider or model counts as not passed; for the other flags
+// any value counts, even an empty one or the one already saved.
+func TestConfigCmd_OpensEditorOnlyWithoutSettings(t *testing.T) {
+	t.Parallel()
+
+	const existing = "llm_provider = 'openai'\nllm_model = 'gpt-x'\nmin_severity = 'high'\nfail_on = 'critical'\neffort = 'low'\nllm_timeout = '10m'\n"
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantOpened bool
+		change     func(*config.Data)
+	}{
+		{name: "no flags", args: []string{}, wantOpened: true}, // nil would make cobra read os.Args
+		{name: "empty editor", args: []string{"--editor", ""}, wantOpened: true},
+		{name: "empty provider", args: []string{"--provider", ""}, wantOpened: true},
+		{name: "empty model", args: []string{"--model", ""}, wantOpened: true},
+		{name: "empty min-severity", args: []string{"--min-severity", ""}, change: func(d *config.Data) { d.MinSeverity = "" }},
+		{name: "empty fail-on", args: []string{"--fail-on", ""}, change: func(d *config.Data) { d.FailOn = "" }},
+		{name: "empty effort", args: []string{"--effort", ""}, change: func(d *config.Data) { d.Effort = "" }},
+		{name: "empty timeout", args: []string{"--timeout", ""}, change: func(d *config.Data) { d.LLMTimeout = "" }},
+		{name: "house-rules off", args: []string{"--house-rules=false"}, change: func(d *config.Data) { d.HouseRules = false }},
+		{name: "value already saved", args: []string{"--effort", "low"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, opened, err := runConfigCmdWithEditor(t, existing, tt.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantOpened, opened)
+
+			want := withDefaults(func(d *config.Data) {
+				d.Editor = got.Editor // the fake editor's path
+				d.LLMProvider = "openai"
+				d.LLMModel = "gpt-x"
+				d.MinSeverity = "high"
+				d.FailOn = "critical"
+				d.Effort = "low"
+				d.LLMTimeout = "10m"
+			})
+			if tt.change != nil {
+				tt.change(&want)
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// Settings are saved one at a time in a fixed order, so an invalid value
+// keeps the ones before it and drops the ones after it.
+func TestConfigCmd_InvalidValueKeepsEarlierSettings(t *testing.T) {
+	t.Parallel()
+
+	// In reverse order, to show that the order of the flags doesn't matter.
+	valid := []string{
+		"--timeout", "10m",
+		"--effort", "low",
+		"--fail-on", "critical",
+		"--min-severity", "high",
+		"--house-rules=false",
+		"--check-findings=false",
+		"--structured-findings",
+		"--context-enrichment=false",
+		"--max-diff-lines", "300",
+		"--max-prompt-tokens", "5000",
+		"--max-diff-tokens", "8000",
+		"--model", "gpt-x",
+		"--provider", "openai",
+		"--editor", "nano",
+	}
+	beforeSeverity := withDefaults(func(d *config.Data) {
+		d.Editor = "nano"
+		d.LLMProvider = "openai"
+		d.LLMModel = "gpt-x"
+		d.MaxDiffTokens = 8000
+		d.MaxPromptTokens = 5000
+		d.MaxDiffLines = 300
+		d.ContextEnrichment = false
+		d.StructuredFindings = true
+		d.CheckFindings = false
+		d.HouseRules = false
+	})
+	beforeFailOn := beforeSeverity
+	beforeFailOn.MinSeverity = "high"
+	beforeEffort := beforeFailOn
+	beforeEffort.FailOn = "critical"
+	beforeTimeout := beforeEffort
+	beforeTimeout.Effort = "low"
+
+	tests := []struct {
+		flag    string
+		wantErr string
+		want    config.Data
+	}{
+		{flag: "--min-severity", wantErr: "min_severity", want: beforeSeverity},
+		{flag: "--fail-on", wantErr: "fail_on", want: beforeFailOn},
+		{flag: "--effort", wantErr: "effort", want: beforeEffort},
+		{flag: "--timeout", wantErr: "llm_timeout", want: beforeTimeout},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.flag, func(t *testing.T) {
+			t.Parallel()
+
+			args := append(slices.Clone(valid), tt.flag, "nuclear")
+			got, opened, err := runConfigCmdWithEditor(t, "", args...)
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.False(t, opened)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestReadConfigData_InvalidEffort(t *testing.T) {
