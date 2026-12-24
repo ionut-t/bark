@@ -67,7 +67,6 @@ type Config interface {
 	SetEditor(editor string) error
 	GetEditor() string
 	SetLLMProvider(provider string) error
-	GetLLMProvider() (string, error)
 	SetLLMModel(model string) error
 	GetLLMModel() (string, error)
 	OverrideModel(model string)
@@ -360,19 +359,6 @@ func (c *config) SetLLMProvider(provider string) error {
 	c.data.LLMProvider = provider
 
 	return writeConfig(c.path, c.data)
-}
-
-func (c *config) GetLLMProvider() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	provider := valueOr(c.overrides.llmProvider, valueOr(c.repo.LLMProvider, c.data.LLMProvider))
-
-	if provider == "" {
-		return "", fmt.Errorf("%s not set in config", LLMProviderKey)
-	}
-
-	return provider, nil
 }
 
 func (c *config) LLMProviderChoice() (string, bool) {

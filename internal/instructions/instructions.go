@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/assets"
+	"github.com/ionut-t/bark/v2/internal/utils"
 )
 
 //go:embed prompts/*.md
@@ -71,6 +72,17 @@ func Resolve(values []string, saved []Instruction) (string, error) {
 		prompts = append(prompts, text)
 	}
 	return Join(prompts), nil
+}
+
+// ResolvePR returns the PR instructions given by the --instructions values
+// (file paths or raw text), or when there are none the repo's .bark/pr.md or
+// what fallback returns (see utils.GetInstructions).
+func ResolvePR(values []string, fallback func() string) (string, error) {
+	if len(values) > 0 {
+		return Resolve(values, nil)
+	}
+
+	return utils.GetInstructions(".bark/pr.md", fallback)
 }
 
 // Join combines instruction prompts into one text, in order, separated by

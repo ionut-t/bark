@@ -1431,25 +1431,6 @@ func TestResolveInstructions(t *testing.T) {
 	assert.Equal(t, "Look for injections.", got, "saved instructions are looked up by name")
 }
 
-func TestResolvePRInstructions(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Chdir(t.TempDir())
-	cfg := config.New("", config.Data{})
-
-	got, err := resolvePRInstructions(nil, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, cfg.GetPRInstructions(), got, "the configured instructions by default")
-
-	writeFile(t, filepath.Join(".bark", "pr.md"), "Repo PR rules.")
-	got, err = resolvePRInstructions(nil, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "Repo PR rules.", got)
-
-	got, err = resolvePRInstructions([]string{"Short, please."}, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "Short, please.", got)
-}
-
 type nopLLM struct{}
 
 func (nopLLM) Stream(context.Context, string, string) (<-chan llm.Response, <-chan error) {

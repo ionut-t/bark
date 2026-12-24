@@ -151,8 +151,10 @@ func ReadLocalOverride(path string) (string, error) {
 	return string(content), nil
 }
 
-// GetInstructions returns the content of a .bark/ override file, or fallback if the file does not exist or is empty.
-func GetInstructions(path, fallback string) (string, error) {
+// GetInstructions returns the content of a .bark/ override file, or what
+// fallback returns if the file does not exist or is empty. fallback is called
+// only then, as it may read a file.
+func GetInstructions(path string, fallback func() string) (string, error) {
 	override, err := ReadLocalOverride(path)
 	if err != nil {
 		return "", err
@@ -162,7 +164,7 @@ func GetInstructions(path, fallback string) (string, error) {
 		return override, nil
 	}
 
-	return fallback, nil
+	return fallback(), nil
 }
 
 func DispatchMsg(msg tea.Msg) tea.Cmd {

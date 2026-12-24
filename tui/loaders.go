@@ -230,15 +230,15 @@ type commitDataLoadedMsg struct {
 	err          error
 }
 
-func loadCommitDataCmd(fallbackInstructions string, commitAll bool) tea.Cmd {
+func loadCommitDataCmd(fallbackInstructions func() string, commitAll bool) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
-
 		instr, err := utils.GetInstructions(".bark/commit.md", fallbackInstructions)
 		if err != nil {
 			return commitDataLoadedMsg{commitAll: commitAll, err: err}
 		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
 
 		diff, err := git.GetWorkingTreeDiff(ctx, commitAll)
 		var ignored []string
@@ -269,7 +269,7 @@ type prDataCmdParams struct {
 	// instructions are the --instructions values; when given they replace
 	// .bark/pr.md and fallbackInstructions.
 	instructions         []string
-	fallbackInstructions string
+	fallbackInstructions func() string
 	prNumber             string
 	branch               string
 	diffLimit            git.DiffLimit
@@ -278,13 +278,13 @@ type prDataCmdParams struct {
 
 func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
-
-		instr, err := resolvePRInstructions(params.instructions, params.fallbackInstructions)
+		instr, err := instructions.ResolvePR(params.instructions, params.fallbackInstructions)
 		if err != nil {
 			return prDataLoadedMsg{err: err}
 		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
 
 		var change git.ReviewDiff
 		if params.prNumber != "" {
@@ -306,14 +306,4 @@ func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 
 		return prDataLoadedMsg{instructions: instr, content: git.FormatChange(change), cut: change.Cut}
 	}
-}
-
-// resolvePRInstructions returns the PR instructions given by the
-// --instructions values (file paths or raw text), or the repo's .bark/pr.md
-// or fallback when there are none.
-func resolvePRInstructions(values []string, fallback string) (string, error) {
-	if len(values) > 0 {
-		return instructions.Resolve(values, nil)
-	}
-	return utils.GetInstructions(".bark/pr.md", fallback)
 }

@@ -117,7 +117,6 @@ type rsMod struct {
 	dir               string
 	pathBase          string
 	fileMountsUnknown bool
-	block             *node
 	src               []byte
 	baseByte          uint32
 	decls             map[string][]rsDecl
@@ -188,13 +187,12 @@ type rsDecl struct {
 	externCrate string
 }
 
-// rsUseEntry is one expanded binding (or glob when wildcard is true) from
-// a use_declaration inside an rsMod.
+// rsUseEntry is one expanded binding, or one glob, from a use_declaration
+// inside an rsMod.
 type rsUseEntry struct {
 	mod      *rsMod
 	segments []string
 	leading  bool
-	wildcard bool
 	isPub    bool
 }
 
@@ -783,23 +781,12 @@ func cleanCrateRelPath(p string) string {
 // readInsideRs reads p if its real path resolves inside dir, ends in .rs,
 // is a regular file, and fits within maxLibraryFileBytes.
 func readInsideRs(dir, p string) ([]byte, bool) {
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	real, ok := resolveInside(dir, p)
+	if !ok || !strings.HasSuffix(real, ".rs") {
 		return nil, false
 	}
-	real, err := filepath.EvalSymlinks(p)
-	if err != nil || !strings.HasPrefix(real, realDir+string(filepath.Separator)) || !strings.HasSuffix(real, ".rs") {
-		return nil, false
-	}
-	fi, err := os.Stat(real)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxLibraryFileBytes {
-		return nil, false
-	}
-	src, err := os.ReadFile(real)
-	if err != nil || len(src) > maxLibraryFileBytes {
-		return nil, false
-	}
-	return src, true
+
+	return readRegular(real)
 }
 
 // loadRsParsedFile reads and caches the parsed syntax of crate-relative rel,
@@ -898,7 +885,6 @@ func (l *libraryLookup) buildRsMod(cr *rsCrate, rel string, fileSrc []byte, pare
 		parent:   parent,
 		dir:      dir,
 		pathBase: pathBase,
-		block:    block,
 		src:      src,
 		baseByte: baseByte,
 		decls:    map[string][]rsDecl{},
@@ -2611,7 +2597,6 @@ func collectRsUse(m *rsMod, n *node, prefix []string, leading, isPub bool, lang 
 				mod:      m,
 				segments: segs,
 				leading:  lead,
-				wildcard: true,
 				isPub:    isPub,
 			})
 		}

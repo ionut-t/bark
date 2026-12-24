@@ -85,10 +85,9 @@ type Model struct {
 	review               reviewModel
 	reviewerName         string
 
-	instructions        instructionsModel
-	selectedInstruction string
-	instructionValues   []string
-	skipInstruction     bool
+	instructions      instructionsModel
+	instructionValues []string
+	skipInstruction   bool
 
 	commitChanges commitChangesModel
 
@@ -568,7 +567,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.error = err
 				return m, nil
 			}
-			m.selectedInstruction = instruction
 			return m, utils.DispatchMsg(instructionSelectedMsg{instruction: instruction})
 		}
 
@@ -694,7 +692,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case cancelInstructionSelectionMsg:
 		m.currentView = viewReviewers
-		m.selectedInstruction = ""
 
 	case tea.KeyMsg:
 		if m.preparing && msg.String() != "ctrl+c" {
@@ -1092,9 +1089,6 @@ func (m *Model) handleReviewDiffLoaded(msg reviewDiffLoadedMsg) (tea.Model, tea.
 		return m, nil
 	}
 
-	if msg.instruction != "" {
-		m.selectedInstruction = msg.instruction
-	}
 	structured := m.config.GetStructuredFindings()
 	checking := structured && m.config.GetCheckFindings()
 	system := reviewSystem(m.selectedReviewer.Prompt, msg.instruction, msg.houseRules.Text, msg.reviewDiff.Notes, structured, checking)
@@ -1184,7 +1178,7 @@ func (m *Model) nothingToReview(r git.ReviewDiff) string {
 }
 
 func (m *Model) handleCommitMessage(commitAll bool) (tea.Model, tea.Cmd) {
-	return m, tea.Batch(m.startPreparing(generationPhaseLoadingMessages[:]), loadCommitDataCmd(m.config.GetCommitInstructions(), commitAll))
+	return m, tea.Batch(m.startPreparing(generationPhaseLoadingMessages[:]), loadCommitDataCmd(m.config.GetCommitInstructions, commitAll))
 }
 
 // startPreparing shows the loader, with the next screen's loading
@@ -1262,7 +1256,7 @@ func (m *Model) handlePRDescription() (tea.Model, tea.Cmd) {
 func (m *Model) prDataParams() prDataCmdParams {
 	return prDataCmdParams{
 		instructions:         m.instructionValues,
-		fallbackInstructions: m.config.GetPRInstructions(),
+		fallbackInstructions: m.config.GetPRInstructions,
 		prNumber:             m.prNumber,
 		branch:               m.branch,
 		diffLimit:            git.LimitFrom(m.config),

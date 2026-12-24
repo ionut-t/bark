@@ -853,21 +853,38 @@ func (l *libraryLookup) dtsRelative(f *dtsFile, source string) *dtsFile {
 // (symlinks resolved) once its own symlinks are resolved, within the size
 // limit.
 func readInside(dir, p string) ([]byte, bool) {
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, false
-	}
-	real, err := filepath.EvalSymlinks(p)
-	if err != nil || !strings.HasPrefix(real, realDir+string(filepath.Separator)) {
+	real, ok := resolveInside(dir, p)
+	if !ok {
 		return nil, false
 	}
 
-	fi, err := os.Stat(real)
+	return readRegular(real)
+}
+
+// resolveInside returns p with its symlinks resolved, if that is inside the
+// directory dir (symlinks resolved too).
+func resolveInside(dir, p string) (string, bool) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil || !strings.HasPrefix(real, realDir+string(filepath.Separator)) {
+		return "", false
+	}
+
+	return real, true
+}
+
+// readRegular reads p if it is a regular file within the size limit.
+func readRegular(p string) ([]byte, bool) {
+	fi, err := os.Stat(p)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxLibraryFileBytes {
 		return nil, false
 	}
 
-	src, err := os.ReadFile(real)
+	src, err := os.ReadFile(p)
 	if err != nil || len(src) > maxLibraryFileBytes {
 		return nil, false
 	}

@@ -756,34 +756,29 @@ func injected(v *node, lang *gotreesitter.Language, src []byte) []call {
 	return out
 }
 
-// owner returns the type a method belongs to when it isn't written inside
-// it, and the name the method's body reads it through: a Go receiver
-// (s *Store), or the type of a Rust impl block (self).
-func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byte) (typ, self string) {
+// owner returns the type a method belongs to: its Go receiver's (s *Store),
+// its Rust impl block's, or the class or object it is written in, "" if none.
+func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byte) string {
 	switch {
 	case fam == famGo && t == "method_declaration":
 		recv := n.ChildByFieldName("receiver", lang)
 		if recv == nil || recv.NamedChildCount() == 0 {
-			return "", ""
+			return ""
 		}
 		p := recv.NamedChild(0)
-		if name := p.ChildByFieldName("name", lang); name != nil {
-			self = name.Text(src)
-		}
 		if refs := typeRefs(fam, p.ChildByFieldName("type", lang), lang, src); len(refs) > 0 {
-			typ = refs[0].name
+			return refs[0].name
 		}
-		return typ, self
 	case fam == famJS && (t == "method_definition" || t == "public_field_definition" || t == "pair"):
 		for p := n.Parent(); p != nil; p = p.Parent() {
 			switch p.Type(lang) {
 			case "class_declaration", "abstract_class_declaration", "class":
 				if name := p.ChildByFieldName("name", lang); name != nil {
-					return name.Text(src), "this"
+					return name.Text(src)
 				}
-				return "", ""
+				return ""
 			case "object":
-				return objectOwner(p, lang, src), "" // export const api = {...}, or ""
+				return objectOwner(p, lang, src) // export const api = {...}, or ""
 			}
 		}
 	case fam == famPython && t == "function_definition":
@@ -791,24 +786,24 @@ func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byt
 			switch p.Type(lang) {
 			case "class_definition":
 				if name := p.ChildByFieldName("name", lang); name != nil {
-					return name.Text(src), "self"
+					return name.Text(src)
 				}
-				return "", ""
+				return ""
 			case "function_definition":
-				return "", "" // a nested function
+				return "" // a nested function
 			}
 		}
 	case fam == famRust && t == "function_item":
 		for p := n.Parent(); p != nil; p = p.Parent() {
 			if p.Type(lang) == "impl_item" {
 				if refs := typeRefs(fam, p.ChildByFieldName("type", lang), lang, src); len(refs) > 0 {
-					return refs[0].name, "self"
+					return refs[0].name
 				}
-				return "", ""
+				return ""
 			}
 		}
 	}
-	return "", ""
+	return ""
 }
 
 // access reads a member access: the object and the member's name.

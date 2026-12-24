@@ -21,12 +21,11 @@ func TestOverrideProvider(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		configured  string
-		override    string
-		want        string
-		wantErr     bool
-		wantNoValue bool
+		name       string
+		configured string
+		override   string
+		want       string
+		wantErr    bool
 	}{
 		{
 			name:       "empty override keeps configured provider",
@@ -54,10 +53,9 @@ func TestOverrideProvider(t *testing.T) {
 			wantErr:    true,
 		},
 		{
-			name:        "empty override with nothing configured leaves provider unset for auto-detection",
-			configured:  "",
-			override:    "",
-			wantNoValue: true,
+			name:       "empty override with nothing configured leaves provider unset for auto-detection",
+			configured: "",
+			override:   "",
 		},
 	}
 
@@ -74,12 +72,7 @@ func TestOverrideProvider(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			got, err := cfg.GetLLMProvider()
-			if tt.wantNoValue {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
+			got, _ := cfg.LLMProviderChoice()
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -95,8 +88,7 @@ func TestOverrideProvider_AcceptsEverySupportedProvider(t *testing.T) {
 			cfg := &config{}
 			require.NoError(t, cfg.OverrideProvider(provider))
 
-			got, err := cfg.GetLLMProvider()
-			require.NoError(t, err)
+			got, _ := cfg.LLMProviderChoice()
 			assert.Equal(t, provider, got)
 		})
 	}
@@ -319,8 +311,7 @@ func TestNew_OverridesSurviveSetters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "other-model", model)
 
-	provider, err := cfg.GetLLMProvider()
-	require.NoError(t, err)
+	provider, _ := cfg.LLMProviderChoice()
 	assert.Equal(t, "anthropic", provider)
 
 	assert.Equal(t, uint32(10), cfg.GetMaxDiffLines())
@@ -365,7 +356,7 @@ func TestNew_SetterReplacesOverride(t *testing.T) {
 			name:     "provider",
 			override: func(c Config) error { return c.OverrideProvider("anthropic") },
 			set:      func(c Config) error { return c.SetLLMProvider("ollama") },
-			get:      func(c Config) any { p, _ := c.GetLLMProvider(); return p },
+			get:      func(c Config) any { p, _ := c.LLMProviderChoice(); return p },
 			want:     "ollama",
 			saved:    func(d Data) Data { d.LLMProvider = "ollama"; return d },
 		},
