@@ -35,8 +35,8 @@ echo "==> Building bark (demo build)"
 # Pre-create the config so bark doesn't print "Created config at <path>".
 cat >"$DEMO_HOME/.bark/.config.toml" <<'TOML'
 editor = 'vim'
-llm_provider = ''
-llm_model = 'gemini-2.5-pro'
+provider = ''
+model = 'gemini-2.5-pro'
 max_prompt_tokens = 0
 relative_number = false
 context_enrichment = false

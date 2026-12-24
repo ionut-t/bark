@@ -144,16 +144,17 @@ func (o *configOpts) bindFlags(flags *pflag.FlagSet) {
 }
 
 func (o *configOpts) bindDeprecatedFlags(flags *pflag.FlagSet) {
-	// Old names, matching the config file keys. Kept so existing scripts keep
-	// working; hidden from help, and pflag prints a deprecation notice.
-	flags.StringVar(&o.provider, config.LLMProviderKey, "", "")
-	flags.StringVar(&o.model, config.LLMModelKey, "", "")
+	// Old names, from when flags matched the config file keys. Kept so
+	// existing scripts keep working; hidden from help, and pflag prints a
+	// deprecation notice.
+	flags.StringVar(&o.provider, config.OldLLMProviderKey, "", "")
+	flags.StringVar(&o.model, config.OldLLMModelKey, "", "")
 	flags.Uint32Var(&o.maxDiffLines, config.MaxDiffLinesKey, 0, "")
 	flags.BoolVar(&o.contextEnrichment, config.ContextEnrichmentKey, false, "")
 
 	for oldName, newName := range map[string]string{
-		config.LLMProviderKey:       "provider",
-		config.LLMModelKey:          "model",
+		config.OldLLMProviderKey:    "provider",
+		config.OldLLMModelKey:       "model",
 		config.ContextEnrichmentKey: "context-enrichment",
 	} {
 		_ = flags.MarkDeprecated(oldName, "use --"+newName+" instead")
@@ -358,9 +359,8 @@ func readConfigData(path string) (config.Data, error) {
 		return config.Data{}, err
 	}
 
-	// Unmarshal only sets the keys present in the file.
-	data := config.DefaultData()
-	if err := toml.Unmarshal(contents, &data); err != nil {
+	data, err := config.DecodeData(contents)
+	if err != nil {
 		if decodeErr, ok := errors.AsType[*toml.DecodeError](err); ok {
 			row, col := decodeErr.Position()
 			return config.Data{}, fmt.Errorf("%s:%d:%d: %w", path, row, col, err)

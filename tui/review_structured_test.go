@@ -130,7 +130,7 @@ func (slowLLM) Generate(ctx context.Context, _, _ string) (llm.Response, error) 
 	return llm.Response{}, ctx.Err()
 }
 
-// The check gives up after the timeout setCheck was given (llm_timeout).
+// The check gives up after the timeout setCheck was given (timeout).
 func TestReviewStructuredCheckTimeout(t *testing.T) {
 	t.Parallel()
 

@@ -114,7 +114,7 @@ func TestTimeoutFlag(t *testing.T) {
 			cmd.SetErr(io.Discard)
 			err := cmd.Execute()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "llm_timeout")
+			assert.Contains(t, err.Error(), "invalid timeout")
 			assert.Contains(t, err.Error(), `"300"`)
 		})
 	}

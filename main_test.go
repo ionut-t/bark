@@ -182,7 +182,7 @@ func TestConfigFlag_UsesGivenFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "custom.toml")
-			require.NoError(t, os.WriteFile(path, []byte("editor = 'true'\nllm_model = 'old-model'\n"), 0o644))
+			require.NoError(t, os.WriteFile(path, []byte("editor = 'true'\nmodel = 'old-model'\n"), 0o644))
 
 			res := runBark(t, tt.args(path)...)
 
@@ -263,7 +263,7 @@ func TestPreferredReviewers_PathNotRead(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".bark", "config.toml"),
 		[]byte("preferred_reviewers = ['"+secret+"']\n"), 0o644))
 	cfg := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(cfg, []byte("editor = 'true'\nllm_provider = 'openai'\n"), 0o644))
+	require.NoError(t, os.WriteFile(cfg, []byte("editor = 'true'\nprovider = 'openai'\n"), 0o644))
 
 	diff := filepath.Join(t.TempDir(), "change.diff")
 	require.NoError(t, os.WriteFile(diff, []byte("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n"), 0o644))

@@ -124,7 +124,7 @@ func overrideEffort(cmd *cobra.Command, cfg config.Config) error {
 	return cfg.OverrideEffort(effort)
 }
 
-// addTimeoutFlag adds --timeout, which overrides the llm_timeout config for
+// addTimeoutFlag adds --timeout, which overrides the timeout config for
 // one run.
 func addTimeoutFlag(cmd *cobra.Command) {
 	cmd.Flags().String("timeout", "", "How long one model call may take before Bark gives up, such as 10m or 90s (overrides config; default: 10m for reviews and their check, 3m for commit messages and PR descriptions)")

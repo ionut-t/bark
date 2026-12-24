@@ -502,6 +502,8 @@ Use a different config file with `--config <path>` on any command. The file must
 bark review --config ~/work/bark.toml
 ```
 
+`provider`, `model` and `timeout` used to be called `llm_provider`, `llm_model` and `llm_timeout`. The old names still work, with a warning, in your config and in a repo's. Changing any setting with `bark config` renames them in your config.
+
 ### Providers and models
 
 You usually don't need to set a provider; Bark guesses it from the model name:
@@ -513,11 +515,11 @@ You usually don't need to set a provider; Bark guesses it from the model name:
 - `~vendor/model`, OpenRouter's aliases for the latest model of a family (e.g. `~anthropic/claude-opus-latest`) → OpenRouter. Quote these names in the shell, which may otherwise try to expand the `~`: `bark review -m '~anthropic/claude-opus-latest'`
 - anything else, including multi-slash registry paths (`hf.co/org/model`) and names with Ollama `:` tags (`qwen3:8b`, `user/llama3:8b`) → the configured provider, or the first one with credentials set, in this order: `GEMINI_API_KEY`, `VERTEXAI_PROJECT_ID` + `VERTEXAI_LOCATION`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `OPENROUTER_API_KEY`
 
-A model chosen at a higher level than the provider wins: with `llm_provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
+A model chosen at a higher level than the provider wins: with `provider = "gemini"` in your config, `bark review -m claude-sonnet-5-5` uses Anthropic. A provider set at the same level as the model, or higher, always wins, so `--provider ollama -m gpt-oss:20b` stays on Ollama.
 
 ### Per-repository config
 
-A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `llm_provider`, `llm_model`, `max_prompt_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `llm_timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
+A repo can share review settings in `.bark/config.toml` at its top level. It beats your config file and loses to command-line flags. Allowed keys: `provider`, `model`, `max_prompt_tokens`, `context_enrichment`, `structured_findings`, `check_findings`, `min_severity`, `fail_on`, `effort`, `timeout`, `house_rules`, `house_rules_files` and `preferred_reviewers`. Anything else is an error, including `editor` and `relative_number`, which are personal. (The editor gets run as a command, and you really don't want a cloned repo choosing what runs on your machine.)
 
 Reviewing another repository's PR (`--pr <URL>`)? Your own config applies, and the checked-out repo's `.bark/` files are left out.
 
@@ -528,7 +530,7 @@ min_severity = "medium"
 max_prompt_tokens = 100000
 ```
 
-If the repo picks a different provider or model from yours, Bark warns you on every run, since it's your credentials paying for it. (A repo's `llm_model` alone can switch your provider, as above.) Pass `--provider`/`--model` to overrule it.
+If the repo picks a different provider or model from yours, Bark warns you on every run, since it's your credentials paying for it. (A repo's `model` alone can switch your provider, as above.) Pass `--provider`/`--model` to overrule it.
 
 ### Repository files
 
@@ -701,7 +703,7 @@ bark review --timeout 20m    # this run (also bark commit and bark pr)
 bark config --timeout 20m    # for good, every command
 ```
 
-Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubted findings (without `--stream`), the verdict rewrite another 20. A repo can set `llm_timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubted findings (without `--stream`), the verdict rewrite another 20. A repo can set `timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
 
 ---
 

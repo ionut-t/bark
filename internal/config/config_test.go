@@ -268,7 +268,7 @@ func TestEnsureFile_CreatesDefaultsOnce(t *testing.T) {
 	assert.Equal(t, uint32(DEFAULT_MAX_DIFF_LINES), saved.MaxDiffLines)
 	assert.True(t, saved.ContextEnrichment, "context enrichment is on by default")
 
-	const existing = "llm_model = 'kept'\n"
+	const existing = "model = 'kept'\n"
 	require.NoError(t, os.WriteFile(path, []byte(existing), 0o644))
 
 	created, err = EnsureFile(path)
@@ -463,6 +463,23 @@ func TestConfig_ConcurrentUse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cfg.GetRelativeNumber(), saved.RelativeNumber)
 	assert.Equal(t, model, saved.LLMModel)
+}
+
+// Each old key name in either file gets a warning that gives the new name.
+func TestDeprecations_OldKeys(t *testing.T) {
+	t.Parallel()
+
+	cfg := New("/home/config.toml", Data{OldKeys: []string{OldLLMModelKey, OldLLMTimeoutKey}})
+	cfg.ApplyRepo("/repo/.bark/config.toml", RepoData{OldKeys: []string{OldLLMProviderKey}})
+
+	got := cfg.Deprecations()
+	require.Len(t, got, 3)
+	assert.Contains(t, got[0], "/home/config.toml sets llm_model, which is now called model")
+	assert.Contains(t, got[1], "/home/config.toml sets llm_timeout, which is now called timeout")
+	assert.Contains(t, got[2], "/repo/.bark/config.toml sets llm_provider, which is now called provider")
+
+	assert.Contains(t, got[0], "bark config")
+	assert.NotContains(t, got[2], "bark config", "it never writes a repository's file")
 }
 
 func TestDeprecations(t *testing.T) {

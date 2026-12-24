@@ -56,7 +56,7 @@ func TestRootCmd_ConfigFlagLoadsGivenFile(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(t.TempDir(), "custom.toml")
-			require.NoError(t, os.WriteFile(path, []byte("editor = 'true'\nllm_model = 'old-model'\n"), 0o644))
+			require.NoError(t, os.WriteFile(path, []byte("editor = 'true'\nmodel = 'old-model'\n"), 0o644))
 
 			gotPath, err := runRootCmd(t, loadConfigFrom, tt.args(path)...)
 			require.NoError(t, err)

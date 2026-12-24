@@ -29,8 +29,8 @@ func RepoFilePath(root string) string {
 // editor is run as a command, so a cloned repository must not choose it).
 // A nil field isn't set, and the user's value applies.
 type RepoData struct {
-	LLMProvider     *string `toml:"llm_provider"`
-	LLMModel        *string `toml:"llm_model"`
+	LLMProvider     *string `toml:"provider"`
+	LLMModel        *string `toml:"model"`
 	MaxPromptTokens *uint32 `toml:"max_prompt_tokens"`
 	// MaxDiffTokens and MaxDiffLines are the deprecated max_diff_tokens and
 	// max_diff_lines settings.
@@ -43,11 +43,13 @@ type RepoData struct {
 	FailOn             *string `toml:"fail_on"`
 	HouseRules         *bool   `toml:"house_rules"`
 	Effort             *string `toml:"effort"`
-	LLMTimeout         *string `toml:"llm_timeout"`
+	LLMTimeout         *string `toml:"timeout"`
 	// HouseRulesFiles is a pointer so an empty list, which means the
 	// defaults, still beats a user's own list.
 	HouseRulesFiles    *[]string `toml:"house_rules_files"`
 	PreferredReviewers *[]string `toml:"preferred_reviewers"`
+	// OldKeys lists the old key names the file uses, for Deprecations.
+	OldKeys []string `toml:"-"`
 }
 
 // repoKeys are the keys RepoData accepts, for error messages.
@@ -60,11 +62,15 @@ var repoKeys = []string{
 
 // ParseRepo reads a repository's config from content, the contents of the
 // file at path (used in errors). Unknown keys are an error, so a misspelt
-// or personal setting doesn't silently do nothing.
+// or personal setting doesn't silently do nothing. The old names of renamed
+// keys still work.
 func ParseRepo(path string, content []byte) (RepoData, error) {
-	var repo RepoData
+	var file struct {
+		RepoData
+		oldKeys
+	}
 	dec := toml.NewDecoder(bytes.NewReader(content)).DisallowUnknownFields()
-	if err := dec.Decode(&repo); err != nil {
+	if err := dec.Decode(&file); err != nil {
 		if strictErr, ok := errors.AsType[*toml.StrictMissingError](err); ok {
 			var keys []string
 			for _, e := range strictErr.Errors {
@@ -79,6 +85,9 @@ func ParseRepo(path string, content []byte) (RepoData, error) {
 		}
 		return RepoData{}, fmt.Errorf("%s: %w", path, err)
 	}
+
+	repo := file.RepoData
+	repo.OldKeys = file.fill(&repo.LLMProvider, &repo.LLMModel, &repo.LLMTimeout)
 
 	if repo.LLMProvider != nil && !isValidProvider(*repo.LLMProvider) {
 		return RepoData{}, fmt.Errorf("%s: invalid %s %q (supported: %s)",
