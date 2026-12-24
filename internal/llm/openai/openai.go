@@ -170,7 +170,7 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 
 		// A summary the account may not have is no reason to lose the
 		// answer: on its refusal, before anything was sent, ask again
-		// without it and say why there is none (see summaryRefused).
+		// without it and say why there is none (see refusalOf).
 		noted := false
 		for {
 			refusal, err := o.streamOnce(ctx, params, noted, out)

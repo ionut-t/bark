@@ -65,7 +65,7 @@ type pyEnv struct {
 	// lists it; nil for a file two list.
 	owners map[string]*pyDist
 	files  map[string]*pyLibFile
-	// parsed counts the files read, for maxPyFiles: paths looked for and
+	// parsed counts the files read, for MaxPyFiles: paths looked for and
 	// not there don't count.
 	parsed int
 }
@@ -1007,7 +1007,7 @@ func pyDocstring(body *node) *node {
 }
 
 // longPyIdent reports whether n holds an identifier longer than
-// maxLibraryIdent where it's shown: its body's are left out.
+// MaxIdent where it's shown: its body's are left out.
 func longPyIdent(n *node, src []byte) bool {
 	// Not in the body, which isn't shown: its docstring is a string.
 	var bodyFrom, bodyTo uint32

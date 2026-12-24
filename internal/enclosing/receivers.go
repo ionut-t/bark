@@ -17,12 +17,12 @@ import (
 
 // Receiver types: a method call x.M() is looked up by name, so it can match
 // any type's method M, the repository's Renderer.Close for an os.File's
-// Close among them. In Go, TypeScript and Python, when the type of x can be
+// Close among them. In TypeScript and Python, when the type of x can be
 // told from what the calling function or class declares, only the methods
-// of that type and its supertypes (the class it extends, the types a Go
-// struct embeds) are kept, and a type from outside the repository (the
-// standard library, a package) has none here. When it can't be told, or
-// the type is an interface, every method of the name still counts.
+// of that type and its supertypes (the classes it extends) are kept, and a
+// type from outside the repository (the standard library, a package) has
+// none here. When it can't be told, or the type is an interface, every
+// method of the name still counts.
 
 // Scopes: a name in a function is a parameter or a local, declared by any
 // of the forms each language has, or it is from outside the function. Each
@@ -215,7 +215,7 @@ func (f *parsedFile) nearest(name string, p pos) (binding, int) {
 		case b.scope == best.scope:
 			n++
 			if best.from.atOrBefore(b.from) {
-				best = b // Go: the latest, a := redeclaring it
+				best = b // the latest declaration wins
 			}
 		}
 	}
@@ -886,10 +886,9 @@ func (rc *receiver) reachable(cands []decl, name string, holds func(o decl) bool
 	return out
 }
 
-// methodCall reports whether c, a call on line of f, is a Go, TypeScript or
-// Python method call: on a value, not on an imported package, namespace or
-// module. A parameter, receiver or local named like a package is a value:
-// func run(llm llm.LLM) { llm.Stream() }.
+// methodCall reports whether c, a call on line of f, is a TypeScript or
+// Python method call: on a value, not on an imported namespace or module.
+// A parameter or local named like a module is a value.
 func (r *related) methodCall(f *parsedFile, c call, line int) bool {
 	if c.qualifier == "" {
 		return false
@@ -983,27 +982,22 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 		if len(ds) == 0 {
 			return receiver{} // not found: can't tell
 		}
-		ch := r.withSupers(ds, f.path)
-		// Of the first level: an alias's target is the type too.
-		for _, d := range ch.levels[0] {
+		for _, d := range ds {
 			rc.open = rc.open || d.open
 		}
 
-		rc.chains = append(rc.chains, ch)
+		rc.chains = append(rc.chains, r.withSupers(ds))
 	}
 	return rc
 }
 
-// maxSuperDepth bounds how far up a class or embedding chain withSupers
-// goes.
+// maxSuperDepth bounds how far up a class chain withSupers goes.
 const maxSuperDepth = 6
 
 // withSupers returns the chain of the types ds declare (one type, unless
 // its name has more than one declaration): their repository supertypes by
-// depth, as declared (TeamStore, not the alias an import gives it). from is
-// the file of the call they type, if any: its aliases count even if Go
-// leaves it out (see goAliasesOf).
-func (r *related) withSupers(ds []decl, from string) chain {
+// depth, as declared (TeamStore, not the alias an import gives it).
+func (r *related) withSupers(ds []decl) chain {
 	ch := chain{openAt: -1, noHidingAt: -1}
 	noHiding := func(depth int) {
 		if ch.noHidingAt < 0 {
@@ -1164,7 +1158,7 @@ func (r *related) bindingTypes(b binding, f *parsedFile) []ref {
 			case d.callable:
 				return nil // a method of the name: not one this call can be
 			case d.isType:
-				classes = append(classes, d) // Store(): a Python class, a Go conversion
+				classes = append(classes, d) // Store(): a Python class
 			}
 		}
 		switch {
@@ -1493,7 +1487,7 @@ func (r *related) subtypeOf(m, o decl) bool {
 // any of these implement (TypeScript) with theirs, through any number of
 // implements.
 func (r *related) supertypes(ts []decl) []decl {
-	out := r.withSupers(ts, "").decls()
+	out := r.withSupers(ts).decls()
 	key := func(d decl) string { return d.path + ":" + strconv.Itoa(d.start) }
 	seen := map[string]bool{}
 
@@ -1516,7 +1510,7 @@ func (r *related) supertypes(ts []decl) []decl {
 			}
 		}
 
-		for _, u := range r.withSupers(impl, "").decls() {
+		for _, u := range r.withSupers(impl).decls() {
 			if !seen[key(u)] {
 				seen[key(u)] = true
 				out = append(out, u)

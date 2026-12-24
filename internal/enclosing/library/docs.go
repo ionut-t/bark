@@ -64,7 +64,7 @@ type NewCore func(ctx context.Context, diff string, repo piece.Repo) Core
 // Limits on what library code is read and shown.
 const (
 	// MaxLines caps the lines of all library pieces together,
-	// maxLibraryPieceLines a function's, and maxLibraryTypeLines a type's:
+	// MaxPieceLines a function's, and MaxTypeLines a type's:
 	// a long one is cut. A type's fields matter less than what a
 	// function does, and a struct's comments can run long.
 	MaxLines      = 120
@@ -774,8 +774,7 @@ func withoutComments(lines []string, node ast.Node, col int) []string {
 	return strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
 }
 
-// longIdent reports whether n holds an identifier longer than
-// maxLibraryIdent.
+// longIdent reports whether n holds an identifier longer than MaxIdent.
 func longIdent(n ast.Node) bool {
 	long := false
 	ast.Inspect(n, func(x ast.Node) bool {

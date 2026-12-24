@@ -5333,7 +5333,7 @@ func TestLibraryPieces_RustMultilineAttributeWholeBudget(t *testing.T) {
 	sig.WriteString("    must_use\n")
 	sig.WriteString(")]\n")
 	sig.WriteString("pub fn multi_attr(\n")
-	// Leave exactly 1 line of budget before maxLibraryPieceLines for attributes.
+	// Leave exactly 1 line of budget before library.MaxPieceLines for attributes.
 	for i := range library.MaxPieceLines - 3 {
 		fmt.Fprintf(&sig, "    p%d: i32,\n", i)
 	}

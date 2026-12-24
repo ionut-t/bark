@@ -114,11 +114,7 @@ func OpenEditor(editor, path string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	if err := cmd.Run(); err != nil {
-		return err
-	}
-
-	return nil
+	return cmd.Run()
 }
 
 // OpenInEditorCmd returns the command that opens path in editor, without
@@ -145,9 +141,7 @@ func ReadLocalOverride(path string) (string, error) {
 		}
 		return "", fmt.Errorf("could not read %s: %w", path, err)
 	}
-	if len(content) == 0 {
-		return "", nil
-	}
+
 	return string(content), nil
 }
 

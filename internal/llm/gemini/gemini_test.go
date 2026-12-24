@@ -1,7 +1,6 @@
 package gemini
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
@@ -9,12 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestNewBuildsClientWithoutNetwork(t *testing.T) {
-	client, err := New(context.Background(), "gemini-test", "fake-key", "low")
-	require.NoError(t, err)
-	assert.NotNil(t, client)
-}
 
 func TestNewUsesKeepAliveTransport(t *testing.T) {
 	client, err := New(t.Context(), "gemini-test", "fake-key", "low")

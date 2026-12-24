@@ -24,7 +24,7 @@ import (
 
 // npmLockfiles and pyLockfiles are the lockfiles looked for, in order, in
 // each directory from a file's up to the repository's root. Python's
-// requirements files come after them (see requirementsPinned).
+// requirements files come after them (see requirementsFiles).
 var (
 	npmLockfiles = []string{"npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"}
 	pyLockfiles  = []string{"uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock"}

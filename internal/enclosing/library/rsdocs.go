@@ -37,7 +37,7 @@ const (
 	maxRsMods = 400
 	// maxRsMacroDepth caps nested pass-through macro expansion in one module.
 	maxRsMacroDepth = 8
-	// cratesIOGitIndexLegacyDir and cratesIOGitIndexModernDir are Cargo's
+	// cratesIOGitIndexLegacyDir and CratesIOGitIndexModernDir are Cargo's
 	// fixed registry/src directory names for the Git-based crates.io index.
 	cratesIOGitIndexLegacyDir = "github.com-1ecc6299db9ec823"
 	CratesIOGitIndexModernDir = "github.com-25cdd57fae9f0462"
@@ -80,7 +80,7 @@ type rsCrate struct {
 	lock      *manifest.CargoLock
 	lockPkg   *manifest.CargoLockPkg
 	selfNames map[string]bool
-	// deps maps rustCrateIdent(key) -> Cargo package name; "" marks a
+	// deps maps manifest.RustCrateIdent(key) -> Cargo package name; "" marks a
 	// conflicting or non-crates.io dependency.
 	deps              map[string]string
 	rootModLoaded     bool
@@ -790,7 +790,7 @@ func readInsideRs(dir, p string) ([]byte, bool) {
 }
 
 // loadRsParsedFile reads and caches the parsed syntax of crate-relative rel,
-// counting both hits and misses toward maxRsFiles. exists reports whether
+// counting both hits and misses toward MaxRsFiles. exists reports whether
 // the path existed on disk (so an unreadable or escaping symlink does not
 // fall back to mod.rs).
 func (l *libraryLookup) loadRsParsedFile(cr *rsCrate, rel string) (pf *rsParsedFile, exists, capHit bool) {
@@ -3556,7 +3556,7 @@ func rsCommentCutRange(src []byte, cs, ce, from, limit uint32) (uint32, uint32) 
 }
 
 // longRsIdent reports whether the shown slice of n holds an identifier
-// longer than maxLibraryIdent, skipping stripped bodies.
+// longer than MaxIdent, skipping stripped bodies.
 func longRsIdent(n *node, src []byte, to uint32, repls []rsByteEdit) bool {
 	lang := rsLanguage()
 	inStripped := func(start uint32) bool {
