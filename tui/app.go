@@ -1178,7 +1178,7 @@ func (m *Model) nothingToReview(r git.ReviewDiff) string {
 }
 
 func (m *Model) handleCommitMessage(commitAll bool) (tea.Model, tea.Cmd) {
-	return m, tea.Batch(m.startPreparing(generationPhaseLoadingMessages[:]), loadCommitDataCmd(m.config.GetCommitInstructions(), commitAll))
+	return m, tea.Batch(m.startPreparing(generationPhaseLoadingMessages[:]), loadCommitDataCmd(m.config.GetCommitInstructions, commitAll))
 }
 
 // startPreparing shows the loader, with the next screen's loading
@@ -1256,7 +1256,7 @@ func (m *Model) handlePRDescription() (tea.Model, tea.Cmd) {
 func (m *Model) prDataParams() prDataCmdParams {
 	return prDataCmdParams{
 		instructions:         m.instructionValues,
-		fallbackInstructions: m.config.GetPRInstructions(),
+		fallbackInstructions: m.config.GetPRInstructions,
 		prNumber:             m.prNumber,
 		branch:               m.branch,
 		diffLimit:            git.LimitFrom(m.config),

@@ -860,7 +860,7 @@ func RunCommit(opts CommitOptions) error {
 		return fmt.Errorf("no changes to generate a commit message for")
 	}
 
-	commitInstructions, err := utils.GetInstructions(".bark/commit.md", opts.Config.GetCommitInstructions())
+	commitInstructions, err := utils.GetInstructions(".bark/commit.md", opts.Config.GetCommitInstructions)
 	if err != nil {
 		return err
 	}
@@ -891,7 +891,7 @@ func RunCommit(opts CommitOptions) error {
 
 // RunPR generates a PR description and writes it to stdout.
 func RunPR(opts PROptions) error {
-	prInstructions, err := instructions.ResolvePR(opts.Instructions, opts.Config.GetPRInstructions())
+	prInstructions, err := instructions.ResolvePR(opts.Instructions, opts.Config.GetPRInstructions)
 	if err != nil {
 		return err
 	}

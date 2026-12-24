@@ -226,6 +226,8 @@ func TestOpenEditor(t *testing.T) {
 }
 
 func TestReadLocalOverrideAndGetInstructions(t *testing.T) {
+	fallback := func() string { return "fallback" }
+
 	dir := t.TempDir()
 	full := filepath.Join(dir, "review.md")
 	require.NoError(t, os.WriteFile(full, []byte("Local rules."), 0o644))
@@ -242,19 +244,19 @@ func TestReadLocalOverrideAndGetInstructions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, got)
 
-		got, err = GetInstructions(path, "fallback")
+		got, err = GetInstructions(path, fallback)
 		require.NoError(t, err)
 		assert.Equal(t, "fallback", got)
 	}
 
-	got, err = GetInstructions(full, "fallback")
+	got, err = GetInstructions(full, fallback)
 	require.NoError(t, err)
 	assert.Equal(t, "Local rules.", got)
 
 	// A directory can't be read as a file: that's an error, not a fallback.
 	_, err = ReadLocalOverride(dir)
 	assert.ErrorContains(t, err, "could not read")
-	_, err = GetInstructions(dir, "fallback")
+	_, err = GetInstructions(dir, fallback)
 	assert.Error(t, err)
 }
 

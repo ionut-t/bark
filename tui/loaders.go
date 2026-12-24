@@ -230,7 +230,7 @@ type commitDataLoadedMsg struct {
 	err          error
 }
 
-func loadCommitDataCmd(fallbackInstructions string, commitAll bool) tea.Cmd {
+func loadCommitDataCmd(fallbackInstructions func() string, commitAll bool) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 		defer cancel()
@@ -269,7 +269,7 @@ type prDataCmdParams struct {
 	// instructions are the --instructions values; when given they replace
 	// .bark/pr.md and fallbackInstructions.
 	instructions         []string
-	fallbackInstructions string
+	fallbackInstructions func() string
 	prNumber             string
 	branch               string
 	diffLimit            git.DiffLimit

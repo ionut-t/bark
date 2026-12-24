@@ -75,9 +75,9 @@ func Resolve(values []string, saved []Instruction) (string, error) {
 }
 
 // ResolvePR returns the PR instructions given by the --instructions values
-// (file paths or raw text), or the repo's .bark/pr.md or fallback when there
-// are none.
-func ResolvePR(values []string, fallback string) (string, error) {
+// (file paths or raw text), or when there are none the repo's .bark/pr.md or
+// what fallback returns (see utils.GetInstructions).
+func ResolvePR(values []string, fallback func() string) (string, error) {
 	if len(values) > 0 {
 		return Resolve(values, nil)
 	}
