@@ -160,7 +160,7 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 
 		switch {
 		case streamErr != nil:
-			errChan <- streamErr
+			errChan <- fmt.Errorf("genai request failed: %w", streamErr)
 		case end.finish == "" && end.block == "":
 			if ctx.Err() != nil {
 				errChan <- ctx.Err()
@@ -249,7 +249,7 @@ func (e *ending) check(answered bool) error {
 		return fmt.Errorf("gemini blocked the prompt: %s", e.block)
 	case !answered:
 		return fmt.Errorf("no text in gemini response (finish reason: %s)", finish)
-	case e.finish != "" && e.finish != genai.FinishReasonStop && e.finish != genai.FinishReasonMaxTokens:
+	case e.finish != genai.FinishReasonStop && e.finish != genai.FinishReasonMaxTokens:
 		return fmt.Errorf("gemini stopped before the end of its answer (finish reason: %s)", finish)
 	}
 

@@ -272,6 +272,26 @@ func TestStreamWithoutFinishReasonIsAnError(t *testing.T) {
 	}
 }
 
+// Text without a finish reason may not be the whole answer, so Generate
+// rejects it as a stream does.
+func TestGenerateWithoutFinishReasonIsAnError(t *testing.T) {
+	t.Parallel()
+
+	for name, finish := range map[string]string{
+		"omitted":     "",
+		"unspecified": `,"finishReason":"FINISH_REASON_UNSPECIFIED"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := bodyClient(t, `{"candidates":[{"content":{"parts":[{"text":"part"}]}`+finish+`}],`+testUsage+`}`)
+			resp, err := g.Generate(t.Context(), "", "prompt")
+			require.EqualError(t, err, "gemini stopped before the end of its answer (finish reason: none)")
+			assert.NotNil(t, resp.Usage)
+		})
+	}
+}
+
 // The finish reason can come in a chunk of its own, after the text and
 // before the usage.
 func TestStreamFinishReasonApartFromText(t *testing.T) {
@@ -309,8 +329,8 @@ func TestPartsWithNothingToShowAreSkipped(t *testing.T) {
 	assert.Equal(t, []string{"answer"}, chunks)
 }
 
-// An answer Gemini stopped for any reason but its output limit is an error,
-// though some of its text arrived.
+// An answer that ends with a reason other than STOP or MAX_TOKENS is an
+// error, though some of its text arrived.
 func TestStoppedAnswerIsAnError(t *testing.T) {
 	t.Parallel()
 
@@ -341,7 +361,10 @@ func TestStreamErrorKeepsUsage(t *testing.T) {
 	)
 
 	resp, err := collect(g.Stream(t.Context(), "", "prompt"))
+	require.ErrorContains(t, err, "genai request failed: ")
 	require.ErrorContains(t, err, "overloaded")
+	var apiErr genai.APIError
+	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, "part", resp.Content)
 	require.NotNil(t, resp.Usage)
 	assert.Equal(t, int64(15), resp.Usage.TotalTokens)
