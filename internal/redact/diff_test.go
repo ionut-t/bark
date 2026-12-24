@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,18 @@ func TestAdded(t *testing.T) {
 		{File: "config.go", Line: 12, Kind: "aws-access-key-id"},
 		{File: "deploy/id_rsa", Line: 1, Kind: "private-key"},
 	}, Added(diff))
+}
+
+// A diff piped to Bark may have had its line endings changed, git's own
+// lines included.
+func TestAddedCRLF(t *testing.T) {
+	diff := joinLines(
+		"diff --git a/a.go b/a.go", "--- a/a.go", "+++ b/a.go",
+		"@@ -1 +1 @@", "-old", `\ No newline at end of file`, "+k := \""+awsKeyID+"\"", "",
+	)
+
+	assert.Equal(t, []Secret{{File: "a.go", Line: 1, Kind: "aws-access-key-id"}},
+		Added(strings.ReplaceAll(diff, "\n", "\r\n")))
 }
 
 func TestAddedNone(t *testing.T) {

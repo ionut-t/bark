@@ -13,8 +13,6 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
-
-	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // Match is one secret Mask found.
@@ -81,12 +79,32 @@ var patterns = []pattern{
 	},
 }
 
-// isPlaceholderPassword reports whether a password in a URL stands for one
-// rather than being one, Mask's own placeholders included.
+// placeholderRE matches a value that is, as a whole, filled in at runtime or
+// by the reader. A real password can look the same: "$hunter2" is also a
+// variable, and "<hunter2>" a placeholder. What it doesn't cover counts as a
+// password: placeholders joined together ("${A}${B}"), a member of a variable
+// ("$db->password"), and braces nested more than one deep.
+var placeholderRE = regexp.MustCompile(`^(?:` + strings.Join([]string{
+	`(?:\$\$?|%)?\{(?:[^{}]|\{[^{}]*\})*\}`,    // ${VAR}, $${VAR}, ${{ x }}, {x}, {{ x }}, %{x}
+	`\$\$?(?:env:)?[A-Za-z_][A-Za-z0-9_]*`,     // $VAR, $$VAR, PowerShell's $env:VAR
+	`\$[0-9]`,                                  // $1
+	`\$\([^()]+\)`,                             // $(VAR), $(command)
+	`<[^<>]+>`,                                 // <x>
+	`%[A-Za-z_][A-Za-z0-9_]*%`,                 // %VAR%
+	`%(?:\([^()]+\)|\[\d+\])?[-+# 0]?[a-zA-Z]`, // %s, %+v, %[1]s, %(name)s
+}, "|") + `)$`)
+
+// maskedRE matches a placeholder Mask wrote, or text that looks like one.
+var maskedRE = regexp.MustCompile(regexp.QuoteMeta(placeholderPrefix) + `[A-Za-z0-9_.-]+\]`)
+
+// isPlaceholderPassword reports whether a password, in a URL or found by
+// Betterleaks' generic rules, stands for one rather than being one. One of
+// Mask's own placeholders does, but not with the rest of a password around it.
 func isPlaceholderPassword(p string) bool {
-	if strings.ContainsAny(p[:1], "$<{%*") || strings.Trim(p, "*x") == "" || Masked(p) {
+	if placeholderRE.MatchString(p) || strings.Trim(p, "*x") == "" || maskedRE.ReplaceAllString(p, "") == "" {
 		return true
 	}
+
 	switch strings.ToLower(p) {
 	case "password", "pass", "passwd", "pwd", "secret", "changeme":
 		return true
@@ -120,8 +138,8 @@ func Mask(s string) (string, []Match) {
 		return s, nil
 	}
 	lines := strings.Split(s, "\n")
+	at := positions(lines)
 	var matches []Match
-	var file string
 	// pem is set inside a private key whose BEGIN line was masked: the
 	// match being built, the key's text so far (for its ID), and the
 	// lines left before giving up on its END line.
@@ -136,16 +154,11 @@ func Mask(s string) (string, []Match) {
 	}
 
 	for i, l := range lines {
-		f, isFile := fileOf(l)
-		if isFile {
-			file = f
-		}
-		if pem != nil {
+		file := at[i].file
+		if pem != nil && at[i].boundary {
 			// At a new file or hunk, the key ended without an END line (a
 			// diff cut short, say).
-			if _, isHunk := hunkheader.Parse(l); isFile || isHunk {
-				endPEM()
-			}
+			endPEM()
 		}
 
 		if pem != nil {
@@ -188,7 +201,7 @@ func Mask(s string) (string, []Match) {
 		endPEM()
 	}
 	// After Bark's own rules, so a secret both find keeps Bark's name.
-	maskBetterleaks(lines, &matches)
+	maskBetterleaks(lines, at, &matches)
 	return strings.Join(lines, "\n"), matches
 }
 
@@ -230,33 +243,6 @@ func writeKey(b *strings.Builder, l string) {
 func maskBody(l string) string {
 	p := len(linePrefix.FindString(l))
 	return l[:p] + pemBodyRE.ReplaceAllLiteralString(l[p:], placeholder(privateKey))
-}
-
-// fileOf returns the file a line starts, if it's a diff's file header or
-// a "### path" heading (the check's files and related code), and whether
-// it is.
-func fileOf(l string) (string, bool) {
-	switch {
-	case strings.HasPrefix(l, "+++ "):
-		f := strings.TrimPrefix(l, "+++ ")
-		if f == "/dev/null" {
-			return "", true
-		}
-		return strings.TrimPrefix(f, "b/"), true
-	case strings.HasPrefix(l, "diff --git "):
-		if i := strings.LastIndex(l, " b/"); i >= 0 {
-			return l[i+3:], true
-		}
-		return "", true
-	case strings.HasPrefix(l, "### "):
-		f, _, _ := strings.Cut(strings.TrimPrefix(l, "### "), " ")
-		// Related code is headed "path:start-end (label)".
-		if i := strings.LastIndexByte(f, ':'); i > 0 && strings.Trim(f[i+1:], "0123456789-") == "" {
-			f = f[:i]
-		}
-		return f, true
-	}
-	return "", false
 }
 
 func id(secret string) string {

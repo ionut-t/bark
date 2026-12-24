@@ -95,15 +95,92 @@ func TestMaskLeavesLookalikes(t *testing.T) {
 		"sk_test_short",
 		"task_live_session_handler_for_the_dashboard_x", // "sk_live_" inside a word
 		"https://hooks.slack.com/services/",
-		"postgres://localhost:5432/app",               // no credentials
-		"postgres://app@localhost/app",                // a user, no password
-		"postgres://app:${DB_PASSWORD}@localhost/app", // filled in at runtime
-		"postgres://app:$DB_PASSWORD@localhost/app",
-		"postgres://user:<password>@host/db",
+		"postgres://localhost:5432/app",    // no credentials
+		"postgres://app@localhost/app",     // a user, no password
 		"postgres://user:password@host/db", // the docs' placeholder
-		"mysql://user:****@host/db",
-		"https://user:pass@example.com/", // not a database URL
+		"https://user:pass@example.com/",   // not a database URL
 	} {
+		if got, matches := Mask(in); got != in || len(matches) != 0 {
+			t.Errorf("Mask(%q) = %q, %+v; want it unchanged", in, got, matches)
+		}
+	}
+}
+
+// A password that only starts like a placeholder is a password.
+func TestMaskPasswordThatStartsLikeAPlaceholder(t *testing.T) {
+	for _, password := range []string{
+		"%21S3cur3P4ss", // percent-encoded
+		"%24%7BS3cur3%7D",
+		"$S3cur3!P4ss",
+		"$2b$12$Zx9Kq3LmT7vRw2Yp8NbDuO", // a bcrypt hash
+		"${S3cur3P4ss",
+		"{S3cur3P4ss",
+		"{S3cur3}P4ss",
+		"<S3cur3P4ss",
+		"<S3cur3>P4ss",
+		"*S3cur3P4ss",
+		"%sS3cur3P4ss",
+	} {
+		in := "postgres://app:" + password + "@prod-db:5432/app"
+		want := "postgres://app:[REDACTED:database-password]@prod-db:5432/app"
+		if got, _ := Mask(in); got != want {
+			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Masking the token in a password doesn't leave the rest of it, and the rest
+// of the URL stays.
+func TestMaskPasswordAroundAMaskedSecret(t *testing.T) {
+	tests := []struct{ scheme, kind string }{
+		{"postgres", "database-password"},   // Bark's rule
+		{"https", "generic-credential-uri"}, // Betterleaks'
+	}
+	for _, tt := range tests {
+		in := tt.scheme + "://app:S3cur3P4ss-" + ghToken + "@api.acme.io/app"
+		want := tt.scheme + "://app:[REDACTED:" + tt.kind + "]@api.acme.io/app"
+
+		once, _ := Mask(in)
+		if once != want {
+			t.Errorf("Mask(%q) = %q, want %q", in, once, want)
+		}
+
+		if twice, matches := Mask(once); twice != once || len(matches) != 0 {
+			t.Errorf("Mask(%q) = %q, %+v; want it unchanged", once, twice, matches)
+		}
+	}
+}
+
+func TestMaskLeavesPlaceholderPasswords(t *testing.T) {
+	for _, password := range []string{
+		"${DB_PASSWORD}",
+		"${DB_PASSWORD:-${PGPASSWORD}}",
+		"${encodeURIComponent(config.db.password)}",
+		"${{secrets.DB_PASSWORD}}",
+		"$DB_PASSWORD",
+		"$dbPassword2",
+		"$env:DB_PASSWORD",
+		"$$DB_PASSWORD",
+		"$${DB_PASSWORD}",
+		"$1",
+		"%{password}",
+		"$(DB_PASSWORD)",
+		"<password>",
+		"<your-password>",
+		"{}",
+		"{0}",
+		"{settings.db_password}",
+		"{{db_password}}",
+		"{{.Values.db.password}}",
+		"%DB_PASSWORD%",
+		"%s",
+		"%+v",
+		"%[2]s",
+		"%(db_password)s",
+		"****",
+		"xxxx",
+	} {
+		in := "postgres://app:" + password + "@prod-db:5432/app"
 		if got, matches := Mask(in); got != in || len(matches) != 0 {
 			t.Errorf("Mask(%q) = %q, %+v; want it unchanged", in, got, matches)
 		}

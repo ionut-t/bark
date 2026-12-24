@@ -102,6 +102,43 @@ func TestMaskBetterleaksGenericSecret(t *testing.T) {
 	}
 }
 
+// Generic secrets go through isPlaceholderPassword: one that only starts like
+// a placeholder is masked, a whole placeholder isn't.
+func TestMaskBetterleaksGenericPlaceholders(t *testing.T) {
+	const secret = "$Zx9Kq3LmT7vRw2Yp!"
+
+	in := `password = "` + secret + `"`
+	got, matches := Mask(in)
+	if strings.Contains(got, secret) {
+		t.Errorf("Mask(%q) = %q, want the password masked", in, got)
+	}
+	if len(matches) != 1 || !matches[0].Generic {
+		t.Errorf("Mask(%q): matches = %+v, want one generic", in, matches)
+	}
+
+	// Betterleaks leaves out most placeholders itself, but reports these.
+	for _, in := range []string{
+		`password = "changeme"`,
+		"https://app:%(api_password)s@api.acme.io/v1",
+	} {
+		if got, matches := Mask(in); got != in || len(matches) != 0 {
+			t.Errorf("Mask(%q) = %q, %+v; want it unchanged", in, got, matches)
+		}
+	}
+}
+
+// A URL whose password Bark's rule masked keeps its host, even as the value of
+// a name that Betterleaks takes for a secret's.
+func TestMaskBetterleaksKeepsTextAroundAMaskedSecret(t *testing.T) {
+	in := `password = "postgres://app:` + dbPassword + `@db/app"`
+	want := `password = "postgres://app:[REDACTED:database-password]@db/app"`
+
+	got, matches := Mask(in)
+	if got != want || len(matches) != 1 {
+		t.Errorf("Mask(%q) = %q, %+v; want %q and one match", in, got, matches, want)
+	}
+}
+
 func TestMaskBetterleaksLeavesUsernames(t *testing.T) {
 	in := `username = "deploy-bot-7Qx2"`
 	if got, matches := Mask(in); got != in || len(matches) != 0 {
@@ -144,7 +181,7 @@ func TestMaskFindingOutsideItsLines(t *testing.T) {
 				Location:   report.Location{StartLine: tt.start, EndLine: tt.end},
 			}
 			var matches []Match
-			maskFinding(lines, f, &matches)
+			maskFinding(lines, positions(lines), f, &matches)
 			if strings.Contains(lines[1], gitlabPAT) {
 				t.Errorf("lines = %q, want the token masked", lines)
 			}

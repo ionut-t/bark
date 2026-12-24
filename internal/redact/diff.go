@@ -3,8 +3,6 @@ package redact
 import (
 	"fmt"
 	"strings"
-
-	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
 // Secret is a secret a diff adds.
@@ -26,15 +24,17 @@ func Added(diff string) []Secret {
 	if len(matches) == 0 {
 		return nil
 	}
-	added := addedLines(diff)
+
+	at := positions(strings.Split(diff, "\n"))
 	var out []Secret
 	seen := map[Secret]bool{}
 	for _, m := range matches {
-		at, ok := added[m.Line]
-		if !ok || m.Generic {
+		p := at[m.Line]
+		if p.added == 0 || m.Generic {
 			continue
 		}
-		s := Secret{File: at.file, Line: at.line, Kind: m.Kind}
+
+		s := Secret{File: p.file, Line: p.added, Kind: m.Kind}
 		if !seen[s] {
 			seen[s] = true
 			out = append(out, s)
@@ -70,45 +70,4 @@ func LeftOutWarning(whole, cut string) string {
 	// Masked, as a file's path can hold a secret too.
 	warning, _ := Mask(fmt.Sprintf("the part of the diff left out adds %d secret(s): %s", len(left), describe(left)))
 	return warning
-}
-
-type newSide struct {
-	file string
-	line int
-}
-
-// addedLines maps the index of each line diff adds to its file and its
-// line number in the new version of the file.
-func addedLines(diff string) map[int]newSide {
-	out := map[int]newSide{}
-	var file string
-	// next is the new-side number of the next added or context line;
-	// left is how many new-side lines the hunk still has.
-	var next, left int
-	for i, l := range strings.Split(diff, "\n") {
-		if h, ok := hunkheader.Parse(l); ok {
-			next, left = h.NewStart, h.NewCount
-			continue
-		}
-		if strings.HasPrefix(l, "diff --git ") {
-			// A new file, even if the hunk's counts were wrong.
-			left = 0
-		}
-		if left == 0 {
-			if f, ok := fileOf(l); ok && !strings.HasPrefix(l, "### ") {
-				file = f
-			}
-			continue
-		}
-		switch {
-		case strings.HasPrefix(l, "+"):
-			out[i] = newSide{file: file, line: next}
-			next++
-			left--
-		case strings.HasPrefix(l, " "), l == "":
-			next++
-			left--
-		}
-	}
-	return out
 }
