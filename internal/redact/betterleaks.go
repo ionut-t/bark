@@ -54,46 +54,43 @@ var loadLeaks = sync.OnceValues(func() (leaks, error) {
 	return leaks{scanner: s, skip: skip}, nil
 })
 
-// fileSource yields text one file at a time (see fileOf), with its path,
-// leaving out the files skip says to.
+// fileSource yields text in runs of lines that are part of the same file,
+// with its path, leaving out the files skip says to. Lines that may not be
+// part of a file have no path, so none of them are left out.
 type fileSource struct {
 	lines []string
+	at    []position
 	skip  sources.PrefilterFunc
 }
 
 func (src fileSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
-	lines := src.lines
-	start, path := 0, ""
-	emit := func(end int) error {
-		if start == end {
-			return nil
+	for start := 0; start < len(src.lines); {
+		path := src.at[start].path()
+		end := start + 1
+		for end < len(src.lines) && src.at[end].path() == path {
+			end++
 		}
-		f := sources.Fragment{Raw: strings.Join(lines[start:end], "\n"), StartLine: start + 1}
+
+		f := sources.Fragment{Raw: strings.Join(src.lines[start:end], "\n"), StartLine: start + 1}
 		if path != "" {
 			f.SetAttr(sources.AttrPath, path)
 		}
-		if src.skip != nil && src.skip(f.Attributes) {
-			return nil
+		if src.skip == nil || !src.skip(f.Attributes) {
+			if err := yield(f, nil); err != nil {
+				return err
+			}
 		}
-		return yield(f, nil)
+		start = end
 	}
-	for i, l := range lines {
-		f, ok := fileOf(l)
-		if !ok {
-			continue
-		}
-		if err := emit(i); err != nil {
-			return err
-		}
-		start, path = i, f
-	}
-	return emit(len(lines))
+
+	return nil
 }
 
 // maskBetterleaks masks what Betterleaks finds in lines, in place, adding a
-// Match for each secret to matches. Lines keep their count. If Betterleaks
-// can't load or scan, the lines are left to Bark's own rules.
-func maskBetterleaks(lines []string, matches *[]Match) {
+// Match for each secret to matches. at is the lines' positions. Lines keep
+// their count. If Betterleaks can't load or scan, the lines are left to
+// Bark's own rules.
+func maskBetterleaks(lines []string, at []position, matches *[]Match) {
 	l, err := loadLeaks()
 	if err != nil {
 		return
@@ -101,18 +98,18 @@ func maskBetterleaks(lines []string, matches *[]Match) {
 	var found []report.Finding
 	// Scan only fails through the handler, the source or ctx, none of
 	// which fail here.
-	_, _ = l.scanner.Scan(context.Background(), fileSource{lines: lines, skip: l.skip}, func(f report.Finding) error {
+	_, _ = l.scanner.Scan(context.Background(), fileSource{lines: lines, at: at, skip: l.skip}, func(f report.Finding) error {
 		found = append(found, f)
 		return nil
 	})
 	for _, f := range found {
-		maskFinding(lines, f, matches)
+		maskFinding(lines, at, f, matches)
 	}
 }
 
 // maskFinding replaces f's secret with a placeholder on the lines f spans. A
 // secret over several lines is masked a line at a time.
-func maskFinding(lines []string, f report.Finding, matches *[]Match) {
+func maskFinding(lines []string, at []position, f report.Finding, matches *[]Match) {
 	secret := f.Match.Value
 	generic := f.Confidence != highConfidence
 	switch {
@@ -131,16 +128,16 @@ func maskFinding(lines []string, f report.Finding, matches *[]Match) {
 	// there, wherever it is: a secret is never sent because its line
 	// numbers were off.
 	first, last := f.Location.StartLine-1, f.Location.EndLine-1
-	at, masked := maskSecret(lines, secret, f.RuleID, max(first, 0), min(max(last, first), len(lines)-1))
+	line, masked := maskSecret(lines, secret, f.RuleID, max(first, 0), min(max(last, first), len(lines)-1))
 	if !masked {
-		at, masked = maskSecret(lines, secret, f.RuleID, 0, len(lines)-1)
+		line, masked = maskSecret(lines, secret, f.RuleID, 0, len(lines)-1)
 	}
 	if masked {
 		*matches = append(*matches, Match{
 			Kind:    f.RuleID,
-			File:    f.Location.Path,
+			File:    at[line].file,
 			ID:      id(secret),
-			Line:    at,
+			Line:    line,
 			Generic: generic,
 		})
 	}
