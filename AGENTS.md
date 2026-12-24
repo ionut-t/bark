@@ -9,6 +9,10 @@ CONTRIBUTING.md first. In short:
   problem. Restating an open issue isn't enough.
 - Say in the PR description that you wrote the change, and name the tool
   and model. If you wrote only part of it, say which part.
+- Structure the PR description as `.bark/pr.md` says, but don't run
+  `bark pr`: it calls a model. Also say how the change was checked and
+  which parts you wrote; `.bark/pr.md` leaves those out because `bark pr` can't
+  know them.
 - End every commit you write or help with this trailer, using your tool's
   name and the exact model ID, one line per tool:
 
@@ -18,6 +22,7 @@ CONTRIBUTING.md first. In short:
 
   For example `Assisted-by: Claude Code (claude-opus-5-5)` or
   `Assisted-by: Codex (gpt-6.2-sol)`. Don't use `Co-authored-by`.
+
 - Keep the PR to the one issue it fixes. Check every caller of a helper,
   regex or type you change, and run `go test -race ./...` and
   `golangci-lint run`.
