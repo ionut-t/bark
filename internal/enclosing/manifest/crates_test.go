@@ -1,75 +1,22 @@
 package manifest
 
 import (
-	"fmt"
-	"io/fs"
-	"path"
-	"regexp"
-	"slices"
-	"strings"
+	"context"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/repotest"
 	"github.com/stretchr/testify/assert"
 )
 
-// fakeFiles is a repository in memory: path -> content.
+// fakeFiles is a repotest.Repo with the reads and searches NewCargo takes.
 type fakeFiles map[string]string
 
 func (f fakeFiles) read(p string) ([]byte, error) {
-	if c, ok := f[p]; ok {
-		return []byte(c), nil
-	}
-	return nil, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
+	return repotest.Repo(f).RepoFile(context.Background(), p)
 }
 
 func (f fakeFiles) Grep(word string, globs ...string) ([]string, error) {
-	return f.grep("", word, globs)
-}
-
-func (f fakeFiles) grep(flags, word string, globs []string) ([]string, error) {
-	// As git grep -w: no word character either side, so flag$ is a word.
-	return f.search(regexp.MustCompile(flags+`(?:^|\W)`+regexp.QuoteMeta(word)+`(?:\W|$)`), globs)
-}
-
-func (f fakeFiles) search(re *regexp.Regexp, globs []string) ([]string, error) {
-	var out []string
-	for p, c := range f {
-		match := false
-		for _, g := range globs {
-			// As a git pathspec too: * crosses / there.
-			if ok, _ := path.Match(g, path.Base(p)); ok || pathspecMatch(g, p) {
-				match = true
-			}
-		}
-		if match && re.MatchString(c) {
-			out = append(out, p)
-		}
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// pathspecMatch reports whether glob, holding a /, matches p as git
-// pathspecs do, * crossing /, and a character after \ matching itself.
-func pathspecMatch(glob, p string) bool {
-	if !strings.Contains(glob, "/") && !strings.Contains(p, "/") {
-		return false
-	}
-	var re strings.Builder
-	re.WriteString("^")
-	for i := 0; i < len(glob); i++ {
-		switch {
-		case glob[i] == '\\' && i+1 < len(glob):
-			i++
-			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-		case glob[i] == '*':
-			re.WriteString(".*")
-		default:
-			re.WriteString(regexp.QuoteMeta(glob[i : i+1]))
-		}
-	}
-	re.WriteString("$")
-	return regexp.MustCompile(re.String()).MatchString(p)
+	return repotest.Repo(f).Grep(context.Background(), word, globs...)
 }
 
 func TestCargoCrates(t *testing.T) {

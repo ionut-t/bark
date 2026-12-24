@@ -1,39 +1,20 @@
 package library
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/repotest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func addDiff(repo fakeRepo, p string, first, last int) string {
-	lines := strings.Split(repo[p], "\n")
-	var b strings.Builder
-	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,0 +%d,%d @@\n", p, p, p, p, first-1, first, last-first+1)
-	for _, l := range lines[first-1 : last] {
-		b.WriteString("+")
-		b.WriteString(l)
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
-// lineOf returns the 1-based line of the first line containing s.
-func lineOf(t *testing.T, content, s string) int {
-	t.Helper()
-	for i, l := range strings.Split(content, "\n") {
-		if strings.Contains(l, s) {
-			return i + 1
-		}
-	}
-	t.Fatalf("%q not found", s)
-	return 0
-}
+var (
+	addDiff = repotest.AddDiff
+	lineOf  = repotest.LineOf
+)
 
 func TestLockPins(t *testing.T) {
 	tests := []struct {
