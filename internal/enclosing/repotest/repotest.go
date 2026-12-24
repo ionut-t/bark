@@ -107,9 +107,15 @@ func pathspecMatch(glob, p string) bool {
 }
 
 // AddDiff returns a diff that adds lines first..last of p's content, as if
-// they were new.
+// they were new. It panics if repo has no p, so a misspelled path fails the
+// test.
 func AddDiff(repo Repo, p string, first, last int) string {
-	lines := strings.Split(repo[p], "\n")
+	content, ok := repo[p]
+	if !ok {
+		panic(fmt.Sprintf("repotest.AddDiff: no file %q in the repo", p))
+	}
+
+	lines := strings.Split(content, "\n")
 	var b strings.Builder
 	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -%d,0 +%d,%d @@\n", p, p, p, p, first-1, first, last-first+1)
 	for _, l := range lines[first-1 : last] {
