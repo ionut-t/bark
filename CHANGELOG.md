@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.48.0](https://github.com/ionut-t/bark/compare/v2.47.0...v2.48.0) (2026-12-24)
+
+
+### Features
+
+* **config:** deprecate max_diff_tokens for max_prompt_tokens ([#399](https://github.com/ionut-t/bark/issues/399)) ([97d08dd](https://github.com/ionut-t/bark/commit/97d08dde692c191e3b289fac048aaa7eb653194f))
+* **config:** drop the llm_ prefix from config keys ([#416](https://github.com/ionut-t/bark/issues/416)) ([1aa4129](https://github.com/ionut-t/bark/commit/1aa4129e37772361d47f1ebebcd698f557fde5f9))
+* **git:** keep smaller files after one that doesn't fit the diff limit ([#397](https://github.com/ionut-t/bark/issues/397)) ([64b099d](https://github.com/ionut-t/bark/commit/64b099df34591a87f442da85fa152d0c4812068d))
+* **prices:** enable OpenRouter cost estimates for dry runs ([#392](https://github.com/ionut-t/bark/issues/392)) ([d2dfab5](https://github.com/ionut-t/bark/commit/d2dfab5b68cee86f5865a933d8cc42ee2a3a119f))
+* **prompt:** add bark prompt, a review prompt for coding agents ([#394](https://github.com/ionut-t/bark/issues/394)) ([6177d19](https://github.com/ionut-t/bark/commit/6177d19b27230bced8f42b75d87d9dc6747c74cf))
+* **review:** add max_prompt_tokens, a limit on the whole prompt ([#398](https://github.com/ionut-t/bark/issues/398)) ([701e1b9](https://github.com/ionut-t/bark/commit/701e1b9f79cf369b12e3d2b09e912ed2d2443f82))
+* **review:** reply on earlier threads for repeats ([#403](https://github.com/ionut-t/bark/issues/403)) ([528b579](https://github.com/ionut-t/bark/commit/528b5798db59a9d1d9750789868590904177b98d))
+* **tui:** remove commit generation keys and logic from review view ([#402](https://github.com/ionut-t/bark/issues/402)) ([fc69fb2](https://github.com/ionut-t/bark/commit/fc69fb29c4e2cd4a45cd4846d2c31284ef1c5d3d))
+
+
+### Bug Fixes
+
+* **enclosing:** parse pnpm-lock.yaml with yaml/v3 ([#415](https://github.com/ionut-t/bark/issues/415)) ([86a3c2f](https://github.com/ionut-t/bark/commit/86a3c2ff5776e661621fd28cb67ce9994470c292))
+* **enclosing:** read every file of a diff, hunk or not ([#391](https://github.com/ionut-t/bark/issues/391)) ([bb60d5a](https://github.com/ionut-t/bark/commit/bb60d5a51da585d0ec3924b3dd1c763ba248d546))
+* **enclosing:** resolve Rust caller paths and keep proven callers ([#389](https://github.com/ionut-t/bark/issues/389)) ([e72103e](https://github.com/ionut-t/bark/commit/e72103e06babb287814a47877a433983ff13a73d))
+* **enclosing:** resolve TypeScript member calls through imports ([#400](https://github.com/ionut-t/bark/issues/400)) ([1ef28a1](https://github.com/ionut-t/bark/commit/1ef28a1998343328a386b7528ae7b683a67f5b89))
+* **enclosing:** treat multi-binding declarations as top-level ([#404](https://github.com/ionut-t/bark/issues/404)) ([dcf9bd0](https://github.com/ionut-t/bark/commit/dcf9bd041a511abd2f80bbd50f46ab2150dedcb2))
+* **git:** preserve modification time when copying index ([#396](https://github.com/ionut-t/bark/issues/396)) ([d15ae38](https://github.com/ionut-t/bark/commit/d15ae3874fdccaf3814980466fbcd2636f740651))
+* **git:** support copy operations in section path resolution ([#410](https://github.com/ionut-t/bark/issues/410)) ([8e04495](https://github.com/ionut-t/bark/commit/8e044955c00699eae465ea874719af41904eddc6))
+* **llm:** infer OpenRouter for ~vendor aliases and :tee models ([#393](https://github.com/ionut-t/bark/issues/393)) ([29bba11](https://github.com/ionut-t/bark/commit/29bba11a08d744d4ac5fc28fe231d0bbb1121e75))
+* **review:** find secrets past the diff limit ([#395](https://github.com/ionut-t/bark/issues/395)) ([c0c7df2](https://github.com/ionut-t/bark/commit/c0c7df2edd6fb627ba1243064dab7279e3a22c40))
+* **utils:** restrict code fence line normalisation to diff blocks ([#405](https://github.com/ionut-t/bark/issues/405)) ([7a799f4](https://github.com/ionut-t/bark/commit/7a799f48327d4ff9f2b09df894a6ee7c16663b82))
+
 ## [2.47.0](https://github.com/ionut-t/bark/compare/v2.46.0...v2.47.0) (2026-12-20)
 
 
