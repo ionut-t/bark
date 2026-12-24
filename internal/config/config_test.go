@@ -465,6 +465,16 @@ func TestConfig_ConcurrentUse(t *testing.T) {
 	assert.Equal(t, model, saved.LLMModel)
 }
 
+// A wrong-typed value under an old name is an error that doesn't print the
+// whole struct Bark decodes into.
+func TestDecodeData_WrongTypeOldKey(t *testing.T) {
+	t.Parallel()
+
+	_, err := DecodeData([]byte("llm_model = 42\n"))
+	require.ErrorContains(t, err, "cannot decode TOML integer")
+	assert.NotContains(t, err.Error(), "struct {", "the decoder prints an unnamed type in full")
+}
+
 // Each old key name in either file gets a warning that gives the new name.
 func TestDeprecations_OldKeys(t *testing.T) {
 	t.Parallel()
