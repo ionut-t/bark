@@ -48,7 +48,7 @@ func TestMaskAfterLinesThatLookLikeHeaders(t *testing.T) {
 		)},
 		{"prose that starts like git's no newline line", joinLines(
 			"diff --git a/go.sum b/go.sum", "--- a/go.sum", "+++ b/go.sum",
-			"@@ -0,0 +1 @@", "+x", `\ No newline `+token,
+			"@@ -0,0 +1 @@", "+x", `\ No newline at end of file `+token,
 		)},
 		{"a numbered line after a lock file's excerpt and a hunk", joinLines(
 			"### go.mod", "", "1\tmodule a", "@@ -0,0 +1 @@", "+x", "12\t"+token,
@@ -75,6 +75,10 @@ func TestMaskSkipsLockFilesInEveryFormat(t *testing.T) {
 			"diff --git a/package-lock.json b/package-lock.json", "--- a/package-lock.json", "+++ b/package-lock.json",
 			"@@ -1,2 +1,2 @@", " {", "-x", "+"+entry, "@@ -9 +9,2 @@", " "+entry, "+"+entry, `\ No newline at end of file`,
 		)},
+		{"numbered diff with CRLF line endings", strings.ReplaceAll(joinLines(
+			"diff --git a/package-lock.json b/package-lock.json", "--- a/package-lock.json", "+++ b/package-lock.json",
+			"@@ -1 +1 @@", "       -x", `\ No newline at end of file`, "     1 +"+entry, "",
+		), "\n", "\r\n")},
 		{"numbered diff", joinLines(
 			"diff --git a/package-lock.json b/package-lock.json", "--- a/package-lock.json", "+++ b/package-lock.json",
 			"@@ -1,2 +1,2 @@", "       -"+entry, "     1 +"+entry, "     2  "+entry,

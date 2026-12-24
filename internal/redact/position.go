@@ -48,8 +48,11 @@ var (
 	headingRangeRE = regexp.MustCompile(`:\d+-\d+ \(.*\)$`)
 )
 
-// noNewline is the line git writes after a last line that has no newline.
-const noNewline = `\ No newline at end of file`
+// isNoNewline reports whether l is the line git writes after a last line that
+// has no newline. In a diff piped to Bark, it may end with a carriage return.
+func isNoNewline(l string) bool {
+	return strings.TrimSuffix(l, "\r") == `\ No newline at end of file`
+}
 
 // positions returns the position of each of lines. A diff's lines may be
 // numbered or not. A header counts only outside a hunk, and a heading only
@@ -109,7 +112,7 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 	// unnumbered one ("       - x" in YAML), so the first line of the new
 	// version decides.
 	for _, l := range rest {
-		if l == noNewline {
+		if isNoNewline(l) {
 			// Never numbered.
 			continue
 		}
@@ -130,7 +133,7 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 // hunk adds it, or 0, and whether l is in the hunk. A line that isn't ends
 // the hunk, whatever its header's counts said: the diff was cut.
 func (h *hunk) next(l string) (int, bool) {
-	if l == noNewline && h.newLine > 0 {
+	if isNoNewline(l) && h.newLine > 0 {
 		// Git can write it after the hunk's counts are used up.
 		return 0, true
 	}
@@ -173,6 +176,9 @@ func (h *hunk) next(l string) (int, bool) {
 // fileHeader returns the file a line of a diff's file header names, and
 // whether it is one. Only a line outside a hunk can be.
 func fileHeader(l string) (string, bool) {
+	// A diff piped to Bark may have had its line endings changed.
+	l = strings.TrimSuffix(l, "\r")
+
 	switch {
 	case strings.HasPrefix(l, "+++ "):
 		return diffs.NewFilePath(l), true
