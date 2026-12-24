@@ -20,3 +20,221 @@ func TestPnpmKey(t *testing.T) {
 		assert.Equal(t, want, strings.Join([]string{name, version}, " "), key)
 	}
 }
+
+// A pnpm lockfile gives the same pins however its YAML is written.
+func TestPnpmLockPins_YAMLForms(t *testing.T) {
+	type result struct {
+		pins   Pins
+		hashes Hashes
+		paths  LockPathPins
+	}
+
+	want := result{
+		pins: Pins{
+			"a":        {"1.0.0"},
+			"@scope/b": {"2.0.0"},
+		},
+		hashes: Hashes{
+			"a@1.0.0":        {"sha512-a"},
+			"@scope/b@2.0.0": {"sha512-b"},
+		},
+		paths: LockPathPins{
+			Paths: map[string]string{
+				"node_modules/a":                 "1.0.0",
+				"apps/web/node_modules/@scope/b": "2.0.0",
+			},
+			PkgDeps: map[string]map[string]string{
+				"a@1.0.0":        {"@scope/b": "2.0.0"},
+				"@scope/b@2.0.0": {},
+			},
+			HasImporters: true,
+		},
+	}
+
+	tests := []struct {
+		name, src string
+	}{
+		{
+			name: "block maps, as pnpm writes them",
+			src: `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      a:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+  apps/web:
+    devDependencies:
+      '@scope/b':
+        specifier: ^2.0.0
+        version: 2.0.0(a@1.0.0)
+
+packages:
+
+  a@1.0.0:
+    resolution: {integrity: sha512-a}
+
+  '@scope/b@2.0.0':
+    resolution: {integrity: sha512-b}
+
+snapshots:
+
+  a@1.0.0:
+    dependencies:
+      '@scope/b': 2.0.0(a@1.0.0)
+
+  '@scope/b@2.0.0(a@1.0.0)': {}
+`,
+		},
+		{
+			name: "inline dependency groups",
+			src: `importers:
+  .:
+    dependencies: {a: {specifier: ^1.0.0, version: 1.0.0}}
+  apps/web:
+    devDependencies: {'@scope/b': {specifier: ^2.0.0, version: 2.0.0}}
+packages:
+  a@1.0.0: {resolution: {integrity: sha512-a}}
+  '@scope/b@2.0.0': {resolution: {integrity: sha512-b}}
+snapshots:
+  a@1.0.0: {dependencies: {'@scope/b': 2.0.0}}
+  '@scope/b@2.0.0': {}
+`,
+		},
+		{
+			name: "inline sections",
+			src: `importers: {.: {dependencies: {a: {version: 1.0.0}}}, apps/web: {devDependencies: {'@scope/b': {version: 2.0.0}}}}
+packages: {a@1.0.0: {resolution: {integrity: sha512-a}}, '@scope/b@2.0.0': {resolution: {integrity: sha512-b}}}
+snapshots: {a@1.0.0: {dependencies: {'@scope/b': 2.0.0}}, '@scope/b@2.0.0': {}}
+`,
+		},
+		{
+			name: "explicit keys",
+			src: `importers:
+  ? .
+  : dependencies:
+      ? a
+      : version: 1.0.0
+  ? apps/web
+  : devDependencies:
+      ? '@scope/b'
+      : version: 2.0.0
+packages:
+  ? a@1.0.0
+  : resolution: {integrity: sha512-a}
+  ? '@scope/b@2.0.0'
+  : resolution: {integrity: sha512-b}
+snapshots:
+  ? a@1.0.0
+  : dependencies:
+      ? '@scope/b'
+      : 2.0.0
+  ? '@scope/b@2.0.0'
+  : {}
+`,
+		},
+		{
+			name: "split over two documents",
+			src: `---
+importers:
+  .:
+    dependencies:
+      a:
+        version: 1.0.0
+packages:
+  a@1.0.0:
+    resolution: {integrity: sha512-a}
+snapshots:
+  a@1.0.0:
+    dependencies:
+      '@scope/b': 2.0.0
+---
+importers:
+  apps/web:
+    devDependencies:
+      '@scope/b':
+        version: 2.0.0
+packages:
+  '@scope/b@2.0.0':
+    resolution: {integrity: sha512-b}
+snapshots:
+  '@scope/b@2.0.0': {}
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := result{pins: Pins{}, hashes: Hashes{}}
+
+			PnpmLockPins([]byte(tt.src), got.pins, got.hashes, &got.paths)
+
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A section or dependency group counts even with nothing in it: the
+// packages it doesn't list aren't installed for the importer.
+func TestPnpmLockPins_HasImporters(t *testing.T) {
+	for src, want := range map[string]bool{
+		"packages: {}\n":                  false,
+		"importers: {}\n":                 true,
+		"importers:\npackages: {}\n":      true,
+		"dependencies: {}\n":              true,
+		"dependencies:\n":                 true,
+		"devDependencies: null\n":         true,
+		"packages: {}\n---\nimporters:\n": true,
+	} {
+		var lp LockPathPins
+
+		PnpmLockPins([]byte(src), Pins{}, Hashes{}, &lp)
+
+		assert.Equal(t, want, lp.HasImporters, src)
+	}
+}
+
+// A lockfile Bark can't read in full pins nothing, not the part before the
+// error.
+func TestPnpmLockPins_Unreadable(t *testing.T) {
+	const valid = "importers:\n  .:\n    dependencies:\n      a:\n        version: 1.0.0\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-a}\n"
+
+	for name, src := range map[string]string{
+		"a malformed later document": valid + "---\npackages: [\n",
+		"a package listed twice":     valid + "  a@1.0.0: {}\n",
+		"a dependency listed twice":  valid + "snapshots:\n  a@1.0.0:\n    dependencies:\n      b: 1.0.0\n      b: 2.0.0\n",
+		"a section that isn't a map": valid + "snapshots: [a]\n",
+		"an alias":                   valid + "snapshots:\n  a@1.0.0: &a {}\n  b@1.0.0: *a\n",
+		"a list as a key":            valid + "snapshots:\n  ? [a]\n  : {}\n",
+		"a map as a key":             valid + "snapshots:\n  ? {a: b}\n  : {}\n",
+		"a null key":                 valid + "snapshots:\n  a@1.0.0:\n    dependencies:\n      null: 1.0.0\n",
+		"a merge at the root":        valid + "<<: {devDependencies: {b: 1.0.0}}\n",
+		"a merge in a section":       valid + "snapshots:\n  <<: {b@1.0.0: {}}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ps, hs := Pins{}, Hashes{}
+			var lp LockPathPins
+
+			PnpmLockPins([]byte(src), ps, hs, &lp)
+
+			assert.Empty(t, ps)
+			assert.Empty(t, hs)
+			assert.Equal(t, LockPathPins{}, lp)
+		})
+	}
+}
+
+// Quoted, null and << are ordinary names.
+func TestPnpmLockPins_QuotedKeys(t *testing.T) {
+	var lp LockPathPins
+
+	PnpmLockPins([]byte("dependencies:\n  'null': 1.0.0\n  \"<<\": 2.0.0\n"), Pins{}, Hashes{}, &lp)
+
+	assert.Equal(t, map[string]string{
+		"node_modules/null": "1.0.0",
+		"node_modules/<<":   "2.0.0",
+	}, lp.Paths)
+}
