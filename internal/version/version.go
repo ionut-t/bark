@@ -15,12 +15,10 @@ func init() {
 	// Only use build info if version wasn't set via ldflags
 	if version == "dev" {
 		if info, ok := debug.ReadBuildInfo(); ok {
-			// Try to get version from build info
 			if info.Main.Version != "(devel)" && info.Main.Version != "" {
 				version = info.Main.Version
 			}
 
-			// Get commit and date from VCS info
 			for _, setting := range info.Settings {
 				switch setting.Key {
 				case "vcs.revision":

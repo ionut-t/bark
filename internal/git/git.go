@@ -661,12 +661,11 @@ func GetBranchStats(ctx context.Context, baseBranch string) (filesChanged, addit
 	if len(matches) == 0 {
 		return 0, 0, 0, fmt.Errorf("failed to parse git diff --shortstat output: %q", statsLine)
 	}
-	// Get named submatch indices for clarity
+
 	filesIdx := shortStatRegex.SubexpIndex("files")
 	additionsIdx := shortStatRegex.SubexpIndex("additions")
 	deletionsIdx := shortStatRegex.SubexpIndex("deletions")
 
-	// Extract filesChanged
 	if filesIdx != -1 && matches[filesIdx] != "" {
 		filesChanged, err = strconv.Atoi(matches[filesIdx])
 		if err != nil {
@@ -674,20 +673,20 @@ func GetBranchStats(ctx context.Context, baseBranch string) (filesChanged, addit
 		}
 	}
 
-	// Extract additions
 	if additionsIdx != -1 && matches[additionsIdx] != "" {
 		additions, err = strconv.Atoi(matches[additionsIdx])
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("failed to parse additions count '%s': %w", matches[additionsIdx], err)
 		}
 	}
-	// Extract deletions
+
 	if deletionsIdx != -1 && matches[deletionsIdx] != "" {
 		deletions, err = strconv.Atoi(matches[deletionsIdx])
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("failed to parse deletions count '%s': %w", matches[deletionsIdx], err)
 		}
 	}
+
 	return filesChanged, additions, deletions, nil
 }
 
