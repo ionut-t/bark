@@ -129,12 +129,20 @@ func TestMaskPasswordThatStartsLikeAPlaceholder(t *testing.T) {
 	}
 }
 
-// Masking the token in a password doesn't leave the rest of it.
+// Masking the token in a password doesn't leave the rest of it, and the rest
+// of the URL stays.
 func TestMaskPasswordAroundAMaskedSecret(t *testing.T) {
-	for _, scheme := range []string{"postgres", "https"} { // Bark's rule, Betterleaks'
-		once, _ := Mask(scheme + "://app:S3cur3P4ss-" + ghToken + "@api.acme.io/app")
-		if strings.Contains(once, "S3cur3P4ss") || strings.Contains(once, ghToken) {
-			t.Errorf("Mask() = %q, left part of the password", once)
+	tests := []struct{ scheme, kind string }{
+		{"postgres", "database-password"},   // Bark's rule
+		{"https", "generic-credential-uri"}, // Betterleaks'
+	}
+	for _, tt := range tests {
+		in := tt.scheme + "://app:S3cur3P4ss-" + ghToken + "@api.acme.io/app"
+		want := tt.scheme + "://app:[REDACTED:" + tt.kind + "]@api.acme.io/app"
+
+		once, _ := Mask(in)
+		if once != want {
+			t.Errorf("Mask(%q) = %q, want %q", in, once, want)
 		}
 
 		if twice, matches := Mask(once); twice != once || len(matches) != 0 {

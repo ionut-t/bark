@@ -46,6 +46,13 @@ func TestMaskAfterLinesThatLookLikeHeaders(t *testing.T) {
 			"diff --git a/go.sum b/go.sum", "--- a/go.sum", "+++ b/go.sum",
 			"@@ -0,0 +1 @@", "+x", `\`+token,
 		)},
+		{"prose that starts like git's no newline line", joinLines(
+			"diff --git a/go.sum b/go.sum", "--- a/go.sum", "+++ b/go.sum",
+			"@@ -0,0 +1 @@", "+x", `\ No newline `+token,
+		)},
+		{"a numbered line after a lock file's excerpt and a hunk", joinLines(
+			"### go.mod", "", "1\tmodule a", "@@ -0,0 +1 @@", "+x", "12\t"+token,
+		)},
 		{"a numbered line in a section after a lock file's excerpt", joinLines(
 			"### go.mod", "", "1\tmodule a", "", "## House rules", "", "12\t"+token,
 		)},

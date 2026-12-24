@@ -48,8 +48,8 @@ var (
 	headingRangeRE = regexp.MustCompile(`:\d+-\d+ \(.*\)$`)
 )
 
-// noNewline starts the line git writes after a last line that has no newline.
-const noNewline = `\ No newline`
+// noNewline is the line git writes after a last line that has no newline.
+const noNewline = `\ No newline at end of file`
 
 // positions returns the position of each of lines. A diff's lines may be
 // numbered or not. A header counts only outside a hunk, and a heading only
@@ -62,14 +62,14 @@ func positions(lines []string) []position {
 
 	var file string
 	// excerpt is set from a heading that names file to the end of the
-	// numbered lines under it.
+	// numbered lines under it, or to a hunk.
 	var excerpt bool
 	var h hunk
 	for i, l := range lines {
 		p := &out[i]
 
 		if header, ok := hunkheader.Parse(l); ok {
-			h = newHunk(header, lines[i+1:])
+			h, excerpt = newHunk(header, lines[i+1:]), false
 			// The text after its closing @@ is a line of the file.
 			*p = position{file: file, inFile: true, boundary: true}
 			continue
@@ -109,7 +109,7 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 	// unnumbered one ("       - x" in YAML), so the first line of the new
 	// version decides.
 	for _, l := range rest {
-		if strings.HasPrefix(l, noNewline) {
+		if l == noNewline {
 			// Never numbered.
 			continue
 		}
@@ -130,7 +130,7 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 // hunk adds it, or 0, and whether l is in the hunk. A line that isn't ends
 // the hunk, whatever its header's counts said: the diff was cut.
 func (h *hunk) next(l string) (int, bool) {
-	if strings.HasPrefix(l, noNewline) && h.newLine > 0 {
+	if l == noNewline && h.newLine > 0 {
 		// Git can write it after the hunk's counts are used up.
 		return 0, true
 	}
