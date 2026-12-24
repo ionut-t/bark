@@ -24,9 +24,10 @@ func Unquote(p string) (string, bool) {
 }
 
 // FromHeader reads a path as git prints it after "--- ", "+++ ",
-// "rename from " or "rename to ": quoted if it has unusual characters,
-// followed by a tab if it has a space, and with prefix, which is removed. It
-// is "" for /dev/null, and for a quoted path that can't be decoded.
+// "rename from ", "rename to " or "copy to ": quoted if it has unusual
+// characters, and with prefix, which is removed. After "--- " and "+++ ", a
+// path with a space is followed by a tab, which is dropped. It is "" for
+// /dev/null, and for a quoted path that can't be decoded.
 //
 // It doesn't cover the timestamp a plain `diff -u` puts after the tab.
 func FromHeader(p, prefix string) string {

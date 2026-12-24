@@ -97,6 +97,8 @@ func TestSectionPath(t *testing.T) {
 	assert.Equal(t, "gone.go", sectionPath("diff --git a/gone.go b/gone.go\ndeleted file mode 100644\n--- a/gone.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"))
 	assert.Equal(t, "img.png", sectionPath("diff --git a/img.png b/img.png\nnew file mode 100644\nBinary files /dev/null and b/img.png differ\n"))
 	assert.Equal(t, "new.go", sectionPath("diff --git a/old.go b/new.go\nsimilarity index 100%\nrename from old.go\nrename to new.go\n"))
+	// A copy with no hunks, where the header alone reads as "name.go ...".
+	assert.Equal(t, "café.go", sectionPath("diff --git a/old b/name.go \"b/caf\\303\\251.go\"\nsimilarity index 100%\ncopy from old b/name.go\ncopy to \"caf\\303\\251.go\"\n"))
 	assert.Equal(t, "café.go", sectionPath("diff --git \"a/caf\\303\\251.go\" \"b/caf\\303\\251.go\"\n--- \"a/caf\\303\\251.go\"\n+++ \"b/caf\\303\\251.go\"\n@@ -0,0 +1 @@\n+x\n"))
 	assert.Empty(t, sectionPath("diff --git a\n+1\n"))
 }

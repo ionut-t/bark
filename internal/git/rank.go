@@ -89,16 +89,18 @@ func generated(section string) bool {
 // the new path, or the old one for a deleted file. It is "" if the section
 // doesn't say.
 func sectionPath(section string) string {
-	var header, renamed, old string
+	var header, to, old string
 	for line := range strings.Lines(section) {
 		line = strings.TrimSuffix(line, "\n")
 		switch {
 		case strings.HasPrefix(line, "@@"):
-			return pathOr(renamed, old, header)
+			return pathOr(to, old, header)
 		case strings.HasPrefix(line, fileHeader):
 			header = headerPath(strings.TrimPrefix(line, fileHeader))
 		case strings.HasPrefix(line, "rename to "):
-			renamed = gitpath.FromHeader(strings.TrimPrefix(line, "rename to "), "")
+			to = gitpath.FromHeader(strings.TrimPrefix(line, "rename to "), "")
+		case strings.HasPrefix(line, "copy to "):
+			to = gitpath.FromHeader(strings.TrimPrefix(line, "copy to "), "")
 		case strings.HasPrefix(line, "--- "):
 			old = gitpath.FromHeader(strings.TrimPrefix(line, "--- "), "a/")
 		case strings.HasPrefix(line, "+++ "):
@@ -107,7 +109,8 @@ func sectionPath(section string) string {
 			}
 		}
 	}
-	return pathOr(renamed, old, header)
+
+	return pathOr(to, old, header)
 }
 
 // pathOr returns the first of paths that isn't "".
