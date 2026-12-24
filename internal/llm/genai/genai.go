@@ -1,6 +1,7 @@
 package genai
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,7 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 		var usage *llm.Usage
 		var end ending
 		var truncated, answered bool
+		var streamErr error
 		for resp, err := range stream {
 			select {
 			case <-ctx.Done():
@@ -112,8 +114,8 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 			}
 
 			if err != nil {
-				errChan <- err
-				return
+				streamErr = err
+				break
 			}
 
 			if resp.UsageMetadata != nil {
@@ -134,7 +136,7 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 				if chunk.Content == "" && chunk.Reasoning == "" {
 					continue
 				}
-				answered = answered || chunk.Content != ""
+				answered = answered || strings.TrimSpace(chunk.Content) != ""
 
 				// Send response, but also watch for cancellation
 				select {
@@ -146,7 +148,7 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 			}
 		}
 
-		// Sent before an error too: the call is billed without an answer.
+		// Sent before an error too: a failed call can still be billed.
 		if usage != nil || truncated {
 			select {
 			case out <- llm.Response{Usage: usage, Truncated: truncated, Time: time.Now()}:
@@ -157,14 +159,19 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 		}
 
 		switch {
-		case end.finish != "" && answered:
-		case ctx.Err() != nil:
-			errChan <- ctx.Err()
+		case streamErr != nil:
+			errChan <- streamErr
 		case end.finish == "" && end.block == "":
+			if ctx.Err() != nil {
+				errChan <- ctx.Err()
+				return
+			}
 			// The SDK takes a connection that closes early for the end.
 			errChan <- errEndedEarly
 		default:
-			errChan <- end.noAnswer()
+			if err := end.check(answered); err != nil {
+				errChan <- err
+			}
 		}
 	}()
 
@@ -195,22 +202,18 @@ func (g *GenAI) Generate(ctx context.Context, system, prompt string) (llm.Respon
 		}
 	}
 
-	resp := llm.Response{
+	var end ending
+	end.read(result)
+
+	// All of it is returned with an error too: it may say why there's no
+	// answer, as when the model reached its output limit thinking.
+	return llm.Response{
 		Content:   text.String(),
 		Reasoning: reasoning.String(),
 		Time:      time.Now(),
 		Usage:     usageOf(result.UsageMetadata),
 		Truncated: atLimit(result),
-	}
-	if resp.Content == "" {
-		// The thinking and usage are kept: they may say why there's no
-		// answer, as when the model reached its output limit thinking.
-		var end ending
-		end.read(result)
-		return resp, end.noAnswer()
-	}
-
-	return resp, nil
+	}, end.check(strings.TrimSpace(text.String()) != "")
 }
 
 // errEndedEarly is a stream that closed before Gemini gave a finish reason
@@ -227,41 +230,56 @@ type ending struct {
 // read takes the reasons resp gives. A stream can give them in any of its
 // chunks, so one without them leaves e as it was.
 func (e *ending) read(resp *genai.GenerateContentResponse) {
-	if len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason != "" {
-		e.finish = resp.Candidates[0].FinishReason
+	if c := candidate(resp); c != nil && c.FinishReason != "" && c.FinishReason != genai.FinishReasonUnspecified {
+		e.finish = c.FinishReason
 	}
 	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
 		e.block = resp.PromptFeedback.BlockReason
 	}
 }
 
-// noAnswer is the error for a response that ended without an answer.
-func (e *ending) noAnswer() error {
-	if e.block != "" {
+// check returns an error unless the response ended with an answer that is
+// whole, or cut only at the output limit, which Truncated reports. answered
+// says whether it had any text.
+func (e *ending) check(answered bool) error {
+	finish := cmp.Or(string(e.finish), "none")
+
+	switch {
+	case e.block != "":
 		return fmt.Errorf("gemini blocked the prompt: %s", e.block)
+	case !answered:
+		return fmt.Errorf("no text in gemini response (finish reason: %s)", finish)
+	case e.finish != "" && e.finish != genai.FinishReasonStop && e.finish != genai.FinishReasonMaxTokens:
+		return fmt.Errorf("gemini stopped before the end of its answer (finish reason: %s)", finish)
 	}
 
-	finish := string(e.finish)
-	if finish == "" {
-		finish = "none"
+	return nil
+}
+
+// candidate returns resp's first candidate, or nil without one.
+func candidate(resp *genai.GenerateContentResponse) *genai.Candidate {
+	if len(resp.Candidates) == 0 {
+		return nil
 	}
 
-	return fmt.Errorf("no text in gemini response (finish reason: %s)", finish)
+	return resp.Candidates[0]
 }
 
 // parts returns the parts of resp's first candidate, without null ones.
 func parts(resp *genai.GenerateContentResponse) []*genai.Part {
-	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
+	c := candidate(resp)
+	if c == nil || c.Content == nil {
 		return nil
 	}
 
-	return slices.DeleteFunc(resp.Candidates[0].Content.Parts, func(p *genai.Part) bool { return p == nil })
+	return slices.DeleteFunc(c.Content.Parts, func(p *genai.Part) bool { return p == nil })
 }
 
 // atLimit says whether the answer stopped because it reached the output
 // token limit.
 func atLimit(resp *genai.GenerateContentResponse) bool {
-	return len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason == genai.FinishReasonMaxTokens
+	c := candidate(resp)
+	return c != nil && c.FinishReason == genai.FinishReasonMaxTokens
 }
 
 // usageOf converts Gemini's usage, or returns nil without one. The prompt

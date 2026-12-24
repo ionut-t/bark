@@ -225,6 +225,11 @@ func TestNoAnswerIsAnError(t *testing.T) {
 			body:    `{"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],` + testUsage + `}`,
 			wantErr: "no text in gemini response (finish reason: STOP)",
 		},
+		{
+			name:    "only blank text",
+			body:    `{"candidates":[{"content":{"parts":[{"text":" \n"}]},"finishReason":"STOP"}],` + testUsage + `}`,
+			wantErr: "no text in gemini response (finish reason: STOP)",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -237,7 +242,7 @@ func TestNoAnswerIsAnError(t *testing.T) {
 			require.EqualError(t, genErr, tt.wantErr)
 			require.EqualError(t, streamErr, tt.wantErr)
 			for _, resp := range []llm.Response{generated, streamed} {
-				assert.Empty(t, resp.Content)
+				assert.Empty(t, strings.TrimSpace(resp.Content))
 				assert.Equal(t, tt.reasoning, resp.Reasoning)
 				assert.Equal(t, tt.truncated, resp.Truncated)
 				require.NotNil(t, resp.Usage)
@@ -253,8 +258,9 @@ func TestStreamWithoutFinishReasonIsAnError(t *testing.T) {
 	t.Parallel()
 
 	for name, body := range map[string]string{
-		"some text": `{"candidates":[{"content":{"parts":[{"text":"part"}]}}],` + testUsage + `}`,
-		"no text":   `{` + testUsage + `}`,
+		"some text":          `{"candidates":[{"content":{"parts":[{"text":"part"}]}}],` + testUsage + `}`,
+		"no text":            `{` + testUsage + `}`,
+		"unspecified reason": `{"candidates":[{"content":{"parts":[{"text":"part"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}],` + testUsage + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -301,4 +307,56 @@ func TestPartsWithNothingToShowAreSkipped(t *testing.T) {
 	}
 	require.NoError(t, <-errc)
 	assert.Equal(t, []string{"answer"}, chunks)
+}
+
+// An answer Gemini stopped for any reason but its output limit is an error,
+// though some of its text arrived.
+func TestStoppedAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+
+	const wantErr = "gemini stopped before the end of its answer (finish reason: SAFETY)"
+
+	g := bodyClient(t, `{"candidates":[{"content":{"parts":[{"text":"part"}]},"finishReason":"SAFETY"}],`+testUsage+`}`)
+	resp, err := g.Generate(t.Context(), "", "prompt")
+	require.EqualError(t, err, wantErr)
+	assert.NotNil(t, resp.Usage)
+
+	g = bodyClient(t,
+		`{"candidates":[{"content":{"parts":[{"text":"part"}]}}]}`,
+		`{"candidates":[{"finishReason":"SAFETY"}],`+testUsage+`}`,
+	)
+	resp, err = collect(g.Stream(t.Context(), "", "prompt"))
+	require.EqualError(t, err, wantErr)
+	assert.Equal(t, "part", resp.Content)
+	assert.NotNil(t, resp.Usage)
+}
+
+// A stream that fails partway still reports the usage it was given.
+func TestStreamErrorKeepsUsage(t *testing.T) {
+	t.Parallel()
+
+	g := bodyClient(t,
+		`{"candidates":[{"content":{"parts":[{"text":"part"}]}}],`+testUsage+`}`,
+		`{"error":{"code":503,"message":"overloaded","status":"UNAVAILABLE"}}`,
+	)
+
+	resp, err := collect(g.Stream(t.Context(), "", "prompt"))
+	require.ErrorContains(t, err, "overloaded")
+	assert.Equal(t, "part", resp.Content)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, int64(15), resp.Usage.TotalTokens)
+}
+
+// The SDK passes a null candidate on as nil from Vertex AI, though not from
+// the Gemini API, so this reads the response itself.
+func TestNullCandidate(t *testing.T) {
+	t.Parallel()
+
+	resp := &genai.GenerateContentResponse{Candidates: []*genai.Candidate{nil}}
+
+	var end ending
+	end.read(resp)
+	assert.Empty(t, end.finish)
+	assert.Empty(t, parts(resp))
+	assert.False(t, atLimit(resp))
 }
