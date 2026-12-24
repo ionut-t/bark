@@ -129,6 +129,20 @@ func TestMaskPasswordThatStartsLikeAPlaceholder(t *testing.T) {
 	}
 }
 
+// Masking the token in a password doesn't leave the rest of it.
+func TestMaskPasswordAroundAMaskedSecret(t *testing.T) {
+	for _, scheme := range []string{"postgres", "https"} { // Bark's rule, Betterleaks'
+		once, _ := Mask(scheme + "://app:S3cur3P4ss-" + ghToken + "@api.acme.io/app")
+		if strings.Contains(once, "S3cur3P4ss") || strings.Contains(once, ghToken) {
+			t.Errorf("Mask() = %q, left part of the password", once)
+		}
+
+		if twice, matches := Mask(once); twice != once || len(matches) != 0 {
+			t.Errorf("Mask(%q) = %q, %+v; want it unchanged", once, twice, matches)
+		}
+	}
+}
+
 func TestMaskLeavesPlaceholderPasswords(t *testing.T) {
 	for _, password := range []string{
 		"${DB_PASSWORD}",

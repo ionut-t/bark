@@ -25,6 +25,9 @@ const highConfidence = "high"
 // skipRules are Betterleaks rules whose matches aren't secrets.
 var skipRules = map[string]bool{"generic-username": true}
 
+// urlPasswordRule is the Betterleaks rule whose match is a URL's password.
+const urlPasswordRule = "generic-credential-uri"
+
 // quiet discards Betterleaks' logs; Bark warns about what it masks itself.
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -117,8 +120,9 @@ func maskFinding(lines []string, at []position, f report.Finding, matches *[]Mat
 	case strings.TrimSpace(secret) == "", skipRules[f.RuleID]:
 		return
 	// Bark's own rules masked it first, and the placeholder is in a URL
-	// or after a name that Betterleaks takes for a secret.
-	case Masked(secret):
+	// or after a name that Betterleaks takes for a secret. In a URL's
+	// password, what's around the placeholder is secret too.
+	case Masked(secret) && f.RuleID != urlPasswordRule:
 		return
 	// The docs' "password", or one filled in at runtime.
 	case generic && isPlaceholderPassword(secret):

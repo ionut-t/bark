@@ -127,6 +127,18 @@ func TestMaskBetterleaksGenericPlaceholders(t *testing.T) {
 	}
 }
 
+// A URL whose password Bark's rule masked keeps its host, even as the value of
+// a name that Betterleaks takes for a secret's.
+func TestMaskBetterleaksKeepsTextAroundAMaskedSecret(t *testing.T) {
+	in := `password = "postgres://app:` + dbPassword + `@db/app"`
+	want := `password = "postgres://app:[REDACTED:database-password]@db/app"`
+
+	got, matches := Mask(in)
+	if got != want || len(matches) != 1 {
+		t.Errorf("Mask(%q) = %q, %+v; want %q and one match", in, got, matches, want)
+	}
+}
+
 func TestMaskBetterleaksLeavesUsernames(t *testing.T) {
 	in := `username = "deploy-bot-7Qx2"`
 	if got, matches := Mask(in); got != in || len(matches) != 0 {

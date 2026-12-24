@@ -42,6 +42,13 @@ func TestMaskAfterLinesThatLookLikeHeaders(t *testing.T) {
 			"diff --git a/go.sum b/go.sum", "--- a/go.sum", "+++ b/go.sum",
 			"@@ -0,0 +1 @@", "+x", "12\t"+token,
 		)},
+		{"a backslash line after a lock file's diff", joinLines(
+			"diff --git a/go.sum b/go.sum", "--- a/go.sum", "+++ b/go.sum",
+			"@@ -0,0 +1 @@", "+x", `\`+token,
+		)},
+		{"a numbered line in a section after a lock file's excerpt", joinLines(
+			"### go.mod", "", "1\tmodule a", "", "## House rules", "", "12\t"+token,
+		)},
 		{"prose after a lock file's excerpt", joinLines("### go.mod", "", "1\tmodule a", "", token)},
 	}
 	for _, tt := range tests {
@@ -122,6 +129,7 @@ func TestMaskNamesTheFile(t *testing.T) {
 		{"### my dir/a.go:10-14 (definition of (*T).F)\n\n10\t", "my dir/a.go"},
 		{"### node_modules/x/index.d.ts (declaration of f in x 1.2.3)\n\n", "node_modules/x/index.d.ts"},
 		{"### File: src/a.go\n```go\n", "src/a.go"},
+		{"### File: docs/design (draft)\n```text\n", "docs/design (draft)"},
 		{"diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -0,0 +1 @@\n+", "a.go"},
 	}
 	for _, tt := range tests {

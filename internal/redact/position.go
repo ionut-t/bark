@@ -39,12 +39,17 @@ var (
 	// and removedLineRE one it didn't, as it's removed.
 	numberedLineRE = regexp.MustCompile(`^ *\d+ (?:[+ ]|\r?$)`)
 	removedLineRE  = regexp.MustCompile(`^ {7}-`)
-	// excerptLineRE matches a line of a file's excerpt or of related code.
+	// excerptLineRE matches a line of a file's excerpt or of related code,
+	// and excerptGapRE what the check writes between them.
 	excerptLineRE = regexp.MustCompile(`^\d+\t`)
+	excerptGapRE  = regexp.MustCompile(`^(?:|\.\.\.|\(\d+ lines; .*\))$`)
 	// headingRangeRE matches the end of a heading of related code,
 	// "path:start-end (label)".
 	headingRangeRE = regexp.MustCompile(`:\d+-\d+ \(.*\)$`)
 )
+
+// noNewline starts the line git writes after a last line that has no newline.
+const noNewline = `\ No newline`
 
 // positions returns the position of each of lines. A diff's lines may be
 // numbered or not. A header counts only outside a hunk, and a heading only
@@ -56,8 +61,9 @@ func positions(lines []string) []position {
 	out := make([]position, len(lines))
 
 	var file string
-	// headed is set when a heading named file, not a diff's header.
-	var headed bool
+	// excerpt is set from a heading that names file to the end of the
+	// numbered lines under it.
+	var excerpt bool
 	var h hunk
 	for i, l := range lines {
 		p := &out[i]
@@ -75,11 +81,12 @@ func positions(lines []string) []position {
 		}
 
 		if f, ok := fileHeader(l); ok {
-			file, headed, p.boundary = f, false, true
+			file, excerpt, p.boundary = f, false, true
 		} else if f, ok := fileHeading(lines, i); ok {
-			file, headed, p.boundary = f, true, true
+			file, excerpt, p.boundary = f, true, true
 		} else {
-			p.inFile = headed && excerptLineRE.MatchString(l)
+			p.inFile = excerpt && excerptLineRE.MatchString(l)
+			excerpt = p.inFile || excerpt && excerptGapRE.MatchString(l)
 		}
 		p.file = file
 	}
@@ -102,8 +109,8 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 	// unnumbered one ("       - x" in YAML), so the first line of the new
 	// version decides.
 	for _, l := range rest {
-		if strings.HasPrefix(l, `\`) {
-			// "\ No newline at end of file" is never numbered.
+		if strings.HasPrefix(l, noNewline) {
+			// Never numbered.
 			continue
 		}
 		if !removedLineRE.MatchString(l) {
@@ -123,8 +130,8 @@ func newHunk(header hunkheader.Header, rest []string) hunk {
 // hunk adds it, or 0, and whether l is in the hunk. A line that isn't ends
 // the hunk, whatever its header's counts said: the diff was cut.
 func (h *hunk) next(l string) (int, bool) {
-	if strings.HasPrefix(l, `\`) && h.newLine > 0 {
-		// "\ No newline at end of file", also after the last line.
+	if strings.HasPrefix(l, noNewline) && h.newLine > 0 {
+		// Git can write it after the hunk's counts are used up.
 		return 0, true
 	}
 
@@ -193,7 +200,9 @@ func fileHeading(lines []string, i int) (string, bool) {
 		return "", false
 	}
 
-	heading = strings.TrimPrefix(heading, "File: ")
+	if f, ok := strings.CutPrefix(heading, "File: "); ok {
+		return f, true
+	}
 	if loc := headingRangeRE.FindStringIndex(heading); loc != nil {
 		return heading[:loc[0]], true
 	}

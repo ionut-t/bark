@@ -94,11 +94,14 @@ var placeholderRE = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`%(?:\([^()]+\)|\[\d+\])?[-+# 0]?[a-zA-Z]`, // %s, %+v, %[1]s, %(name)s
 }, "|") + `)$`)
 
+// maskedRE matches a placeholder Mask wrote, or text that looks like one.
+var maskedRE = regexp.MustCompile(regexp.QuoteMeta(placeholderPrefix) + `[A-Za-z0-9_.-]+\]`)
+
 // isPlaceholderPassword reports whether a password, in a URL or found by
-// Betterleaks' generic rules, stands for one rather than being one, Mask's
-// own placeholders included.
+// Betterleaks' generic rules, stands for one rather than being one. One of
+// Mask's own placeholders does, but not with the rest of a password around it.
 func isPlaceholderPassword(p string) bool {
-	if placeholderRE.MatchString(p) || strings.Trim(p, "*x") == "" || Masked(p) {
+	if placeholderRE.MatchString(p) || strings.Trim(p, "*x") == "" || maskedRE.ReplaceAllString(p, "") == "" {
 		return true
 	}
 
