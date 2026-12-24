@@ -123,7 +123,7 @@ func escapeRespells(word string) bool {
 // Python's NFKC changes (see pyNFKC): prose (café) doesn't.
 func nfkcRespells(word string) bool {
 	for _, m := range identRunRe.FindAllString(word, -1) {
-		if name, ok := pyNFKC(m); ok && !isASCII(m) && name != m {
+		if name, ok := pyNFKC(m); ok && !imports.IsASCII(m) && name != m {
 			return true
 		}
 	}

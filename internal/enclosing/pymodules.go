@@ -8,6 +8,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 )
 
 // Python module resolution: a name a file imports is looked up in the
@@ -15,6 +16,11 @@ import (
 // __init__.py re-exports and star imports, instead of by grep. That finds
 // the right class among several of the same name (a model, a schema and a
 // report row all called Project), and one imported under an alias.
+
+// pyKeywords are Python's keywords and soft keywords.
+var pyKeywords = sets.Of("False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+	"def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+	"nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type", "_")
 
 // isPyValue reports whether n, an identifier, is used as a value: not the
 // attribute of x.attr or the name of a keyword argument.
@@ -295,7 +301,7 @@ func pySpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 		return "", false, false
 	}
 	text := n.Text(src)
-	if isASCII(text) {
+	if imports.IsASCII(text) {
 		return "", false, false
 	}
 	name, ok = pyNFKC(text)
@@ -339,19 +345,4 @@ func pyNFKC(s string) (string, bool) {
 		}
 	}
 	return strings.ReplaceAll(name, "\u034f", ""), true
-}
-
-// pyKeywords are Python's keywords and soft keywords.
-var pyKeywords = set("False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
-	"def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
-	"nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type", "_")
-
-// isASCII reports whether s is all ASCII.
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }

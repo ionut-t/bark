@@ -11,6 +11,7 @@ import (
 	"github.com/odvcencio/gotreesitter"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 )
 
 // Receiver types: a method call x.M() is looked up by name, so it can match
@@ -30,6 +31,28 @@ import (
 // variable, an untyped parameter) still hides the outer name: the receiver
 // is unknown. Declarations at the top of a file aren't recorded: anything
 // may change them.
+
+// funcScopes are the nodes whose parameters and function-scoped variables
+// (a TypeScript var, any Python local) belong to them, by family.
+var funcScopes = map[string]map[string]bool{
+	famJS: sets.Of("function_declaration", "function_expression", "function", "arrow_function", "method_definition",
+		"generator_function_declaration", "generator_function"),
+	famPython: sets.Of("function_definition", "lambda"),
+}
+
+// blockScopes are the other nodes whose end ends a variable declared in
+// them: TypeScript blocks, and the statements whose headers declare
+// variables.
+var blockScopes = map[string]map[string]bool{
+	famJS: sets.Of("statement_block", "for_statement", "for_in_statement", "switch_body", "catch_clause", "class_body"),
+}
+
+// pyComprehensions are the Python nodes whose for clauses' variables are
+// their own.
+var pyComprehensions = sets.Of("list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression")
+
+// pyAnyModules are the Python modules whose Any or object is any type.
+var pyAnyModules = sets.Of("typing", "typing_extensions", "builtins")
 
 // pos is a line and a column, both from 1. A column of 0 takes in its whole
 // line.
@@ -111,21 +134,6 @@ type binding struct {
 	pyDotted bool
 	// pyDel reports a Python del, which unbinds the name: no other value.
 	pyDel bool
-}
-
-// funcScopes are the nodes whose parameters and function-scoped variables
-// (a TypeScript var, any Python local) belong to them, by family.
-var funcScopes = map[string]map[string]bool{
-	famJS: set("function_declaration", "function_expression", "function", "arrow_function", "method_definition",
-		"generator_function_declaration", "generator_function"),
-	famPython: set("function_definition", "lambda"),
-}
-
-// blockScopes are the other nodes whose end ends a variable declared in
-// them: TypeScript blocks, and the statements whose headers declare
-// variables.
-var blockScopes = map[string]map[string]bool{
-	famJS: set("statement_block", "for_statement", "for_in_statement", "switch_body", "catch_clause", "class_body"),
 }
 
 // enclosingScope returns the scope a name n declares belongs to: the
@@ -469,10 +477,6 @@ func (f *parsedFile) assign(names []string, n *node) {
 		f.assigns[name] = append(f.assigns[name], startPos(n))
 	}
 }
-
-// pyComprehensions are the Python nodes whose for clauses' variables are
-// their own.
-var pyComprehensions = set("list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression")
 
 func readPyBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Language, src []byte) {
 	// A module-level binding: recorded apart, as a variable of the module
@@ -1277,9 +1281,6 @@ func (r *related) outside(t ref) bool {
 	}
 	return false
 }
-
-// pyAnyModules are the Python modules whose Any or object is any type.
-var pyAnyModules = set("typing", "typing_extensions", "builtins")
 
 // declaresType reports whether f declares a type named name at its top.
 func (f *parsedFile) declaresType(name string) bool {

@@ -33,7 +33,7 @@ func matchedDismissedPoints(files map[string]bool, prior []findings.Finding) []f
 		return nil
 	}
 
-	key := func(p findings.Finding) string { return p.File + "\x00" + strings.ToLower(oneLine(p.Title)) }
+	key := func(p findings.Finding) string { return p.File + "\x00" + strings.ToLower(findings.OneLine(p.Title)) }
 	dismissedKeys := map[string]bool{}
 	for _, p := range prior {
 		if p.Dismissed != "" && files[p.File] {

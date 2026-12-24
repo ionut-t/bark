@@ -101,6 +101,34 @@ func TestSectionPath(t *testing.T) {
 	assert.Empty(t, sectionPath("diff --git a\n+1\n"))
 }
 
+// The paths git quotes, and the ones it can't have written.
+func TestSectionPath_Quoting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		plus string
+		want string
+	}{
+		{name: "every short escape", plus: `"b/\a\b\t\n\v\f\r\"\\.go"`, want: "\a\b\t\n\v\f\r\"\\.go"},
+		{name: "octal bytes that aren't UTF-8", plus: `"b/\377\001.go"`, want: "\xff\x01.go"},
+		{name: "quoted, then a tab", plus: "\"b/caf\\303\\251 x.go\"\t", want: "caf\u00e9 x.go"},
+		{name: "only one tab is dropped", plus: "b/x.go\t\t", want: "x.go\t"},
+		{name: "another prefix is kept", plus: "new/x.go", want: "new/x.go"},
+		{name: "a quote that doesn't close falls back to the header", plus: `"b/x.go`, want: "header.go"},
+		{name: "a bad escape falls back to the header", plus: `"b/\q.go"`, want: "header.go"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			section := "diff --git a/header.go b/header.go\n--- /dev/null\n+++ " + tt.plus + "\n@@ -0,0 +1 @@\n+x\n"
+			assert.Equal(t, tt.want, sectionPath(section))
+		})
+	}
+}
+
 // A diff over its limit keeps code first, then tests, docs, fixtures and
 // generated files, whatever order the diff has them in.
 func TestTruncateDiffRanksFiles(t *testing.T) {

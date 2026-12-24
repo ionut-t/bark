@@ -346,7 +346,7 @@ func Prompt(in Input, fs []findings.Finding) string {
 			if p.Dismissed != "" {
 				dismissed = " (dismissed on this pull request: won't fix)"
 			}
-			fmt.Fprintf(&b, "%d. `%s` %s: %s%s\n", i+1, location(p), oneLine(p.Title), findings.FirstSentence(p.Body), dismissed)
+			fmt.Fprintf(&b, "%d. `%s` %s: %s%s\n", i+1, location(p), findings.OneLine(p.Title), findings.FirstSentence(p.Body), dismissed)
 		}
 	}
 
@@ -425,7 +425,7 @@ func priorPoints(prior []findings.Finding) []findings.Finding {
 // priorKey identifies a point raised before: the same file and title, in
 // any case, is one point.
 func priorKey(p findings.Finding) string {
-	return p.File + "\x00" + strings.ToLower(oneLine(p.Title))
+	return p.File + "\x00" + strings.ToLower(findings.OneLine(p.Title))
 }
 
 // raisedBeforeRe matches the start of a drop reason that names the point
@@ -951,7 +951,7 @@ func (in Input) evidence(fs []findings.Finding) corpus {
 // before, going by its verdict (see Apply). code is what the verdict's
 // evidence is looked up in.
 func repeatOutcome(finding findings.Finding, verdict Verdict, point findings.Finding, code corpus) Outcome {
-	name := fmt.Sprintf("%s (`%s`)", oneLine(point.Title), location(point))
+	name := fmt.Sprintf("%s (`%s`)", findings.OneLine(point.Title), location(point))
 	if point.Dismissed != "" {
 		return Outcome{Finding: finding, Reason: verdict.Reason, Dismissed: name}
 	}

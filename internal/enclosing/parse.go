@@ -10,9 +10,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
+
+// substitutions are the code inside a string: an f-string's {value} and
+// a format specifier's nested {width}, a template's ${value}.
+var substitutions = sets.Of("interpolation", "format_expression", "template_substitution")
+
+// varBlocks are the TypeScript nodes a var declared in them outlives: it
+// belongs to the function, namespace, static block or module around them.
+var varBlocks = sets.Of("statement_block", "if_statement", "else_clause", "for_statement", "for_in_statement",
+	"while_statement", "do_statement", "try_statement", "catch_clause", "finally_clause", "switch_statement",
+	"switch_body", "switch_case", "switch_default", "labeled_statement", "with_statement")
 
 // spec describes what Related looks for in one language.
 type spec struct {
@@ -50,14 +61,6 @@ var (
 	qualifierFields = []string{"operand", "object", "package", "path", "value"}
 )
 
-func set(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
-}
-
 var jsSpec = spec{
 	family: famJS,
 	globs:  []string{"*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"},
@@ -80,8 +83,8 @@ var jsSpec = spec{
 		"call_expression": "function", "new_expression": "constructor",
 		"jsx_opening_element": "name", "jsx_self_closing_element": "name",
 	},
-	signatures: set("method_signature", "abstract_method_signature"),
-	builtins: set("require", "log", "push", "map", "filter", "then", "catch", "toString", "parseInt", "String", "Number", "Error", "Promise", "Array", "Object", "Map", "Set",
+	signatures: sets.Of("method_signature", "abstract_method_signature"),
+	builtins: sets.Of("require", "log", "push", "map", "filter", "then", "catch", "toString", "parseInt", "String", "Number", "Error", "Promise", "Array", "Object", "Map", "Set",
 		// Types from the language, the DOM, RxJS and Angular.
 		"Record", "Partial", "Required", "Readonly", "ReadonlyArray", "Pick", "Omit", "Exclude", "Extract", "NonNullable",
 		"ReturnType", "Parameters", "InstanceType", "Awaited", "PromiseLike", "Iterable", "AsyncIterable", "Date", "RegExp",
@@ -101,8 +104,8 @@ var specs = map[string]spec{
 			"type_alias":           {isType: true, outer: "type_declaration"},
 		},
 		calls:      map[string]string{"call_expression": "function", "composite_literal": "type"},
-		signatures: set("method_elem", "method_spec"),
-		builtins: set("append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make",
+		signatures: sets.Of("method_elem", "method_spec"),
+		builtins: sets.Of("append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make",
 			"max", "min", "new", "panic", "print", "println", "real", "recover",
 			"bool", "byte", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
 			"rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any",
@@ -116,7 +119,7 @@ var specs = map[string]spec{
 			"class_definition":    {isType: true},
 		},
 		calls: map[string]string{"call": "function"},
-		builtins: set("print", "len", "str", "int", "float", "list", "dict", "set", "tuple", "range", "isinstance", "super", "open", "append", "format", "get", "join",
+		builtins: sets.Of("print", "len", "str", "int", "float", "list", "dict", "set", "tuple", "range", "isinstance", "super", "open", "append", "format", "get", "join",
 			"bool", "bytes", "object", "type", "None", "self", "cls", "Exception", "ValueError", "TypeError", "KeyError",
 			// typing, pydantic, dataclasses and SQLAlchemy.
 			"Any", "Optional", "Union", "List", "Dict", "Set", "Tuple", "Type", "Literal", "Annotated", "Callable", "ClassVar",
@@ -136,8 +139,8 @@ var specs = map[string]spec{
 			"type_item":     {isType: true},
 		},
 		calls:      map[string]string{"call_expression": "function", "struct_expression": "name"},
-		signatures: set("function_signature_item"),
-		builtins: set("new", "clone", "unwrap", "expect", "into", "from", "to_string", "iter", "map", "collect", "Some", "Ok", "Err", "Box", "Vec", "String",
+		signatures: sets.Of("function_signature_item"),
+		builtins: sets.Of("new", "clone", "unwrap", "expect", "into", "from", "to_string", "iter", "map", "collect", "Some", "Ok", "Err", "Box", "Vec", "String",
 			"Option", "Result", "Self", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Arc", "Rc", "RefCell", "Cell",
 			"Mutex", "RwLock", "Cow", "PhantomData", "Default", "Debug", "Clone", "Display"),
 	},
@@ -464,7 +467,7 @@ func parse(p string, src []byte) *parsedFile {
 	switch {
 	case sp.family == famJS && bytes.Contains(src, []byte(`\u`)):
 		spell = func(n *node) (string, bool, bool) { return tsSpelling(n, lang, src) }
-	case sp.family == famPython && !isASCII(string(src)):
+	case sp.family == famPython && !imports.IsASCII(string(src)):
 		spell = func(n *node) (string, bool, bool) { return pySpelling(n, lang, src) }
 	}
 	var written []string
@@ -721,10 +724,6 @@ const (
 	textString
 )
 
-// substitutions are the code inside a string: an f-string's {value} and
-// a format specifier's nested {width}, a template's ${value}.
-var substitutions = set("interpolation", "format_expression", "template_substitution")
-
 // markText records bytes [start, end) of the file, whose lines start at
 // lineStarts, as text.
 func (f *parsedFile) markText(lineStarts []int, start, end int) {
@@ -847,12 +846,6 @@ func objectOwner(obj *gotreesitter.Node, lang *gotreesitter.Language, src []byte
 	}
 	return ""
 }
-
-// varBlocks are the TypeScript nodes a var declared in them outlives: it
-// belongs to the function, namespace, static block or module around them.
-var varBlocks = set("statement_block", "if_statement", "else_clause", "for_statement", "for_in_statement",
-	"while_statement", "do_statement", "try_statement", "catch_clause", "finally_clause", "switch_statement",
-	"switch_body", "switch_case", "switch_default", "labeled_statement", "with_statement")
 
 // varStatement returns the outermost statement around the TypeScript
 // declaration n that n's bindings are visible after: for a var in blocks,

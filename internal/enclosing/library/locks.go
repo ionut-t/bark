@@ -12,17 +12,10 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
 	"github.com/pelletier/go-toml/v2"
 )
-
-func set(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
-}
 
 // Lockfiles: which versions of npm and Python packages the head of the
 // change pins. Library code read from node_modules or a Python
@@ -40,7 +33,11 @@ var (
 // dependencyFiles are the files whose added lines name packages the change
 // adds or re-pins: lockfiles and manifests, and requirements files (see
 // isRequirements).
-var dependencyFiles = set(append(append([]string{"package.json", "pyproject.toml", "Pipfile", "setup.cfg", "setup.py", "Cargo.toml", "Cargo.lock"}, npmLockfiles...), pyLockfiles...)...)
+var dependencyFiles = sets.Of(append(append([]string{"package.json", "pyproject.toml", "Pipfile", "setup.cfg", "setup.py", "Cargo.toml", "Cargo.lock"}, npmLockfiles...), pyLockfiles...)...)
+
+// jsonDependencyFiles are the dependency files that are JSON (bun.lock's
+// with trailing commas).
+var jsonDependencyFiles = sets.Of("package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "Pipfile.lock")
 
 // isDependencyFile reports whether p is a lockfile, a manifest or a
 // requirements file.
@@ -1099,10 +1096,6 @@ func cargoTomlDepEntries(src []byte) (entries map[string]cargoDepEntry, replace 
 	}
 	return entries, replace, true
 }
-
-// jsonDependencyFiles are the dependency files that are JSON (bun.lock's
-// with trailing commas).
-var jsonDependencyFiles = set("package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "Pipfile.lock")
 
 // requirementChains gives each line of a requirement continued with \ the
 // requirement's first line.

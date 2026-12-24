@@ -150,4 +150,16 @@ func classOf(t *unicode.RangeTable) string {
 var identRe = regexp.MustCompile(`^` + IdentPat + `$`)
 
 // IsIdent reports whether s is an identifier, one letter included.
-func IsIdent(s string) bool { return identRe.MatchString(s) }
+func IsIdent(s string) bool {
+	return identRe.MatchString(s)
+}
+
+// IsASCII reports whether s is all ASCII.
+func IsASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}

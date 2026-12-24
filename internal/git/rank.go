@@ -4,8 +4,9 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+
+	"github.com/ionut-t/bark/v2/internal/gitpath"
 )
 
 // fileTier says how early a file's diff goes when a diff is cut to fit its
@@ -97,11 +98,11 @@ func sectionPath(section string) string {
 		case strings.HasPrefix(line, fileHeader):
 			header = headerPath(strings.TrimPrefix(line, fileHeader))
 		case strings.HasPrefix(line, "rename to "):
-			renamed = unquotePath(strings.TrimPrefix(line, "rename to "), "")
+			renamed = gitpath.FromHeader(strings.TrimPrefix(line, "rename to "), "")
 		case strings.HasPrefix(line, "--- "):
-			old = unquotePath(strings.TrimPrefix(line, "--- "), "a/")
+			old = gitpath.FromHeader(strings.TrimPrefix(line, "--- "), "a/")
 		case strings.HasPrefix(line, "+++ "):
-			if p := unquotePath(strings.TrimPrefix(line, "+++ "), "b/"); p != "" {
+			if p := gitpath.FromHeader(strings.TrimPrefix(line, "+++ "), "b/"); p != "" {
 				return p
 			}
 		}
@@ -119,24 +120,6 @@ func pathOr(paths ...string) string {
 	return ""
 }
 
-// unquotePath reads a path as git prints it after "--- ", "+++ " or
-// "rename to ": quoted if it has unusual characters, followed by a tab if
-// it has a space, and with prefix. It is "" for /dev/null.
-func unquotePath(p, prefix string) string {
-	p = strings.TrimSuffix(p, "\t")
-	if p == "/dev/null" {
-		return ""
-	}
-	if strings.HasPrefix(p, `"`) {
-		unquoted, err := strconv.Unquote(p)
-		if err != nil {
-			return ""
-		}
-		p = unquoted
-	}
-	return strings.TrimPrefix(p, prefix)
-}
-
 // headerPath reads the new path from what follows "diff --git ", for a
 // section with no "+++ " line (a binary file, a rename or mode change with
 // no content change). It is "" if it can't tell.
@@ -144,7 +127,7 @@ func headerPath(rest string) string {
 	if strings.HasPrefix(rest, `"`) {
 		// Both paths quoted, or only the old one: the new path is the last.
 		if i := strings.LastIndex(rest, ` "b/`); i >= 0 {
-			return unquotePath(rest[i+1:], "b/")
+			return gitpath.FromHeader(rest[i+1:], "b/")
 		}
 		if i := strings.LastIndex(rest, " b/"); i >= 0 {
 			return rest[i+3:]
@@ -160,7 +143,7 @@ func headerPath(rest string) string {
 		}
 	}
 	if i := strings.LastIndex(rest, " b/"); i >= 0 {
-		return unquotePath(rest[i+1:], "b/")
+		return gitpath.FromHeader(rest[i+1:], "b/")
 	}
 	return ""
 }

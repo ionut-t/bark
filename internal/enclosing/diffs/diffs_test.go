@@ -473,3 +473,29 @@ func TestMovedFilesSections(t *testing.T) {
 		})
 	}
 }
+
+// A rename line's path is taken as it is: no tab, prefix or /dev/null is
+// read into it, and a quote that doesn't decode gives no path.
+func TestChangedFiles_RenameQuoting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		to   string
+		want map[string]bool
+	}{
+		{name: "every short escape", to: `"\a\b\t\n\v\f\r\"\\.go"`, want: map[string]bool{"\a\b\t\n\v\f\r\"\\.go": true}},
+		{name: "octal bytes that aren't UTF-8", to: `"\377\001.go"`, want: map[string]bool{"\xff\x01.go": true}},
+		{name: "a leading b/ is kept", to: "b/x.go", want: map[string]bool{"b/x.go": true}},
+		{name: "a tab is kept", to: "x.go\t", want: map[string]bool{"x.go\t": true}},
+		{name: "a bad escape", to: `"\q.go"`, want: map[string]bool{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, ChangedFiles("diff --git a/old.go b/new.go\nrename from old.go\nrename to "+tt.to+"\n"))
+		})
+	}
+}

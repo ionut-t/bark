@@ -234,7 +234,7 @@ func markDismissed(recorded []findings.Finding, dismissed []dismissedComment, co
 		}
 		matched := false
 		for i, f := range recorded {
-			if f.File == d.comment.Path && strings.EqualFold(oneLine(f.Title), oneLine(title)) {
+			if f.File == d.comment.Path && strings.EqualFold(findings.OneLine(f.Title), findings.OneLine(title)) {
 				matched = true
 				if recorded[i].Dismissed == "" {
 					recorded[i].Dismissed = d.how
@@ -249,8 +249,4 @@ func markDismissed(recorded []findings.Finding, dismissed []dismissedComment, co
 		}
 	}
 	return recorded
-}
-
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }

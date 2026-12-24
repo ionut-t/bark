@@ -110,7 +110,7 @@ const maxSentence = 240
 // is summed up where only a line fits: the points raised before that Bark's
 // check is shown, and the findings a posted review records.
 func FirstSentence(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = OneLine(s)
 	if i := strings.Index(s, ". "); i > 0 {
 		s = s[:i+1]
 	}
