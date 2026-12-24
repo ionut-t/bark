@@ -1,21 +1,24 @@
 package manifest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 var (
 	// PyHash is a Python distribution file's hash as a lockfile records it:
 	// sha256:….
 	PyHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-
-	// pnpmIntegrity is a pnpm-lock.yaml resolution's integrity.
-	pnpmIntegrity = regexp.MustCompile(`\bintegrity:\s*(?:"([^"]+)"|'([^']+)'|([^,}\s]+))`)
 
 	// pySeparators is a run of the separators PEP 503 treats as one when it
 	// normalizes a distribution's name.
@@ -198,177 +201,151 @@ func NPMLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
 	deps(lock.Dependencies, "", 0)
 }
 
+// pnpmLock is the part of a pnpm-lock.yaml document that pins packages.
+type pnpmLock struct {
+	Importers map[string]pnpmDeps
+	Packages  map[string]pnpmPackage
+	Snapshots map[string]pnpmPackage
+
+	// Without workspaces, versions 5 and 6 keep the only importer's
+	// dependencies at the root.
+	Root pnpmDeps `yaml:",inline"`
+}
+
+// pnpmPackage is an entry of a pnpm-lock.yaml's packages or snapshots.
+type pnpmPackage struct {
+	Resolution struct {
+		Integrity string
+	}
+	Dependencies         map[string]pnpmDep
+	OptionalDependencies map[string]pnpmDep `yaml:"optionalDependencies"`
+}
+
+// pnpmDeps are the dependency groups of a pnpm-lock.yaml importer.
+type pnpmDeps struct {
+	Dependencies         map[string]pnpmDep
+	DevDependencies      map[string]pnpmDep `yaml:"devDependencies"`
+	OptionalDependencies map[string]pnpmDep `yaml:"optionalDependencies"`
+}
+
+// pnpmDep is the version a pnpm-lock.yaml dependency resolves to, written
+// as is, or in an importer from version 6 on, beside its specifier.
+type pnpmDep struct {
+	Version string
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (d *pnpmDep) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		d.Version = node.Value
+		return nil
+	}
+
+	type fields pnpmDep // without this method
+	return node.Decode((*fields)(d))
+}
+
 // PnpmLockPins reads pnpm-lock.yaml's packages, snapshots and importers:
 // keys /name@version (version 6), name@version (9) or /name/version (5),
-// with any peer suffix after ( or _; a package's resolution line has its
+// with any peer suffix after ( or _; a package's resolution has its
 // integrity, importers (or v5/v6 root dependencies) map each importer's
 // direct node_modules path to its pinned version, and snapshots (v9) or
-// packages (v5/v6) record each package's direct dependency edges.
+// packages (v5/v6) record each package's direct dependency edges. A file
+// that isn't valid YAML, or not a lockfile's, pins nothing.
 func PnpmLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
-	section, key, curPkgKey := "", "", ""
-	var curDeps map[string]string
+	docs, err := pnpmDocuments(src)
+	if err != nil {
+		return
+	}
+
 	pkgDeps, snapDeps := map[string]map[string]string{}, map[string]map[string]string{}
-	importer, depGroup, depPkg := "", "", ""
-	pkgIndent, pkgSubIndent, importerIndent, depGroupIndent, depPkgIndent := 0, 0, 0, 0, 0
-	pkgSub := ""
-	flushPkg := func() {
-		if curPkgKey != "" && curDeps != nil {
-			switch section {
-			case "snapshots":
-				mergePnpmDeps(snapDeps, curPkgKey, curDeps)
-			case "packages":
-				mergePnpmDeps(pkgDeps, curPkgKey, curDeps)
-			}
-		}
-		key, curPkgKey, curDeps, pkgSub, pkgSubIndent = "", "", nil, "", 0
-	}
-	for line := range strings.SplitSeq(string(src), "\n") {
-		line = strings.TrimRight(line, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		in := len(line) - len(strings.TrimLeft(line, " \t"))
-		if in == 0 {
-			flushPkg()
-			k, _, ok := splitYAMLMapping(trimmed)
-			if ok {
-				section = unquoteYAMLKey(k)
-			} else {
-				section = unquoteYAMLKey(strings.TrimSuffix(trimmed, ":"))
-			}
-			importer, depGroup, depPkg = "", "", ""
-			pkgIndent, importerIndent, depGroupIndent, depPkgIndent = 0, 0, 0, 0
-			if section == "importers" {
-				lp.HasImporters = true
-			}
-			if isPnpmDepGroup(section) {
-				lp.HasImporters = true
-				importer, depGroup, depGroupIndent = ".", section, 0
-			}
-			continue
-		}
 
-		switch section {
-		case "packages", "snapshots":
-			if pkgIndent == 0 {
-				pkgIndent = in
-			}
-			if in > pkgIndent {
-				if section == "packages" && key != "" {
-					if m := pnpmIntegrity.FindStringSubmatch(line); m != nil {
-						val := m[1]
-						if val == "" {
-							val = m[2]
-						}
-						if val == "" {
-							val = m[3]
-						}
-						hs.Add(key, val)
-					}
-				}
-				if curDeps != nil {
-					if pkgSubIndent == 0 || in <= pkgSubIndent {
-						k, _, ok := splitYAMLMapping(trimmed)
-						sub := unquoteYAMLKey(k)
-						if ok && (sub == "dependencies" || sub == "optionalDependencies") {
-							pkgSub, pkgSubIndent = sub, in
-						} else {
-							pkgSub, pkgSubIndent = "", in
-						}
-					} else if pkgSub != "" {
-						if k, v, ok := splitYAMLMapping(trimmed); ok {
-							depName := unquoteYAMLKey(k)
-							depVer := cleanPnpmImporterVersion(unquoteYarn(v))
-							if prev, seen := curDeps[depName]; seen && prev != depVer {
-								curDeps[depName] = ""
-							} else {
-								curDeps[depName] = depVer
-							}
-						}
-					}
-				}
-				continue
-			}
-			flushPkg()
-			if in != pkgIndent {
-				continue
-			}
-			k, _, ok := splitYAMLMapping(trimmed)
-			if !ok {
-				continue
-			}
-			if name, version, ok := pnpmKey(k); ok {
-				ps.Add(name, version)
-				key = name + "@" + version
-				curPkgKey = name + "@" + NPMVersion(version)
-				curDeps = map[string]string{}
-			}
+	for _, doc := range docs {
+		addPnpmPackages(doc.Packages, pkgDeps, ps, hs)
+		addPnpmPackages(doc.Snapshots, snapDeps, ps, nil)
 
-		case "importers":
-			if importerIndent == 0 {
-				importerIndent = in
-			}
-			if in == importerIndent {
-				k, _, ok := splitYAMLMapping(trimmed)
-				if ok {
-					importer = path.Clean(unquoteYAMLKey(k))
-				} else {
-					importer = ""
-				}
-				depGroup, depPkg = "", ""
-				depGroupIndent, depPkgIndent = 0, 0
-				continue
-			}
-			if importer == "" {
-				continue
-			}
-			if depGroupIndent == 0 || in <= depGroupIndent {
-				k, _, ok := splitYAMLMapping(trimmed)
-				if ok && isPnpmDepGroup(unquoteYAMLKey(k)) {
-					depGroup, depGroupIndent = unquoteYAMLKey(k), in
-				} else {
-					depGroup, depGroupIndent = "", in
-				}
-				depPkg, depPkgIndent = "", 0
-				continue
-			}
-			fallthrough
+		for dir, deps := range doc.Importers {
+			deps.addPaths(path.Clean(dir), lp)
+		}
+		doc.Root.addPaths(".", lp)
 
-		case "dependencies", "devDependencies", "optionalDependencies":
-			if depGroup == "" {
-				continue
-			}
-			if depPkgIndent == 0 || in <= depPkgIndent {
-				k, v, ok := splitYAMLMapping(trimmed)
-				if !ok {
-					continue
-				}
-				depPkg, depPkgIndent = unquoteYAMLKey(k), in
-				if v = unquoteYarn(v); v != "" {
-					// pnpm v5: version directly on the dependency's line.
-					lp.Set(path.Join(importer, "node_modules", depPkg), cleanPnpmImporterVersion(v))
-					depPkg = ""
-				}
-				continue
-			}
-			if depPkg == "" {
-				continue
-			}
-			k, v, ok := splitYAMLMapping(trimmed)
-			if ok && unquoteYAMLKey(k) == "version" {
-				if v = unquoteYarn(v); v != "" {
-					lp.Set(path.Join(importer, "node_modules", depPkg), cleanPnpmImporterVersion(v))
-				}
-			}
+		if doc.Importers != nil || doc.Root.any() {
+			lp.HasImporters = true
 		}
 	}
-	flushPkg()
+
 	if len(snapDeps) > 0 {
 		lp.PkgDeps = snapDeps
 	} else if len(pkgDeps) > 0 {
 		lp.PkgDeps = pkgDeps
 	}
+}
+
+// pnpmDocuments decodes every YAML document of a pnpm-lock.yaml: pnpm can
+// put one for its own dependencies before the project's.
+func pnpmDocuments(src []byte) ([]pnpmLock, error) {
+	var docs []pnpmLock
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+
+	for {
+		var doc pnpmLock
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		docs = append(docs, doc)
+	}
+}
+
+// addPnpmPackages records the pins of pkgs, their integrity in hs unless
+// it is nil, and their dependency edges in edges.
+func addPnpmPackages(pkgs map[string]pnpmPackage, edges map[string]map[string]string, ps Pins, hs Hashes) {
+	// Sorted, so a package's hashes come in the same order every time.
+	for _, key := range slices.Sorted(maps.Keys(pkgs)) {
+		name, version, ok := pnpmKey(key)
+		if !ok {
+			continue
+		}
+
+		pkg := pkgs[key]
+		ps.Add(name, version)
+		if hs != nil {
+			hs.Add(name+"@"+version, pkg.Resolution.Integrity)
+		}
+
+		deps := map[string]string{}
+		for _, group := range []map[string]pnpmDep{pkg.Dependencies, pkg.OptionalDependencies} {
+			for dep, d := range group {
+				v := cleanPnpmImporterVersion(d.Version)
+				if prev, seen := deps[dep]; seen && prev != v {
+					v = ""
+				}
+				deps[dep] = v
+			}
+		}
+		mergePnpmDeps(edges, name+"@"+NPMVersion(version), deps)
+	}
+}
+
+// addPaths records the install path of each dependency of the importer in
+// dir.
+func (g pnpmDeps) addPaths(dir string, lp *LockPathPins) {
+	for _, group := range []map[string]pnpmDep{g.Dependencies, g.DevDependencies, g.OptionalDependencies} {
+		for name, d := range group {
+			if d.Version != "" {
+				lp.Set(path.Join(dir, "node_modules", name), cleanPnpmImporterVersion(d.Version))
+			}
+		}
+	}
+}
+
+// any reports whether g has a dependency group, even an empty one.
+func (g pnpmDeps) any() bool {
+	return g.Dependencies != nil || g.DevDependencies != nil || g.OptionalDependencies != nil
 }
 
 // mergePnpmDeps merges one snapshot/package entry's dependency map into
@@ -392,12 +369,6 @@ func mergePnpmDeps(dst map[string]map[string]string, pkgKey string, deps map[str
 	}
 }
 
-// isPnpmDepGroup reports whether s is the key of a dependency group of a
-// pnpm-lock.yaml importer.
-func isPnpmDepGroup(s string) bool {
-	return s == "dependencies" || s == "devDependencies" || s == "optionalDependencies"
-}
-
 // cleanPnpmImporterVersion extracts a plain registry version from a pnpm
 // importer's version field, stripping peer suffixes; returns "" for
 // aliases, links, or workspace/file/URL references.
@@ -411,56 +382,6 @@ func cleanPnpmImporterVersion(raw string) string {
 		return ""
 	}
 	return v
-}
-
-// splitYAMLMapping splits a YAML mapping line "key: val" (or "key:")
-// respecting single- and double-quoted keys.
-func splitYAMLMapping(s string) (key, val string, ok bool) {
-	if s == "" {
-		return "", "", false
-	}
-	if s[0] == '"' || s[0] == '\'' {
-		q := s[0]
-		for i := 1; i < len(s); i++ {
-			if q == '"' && s[i] == '\\' {
-				i++
-				continue
-			}
-			if s[i] == q {
-				if q == '\'' && i+1 < len(s) && s[i+1] == '\'' {
-					i++
-					continue
-				}
-				rest := strings.TrimLeft(s[i+1:], " \t")
-				if strings.HasPrefix(rest, ":") && (len(rest) == 1 || rest[1] == ' ' || rest[1] == '\t') {
-					return s[:i+1], strings.TrimSpace(rest[1:]), true
-				}
-				return "", "", false
-			}
-		}
-		return "", "", false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] == ':' && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t') {
-			return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:]), true
-		}
-	}
-	return "", "", false
-}
-
-// unquoteYAMLKey unquotes a single- or double-quoted YAML key.
-func unquoteYAMLKey(k string) string {
-	k = strings.TrimSpace(k)
-	if len(k) >= 2 && k[0] == '"' && k[len(k)-1] == '"' {
-		if u, err := strconv.Unquote(k); err == nil {
-			return u
-		}
-		return k[1 : len(k)-1]
-	}
-	if len(k) >= 2 && k[0] == '\'' && k[len(k)-1] == '\'' {
-		return strings.ReplaceAll(k[1:len(k)-1], "''", "'")
-	}
-	return k
 }
 
 // pnpmKey splits a pnpm-lock.yaml package key into name and version.
