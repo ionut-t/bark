@@ -22,138 +22,28 @@ import (
 )
 
 func configCmd(getCfg configFunc) *cobra.Command {
-	var (
-		editor            string
-		provider          string
-		model             string
-		maxDiffTokens     uint32
-		maxPromptTokens   uint32
-		maxDiffLines      uint32
-		contextEnrichment bool
-		structured        bool
-		checkFindings     bool
-		houseRules        bool
-		minSeverity       string
-		failOn            string
-		effort            string
-		timeout           string
-		migrate           bool
-	)
+	var opts configOpts
 
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Manage configuration",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if migrate {
+			if opts.migrate {
 				if err := migrateAlone(cmd.Flags()); err != nil {
 					return err
 				}
+
 				return migrateDirs(paths.System(), time.Now(), cmd.OutOrStdout())
 			}
 
 			cfg := getCfg()
-			flagsSet := false
-
-			if editor != "" {
-				if err := cfg.SetEditor(editor); err != nil {
-					return err
-				}
-				flagsSet = true
+			applied, err := opts.apply(cfg, cmd.Flags())
+			if err != nil {
+				return err
 			}
 
-			if provider != "" {
-				if err := cfg.SetLLMProvider(provider); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if model != "" {
-				if err := cfg.SetLLMModel(model); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("max-diff-tokens") {
-				if err := cfg.SetMaxDiffTokens(maxDiffTokens); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("max-prompt-tokens") {
-				if err := cfg.SetMaxPromptTokens(maxPromptTokens); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if anyChanged(cmd.Flags(), "max-diff-lines", config.MaxDiffLinesKey) {
-				if err := cfg.SetMaxDiffLines(maxDiffLines); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if anyChanged(cmd.Flags(), "context-enrichment", config.ContextEnrichmentKey) {
-				if err := cfg.SetContextEnrichment(contextEnrichment); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("structured-findings") {
-				if err := cfg.SetStructuredFindings(structured); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("check-findings") {
-				if err := cfg.SetCheckFindings(checkFindings); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("house-rules") {
-				if err := cfg.SetHouseRules(houseRules); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("min-severity") {
-				if err := cfg.SetMinSeverity(minSeverity); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("fail-on") {
-				if err := cfg.SetFailOn(failOn); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("effort") {
-				if err := cfg.SetEffort(effort); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if cmd.Flags().Changed("timeout") {
-				if err := cfg.SetLLMTimeout(timeout); err != nil {
-					return err
-				}
-				flagsSet = true
-			}
-
-			if !flagsSet {
+			if !applied {
 				return utils.OpenEditor(cfg.GetEditor(), cfg.Path())
 			}
 
@@ -161,31 +51,106 @@ func configCmd(getCfg configFunc) *cobra.Command {
 		},
 	}
 
-	flags := cmd.Flags()
-	flags.StringVarP(&editor, "editor", "e", "", "Set the editor to use for editing config")
-	flags.StringVarP(&provider, "provider", "p", "", "Set the LLM provider: "+strings.Join(config.SupportedProviders(), ", "))
-	flags.StringVarP(&model, "model", "m", "", "Set the LLM model")
-	flags.Uint32Var(&maxPromptTokens, "max-prompt-tokens", 0, fmt.Sprintf("Set the maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_PROMPT_TOKENS))
-	flags.Uint32Var(&maxDiffTokens, "max-diff-tokens", 0, fmt.Sprintf("Set the maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_DIFF_TOKENS))
-	flags.Uint32VarP(&maxDiffLines, "max-diff-lines", "d", 0, fmt.Sprintf("Set the maximum number of diff lines to include in the prompt (default: %d)", config.DEFAULT_MAX_DIFF_LINES))
+	opts.bindFlags(cmd.Flags())
+
+	return cmd
+}
+
+type configOpts struct {
+	editor            string
+	provider          string
+	model             string
+	maxDiffTokens     uint32
+	maxPromptTokens   uint32
+	maxDiffLines      uint32
+	contextEnrichment bool
+	structured        bool
+	checkFindings     bool
+	houseRules        bool
+	minSeverity       string
+	failOn            string
+	effort            string
+	timeout           string
+	migrate           bool
+}
+
+type flagApplier struct {
+	flags   *pflag.FlagSet
+	applied bool
+	err     error
+}
+
+func applyIf[T any](a *flagApplier, cond bool, val T, set func(T) error) {
+	if a.err != nil || !cond {
+		return
+	}
+
+	if a.err = set(val); a.err != nil {
+		return
+	}
+
+	a.applied = true
+}
+
+func applyFlag[T any](a *flagApplier, val T, set func(T) error, names ...string) {
+	applyIf(a, anyChanged(a.flags, names...), val, set)
+}
+
+func (o *configOpts) apply(cfg config.Config, flags *pflag.FlagSet) (bool, error) {
+	applier := flagApplier{flags: flags}
+
+	// An empty editor, provider or model counts as not passed.
+	applyIf(&applier, o.editor != "", o.editor, cfg.SetEditor)
+	applyIf(&applier, o.provider != "", o.provider, cfg.SetLLMProvider)
+	applyIf(&applier, o.model != "", o.model, cfg.SetLLMModel)
+
+	applyFlag(&applier, o.maxDiffTokens, cfg.SetMaxDiffTokens, "max-diff-tokens")
+	applyFlag(&applier, o.maxPromptTokens, cfg.SetMaxPromptTokens, "max-prompt-tokens")
+	applyFlag(&applier, o.maxDiffLines, cfg.SetMaxDiffLines, "max-diff-lines", config.MaxDiffLinesKey)
+	applyFlag(&applier, o.contextEnrichment, cfg.SetContextEnrichment, "context-enrichment", config.ContextEnrichmentKey)
+	applyFlag(&applier, o.structured, cfg.SetStructuredFindings, "structured-findings")
+	applyFlag(&applier, o.checkFindings, cfg.SetCheckFindings, "check-findings")
+	applyFlag(&applier, o.houseRules, cfg.SetHouseRules, "house-rules")
+	applyFlag(&applier, o.minSeverity, cfg.SetMinSeverity, "min-severity")
+	applyFlag(&applier, o.failOn, cfg.SetFailOn, "fail-on")
+	applyFlag(&applier, o.effort, cfg.SetEffort, "effort")
+	applyFlag(&applier, o.timeout, cfg.SetLLMTimeout, "timeout")
+
+	return applier.applied, applier.err
+}
+
+func (o *configOpts) bindFlags(flags *pflag.FlagSet) {
+	flags.StringVarP(&o.editor, "editor", "e", "", "Set the editor to use for editing config")
+	flags.StringVarP(&o.provider, "provider", "p", "", "Set the LLM provider: "+strings.Join(config.SupportedProviders(), ", "))
+	flags.StringVarP(&o.model, "model", "m", "", "Set the LLM model")
+
+	flags.Uint32Var(&o.maxPromptTokens, "max-prompt-tokens", 0, fmt.Sprintf("Set the maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_PROMPT_TOKENS))
+	flags.Uint32Var(&o.maxDiffTokens, "max-diff-tokens", 0, fmt.Sprintf("Set the maximum number of diff tokens to include in the prompt, estimated at 2.5 characters a token; 0 disables the limit (default: %d)", config.DEFAULT_MAX_DIFF_TOKENS))
+	flags.Uint32VarP(&o.maxDiffLines, "max-diff-lines", "d", 0, fmt.Sprintf("Set the maximum number of diff lines to include in the prompt (default: %d)", config.DEFAULT_MAX_DIFF_LINES))
 	deprecateDiffLimits(flags)
-	flags.BoolVar(&contextEnrichment, "context-enrichment", false, "Enable or disable enclosing-declaration context for reviews (default: false)")
-	flags.BoolVar(&structured, "structured-findings", false, "Enable or disable structured findings for reviews (default: false)")
-	flags.BoolVar(&houseRules, "house-rules", true, "Enable or disable reading the repository's house rules (house_rules_files) into reviews (default: true)")
-	flags.BoolVar(&checkFindings, "check-findings", true, "Enable or disable the second model call that checks structured findings against the code (default: true)")
-	flags.BoolVar(&migrate, migrateFlag, false, "Move Bark's files from ~/.bark to the XDG directories (~/.config/bark, ~/.cache/bark and ~/.local/state/bark by default)")
-	flags.StringVar(&minSeverity, "min-severity", "", "Set the lowest severity structured reviews show: "+strings.Join(config.Severities(), ", ")+` ("" shows every finding)`)
-	flags.StringVar(&failOn, "fail-on", "", "Set the severity at or above which a plain review exits with status 3: "+strings.Join(config.Severities(), ", ")+` ("" never fails)`)
 
-	flags.StringVar(&timeout, "timeout", "", `Set how long one model call may take before Bark gives up, such as 10m or 90s ("" uses each command's default)`)
-	flags.StringVar(&effort, "effort", "", "Set how hard the model thinks before answering: "+strings.Join(config.Efforts(), ", ")+` ("" uses the model's default)`)
+	flags.BoolVar(&o.contextEnrichment, "context-enrichment", false, "Enable or disable enclosing-declaration context for reviews (default: false)")
+	flags.BoolVar(&o.structured, "structured-findings", false, "Enable or disable structured findings for reviews (default: false)")
+	flags.BoolVar(&o.houseRules, "house-rules", true, "Enable or disable reading the repository's house rules (house_rules_files) into reviews (default: true)")
+	flags.BoolVar(&o.checkFindings, "check-findings", true, "Enable or disable the second model call that checks structured findings against the code (default: true)")
+	flags.BoolVar(&o.migrate, migrateFlag, false, "Move Bark's files from ~/.bark to the XDG directories (~/.config/bark, ~/.cache/bark and ~/.local/state/bark by default)")
 
+	flags.StringVar(&o.minSeverity, "min-severity", "", "Set the lowest severity structured reviews show: "+strings.Join(config.Severities(), ", ")+` ("" shows every finding)`)
+	flags.StringVar(&o.failOn, "fail-on", "", "Set the severity at or above which a plain review exits with status 3: "+strings.Join(config.Severities(), ", ")+` ("" never fails)`)
+	flags.StringVar(&o.timeout, "timeout", "", `Set how long one model call may take before Bark gives up, such as 10m or 90s ("" uses each command's default)`)
+	flags.StringVar(&o.effort, "effort", "", "Set how hard the model thinks before answering: "+strings.Join(config.Efforts(), ", ")+` ("" uses the model's default)`)
+
+	o.bindDeprecatedFlags(flags)
+}
+
+func (o *configOpts) bindDeprecatedFlags(flags *pflag.FlagSet) {
 	// Old names, matching the config file keys. Kept so existing scripts keep
 	// working; hidden from help, and pflag prints a deprecation notice.
-	flags.StringVar(&provider, config.LLMProviderKey, "", "")
-	flags.StringVar(&model, config.LLMModelKey, "", "")
-	flags.Uint32Var(&maxDiffLines, config.MaxDiffLinesKey, 0, "")
-	flags.BoolVar(&contextEnrichment, config.ContextEnrichmentKey, false, "")
+	flags.StringVar(&o.provider, config.LLMProviderKey, "", "")
+	flags.StringVar(&o.model, config.LLMModelKey, "", "")
+	flags.Uint32Var(&o.maxDiffLines, config.MaxDiffLinesKey, 0, "")
+	flags.BoolVar(&o.contextEnrichment, config.ContextEnrichmentKey, false, "")
+
 	for oldName, newName := range map[string]string{
 		config.LLMProviderKey:       "provider",
 		config.LLMModelKey:          "model",
@@ -193,9 +158,8 @@ func configCmd(getCfg configFunc) *cobra.Command {
 	} {
 		_ = flags.MarkDeprecated(oldName, "use --"+newName+" instead")
 	}
-	_ = flags.MarkDeprecated(config.MaxDiffLinesKey, diffLimitAdvice)
 
-	return cmd
+	_ = flags.MarkDeprecated(config.MaxDiffLinesKey, diffLimitAdvice)
 }
 
 // diffLimitAdvice is the notice for the flags that limit the diff alone. Their
