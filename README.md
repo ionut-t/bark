@@ -502,8 +502,6 @@ Use a different config file with `--config <path>` on any command. The file must
 bark review --config ~/work/bark.toml
 ```
 
-`provider`, `model` and `timeout` used to be called `llm_provider`, `llm_model` and `llm_timeout`. The old names still work, with a warning, in your config and in a repo's. Changing any setting with `bark config` renames them in your config.
-
 ### Providers and models
 
 You usually don't need to set a provider; Bark guesses it from the model name:

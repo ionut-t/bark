@@ -127,6 +127,7 @@ func TestParseRepoErrors(t *testing.T) {
 
 			_, err := ParseRepo("/repo/.bark/config.toml", []byte(tt.content))
 			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "struct {", "the decoder prints an unnamed type in full")
 			for _, w := range tt.want {
 				assert.Contains(t, err.Error(), w)
 			}

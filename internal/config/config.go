@@ -195,13 +195,7 @@ func DecodeData(content []byte) (Data, error) {
 		return Data{}, err
 	}
 
-	// Pointers tell a new name set to "" from one that isn't there.
-	var names struct {
-		Provider *string `toml:"provider"`
-		Model    *string `toml:"model"`
-		Timeout  *string `toml:"timeout"`
-		oldKeys
-	}
+	var names renamedKeys
 	if err := toml.Unmarshal(content, &names); err != nil {
 		return Data{}, err
 	}
@@ -212,6 +206,16 @@ func DecodeData(content []byte) (Data, error) {
 	data.LLMTimeout = valueOr(names.Timeout, data.LLMTimeout)
 
 	return data, nil
+}
+
+// renamedKeys reads the renamed settings under both names. Pointers tell a
+// new name set to "" from one that isn't there. It's a named type because
+// decoding errors print the type.
+type renamedKeys struct {
+	Provider *string `toml:"provider"`
+	Model    *string `toml:"model"`
+	Timeout  *string `toml:"timeout"`
+	oldKeys
 }
 
 // oldKeys reads the settings a config file sets under their old names. It's

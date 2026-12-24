@@ -60,15 +60,20 @@ var repoKeys = []string{
 	PreferredReviewersKey,
 }
 
+// repoFile is what a repository's config file may hold: the settings, and
+// the old names of renamed ones. It's a named type because decoding errors
+// print the type.
+type repoFile struct {
+	RepoData
+	oldKeys
+}
+
 // ParseRepo reads a repository's config from content, the contents of the
 // file at path (used in errors). Unknown keys are an error, so a misspelt
 // or personal setting doesn't silently do nothing. The old names of renamed
 // keys still work.
 func ParseRepo(path string, content []byte) (RepoData, error) {
-	var file struct {
-		RepoData
-		oldKeys
-	}
+	var file repoFile
 	dec := toml.NewDecoder(bytes.NewReader(content)).DisallowUnknownFields()
 	if err := dec.Decode(&file); err != nil {
 		if strictErr, ok := errors.AsType[*toml.StrictMissingError](err); ok {
