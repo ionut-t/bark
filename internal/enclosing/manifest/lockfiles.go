@@ -285,8 +285,8 @@ func (m *pnpmMap[V]) UnmarshalYAML(node *yaml.Node) error {
 // integrity, importers (or v5/v6 root dependencies) map each importer's
 // direct node_modules path to its pinned version, and snapshots (v9) or
 // packages (v5/v6) record each package's direct dependency edges. A file
-// that isn't valid YAML, or not a lockfile's, or has YAML aliases, pins
-// nothing.
+// that isn't valid YAML, or not a lockfile's, or not plain (see
+// isPlainYAML), pins nothing.
 func PnpmLockPins(src []byte, ps Pins, hs Hashes, lp *LockPathPins) {
 	docs, err := pnpmDocuments(src)
 	if err != nil {
@@ -332,10 +332,8 @@ func pnpmDocuments(src []byte) ([]pnpmLock, error) {
 			return nil, err
 		}
 
-		// pnpm writes no aliases, and pnpmMap gets around yaml/v3's limit
-		// on what they expand to.
-		if hasYAMLAlias(&node) {
-			return nil, errors.New("pnpm-lock.yaml has a YAML alias")
+		if !isPlainYAML(&node) {
+			return nil, errors.New("pnpm-lock.yaml has an alias, a merge or a key that isn't a string")
 		}
 
 		var doc pnpmLock
@@ -348,9 +346,29 @@ func pnpmDocuments(src []byte) ([]pnpmLock, error) {
 	}
 }
 
-// hasYAMLAlias reports whether node is or contains an alias.
-func hasYAMLAlias(node *yaml.Node) bool {
-	return node.Kind == yaml.AliasNode || slices.ContainsFunc(node.Content, hasYAMLAlias)
+// isPlainYAML reports whether node is free of the YAML pnpmMap doesn't
+// handle: aliases, as it gets around yaml/v3's limit on what they expand
+// to, merges (<<), and keys that are null, a list or a map. Quoted, null
+// and << are ordinary keys.
+func isPlainYAML(node *yaml.Node) bool {
+	if node.Kind == yaml.AliasNode {
+		return false
+	}
+
+	for i, child := range node.Content {
+		if node.Kind == yaml.MappingNode && i%2 == 0 {
+			tag := child.ShortTag()
+			if child.Kind != yaml.ScalarNode || tag == "!!null" || tag == "!!merge" {
+				return false
+			}
+		}
+
+		if !isPlainYAML(child) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // hasPnpmImporters reports whether a pnpm-lock.yaml document has importers

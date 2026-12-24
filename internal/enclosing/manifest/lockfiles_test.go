@@ -208,6 +208,11 @@ func TestPnpmLockPins_Unreadable(t *testing.T) {
 		"a dependency listed twice":  valid + "snapshots:\n  a@1.0.0:\n    dependencies:\n      b: 1.0.0\n      b: 2.0.0\n",
 		"a section that isn't a map": valid + "snapshots: [a]\n",
 		"an alias":                   valid + "snapshots:\n  a@1.0.0: &a {}\n  b@1.0.0: *a\n",
+		"a list as a key":            valid + "snapshots:\n  ? [a]\n  : {}\n",
+		"a map as a key":             valid + "snapshots:\n  ? {a: b}\n  : {}\n",
+		"a null key":                 valid + "snapshots:\n  a@1.0.0:\n    dependencies:\n      null: 1.0.0\n",
+		"a merge at the root":        valid + "<<: {devDependencies: {b: 1.0.0}}\n",
+		"a merge in a section":       valid + "snapshots:\n  <<: {b@1.0.0: {}}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ps, hs := Pins{}, Hashes{}
@@ -220,4 +225,16 @@ func TestPnpmLockPins_Unreadable(t *testing.T) {
 			assert.Equal(t, LockPathPins{}, lp)
 		})
 	}
+}
+
+// Quoted, null and << are ordinary names.
+func TestPnpmLockPins_QuotedKeys(t *testing.T) {
+	var lp LockPathPins
+
+	PnpmLockPins([]byte("dependencies:\n  'null': 1.0.0\n  \"<<\": 2.0.0\n"), Pins{}, Hashes{}, &lp)
+
+	assert.Equal(t, map[string]string{
+		"node_modules/null": "1.0.0",
+		"node_modules/<<":   "2.0.0",
+	}, lp.Paths)
 }
