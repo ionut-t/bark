@@ -97,23 +97,6 @@ func detectLanguage(filePath string) *grammars.LangEntry {
 	return entry
 }
 
-// Declarations parses the file source and returns the enclosing definitions
-// for the modified lines. A definition whose every line is in added (1-based
-// line numbers of the diff's added lines) is left out: the diff already shows
-// it whole. A nil added leaves nothing out.
-func Declarations(filePath string, source []byte, modifiedLines []int, added map[int]bool) ([]string, error) {
-	blocks, err := declarations(filePath, source, modifiedLines, added, nil)
-	blocks = dropContained(blocks)
-	snippets := make([]string, 0, len(blocks))
-	for _, b := range blocks {
-		snippets = append(snippets, b.text)
-	}
-	if len(snippets) == 0 {
-		snippets = nil
-	}
-	return snippets, err
-}
-
 // block is one enclosing declaration: its trimmed source, byte range in
 // the file, its name (see declName) and the sorted distinct 1-based modified
 // lines it holds.
@@ -140,8 +123,11 @@ func (b block) contains(other block) bool {
 	return b.start <= other.start && other.end <= b.end
 }
 
-// declarations returns the enclosing declarations of modifiedLines, as
-// Declarations does, with their names and changed-line counts.
+// declarations parses source and returns the enclosing declarations of
+// modifiedLines, with their names and changed lines. One can lie inside
+// another (see keepDensest). A declaration whose every line is in added
+// (1-based line numbers of the diff's added lines) is left out: the diff
+// already shows it whole. A nil added leaves nothing out.
 // above are the lines only deletions just above them map to (see
 // deletedAboveLines): one on a declaration's first line takes the
 // declaration around that one.
@@ -249,37 +235,6 @@ func sortedBlockIndices(blocks []block) []int {
 		return cmp.Compare(a, b)
 	})
 	return idx
-}
-
-// dropContained removes any block whose byte range lies inside another block
-// of the same file (for example, a method already shown inside its enclosing
-// class).
-func dropContained(blocks []block) []block {
-	if len(blocks) <= 1 {
-		return blocks
-	}
-
-	idx := sortedBlockIndices(blocks)
-
-	nested := make([]bool, len(blocks))
-	var maxEnd uint32
-	for pos, i := range idx {
-		if pos > 0 && blocks[i].end <= maxEnd {
-			nested[i] = true
-			continue
-		}
-		maxEnd = blocks[i].end
-	}
-
-	out := make([]block, 0, len(blocks))
-	for i, b := range blocks {
-		if nested[i] {
-			continue
-		}
-		out = append(out, b)
-	}
-
-	return out
 }
 
 // activeCover returns the index in blocks of the block in active (disjoint
@@ -471,7 +426,7 @@ func ModifiedLinesFromDiff(diffText string) map[string][]int {
 				// Deletions have no new-side line, so record the line right
 				// after the removed block as contextually modified. Past-EOF
 				// entries (trailing deletions) are harmless: tree-sitter
-				// returns nil for out-of-range points and Declarations skips
+				// returns nil for out-of-range points and declarations skips
 				// them. Consecutive deletions all map to the same line;
 				// record it once.
 				if last := result[currentFile]; len(last) == 0 || last[len(last)-1] != currentLine+1 {

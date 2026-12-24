@@ -13,6 +13,31 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 )
 
+// declarationsAt returns the enclosing declarations a review shows for a diff
+// that replaces each of lines (1-based, ascending) of source, the file's new
+// side.
+func declarationsAt(t *testing.T, path string, source []byte, lines ...int) []string {
+	t.Helper()
+
+	sourceLines := strings.Split(string(source), "\n")
+	var diff strings.Builder
+	fmt.Fprintf(&diff, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n", path, path, path, path)
+	for _, n := range lines {
+		fmt.Fprintf(&diff, "@@ -%d +%d @@\n-old\n+%s\n", n, n, sourceLines[n-1])
+	}
+	read := func(context.Context, string) ([]byte, error) { return source, nil }
+
+	got, err := DeclarationsForDiff(t.Context(), diff.String(), read)
+	require.NoError(t, err)
+	require.Empty(t, got.Dropped)
+
+	var texts []string
+	for _, d := range got.decls {
+		texts = append(texts, d.text)
+	}
+	return texts
+}
+
 func TestDeclarations_Go(t *testing.T) {
 	source := []byte(`package main
 
@@ -28,8 +53,7 @@ func main() {
 `)
 
 	// Line 10: fmt.Println("Hello, World!") -> belongs to func main()
-	snippets, err := Declarations("main.go", source, []int{10}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "main.go", source, 10)
 
 	expected := []string{
 		"func main() {\n\tfmt.Println(\"Hello, World!\")\n}",
@@ -47,8 +71,7 @@ func TestDeclarations_Typescript(t *testing.T) {
 `)
 
 	// Line 3: console.log("Hello") -> belongs to greet() method
-	snippets, err := Declarations("greet.ts", source, []int{3}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "greet.ts", source, 3)
 
 	expected := []string{
 		"greet() {\n        console.log(\"Hello\");\n    }",
@@ -63,8 +86,7 @@ func TestDeclarations_Python(t *testing.T) {
 `)
 
 	// Line 2: print("hello world") -> belongs to def hello()
-	snippets, err := Declarations("hello.py", source, []int{2}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "hello.py", source, 2)
 
 	expected := []string{
 		"def hello():\n    print(\"hello world\")",
@@ -234,8 +256,7 @@ export class CounterComponent {
 `)
 
 	// Line 11: this.count.update(...) -> belongs to the increment() method.
-	snippets, err := Declarations("counter.component.ts", source, []int{11}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "counter.component.ts", source, 11)
 
 	expected := []string{
 		"increment(): void {\n    this.count.update((c) => c + 1);\n  }",
@@ -247,8 +268,7 @@ export class CounterComponent {
 	// The @Component decorator is deliberately excluded: class-body changes
 	// shouldn't drag decorator metadata (potentially a large inline template)
 	// into the snippet.
-	snippets, err = Declarations("counter.component.ts", source, []int{8}, nil)
-	require.NoError(t, err)
+	snippets = declarationsAt(t, "counter.component.ts", source, 8)
 
 	expected = []string{
 		"class CounterComponent {\n  count = signal(0);\n\n  increment(): void {\n    this.count.update((c) => c + 1);\n  }\n}",
@@ -259,8 +279,7 @@ export class CounterComponent {
 	// Line 4: inside the @Component decorator metadata. The decorator is a
 	// sibling of class_declaration under export_statement, so the change
 	// resolves to the full decorated class.
-	snippets, err = Declarations("counter.component.ts", source, []int{4}, nil)
-	require.NoError(t, err)
+	snippets = declarationsAt(t, "counter.component.ts", source, 4)
 
 	expected = []string{
 		"@Component({\n  selector: 'app-counter',\n  templateUrl: './counter.component.html',\n})\nexport class CounterComponent {\n  count = signal(0);\n\n  increment(): void {\n    this.count.update((c) => c + 1);\n  }\n}",
@@ -294,8 +313,7 @@ func TestDeclarations_AngularInlineTemplateAndStyles(t *testing.T) {
 	// full decorated component via its export_statement. Line 7 is the
 	// {{ label }} interpolation, line 12 a CSS property; both map to the same
 	// component, which must be emitted once.
-	snippets, err := Declarations("badge.component.ts", source, []int{7, 12}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "badge.component.ts", source, 7, 12)
 
 	expected := []string{
 		"@Component({\n  selector: 'app-badge',\n  template: `\n    <span class=\"badge\">\n      {{ label }}\n    </span>\n  `,\n  styles: [`\n    .badge {\n      color: red;\n    }\n  `],\n})\nexport class BadgeComponent {\n  label = 'New';\n}",
@@ -305,8 +323,7 @@ func TestDeclarations_AngularInlineTemplateAndStyles(t *testing.T) {
 
 	// Line 17: the label field, unrelated to the template. It must resolve to
 	// the class body only, without dragging the inline template and styles in.
-	snippets, err = Declarations("badge.component.ts", source, []int{17}, nil)
-	require.NoError(t, err)
+	snippets = declarationsAt(t, "badge.component.ts", source, 17)
 
 	expected = []string{
 		"class BadgeComponent {\n  label = 'New';\n}",
@@ -331,8 +348,7 @@ func TestDeclarations_AngularTemplate(t *testing.T) {
 	// <button> element, event binding syntax included. The plain filename
 	// matters: Angular templates have no reliable naming convention, so all
 	// html files are parsed with the angular grammar.
-	snippets, err := Declarations("example.html", source, []int{4}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "example.html", source, 4)
 
 	expected := []string{
 		"<button (click)=\"increment()\">\n    Count: {{ count() }}\n  </button>",
@@ -344,14 +360,13 @@ func TestDeclarations_AngularTemplate(t *testing.T) {
 	// parses the block properly (the plain html grammar truncates the tree at
 	// the first control-flow block), so the smallest enclosing element still
 	// resolves.
-	snippets, err = Declarations("example.html", source, []int{7}, nil)
+	//
+	// This calls declarations itself: a review leaves an element that is all
+	// on the changed line out, as the diff shows it whole.
+	blocks, err := declarations("example.html", source, []int{7}, nil, nil)
 	require.NoError(t, err)
-
-	expected = []string{
-		"<p>Positive</p>",
-	}
-
-	assert.Equal(t, expected, snippets)
+	require.Len(t, blocks, 1)
+	assert.Equal(t, "<p>Positive</p>", blocks[0].text)
 }
 
 func TestDeclarations_PlainHtml(t *testing.T) {
@@ -366,14 +381,13 @@ func TestDeclarations_PlainHtml(t *testing.T) {
 	// Non-Angular HTML goes through the angular grammar too; element
 	// resolution must be unaffected, even next to text the grammar cannot
 	// read as an Angular expression (the handlebars-style interpolation).
-	snippets, err := Declarations("page.html", source, []int{3}, nil)
+	//
+	// This calls declarations itself: a review leaves an element that is all
+	// on the changed line out, as the diff shows it whole.
+	blocks, err := declarations("page.html", source, []int{3}, nil, nil)
 	require.NoError(t, err)
-
-	expected := []string{
-		"<li>one</li>",
-	}
-
-	assert.Equal(t, expected, snippets)
+	require.Len(t, blocks, 1)
+	assert.Equal(t, "<li>one</li>", blocks[0].text)
 }
 
 func TestDeclarations_Tsx(t *testing.T) {
@@ -387,8 +401,7 @@ func TestDeclarations_Tsx(t *testing.T) {
 	// Line 3: the JSX return -> belongs to the render() method. The .tsx
 	// extension resolves to the distinct "tsx" grammar, which must map to the
 	// same structural node types as typescript.
-	snippets, err := Declarations("widget.tsx", source, []int{3}, nil)
-	require.NoError(t, err)
+	snippets := declarationsAt(t, "widget.tsx", source, 3)
 
 	expected := []string{
 		"render() {\n        return <div>Hello</div>;\n    }",
@@ -634,8 +647,7 @@ func TestDeclarations_DropsNestedBlocks(t *testing.T) {
 `)
 		// Line 2 hits the class body; lines 5 and 9 hit its methods.
 		// Only the enclosing class should be emitted.
-		snippets, err := Declarations("service.ts", src, []int{2, 5, 9}, nil)
-		require.NoError(t, err)
+		snippets := declarationsAt(t, "service.ts", src, 2, 5, 9)
 		assert.Equal(t, []string{strings.TrimSpace(string(src))}, snippets)
 	})
 
@@ -652,8 +664,7 @@ func TestDeclarations_DropsNestedBlocks(t *testing.T) {
 `)
 		// Line 3 hits the first inner arrow before line 5 hits the outer arrow,
 		// and line 7 hits the second inner arrow after it.
-		snippets, err := Declarations("orders.test.ts", src, []int{3, 5, 7}, nil)
-		require.NoError(t, err)
+		snippets := declarationsAt(t, "orders.test.ts", src, 3, 5, 7)
 		expected := []string{
 			"() => {\n  test(\"first\", async () => {\n    return 1;\n  });\n  resetState();\n  test(\"second\", async () => {\n    return 2;\n  });\n}",
 		}
@@ -673,8 +684,7 @@ func TestDeclarations_DropsNestedBlocks(t *testing.T) {
   }
 }
 `)
-		snippets, err := Declarations("service.ts", src, []int{5, 9}, nil)
-		require.NoError(t, err)
+		snippets := declarationsAt(t, "service.ts", src, 5, 9)
 		expected := []string{
 			"load() {\n    return this.ready;\n  }",
 			"save(v: boolean) {\n    this.ready = v;\n  }",
@@ -1003,6 +1013,28 @@ func TestKeepDensest_SkipsOversizedBlocks(t *testing.T) {
 	assert.Equal(t, [][]int{{1, 2}}, active, "small children should still be kept when oversized parent cannot fit")
 }
 
+func TestKeepDensest_ContainedBlocks(t *testing.T) {
+	t.Parallel()
+
+	files := []string{"a.go"}
+	perFile := [][]block{
+		{
+			makeTestBlock("innerSameStart", 2, makeLines(1, 2), 10, 30),
+			makeTestBlock("outerSameStart", 4, makeLines(1, 3), 10, 50),
+			makeTestBlock("equalFirst", 3, makeLines(5, 1), 50, 80),
+			makeTestBlock("equalSecond", 3, makeLines(5, 1), 50, 80),
+			makeTestBlock("outerLater", 10, makeLines(10, 3), 100, 200),
+			makeTestBlock("innerLater", 3, makeLines(11, 2), 120, 150),
+			makeTestBlock("dupText", 2, makeLines(21, 1), 210, 230),
+			makeTestBlock("dupText", 2, makeLines(24, 1), 240, 260),
+		},
+	}
+
+	active := keepDensest(files, perFile, 800)
+
+	assert.Equal(t, [][]int{{1, 2, 4, 6, 7}}, active, "only blocks inside another, or repeating its range, are left out")
+}
+
 func TestBudgetHeap_Less(t *testing.T) {
 	t.Parallel()
 
@@ -1098,9 +1130,8 @@ class Second {
 	assert.Equal(t, 2, strings.Count(got.Text, "reset()"))
 	assert.Empty(t, got.Dropped)
 
-	// Unbudgeted Declarations must also keep distinct declarations with identical text.
-	snippets, err := Declarations("pair.ts", []byte(src), []int{5, 11}, nil)
-	require.NoError(t, err)
+	// Both methods are also kept when neither class is shown around them.
+	snippets := declarationsAt(t, "pair.ts", []byte(src), 5, 11)
 	assert.Len(t, snippets, 2)
 }
 
@@ -1140,29 +1171,6 @@ func TestIsTestPath(t *testing.T) {
 	}
 }
 
-func TestDropContained_EdgeCases(t *testing.T) {
-	t.Parallel()
-
-	blocks := []block{
-		{text: "innerSameStart", start: 10, end: 30},
-		{text: "outerSameStart", start: 10, end: 50},
-		{text: "equalFirst", start: 50, end: 80},
-		{text: "equalSecond", start: 50, end: 80},
-		{text: "outerLater", start: 100, end: 200},
-		{text: "innerLater", start: 120, end: 150},
-		{text: "dupText", start: 210, end: 230},
-		{text: "dupText", start: 240, end: 260},
-	}
-
-	got := dropContained(blocks)
-	var texts []string
-	for _, b := range got {
-		texts = append(texts, b.text)
-	}
-
-	assert.Equal(t, []string{"outerSameStart", "equalFirst", "outerLater", "dupText", "dupText"}, texts)
-}
-
 func TestDeclarations_PythonDecorated(t *testing.T) {
 	t.Run("decorated function body, decorator, and combined edits", func(t *testing.T) {
 		src := []byte(`@task(retries=3)
@@ -1173,18 +1181,15 @@ def run(x):
 		want := []string{strings.TrimSpace(string(src))}
 
 		// Line 4: inside function body -> includes both decorators.
-		snippets, err := Declarations("jobs.py", src, []int{4}, nil)
-		require.NoError(t, err)
+		snippets := declarationsAt(t, "jobs.py", src, 4)
 		assert.Equal(t, want, snippets)
 
 		// Line 1: inside decorator -> includes the whole decorated definition.
-		snippets, err = Declarations("jobs.py", src, []int{1}, nil)
-		require.NoError(t, err)
+		snippets = declarationsAt(t, "jobs.py", src, 1)
 		assert.Equal(t, want, snippets)
 
 		// Lines 1 and 4: decorator and body together -> emitted once.
-		snippets, err = Declarations("jobs.py", src, []int{1, 4}, nil)
-		require.NoError(t, err)
+		snippets = declarationsAt(t, "jobs.py", src, 1, 4)
 		assert.Equal(t, want, snippets)
 
 		// Name reported for the decorated block is the function's name.
@@ -1203,13 +1208,11 @@ class Item:
         return self.count + 1
 `)
 		// Line 3: class field -> emits the decorated class with its decorator.
-		snippets, err := Declarations("item.py", src, []int{3}, nil)
-		require.NoError(t, err)
+		snippets := declarationsAt(t, "item.py", src, 3)
 		assert.Equal(t, []string{strings.TrimSpace(string(src))}, snippets)
 
 		// Line 6: inside undecorated method -> emits only the method, not the class.
-		snippets, err = Declarations("item.py", src, []int{6}, nil)
-		require.NoError(t, err)
+		snippets = declarationsAt(t, "item.py", src, 6)
 		assert.Equal(t, []string{"def bump(self):\n        return self.count + 1"}, snippets)
 	})
 
