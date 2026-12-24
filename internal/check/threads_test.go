@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,12 @@ const (
 	// fixedA is a.go now, with the point fixed.
 	beforeA = "package a\n\nfunc f(m map[string]int) {\n\tm[\"x\"] = 1\n}\n"
 	fixedA  = "package a\n\nfunc f(m map[string]int) {\n\tif m == nil {\n\t\treturn\n\t}\n\tm[\"x\"] = 1\n}\n"
+)
+
+// Why a thread the check called fixed stays open.
+const (
+	alreadyThere = "the check called it fixed, but the code it quoted was already there when the point was raised"
+	notKnownNew  = "the check called it fixed, but Bark can't tell that any of the code it quoted is new since the point was raised"
 )
 
 func nilMapThread() Thread {
@@ -91,15 +98,14 @@ func TestApplyThreads(t *testing.T) {
 
 	fixed, open, _ := applyThreads(threadInput(threads...), nil, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "f returns early on a nil map.", 10: "The nil check comes first."}, fixed)
-	const old = "the check called it fixed, but the code it quoted was already there when the point was raised"
 	assert.Equal(t, map[int]string{
-		1: old,
+		1: alreadyThere,
 		2: "Still panics:\n m is written first.",
 		3: "the check called it fixed, but the code it quoted isn't in the code now",
 		4: "the check called it fixed without a reason",
 		5: "the check gave no verdict", // a finding's verdict isn't a thread's
-		6: old,
-		7: old,
+		6: alreadyThere,
+		7: alreadyThere,
 		8: "the check gave no verdict",
 		9: "the check called it fixed, but Bark couldn't read the code it was about then",
 	}, open)
@@ -501,7 +507,7 @@ func TestApplyThreadsFixedByTrimmingLine(t *testing.T) {
 		2: "The obsolete suffix was removed.",
 		3: "The obsolete text was removed from the bullet.",
 	}, fixed)
-	assert.Equal(t, map[int]string{1: "the check called it fixed, but the code it quoted was already there when the point was raised"}, open)
+	assert.Equal(t, map[int]string{1: alreadyThere}, open)
 }
 
 // A line of the check's answer that isn't valid JSON (here, quotes left
@@ -604,23 +610,14 @@ func TestApplyThreadsFixedInNewHelper(t *testing.T) {
 		{name: "the new helper", evidence: "func (d decl) encloses(o decl) bool {\n\treturn d.start < o.start && o.end <= d.end"},
 		{name: "the thread's line and the new helper", evidence: "for x.callable && x.encloses(inner) {\n...\nreturn d.start < o.start && o.end <= d.end"},
 		{name: "a line added to another file", evidence: "const limit = 100", open: "the check called it fixed, but the code it quoted isn't in the code now"},
-		{name: "code that was already there", evidence: "func walk(x, inner decl) {\n\t_ = 0", open: "the check called it fixed, but the code it quoted was already there when the point was raised"},
+		{name: "code that was already there", evidence: "func walk(x, inner decl) {\n\t_ = 0", open: alreadyThere},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			verdict, err := json.Marshal(Verdict{Thread: 1, Verdict: "fixed", Evidence: tt.evidence, Reason: "The loop stops."})
-			require.NoError(t, err)
 			in := Input{Diff: diff, Files: map[string]string{"a.go": now}, Threads: []Thread{thread}}
-			fixed, open, _ := applyThreads(in, nil, parseThreadVerdicts(string(verdict)), "the check gave no verdict")
-			if tt.open == "" {
-				assert.Equal(t, map[int]string{0: "The loop stops."}, fixed)
-				assert.Empty(t, open)
-				return
-			}
-			assert.Empty(t, fixed)
-			assert.Equal(t, map[int]string{0: tt.open}, open)
+			assertFixed(t, in, nil, tt.evidence, tt.open)
 		})
 	}
 }
@@ -632,7 +629,9 @@ func TestApplyThreadsFixedInFileTheDiffAddsWhole(t *testing.T) {
 	t.Parallel()
 
 	newFile := []string{"package a", "", "func guard(m map[string]int) bool {", "\treturn m != nil", "}"}
-	in := threadInput(nilMapThread())
+	thread := nilMapThread()
+	thread.DiffIsNew = true
+	in := threadInput(thread)
 	in.Diff = addedFileDiff("guard.go", newFile, len(newFile))
 	in.Files["guard.go"] = strings.Join(newFile, "\n") + "\n"
 	fs := []findings.Finding{{File: "guard.go", Line: 4, Title: "t"}}
@@ -642,6 +641,174 @@ func TestApplyThreadsFixedInFileTheDiffAddsWhole(t *testing.T) {
 	fixed, open, _ := applyThreads(in, fs, verdicts, "the check gave no verdict")
 	assert.Equal(t, map[int]string{0: "Guarded."}, fixed)
 	assert.Empty(t, open)
+
+	// A diff that starts before the point was raised may add a file that
+	// was already there then.
+	in.Threads[0].DiffIsNew = false
+	fixed, open, _ = applyThreads(in, fs, verdicts, "the check gave no verdict")
+	assert.Empty(t, fixed)
+	assert.Equal(t, map[int]string{0: notKnownNew}, open)
+}
+
+// Code quoted from another file than the thread's shows a fix only when
+// the diff adds it and starts after the point was raised: the thread's own
+// file as it was then can't say what was in the others.
+func TestApplyThreadsEvidenceFromOtherFiles(t *testing.T) {
+	t.Parallel()
+
+	const otherDiff = `diff --git a/b.go b/b.go
+--- a/b.go
++++ b/b.go
+@@ -1,3 +1,5 @@
+     1  package a
+     2
+     3  other := load()
+     4 +guarded := check(other)
+     5 +m["x"] = 1
+`
+	tests := []struct {
+		name, evidence string
+		diffIsNew      bool
+		open           string
+	}{
+		{name: "unchanged line of another file", evidence: "other := load()", diffIsNew: true, open: notKnownNew},
+		{name: "related code", evidence: "func caller() { f(nil) }", diffIsNew: true, open: notKnownNew},
+		{name: "old line of its file and related code", evidence: "m[\"x\"] = 1\nfunc caller() { f(nil) }", diffIsNew: true, open: notKnownNew},
+		{name: "old line of its file, added to another too", evidence: "m[\"x\"] = 1", diffIsNew: true, open: alreadyThere},
+		{name: "lines of its file now together, around another's", evidence: "}\nother := load()\nm[\"x\"] = 1", diffIsNew: true, open: notKnownNew},
+		{name: "line added to another file", evidence: "guarded := check(other)", diffIsNew: true},
+		{name: "unchanged and added lines of another file", evidence: "3\tother := load()\n4\tguarded := check(other)", diffIsNew: true},
+		{name: "line added to another file, maybe before the point", evidence: "guarded := check(other)", open: notKnownNew},
+		{name: "new line of its file and related code", evidence: "if m == nil {\nfunc caller() { f(nil) }"},
+		{name: "reordered lines of its file, numbered", evidence: "6\t}\n7\tm[\"x\"] = 1"},
+		{name: "reordered lines of its file and related code", evidence: "}\nm[\"x\"] = 1\nfunc caller() { f(nil) }"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			thread := nilMapThread()
+			thread.DiffIsNew = tt.diffIsNew
+			in := threadInput(thread)
+			in.Diff = otherDiff
+			in.Files["b.go"] = "package a\n\nother := load()\nguarded := check(other)\nm[\"x\"] = 1\n"
+			in.Related = []piece.Piece{{Path: "c.go", Start: 1, End: 1, Lines: []string{"func caller() { f(nil) }"}}}
+			fs := []findings.Finding{{File: "b.go", Line: 3, Title: "t"}}
+
+			assertFixed(t, in, fs, tt.evidence, tt.open)
+		})
+	}
+
+	// The diff adds the line to b.go, but it isn't new code.
+	t.Run("line moved from its file to another", func(t *testing.T) {
+		t.Parallel()
+
+		thread := nilMapThread()
+		thread.Before = beforeA + "guarded := check(other)\n"
+		thread.DiffIsNew = true
+		in := threadInput(thread)
+		in.Diff = otherDiff
+		in.Files["b.go"] = "package a\n\nother := load()\nguarded := check(other)\nm[\"x\"] = 1\n"
+		fs := []findings.Finding{{File: "b.go", Line: 3, Title: "t"}}
+
+		assertFixed(t, in, fs, "guarded := check(other)", notKnownNew)
+	})
+}
+
+// The check quotes code with its secrets masked, as it was sent, while the
+// file as it was then isn't: a line with a secret that didn't change isn't
+// new.
+func TestApplyThreadsEvidenceWithMaskedSecret(t *testing.T) {
+	t.Parallel()
+
+	key := func(id string) string { return "const accessKey = \"AKIA" + id + "\"\n" }
+	const masked = `const accessKey = "[REDACTED:aws-access-key-id]"`
+
+	var body strings.Builder
+	for i := range 70 {
+		fmt.Fprintf(&body, "%064d\n", i)
+	}
+	pem := "var k = `-----BEGIN RSA PRIVATE " + "KEY-----\n" + body.String() + "-----END RSA PRIVATE " + "KEY-----`\n"
+
+	tests := []struct {
+		name, before, now, evidence, open string
+	}{
+		{
+			name:   "unchanged secret",
+			before: key("IOSFODNN7EXAMPLE"), now: key("IOSFODNN7EXAMPLE"),
+			evidence: masked, open: alreadyThere,
+		},
+		{
+			name:   "another secret, which looks the same masked",
+			before: key("IOSFODNN7EXAMPLE"), now: key("IOSFODNN7EXAMPLF"),
+			evidence: masked, open: alreadyThere,
+		},
+		{
+			name:   "unchanged private key",
+			before: pem, now: pem,
+			evidence: "var k = `[REDACTED:private-key]", open: alreadyThere,
+		},
+		{
+			name:   "secret read from the environment instead",
+			before: key("IOSFODNN7EXAMPLE"), now: "var accessKey = os.Getenv(\"KEY\")\n",
+			evidence: "var accessKey = os.Getenv(\"KEY\")",
+		},
+		{
+			name:   "line removed before the secret",
+			before: "const region = \"eu\"\nlog(accessKey)\n" + key("IOSFODNN7EXAMPLE"), now: "const region = \"eu\"\n" + key("IOSFODNN7EXAMPLE"),
+			evidence: "const region = \"eu\"\n" + masked,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			thread := nilMapThread()
+			thread.Before = beforeA + tt.before
+			in := threadInput(thread)
+			in.Files["a.go"] = fixedA + tt.now
+
+			assertFixed(t, in, nil, tt.evidence, tt.open)
+		})
+	}
+
+	// A long file is masked in parts, so the lines of a private key that
+	// starts before the part shown aren't masked there, but are in the
+	// whole file.
+	t.Run("private key that starts before the lines shown", func(t *testing.T) {
+		t.Parallel()
+
+		thread := nilMapThread()
+		thread.Before = pem + strings.Repeat("\n", wholeFileLines) + beforeA
+		thread.Line, thread.EndLine = 200, 200
+		in := threadInput(thread)
+		in.Files["a.go"] = pem + strings.Repeat("\n", wholeFileLines) + fixedA
+
+		assertFixed(t, in, nil, fmt.Sprintf("%064d", 60), alreadyThere)
+	})
+}
+
+// assertFixed checks that the only thread of in, called fixed with
+// evidence, is found fixed, or stays open because of open if it's set.
+func assertFixed(t *testing.T, in Input, fs []findings.Finding, evidence, open string) {
+	t.Helper()
+
+	verdict, err := json.Marshal(Verdict{
+		Thread:   1,
+		Verdict:  "fixed",
+		Evidence: evidence,
+		Reason:   "Fixed now.",
+	})
+	require.NoError(t, err)
+
+	gotFixed, gotOpen, _ := applyThreads(in, fs, parseThreadVerdicts(string(verdict)), "the check gave no verdict")
+	if open == "" {
+		assert.Equal(t, map[int]string{0: "Fixed now."}, gotFixed)
+		assert.Empty(t, gotOpen)
+		return
+	}
+	assert.Empty(t, gotFixed)
+	assert.Equal(t, map[int]string{0: open}, gotOpen)
 }
 
 // gemma3:12b gave its thread verdicts in a JSON array too.
