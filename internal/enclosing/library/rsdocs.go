@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 	"github.com/pelletier/go-toml/v2"
@@ -266,7 +266,7 @@ func (l *libraryLookup) rsPiece(c Call) (piece.Piece, bool, bool) {
 
 	segs := strings.Split(c.RustPath, "::")
 	for _, s := range segs {
-		if !imports.IsIdent(s) {
+		if !syntax.IsIdent(s) {
 			return piece.Piece{}, false, false
 		}
 	}
@@ -410,7 +410,7 @@ func (l *libraryLookup) resolveRsTypeAlias(alias rsDecl) (rsDecl, bool, bool) {
 	if rhs == nil {
 		return rsDecl{}, false, false
 	}
-	segs, leading, ok := imports.RustPathSegments(rhs, lang, alias.src)
+	segs, leading, ok := syntax.RustPathSegments(rhs, lang, alias.src)
 	if !ok || len(segs) == 0 {
 		return rsDecl{}, false, false
 	}
@@ -506,7 +506,7 @@ func (l *libraryLookup) tryInherentShortcut(target rsDecl, method string) (decl 
 		}
 
 		typeNode := imp.node.ChildByFieldName("type", lang)
-		segs, leading, ok := imports.RustPathSegments(typeNode, lang, imp.src)
+		segs, leading, ok := syntax.RustPathSegments(typeNode, lang, imp.src)
 		if !ok || len(segs) == 0 {
 			continue
 		}
@@ -586,7 +586,7 @@ func (l *libraryLookup) findInherentMethods(target rsDecl, method string) ([]rsD
 			}
 
 			typeNode := imp.node.ChildByFieldName("type", lang)
-			segs, leading, ok := imports.RustPathSegments(typeNode, lang, imp.src)
+			segs, leading, ok := syntax.RustPathSegments(typeNode, lang, imp.src)
 			if !ok || len(segs) == 0 {
 				continue
 			}
@@ -981,7 +981,7 @@ func indexRsBlock(m *rsMod, block *node, src []byte, baseByte uint32, fromMacro 
 				continue
 			}
 			name := nameNode.Text(src)
-			if imports.IsIdent(name) {
+			if syntax.IsIdent(name) {
 				m.macroDefs = append(m.macroDefs, rsMacroDef{
 					name:      name,
 					node:      child,
@@ -997,7 +997,7 @@ func indexRsBlock(m *rsMod, block *node, src []byte, baseByte uint32, fromMacro 
 				continue
 			}
 			name := macroNode.Text(src)
-			if !imports.IsIdent(name) {
+			if !syntax.IsIdent(name) {
 				continue
 			}
 			var body *node
@@ -2517,7 +2517,7 @@ func collectRsUse(m *rsMod, n *node, prefix []string, leading, isPub bool, lang 
 		}
 
 	case "scoped_identifier", "scoped_type_identifier":
-		ps, lead, ok := imports.RustPathSegments(n, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(n, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -2554,7 +2554,7 @@ func collectRsUse(m *rsMod, n *node, prefix []string, leading, isPub bool, lang 
 			}
 			return
 		}
-		ps, lead, ok := imports.RustPathSegments(pathNode, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(pathNode, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -2584,7 +2584,7 @@ func collectRsUse(m *rsMod, n *node, prefix []string, leading, isPub bool, lang 
 			collectRsUse(m, list, prefix, true, isPub, lang, src)
 			return
 		}
-		ps, lead, ok := imports.RustPathSegments(p, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(p, lang, src)
 		if !ok {
 			return
 		}
@@ -2599,7 +2599,7 @@ func collectRsUse(m *rsMod, n *node, prefix []string, leading, isPub bool, lang 
 			if c.IsExtra() {
 				continue
 			}
-			ps, pLead, ok := imports.RustPathSegments(c, lang, src)
+			ps, pLead, ok := syntax.RustPathSegments(c, lang, src)
 			if ok {
 				segs = append(segs, ps...)
 				lead = lead || pLead
@@ -3050,7 +3050,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 		implEnd := implTo
 		if !withDoc {
 			implEnd = implRawTo
-			implRepls = rsCommentCutEdits(src, implFrom, implEnd, imports.Descendants(decl.implNode, lang, "line_comment", "block_comment", "attribute_item"))
+			implRepls = rsCommentCutEdits(src, implFrom, implEnd, syntax.Descendants(decl.implNode, lang, "line_comment", "block_comment", "attribute_item"))
 		}
 		implRendered := applyRsEdits(src, implFrom, implEnd, implRepls)
 		for line := range strings.SplitSeq(implRendered, "\n") {
@@ -3111,7 +3111,7 @@ func (l *libraryLookup) renderRsDecl(decl rsDecl, displayName, callPkg string, i
 	renderTo := to
 	if !withDoc {
 		renderTo = rawTo
-		repls = append(repls, rsCommentCutEdits(src, from, renderTo, imports.Descendants(decl.node, lang, "line_comment", "block_comment", "attribute_item"))...)
+		repls = append(repls, rsCommentCutEdits(src, from, renderTo, syntax.Descendants(decl.node, lang, "line_comment", "block_comment", "attribute_item"))...)
 	} else if len(decl.skipComments) > 0 {
 		for _, c := range decl.skipComments {
 			if c.StartByte() >= from && c.EndByte() <= decl.node.StartByte() {
@@ -3585,7 +3585,7 @@ func longRsIdent(n *node, src []byte, to uint32, repls []rsByteEdit) bool {
 		}
 		return false
 	}
-	for _, id := range imports.Descendants(n, lang, "identifier", "type_identifier") {
+	for _, id := range syntax.Descendants(n, lang, "identifier", "type_identifier") {
 		if inStripped(id.StartByte()) {
 			continue
 		}

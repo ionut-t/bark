@@ -12,6 +12,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // Receiver types: a method call x.M() is looked up by name, so it can match
@@ -359,11 +360,11 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 		left := n.ChildByFieldName("left", lang)
 		names := boundNames(left, lang, src)
 		switch {
-		case imports.HasToken(n, "const", lang), imports.HasToken(n, "let", lang):
+		case syntax.HasToken(n, "const", lang), syntax.HasToken(n, "let", lang):
 			for _, id := range names {
 				f.declareIn(n, left, id, nil, false)
 			}
-		case imports.HasToken(n, "var", lang):
+		case syntax.HasToken(n, "var", lang):
 			for _, id := range names {
 				f.declare(n, id, nil, false, true, lang)
 			}
@@ -689,7 +690,7 @@ func valueTypes(v *node, lang *gotreesitter.Language, src []byte) []call {
 			return []call{{name: fn.Text(src), kind: refCall}}
 		case "member_expression": // ns.f()
 			c, ok := readCall(fn, lang, src)
-			if ok && imports.IsIdent(c.qualifier) {
+			if ok && syntax.IsIdent(c.qualifier) {
 				c.kind = refCall
 				return []call{c}
 			}
@@ -712,7 +713,7 @@ func namedChildren(n *node) []*node {
 
 // receiverRe matches a receiver expression worth typing: a name, or a
 // chain of field reads on one (m.list.items, this._store, this.items$).
-var receiverRe = regexp.MustCompile(`^` + imports.IdentPat + `(\.` + imports.IdentPat + `)*$`)
+var receiverRe = regexp.MustCompile(`^` + syntax.IdentPat + `(\.` + syntax.IdentPat + `)*$`)
 
 // pyImportedName returns the name c calls as its module declares it:
 // StreamProcessor for SP() after from m import StreamProcessor as SP.

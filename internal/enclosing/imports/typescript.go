@@ -1,3 +1,6 @@
+// Package imports holds the import and export models of Python and TypeScript
+// files, and package.json exports resolution, shared by the related-code
+// lookups and the library lookups.
 package imports
 
 import (
@@ -8,8 +11,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 )
+
+type node = gotreesitter.Node
 
 // NodeBuiltins are Node's built-in modules that may be imported without
 // the node: prefix.
@@ -73,17 +79,17 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 		if source == "" {
 			return
 		}
-		for _, c := range Descendants(n, lang, "import_clause") {
+		for _, c := range syntax.Descendants(n, lang, "import_clause") {
 			for i := 0; i < c.NamedChildCount(); i++ {
 				switch k := c.NamedChild(i); k.Type(lang) {
 				case "identifier":
 					m.Imports[text(k)] = TSImport{source, "default"}
 				case "namespace_import":
-					if id := FirstCode(k, lang); id != nil {
+					if id := syntax.FirstCode(k, lang); id != nil {
 						m.Imports[text(id)] = TSImport{source, "*"}
 					}
 				case "named_imports":
-					for _, s := range Descendants(k, lang, "import_specifier") {
+					for _, s := range syntax.Descendants(k, lang, "import_specifier") {
 						nameNode := s.ChildByFieldName("name", lang)
 						name, ok := TSExportName(nameNode, lang, src)
 						if !ok || name == "*" {
@@ -115,10 +121,10 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 			}
 			return
 		}
-		clauses := Descendants(n, lang, "export_clause")
+		clauses := syntax.Descendants(n, lang, "export_clause")
 		switch {
 		case len(clauses) > 0:
-			for _, s := range Descendants(clauses[0], lang, "export_specifier") {
+			for _, s := range syntax.Descendants(clauses[0], lang, "export_specifier") {
 				// The name is a local binding, as written, unless from
 				// names another module's export; as is this module's
 				// export name.
@@ -152,8 +158,8 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 				}
 			}
 		case source == "":
-		case HasChild(n, lang, "namespace_export"):
-			as, ok := TSExportName(FirstCode(FirstNamed(n, lang, "namespace_export"), lang), lang, src)
+		case syntax.HasChild(n, lang, "namespace_export"):
+			as, ok := TSExportName(syntax.FirstCode(syntax.FirstNamed(n, lang, "namespace_export"), lang), lang, src)
 
 			if !ok || as == "default" {
 				m.HasDefault = true

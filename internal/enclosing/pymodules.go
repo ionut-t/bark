@@ -9,6 +9,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // Python module resolution: a name a file imports is looked up in the
@@ -301,7 +302,7 @@ func pySpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 		return "", false, false
 	}
 	text := n.Text(src)
-	if imports.IsASCII(text) {
+	if syntax.IsASCII(text) {
 		return "", false, false
 	}
 	name, ok = pyNFKC(text)

@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -216,7 +216,7 @@ func (m *rustModule) addShadow(ms, sc scope, from pos, name string, isTypeMod, i
 // into a call with clean "::"-separated segments (turbofish type
 // arguments unwrapped) and leading "::" preserved in qualifier.
 func readRustPath(n *node, lang *gotreesitter.Language, src []byte) (call, bool) {
-	segs, leading, ok := imports.RustPathSegments(n, lang, src)
+	segs, leading, ok := syntax.RustPathSegments(n, lang, src)
 	if !ok || len(segs) < 2 {
 		return call{}, false
 	}
@@ -314,7 +314,7 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			rs.addShadow(ms, sc, pos{}, local, true, false)
 			return
 		}
-		if !imports.IsIdent(crateName) {
+		if !syntax.IsIdent(crateName) {
 			return
 		}
 		rs.addUse(ms, sc, local, []string{crateName}, true)
@@ -477,7 +477,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 		rs.addUse(ms, sc, n.Text(src), segs, leading)
 
 	case "scoped_identifier":
-		ps, lead, ok := imports.RustPathSegments(n, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(n, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -503,7 +503,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			}
 			return
 		}
-		ps, lead, ok := imports.RustPathSegments(pathNode, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(pathNode, lang, src)
 		if !ok || len(ps) == 0 {
 			return
 		}
@@ -530,7 +530,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			readRustUse(rs, ms, sc, list, prefix, true, lang, src)
 			return
 		}
-		ps, lead, ok := imports.RustPathSegments(p, lang, src)
+		ps, lead, ok := syntax.RustPathSegments(p, lang, src)
 		if !ok {
 			return
 		}
@@ -546,7 +546,7 @@ func readRustUse(rs *rustModule, ms, sc scope, n *node, prefix []string, leading
 			if c.IsExtra() {
 				continue
 			}
-			ps, pLead, ok := imports.RustPathSegments(c, lang, src)
+			ps, pLead, ok := syntax.RustPathSegments(c, lang, src)
 			if !ok {
 				okPath = false
 			} else {
@@ -679,7 +679,7 @@ func (r *related) resolveRustCall(f *parsedFile, c call) (lc library.Call, exact
 	}
 
 	for _, s := range segments {
-		if !imports.IsIdent(s) {
+		if !syntax.IsIdent(s) {
 			return library.Call{}, false, false
 		}
 	}

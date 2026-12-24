@@ -12,6 +12,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -229,7 +230,7 @@ func dtsLines(d dtsDecl, withDoc bool) (int, int, []string) {
 
 	var cut [][2]uint32
 	if !withDoc {
-		for _, c := range imports.Descendants(d.show, lang, "comment") {
+		for _, c := range syntax.Descendants(d.show, lang, "comment") {
 			if c.StartByte() >= from && c.EndByte() <= to {
 				cut = append(cut, [2]uint32{c.StartByte(), c.EndByte()})
 			}
@@ -489,14 +490,14 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 		switch n.Type(lang) {
 		case "import_statement", "export_statement":
 			imports.ReadTSModule(f.mod, n, lang, src)
-			if req := imports.FirstNamed(n, lang, "import_require_clause"); req != nil {
-				id, source := imports.FirstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
+			if req := syntax.FirstNamed(n, lang, "import_require_clause"); req != nil {
+				id, source := syntax.FirstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
 				if id != nil && source != nil {
 					f.requires[imports.TSIdent(id.Text(src))] = strings.Trim(source.Text(src), "'\"`")
 				}
 			}
-			if n.Type(lang) == "export_statement" && imports.HasToken(n, "=", lang) {
-				if id := imports.FirstNamed(n, lang, "identifier"); id != nil {
+			if n.Type(lang) == "export_statement" && syntax.HasToken(n, "=", lang) {
+				if id := syntax.FirstNamed(n, lang, "identifier"); id != nil {
 					f.exportEquals = imports.TSIdent(id.Text(src))
 				}
 			}
@@ -524,7 +525,7 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 			isExport = true
 			d = d.ChildByFieldName("declaration", lang)
 			if d == nil {
-				d = imports.FirstNamed(show, lang, "ambient_declaration")
+				d = syntax.FirstNamed(show, lang, "ambient_declaration")
 			}
 		}
 		if d != nil && d.Type(lang) == "ambient_declaration" && d.NamedChildCount() > 0 {
@@ -542,7 +543,7 @@ func (f *dtsFile) declarations(block *node) (map[string][]dtsDecl, map[string]bo
 				names = append(names, imports.TSIdent(n.Text(f.src)))
 			}
 		case "lexical_declaration", "variable_declaration":
-			for _, v := range imports.Descendants(d, lang, "variable_declarator") {
+			for _, v := range syntax.Descendants(d, lang, "variable_declarator") {
 				if n := v.ChildByFieldName("name", lang); n != nil && n.Type(lang) == "identifier" {
 					names = append(names, imports.TSIdent(n.Text(f.src)))
 				}
@@ -671,7 +672,7 @@ func (l *libraryLookup) dtsMember(t dtsTarget, name string, depth int) dtsTarget
 			continue
 		case "lexical_declaration", "variable_declaration":
 			// declare const client: Client: the members of its type.
-			if vs := imports.Descendants(d.node, lang, "variable_declarator"); len(vs) == 1 {
+			if vs := syntax.Descendants(d.node, lang, "variable_declarator"); len(vs) == 1 {
 				if ann := vs[0].ChildByFieldName("type", lang); ann != nil && ann.NamedChildCount() == 1 {
 					out = append(out, l.dtsTypeMembers(d.file, ann.NamedChild(0), name, depth+1)...)
 				}

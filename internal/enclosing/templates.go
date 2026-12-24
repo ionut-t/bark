@@ -9,7 +9,7 @@ import (
 
 	"github.com/odvcencio/gotreesitter"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // Angular templates: a component's template calls its methods and reads
@@ -72,7 +72,7 @@ func readComponentTemplate(n *node, lang *gotreesitter.Language, src []byte, p s
 			case key.Text(src) == "templateUrl" && v.Type(lang) == "string":
 				return &componentTemplate{url: path.Join(path.Dir(p), strings.Trim(text, `'"`))}
 			case key.Text(src) == "template" && (v.Type(lang) == "string" || v.Type(lang) == "template_string"):
-				if imports.HasChild(v, lang, "template_substitution") || len(text) < 2 {
+				if syntax.HasChild(v, lang, "template_substitution") || len(text) < 2 {
 					return nil
 				}
 				return &componentTemplate{text: text[1 : len(text)-1], start: int(v.StartPoint().Row) + 1, end: int(v.EndPoint().Row) + 1}
@@ -92,7 +92,7 @@ var (
 	// templateBlock is a control flow block's opening: @if (, @for (.
 	templateBlock = regexp.MustCompile(`@(?:if|else\s+if|for|switch|case|defer)\s*\(`)
 	// templateLet is @let name = expression;
-	templateLet = regexp.MustCompile(`@let\s+` + imports.IdentPat + `\s*=([^;]*);`)
+	templateLet = regexp.MustCompile(`@let\s+` + syntax.IdentPat + `\s*=([^;]*);`)
 )
 
 // templateRefs returns the lines (1-based) of text, an Angular template,
@@ -103,7 +103,7 @@ var (
 // @let save) can't be told apart: none.
 func templateRefs(text, name string) []int {
 	q := regexp.QuoteMeta(name)
-	local := regexp.MustCompile(`(?:#|\blet-|\bref-|\blet\s+|\bas\s+|@for\s*\(\s*|@let\s+)` + q + `(?:[^` + imports.IdentChars + `$]|$)`)
+	local := regexp.MustCompile(`(?:#|\blet-|\bref-|\blet\s+|\bas\s+|@for\s*\(\s*|@let\s+)` + q + `(?:[^` + syntax.IdentChars + `$]|$)`)
 	if local.MatchString(text) {
 		return nil
 	}

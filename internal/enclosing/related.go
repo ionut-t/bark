@@ -12,9 +12,9 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/golang"
-	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // RelatedOptions limits and targets Related.
@@ -617,7 +617,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 	// A one-letter name is looked up only through an import or a local
 	// function's binding: searched for, it would be anything.
 	skip := func(rf ref) bool {
-		if rf.from == nil || !imports.IsIdent(rf.from.unalias(rf.c).name) {
+		if rf.from == nil || !syntax.IsIdent(rf.from.unalias(rf.c).name) {
 			return true
 		}
 
