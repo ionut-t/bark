@@ -1006,8 +1006,8 @@ func pyDocstring(body *node) *node {
 	return nil
 }
 
-// longPyIdent reports whether n holds an identifier longer than
-// MaxIdent where it's shown: its body's are left out.
+// longPyIdent reports whether n holds an identifier longer than MaxIdent
+// outside its body, which isn't shown.
 func longPyIdent(n *node, src []byte) bool {
 	// Not in the body, which isn't shown: its docstring is a string.
 	var bodyFrom, bodyTo uint32
