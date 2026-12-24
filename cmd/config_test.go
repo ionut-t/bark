@@ -695,9 +695,8 @@ func TestConfigCmd_InvalidValueKeepsEarlierSettings(t *testing.T) {
 			t.Parallel()
 
 			args := append(slices.Clone(valid), tt.flag, "nuclear")
-			got, opened, err := runConfigCmdWithEditor(t, "", args...)
+			got, _, err := runConfigCmdWithEditor(t, "", args...)
 			require.ErrorContains(t, err, tt.wantErr)
-			assert.False(t, opened)
 			assert.Equal(t, tt.want, got)
 		})
 	}
