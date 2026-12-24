@@ -11,6 +11,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -467,7 +468,7 @@ func parse(p string, src []byte) *parsedFile {
 	switch {
 	case sp.family == famJS && bytes.Contains(src, []byte(`\u`)):
 		spell = func(n *node) (string, bool, bool) { return tsSpelling(n, lang, src) }
-	case sp.family == famPython && !imports.IsASCII(string(src)):
+	case sp.family == famPython && !syntax.IsASCII(string(src)):
 		spell = func(n *node) (string, bool, bool) { return pySpelling(n, lang, src) }
 	}
 	var written []string
@@ -549,8 +550,8 @@ func parse(p string, src []byte) *parsedFile {
 						d.library = f.readLibraryObject(n, lang, src)
 					}
 
-					d.static = sp.family == famJS && imports.HasToken(n, "static", lang)
-					d.setter = t == "method_definition" && imports.HasToken(n, "set", lang)
+					d.static = sp.family == famJS && syntax.HasToken(n, "static", lang)
+					d.setter = t == "method_definition" && syntax.HasToken(n, "set", lang)
 					d.local = (sp.family == famJS || sp.family == famPython) && d.owner == "" && !d.topLevel && !inExport(n, lang)
 				}
 				f.decls = append(f.decls, d)
@@ -665,7 +666,7 @@ func parse(p string, src []byte) *parsedFile {
 		if typeRef(sp.family, n, lang, src, func(c call) {
 			// One letter is enough: it may be an alias (import { Project
 			// as P }); lookupAll drops it if it isn't.
-			if imports.IsIdent(c.name) && !sp.builtins[c.name] {
+			if syntax.IsIdent(c.name) && !sp.builtins[c.name] {
 				f.types[row] = append(f.types[row], c)
 			}
 		}) {
@@ -773,7 +774,7 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 			return decl{}, false // a field; members records it
 		}
 	}
-	if name == nil || !imports.IsIdent(name.Text(src)) {
+	if name == nil || !syntax.IsIdent(name.Text(src)) {
 		return decl{}, false
 	}
 	if t == "variable_declarator" {
@@ -901,7 +902,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 	}
 
 	if name == n {
-		return call{name: n.Text(src)}, imports.IsIdent(n.Text(src))
+		return call{name: n.Text(src)}, syntax.IsIdent(n.Text(src))
 	}
 
 	c := call{name: name.Text(src), path: n.Type(lang) == "scoped_identifier"}
@@ -912,7 +913,7 @@ func readCall(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (ca
 		}
 	}
 
-	return c, imports.IsIdent(c.name)
+	return c, syntax.IsIdent(c.name)
 }
 
 // nameOf returns the node of the name a call or type use n refers to: n
@@ -931,7 +932,7 @@ func nameOf(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Nod
 	return nil
 }
 
-var nameRe = regexp.MustCompile(`^[` + imports.IdentStart + `_$][` + imports.IdentChars + `$]+$`)
+var nameRe = regexp.MustCompile(`^[` + syntax.IdentStart + `_$][` + syntax.IdentChars + `$]+$`)
 
 // typeArgs returns the pattern for what may come between a function's
 // name and its call's parenthesis: space, and Go's type arguments (f[T])
@@ -940,7 +941,7 @@ var nameRe = regexp.MustCompile(`^[` + imports.IdentStart + `_$][` + imports.Ide
 // taken for them; a union or intersection type argument is missed.
 func typeArgs(fam string) string {
 	if fam == famJS {
-		return `\s*(?:<[` + imports.IdentChars + `$.,\s\[\]<>]*>\s*)?`
+		return `\s*(?:<[` + syntax.IdentChars + `$.,\s\[\]<>]*>\s*)?`
 	}
 
 	return `\s*(?:\[[^\]]*\]\s*)?`
@@ -951,7 +952,7 @@ func typeArgs(fam string) string {
 // pattern matches the character before the name too. JavaScript's names
 // may hold $: flag is not flag$, and $el is not el.
 func wordBounds(fam string) (start, end string) {
-	chars := imports.IdentChars
+	chars := syntax.IdentChars
 	if fam == famJS {
 		chars += `$`
 	}
@@ -1053,7 +1054,7 @@ func capitalized(s string) bool {
 	return unicode.IsUpper(first)
 }
 
-// identRune reports whether r may be part of a name (see imports.IdentChars).
+// identRune reports whether r may be part of a name (see syntax.IdentChars).
 func identRune(r rune) bool {
 	return r == '$' || r == '\u200c' || r == '\u200d' ||
 		unicode.In(r, unicode.L, unicode.Nl, unicode.Mn, unicode.Mc, unicode.Nd, unicode.Pc, unicode.Other_ID_Start, unicode.Other_ID_Continue)

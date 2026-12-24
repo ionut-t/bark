@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -256,7 +256,7 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 		f.tsFuncs = append(f.tsFuncs, scopeOf(n))
 	}
 
-	if t == "class_static_block" || isTSMember(t) && imports.HasToken(n, "static", lang) {
+	if t == "class_static_block" || isTSMember(t) && syntax.HasToken(n, "static", lang) {
 		f.tsStatics = append(f.tsStatics, scopeOf(n))
 	}
 
@@ -270,7 +270,7 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 		return
 
 	case "unary_expression":
-		if !imports.HasToken(n, "delete", lang) {
+		if !syntax.HasToken(n, "delete", lang) {
 			return
 		}
 
@@ -280,7 +280,7 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 		return
 
 	case "export_statement": // export default slice.actions
-		if v := n.ChildByFieldName("value", lang); v != nil && imports.HasToken(n, "default", lang) {
+		if v := n.ChildByFieldName("value", lang); v != nil && syntax.HasToken(n, "default", lang) {
 			f.tsDefault.root, f.tsDefault.result = readTSValue(v, lang, src)
 		}
 		return
@@ -825,7 +825,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 			if !ok {
 				return
 			}
-			if !imports.HasToken(fn, "get", lang) { // a getter is read, not called
+			if !syntax.HasToken(fn, "get", lang) { // a getter is read, not called
 				within(tsCalled)
 			}
 			p = fn
@@ -847,7 +847,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 				if up := f.parent(fn); up != nil && up.Type(lang) == "object" {
 					within(propertyName(fn, lang, src))
 				} else {
-					o.fields = append(o.fields, tsField{name: propertyName(fn, lang, src), static: imports.HasToken(fn, "static", lang), place: place})
+					o.fields = append(o.fields, tsField{name: propertyName(fn, lang, src), static: syntax.HasToken(fn, "static", lang), place: place})
 					return
 				}
 
@@ -860,7 +860,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 			return
 
 		case t == "export_statement":
-			o.isDefault, o.place = imports.HasToken(p, "default", lang), place
+			o.isDefault, o.place = syntax.HasToken(p, "default", lang), place
 			return
 
 		case isTSField(t):
@@ -869,7 +869,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 				name = p.ChildByFieldName("property", lang) // JavaScript's grammar
 			}
 			if name != nil {
-				o.fields = append(o.fields, tsField{name: strings.Trim(name.Text(src), "'\""), static: imports.HasToken(p, "static", lang), place: place})
+				o.fields = append(o.fields, tsField{name: strings.Trim(name.Text(src), "'\""), static: syntax.HasToken(p, "static", lang), place: place})
 			}
 			return
 
@@ -889,7 +889,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 // isDefaultExport reports whether the declaration n is export default's.
 func (f *parsedFile) isDefaultExport(n *node, lang *gotreesitter.Language) bool {
 	p := f.parent(n)
-	return p != nil && p.Type(lang) == "export_statement" && imports.HasToken(p, "default", lang)
+	return p != nil && p.Type(lang) == "export_statement" && syntax.HasToken(p, "default", lang)
 }
 
 // isNameChain reports whether n is an identifier or members of one: a.b.c.

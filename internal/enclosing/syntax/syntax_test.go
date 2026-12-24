@@ -1,4 +1,4 @@
-package imports
+package syntax
 
 import (
 	"testing"

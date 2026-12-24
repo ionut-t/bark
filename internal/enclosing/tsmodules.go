@@ -10,6 +10,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 	"go.yaml.in/yaml/v3"
 )
@@ -85,7 +86,7 @@ func tsSpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 	}
 	name, ok = imports.JSUnescape(text)
 	bare := strings.TrimPrefix(name, "#") // a private name
-	if !ok || !imports.IsIdent(bare) {
+	if !ok || !syntax.IsIdent(bare) {
 		return "", false, false
 	}
 	return name, jsKeywords[bare], true

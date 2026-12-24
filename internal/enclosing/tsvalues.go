@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -105,7 +106,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 		f.tsVars = appendTo(f.tsVars, name.Text(src), v)
 
 	case "export_statement": // export default { list }, export default new Store()
-		if imports.HasToken(n, "=", lang) { // export = api
+		if syntax.HasToken(n, "=", lang) { // export = api
 			if cs := namedChildren(n); len(cs) == 1 {
 				f.addCommonExports(n, cs[0], lang, src)
 			}
@@ -113,7 +114,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 		}
 
 		value := n.ChildByFieldName("value", lang)
-		if value == nil || !imports.HasToken(n, "default", lang) {
+		if value == nil || !syntax.HasToken(n, "default", lang) {
 			return
 		}
 
@@ -154,7 +155,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 		}
 
 	case "unary_expression": // delete api.list
-		if obj, member, ok := memberOf(n.ChildByFieldName("argument", lang), lang, src); ok && imports.HasToken(n, "delete", lang) {
+		if obj, member, ok := memberOf(n.ChildByFieldName("argument", lang), lang, src); ok && syntax.HasToken(n, "delete", lang) {
 			f.addWrite(n, obj, member, nil, lang, src)
 		}
 

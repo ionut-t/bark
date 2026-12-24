@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // maxGrepFiles skips a name found in more files than this: too common to
@@ -67,10 +68,10 @@ type nonASCIIGrepper interface {
 }
 
 // identRunRe matches a run of characters a name may hold.
-var identRunRe = regexp.MustCompile(`[` + imports.IdentChars + `]+`)
+var identRunRe = regexp.MustCompile(`[` + syntax.IdentChars + `]+`)
 
 // escapedIdentRe matches a name JavaScript may write with escapes.
-var escapedIdentRe = regexp.MustCompile(`(?:[$` + imports.IdentChars + `]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\})+`)
+var escapedIdentRe = regexp.MustCompile(`(?:[$` + syntax.IdentChars + `]|\\u[0-9A-Fa-f]{4}|\\u\{[0-9A-Fa-f]+\})+`)
 
 // respelledFiles returns the files of a family whose names parse respells
 // (see respell), read, so a search for a name as the language reads it
@@ -112,7 +113,7 @@ func (r *related) respelledFiles(fam string, globs []string) []string {
 // name written with an escape: one a string's escape (\u2014) can't be.
 func escapeRespells(word string) bool {
 	for _, m := range escapedIdentRe.FindAllString(word, -1) {
-		if name, ok := imports.JSUnescape(m); ok && strings.Contains(m, `\u`) && imports.IsIdent(name) {
+		if name, ok := imports.JSUnescape(m); ok && strings.Contains(m, `\u`) && syntax.IsIdent(name) {
 			return true
 		}
 	}
@@ -123,7 +124,7 @@ func escapeRespells(word string) bool {
 // Python's NFKC changes (see pyNFKC): prose (café) doesn't.
 func nfkcRespells(word string) bool {
 	for _, m := range identRunRe.FindAllString(word, -1) {
-		if name, ok := pyNFKC(m); ok && !imports.IsASCII(m) && name != m {
+		if name, ok := pyNFKC(m); ok && !syntax.IsASCII(m) && name != m {
 			return true
 		}
 	}

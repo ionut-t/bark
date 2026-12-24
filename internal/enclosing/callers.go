@@ -12,6 +12,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/diffs"
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -48,7 +49,7 @@ func (r *related) callers(d decl, skip func(p string, start, end int) bool, merg
 	// The name is the first group: start matches the character before it.
 	pattern := start + `(` + regexp.QuoteMeta(d.name) + `)` + typeArgs(from.spec.family) + `\(`
 	if from.spec.family == famJS && isComponent(call{name: d.name}) {
-		pattern += `|<(?:[` + imports.IdentChars + `$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
+		pattern += `|<(?:[` + syntax.IdentChars + `$]+\.)*` + regexp.QuoteMeta(d.name) + end // rendered: <Badge />
 	}
 
 	callRe := regexp.MustCompile(pattern)

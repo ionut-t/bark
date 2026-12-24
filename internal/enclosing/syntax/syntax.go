@@ -1,7 +1,6 @@
-// Package imports holds the import and export models of Python and TypeScript
-// files, package.json exports resolution, and the tree-sitter helpers reading
-// them, shared by the related-code lookups and the library lookups.
-package imports
+// Package syntax holds the helpers the related-code packages read syntax
+// trees and identifiers with.
+package syntax
 
 import (
 	"fmt"

@@ -15,6 +15,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/piece"
+	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 	"github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars"
 )
@@ -571,7 +572,7 @@ func pyIdentsASCII(root *node, src []byte) bool {
 		if !ok {
 			return
 		}
-		if n.Type(lang) == "identifier" && !imports.IsASCII(n.Text(src)) {
+		if n.Type(lang) == "identifier" && !syntax.IsASCII(n.Text(src)) {
 			ok = false
 			return
 		}
@@ -959,7 +960,7 @@ func pyDefLines(s *node, src []byte, withDoc bool) (int, int, []string) {
 
 	var cut [][2]uint32
 	if !withDoc {
-		for _, c := range imports.Descendants(s, lang, "comment") {
+		for _, c := range syntax.Descendants(s, lang, "comment") {
 			if c.StartByte() >= from && c.EndByte() <= to {
 				cut = append(cut, [2]uint32{c.StartByte(), c.EndByte()})
 			}
@@ -1013,7 +1014,7 @@ func longPyIdent(n *node, src []byte) bool {
 	if body := pyDefinition(n).ChildByFieldName("body", pyLanguage()); body != nil {
 		bodyFrom, bodyTo = body.StartByte(), body.EndByte()
 	}
-	for _, id := range imports.Descendants(n, pyLanguage(), "identifier") {
+	for _, id := range syntax.Descendants(n, pyLanguage(), "identifier") {
 		if id.StartByte() >= bodyFrom && id.EndByte() <= bodyTo && bodyTo > 0 {
 			continue
 		}
