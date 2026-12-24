@@ -49,7 +49,6 @@ func TestTruncated(t *testing.T) {
 		truncated bool
 	}{
 		{"STOP", false},
-		{"SAFETY", false},
 		{"MAX_TOKENS", true},
 	} {
 		t.Run(tt.finish, func(t *testing.T) {

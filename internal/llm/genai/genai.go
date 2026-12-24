@@ -1,9 +1,12 @@
 package genai
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,7 +102,9 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 		stream := g.client.Models.GenerateContentStream(ctx, g.model, contents, g.config(system, wantReasoning))
 
 		var usage *llm.Usage
-		var truncated bool
+		var end ending
+		var truncated, answered bool
+		var streamErr error
 		for resp, err := range stream {
 			select {
 			case <-ctx.Done():
@@ -109,43 +114,63 @@ func (g *GenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.R
 			}
 
 			if err != nil {
-				errChan <- err
-				return
+				streamErr = err
+				break
 			}
 
 			if resp.UsageMetadata != nil {
 				usage = usageOf(resp.UsageMetadata)
 			}
 
-			if len(resp.Candidates) > 0 {
-				truncated = truncated || atLimit(resp)
-				if content := resp.Candidates[0].Content; content != nil {
-					for _, part := range content.Parts {
-						resp := llm.Response{Content: part.Text, Time: time.Now()}
-						if part.Thought {
-							resp.Content = ""
-							if wantReasoning {
-								resp.Reasoning = part.Text
-							}
-						}
-						// Send response, but also watch for cancellation
-						select {
-						case out <- resp:
-						case <-ctx.Done():
-							errChan <- ctx.Err()
-							return
-						}
-					}
+			end.read(resp)
+			truncated = truncated || atLimit(resp)
+
+			for _, part := range parts(resp) {
+				chunk := llm.Response{Time: time.Now()}
+				switch {
+				case !part.Thought:
+					chunk.Content = part.Text
+				case wantReasoning:
+					chunk.Reasoning = part.Text
+				}
+				if chunk.Content == "" && chunk.Reasoning == "" {
+					continue
+				}
+				answered = answered || strings.TrimSpace(chunk.Content) != ""
+
+				// Send response, but also watch for cancellation
+				select {
+				case out <- chunk:
+				case <-ctx.Done():
+					errChan <- ctx.Err()
+					return
 				}
 			}
 		}
 
+		// Sent before an error too: a failed call can still be billed.
 		if usage != nil || truncated {
 			select {
 			case out <- llm.Response{Usage: usage, Truncated: truncated, Time: time.Now()}:
 			case <-ctx.Done():
 				errChan <- ctx.Err()
 				return
+			}
+		}
+
+		switch {
+		case streamErr != nil:
+			errChan <- fmt.Errorf("genai request failed: %w", streamErr)
+		case end.finish == "" && end.block == "":
+			if ctx.Err() != nil {
+				errChan <- ctx.Err()
+				return
+			}
+			// The SDK takes a connection that closes early for the end.
+			errChan <- errEndedEarly
+		default:
+			if err := end.check(answered); err != nil {
+				errChan <- err
 			}
 		}
 	}()
@@ -167,41 +192,94 @@ func (g *GenAI) Generate(ctx context.Context, system, prompt string) (llm.Respon
 		return llm.Response{}, fmt.Errorf("no response from LLM")
 	}
 
-	var reasoning string
-	if llm.WantsReasoning(ctx) {
-		reasoning = thoughts(result)
-	}
-
-	return llm.Response{
-		Content:   result.Text(),
-		Reasoning: reasoning,
-		Time:      time.Now(),
-		Usage:     usageOf(result.UsageMetadata),
-		Truncated: atLimit(result),
-	}, nil
-}
-
-// thoughts joins the thought summary parts of resp's first candidate,
-// which Text leaves out.
-func thoughts(resp *genai.GenerateContentResponse) string {
-	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil {
-		return ""
-	}
-
-	var text strings.Builder
-	for _, part := range resp.Candidates[0].Content.Parts {
-		if part.Thought {
+	var text, reasoning strings.Builder
+	for _, part := range parts(result) {
+		switch {
+		case !part.Thought:
 			text.WriteString(part.Text)
+		case llm.WantsReasoning(ctx):
+			reasoning.WriteString(part.Text)
 		}
 	}
 
-	return text.String()
+	var end ending
+	end.read(result)
+
+	// All of it is returned with an error too: it may say why there's no
+	// answer, as when the model reached its output limit thinking.
+	return llm.Response{
+		Content:   text.String(),
+		Reasoning: reasoning.String(),
+		Time:      time.Now(),
+		Usage:     usageOf(result.UsageMetadata),
+		Truncated: atLimit(result),
+	}, end.check(strings.TrimSpace(text.String()) != "")
+}
+
+// errEndedEarly is a stream that closed before Gemini gave a finish reason
+// or said it blocked the prompt.
+var errEndedEarly = errors.New("gemini stream ended before the response completed")
+
+// ending is why a response ended, each reason "" until one is given.
+type ending struct {
+	finish genai.FinishReason
+	// block is why Gemini refused the prompt; it then sends no candidate.
+	block genai.BlockedReason
+}
+
+// read takes the reasons resp gives. A stream can give them in any of its
+// chunks, so one without them leaves e as it was.
+func (e *ending) read(resp *genai.GenerateContentResponse) {
+	if c := candidate(resp); c != nil && c.FinishReason != "" && c.FinishReason != genai.FinishReasonUnspecified {
+		e.finish = c.FinishReason
+	}
+	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
+		e.block = resp.PromptFeedback.BlockReason
+	}
+}
+
+// check returns an error unless the response ended with an answer that is
+// whole, or cut only at the output limit, which Truncated reports. answered
+// says whether it had any text.
+func (e *ending) check(answered bool) error {
+	finish := cmp.Or(string(e.finish), "none")
+
+	switch {
+	case e.block != "":
+		return fmt.Errorf("gemini blocked the prompt: %s", e.block)
+	case !answered:
+		return fmt.Errorf("no text in gemini response (finish reason: %s)", finish)
+	case e.finish != genai.FinishReasonStop && e.finish != genai.FinishReasonMaxTokens:
+		return fmt.Errorf("gemini stopped before the end of its answer (finish reason: %s)", finish)
+	}
+
+	return nil
+}
+
+// candidate returns resp's first candidate, or nil without one.
+func candidate(resp *genai.GenerateContentResponse) *genai.Candidate {
+	if len(resp.Candidates) == 0 {
+		return nil
+	}
+
+	return resp.Candidates[0]
+}
+
+// parts returns the parts of resp's first candidate, without null ones.
+func parts(resp *genai.GenerateContentResponse) []*genai.Part {
+	c := candidate(resp)
+	if c == nil || c.Content == nil {
+		return nil
+	}
+
+	return slices.DeleteFunc(c.Content.Parts, func(p *genai.Part) bool { return p == nil })
 }
 
 // atLimit says whether the answer stopped because it reached the output
 // token limit.
 func atLimit(resp *genai.GenerateContentResponse) bool {
-	return len(resp.Candidates) > 0 && resp.Candidates[0].FinishReason == genai.FinishReasonMaxTokens
+	c := candidate(resp)
+	return c != nil && c.FinishReason == genai.FinishReasonMaxTokens
 }
 
 // usageOf converts Gemini's usage, or returns nil without one. The prompt
