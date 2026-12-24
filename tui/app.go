@@ -267,18 +267,18 @@ func (m *Model) sizeLists() {
 	}
 }
 
-// reviewTimeout is how long a review or its check may take (llm_timeout).
+// reviewTimeout is how long a review or its check may take (timeout).
 func (m *Model) reviewTimeout() time.Duration {
 	return m.llmTimeout(config.DefaultLLMTimeout)
 }
 
 // textTimeout is how long a commit message or PR description may take
-// (llm_timeout).
+// (timeout).
 func (m *Model) textTimeout() time.Duration {
 	return m.llmTimeout(config.DefaultTextTimeout)
 }
 
-// llmTimeout is llm_timeout, or def when it isn't set.
+// llmTimeout is the configured timeout, or def when it isn't set.
 func (m *Model) llmTimeout(def time.Duration) time.Duration {
 	if m.config == nil {
 		return def

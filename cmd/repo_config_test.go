@@ -25,7 +25,7 @@ func writeRepoConfig(t *testing.T, content string) string {
 func TestApplyRepoConfig(t *testing.T) {
 	t.Parallel()
 
-	root := writeRepoConfig(t, "llm_model = 'claude-sonnet-5-5'\nmin_severity = 'high'\nfail_on = 'critical'\n")
+	root := writeRepoConfig(t, "model = 'claude-sonnet-5-5'\nmin_severity = 'high'\nfail_on = 'critical'\n")
 	cfg := config.New("", config.Data{LLMModel: "gemini-2.5-pro", LLMProvider: "gemini"})
 
 	require.NoError(t, applyRepoConfig(cfg, root))
@@ -64,14 +64,14 @@ func TestApplyRepoConfig_InvalidFile(t *testing.T) {
 func TestWarnRepoLLM(t *testing.T) {
 	t.Parallel()
 
-	root := writeRepoConfig(t, "llm_provider = 'anthropic'\nllm_model = 'claude-opus-5-5'\n")
+	root := writeRepoConfig(t, "provider = 'anthropic'\nmodel = 'claude-opus-5-5'\n")
 	cfg := config.New("", config.Data{LLMProvider: "gemini", LLMModel: "gemini-2.5-pro"})
 	require.NoError(t, applyRepoConfig(cfg, root))
 
 	var out bytes.Buffer
 	warnRepoLLM(&out, cfg)
 	assert.Contains(t, out.String(), "bark: warning: ")
-	assert.Contains(t, out.String(), `llm_model = "claude-opus-5-5"`)
+	assert.Contains(t, out.String(), `model = "claude-opus-5-5"`)
 
 	cfg.OverrideModel("gemini-3.6-flash")
 	require.NoError(t, cfg.OverrideProvider("gemini"))

@@ -1774,7 +1774,7 @@ func TestNewMeteredClient(t *testing.T) {
 	})
 }
 
-// llm_timeout limits a commit message or PR description call: a model that
+// The timeout limits a commit message or PR description call: a model that
 // never answers fails the run once the timeout passes, not after the
 // 3-minute default.
 func TestRunCommitAndPR_LLMTimeout(t *testing.T) {
@@ -1813,7 +1813,7 @@ func TestRunCommitAndPR_LLMTimeout(t *testing.T) {
 	}
 }
 
-// Without llm_timeout a review and its check get 10 minutes each: a
+// Without a timeout set, a review and its check get 10 minutes each: a
 // claude-sonnet-5-5 review of a large PR took over 5. A commit message or PR
 // description is much shorter and keeps 3.
 func TestDefaultLLMTimeouts(t *testing.T) {

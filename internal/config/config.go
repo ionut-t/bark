@@ -18,8 +18,8 @@ import (
 
 const (
 	EditorKey             = "editor"
-	LLMProviderKey        = "llm_provider"
-	LLMModelKey           = "llm_model"
+	LLMProviderKey        = "provider"
+	LLMModelKey           = "model"
 	MaxDiffTokensKey      = "max_diff_tokens"
 	MaxPromptTokensKey    = "max_prompt_tokens"
 	MaxDiffLinesKey       = "max_diff_lines"
@@ -32,8 +32,14 @@ const (
 	HouseRulesKey         = "house_rules"
 	HouseRulesFilesKey    = "house_rules_files"
 	EffortKey             = "effort"
-	LLMTimeoutKey         = "llm_timeout"
+	LLMTimeoutKey         = "timeout"
 	PreferredReviewersKey = "preferred_reviewers"
+
+	// The names provider, model and timeout had before they matched their
+	// flags. Config files may still use them; Bark never writes them.
+	OldLLMProviderKey = "llm_provider"
+	OldLLMModelKey    = "llm_model"
+	OldLLMTimeoutKey  = "llm_timeout"
 
 	// rootDir is a repository's Bark directory.
 	rootDir                    = ".bark"
@@ -49,7 +55,7 @@ const (
 	// LLMModelHint says how to set a model. Bark has no default model: none
 	// works with every provider, and a pinned name goes stale as providers
 	// retire models.
-	LLMModelHint = "choose one with `bark config --model <name>`, the --model flag, or llm_model in .bark/config.toml"
+	LLMModelHint = "choose one with `bark config --model <name>`, the --model flag, or model in .bark/config.toml"
 )
 
 // ErrLLMModelNotSet means no model is set at any level.
@@ -157,8 +163,8 @@ type Config interface {
 // when saving and when loading.
 type Data struct {
 	Editor          string `toml:"editor" comment:"The editor will be used to edit the config file and LLM instructions"`
-	LLMProvider     string `toml:"llm_provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
-	LLMModel        string `toml:"llm_model" comment:"The LLM model to call (required)"`
+	LLMProvider     string `toml:"provider" comment:"It can be set to Gemini, VertexAI, OpenAI, Anthropic, OpenRouter or Ollama. If not set, Bark infers it from the model name (claude-*, gpt-*, gemini-*, vendor/model, ...), then from the credentials it finds. A --model or repository model naming another provider's model switches to that provider unless the provider is set at the same level."`
+	LLMModel        string `toml:"model" comment:"The LLM model to call (required)"`
 	MaxPromptTokens uint32 `toml:"max_prompt_tokens" comment:"Maximum number of tokens a review (its first call) or a PR description sends: system prompt, related code and diff, estimated at 2.5 characters a token. The diff and the related code are cut to fit; the check of the findings isn't covered (0 disables the limit)"`
 	// MaxDiffTokens and MaxDiffLines are the deprecated max_diff_tokens and
 	// max_diff_lines settings, superseded by MaxPromptTokens. omitempty
@@ -174,8 +180,78 @@ type Data struct {
 	HouseRules         bool     `toml:"house_rules" comment:"Whether reviews check the change against the repository's house rules (default: true)"`
 	HouseRulesFiles    []string `toml:"house_rules_files" comment:"The house rules files, most important first. A name (AGENTS.md) is also looked for in the folders above changed files; a path (docs/STYLE.md) is read from that place only. Empty means AGENTS.md and CLAUDE.md"`
 	Effort             string   `toml:"effort" comment:"How hard the model thinks before answering: low, medium or high. Mapped to Gemini's thinking level (or budget on Gemini 2.5), OpenAI's and OpenRouter's reasoning effort and Anthropic's effort with adaptive thinking; Ollama ignores it. Lower is faster and cheaper (default: empty, the model's own default)"`
-	LLMTimeout         string   `toml:"llm_timeout" comment:"How long one model call (a review, the check of its findings, a commit message or a PR description) may take before Bark gives up, as a duration such as 10m or 90s. Raise it for slow models or large diffs (default: empty, 10m for reviews and checks and 3m for commit messages and PR descriptions)"`
+	LLMTimeout         string   `toml:"timeout" comment:"How long one model call (a review, the check of its findings, a commit message or a PR description) may take before Bark gives up, as a duration such as 10m or 90s. Raise it for slow models or large diffs (default: empty, 10m for reviews and checks and 3m for commit messages and PR descriptions)"`
 	PreferredReviewers []string `toml:"preferred_reviewers" comment:"Reviewer names a review picks one from at random when neither --as nor .bark/reviewer.md names one (default: empty)"`
+	// OldKeys lists the old key names the file had when it was loaded, for
+	// Deprecations.
+	OldKeys []string `toml:"-"`
+}
+
+// DecodeData reads a user's config file from content. Settings missing from
+// it keep their default values.
+func DecodeData(content []byte) (Data, error) {
+	data := DefaultData()
+	if err := toml.Unmarshal(content, &data); err != nil {
+		return Data{}, err
+	}
+
+	var names renamedKeys
+	if err := toml.Unmarshal(content, &names); err != nil {
+		return Data{}, err
+	}
+
+	data.OldKeys = names.fill(&names.Provider, &names.Model, &names.Timeout)
+	data.LLMProvider = valueOr(names.Provider, data.LLMProvider)
+	data.LLMModel = valueOr(names.Model, data.LLMModel)
+	data.LLMTimeout = valueOr(names.Timeout, data.LLMTimeout)
+
+	return data, nil
+}
+
+// renamedKeys reads the renamed settings under both names. Pointers tell a
+// new name set to "" from one that isn't there. It's a named type because
+// decoding errors print the type.
+type renamedKeys struct {
+	Provider *string `toml:"provider"`
+	Model    *string `toml:"model"`
+	Timeout  *string `toml:"timeout"`
+	oldKeys
+}
+
+// oldKeys reads the settings a config file sets under their old names. It's
+// embedded in the struct a file is decoded into.
+type oldKeys struct {
+	OldProvider *string `toml:"llm_provider"`
+	OldModel    *string `toml:"llm_model"`
+	OldTimeout  *string `toml:"llm_timeout"`
+}
+
+// fill sets each value that is nil, so not set under its new name, to the
+// one under its old name. It returns the old names the file uses, including
+// those a new name beats.
+func (o oldKeys) fill(provider, model, timeout **string) []string {
+	var used []string
+
+	for _, key := range []struct {
+		name  string
+		old   *string
+		value **string
+	}{
+		{OldLLMProviderKey, o.OldProvider, provider},
+		{OldLLMModelKey, o.OldModel, model},
+		{OldLLMTimeoutKey, o.OldTimeout, timeout},
+	} {
+		if key.old == nil {
+			continue
+		}
+
+		used = append(used, key.name)
+		if *key.value == nil {
+			*key.value = key.old
+		}
+	}
+
+	return used
 }
 
 // config is safe for concurrent use: the TUI saves relative_number from a tea.Cmd
@@ -420,6 +496,21 @@ func (c *config) Deprecations() []string {
 	)
 
 	var warnings []string
+
+	newNames := map[string]string{
+		OldLLMProviderKey: LLMProviderKey,
+		OldLLMModelKey:    LLMModelKey,
+		OldLLMTimeoutKey:  LLMTimeoutKey,
+	}
+	const renamed = "%s sets %s, which is now called %s: rename it (%[3]s wins if the file sets both)"
+
+	for _, key := range c.data.OldKeys {
+		warnings = append(warnings, fmt.Sprintf(renamed+"; changing any setting with bark config does it for you",
+			c.path, key, newNames[key]))
+	}
+	for _, key := range c.repo.OldKeys {
+		warnings = append(warnings, fmt.Sprintf(renamed, c.repoPath, key, newNames[key]))
+	}
 
 	// In the user's file, 0 is the old default, saved without being chosen.
 	if c.data.MaxDiffTokens != 0 {
@@ -718,7 +809,7 @@ func (c *config) SetLLMTimeout(timeout string) error {
 	return writeConfig(c.path, c.data)
 }
 
-// How long one model call may take when llm_timeout isn't set.
+// How long one model call may take when timeout isn't set.
 const (
 	// DefaultLLMTimeout is for a review and its check. A claude-sonnet-5-5
 	// review of a large PR took over 5 minutes.

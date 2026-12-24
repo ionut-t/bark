@@ -12,8 +12,8 @@ func TestParseRepo(t *testing.T) {
 	t.Parallel()
 
 	content := `
-llm_provider = "anthropic"
-llm_model = "claude-sonnet-5-5"
+provider = "anthropic"
+model = "claude-sonnet-5-5"
 max_diff_tokens = 9000
 max_prompt_tokens = 40000
 max_diff_lines = 0
@@ -43,6 +43,37 @@ fail_on = "Critical"
 	assert.Equal(t, RepoData{}, empty)
 }
 
+// The names provider, model and timeout had with an llm_ prefix still work
+// in a repository's config, checked like the new ones, which win.
+func TestParseRepo_OldKeys(t *testing.T) {
+	t.Parallel()
+
+	const path = "/repo/.bark/config.toml"
+
+	got, err := ParseRepo(path, []byte("llm_provider = 'anthropic'\nllm_model = 'claude-x'\nllm_timeout = ' 10m '\n"))
+	require.NoError(t, err)
+	assert.Equal(t, RepoData{
+		LLMProvider: new("anthropic"),
+		LLMModel:    new("claude-x"),
+		LLMTimeout:  new("10m"),
+		OldKeys:     []string{"llm_provider", "llm_model", "llm_timeout"},
+	}, got)
+
+	got, err = ParseRepo(path, []byte("model = 'new'\nllm_model = 'old'\n"))
+	require.NoError(t, err)
+	assert.Equal(t, RepoData{LLMModel: new("new"), OldKeys: []string{"llm_model"}}, got)
+
+	_, err = ParseRepo(path, []byte("llm_provider = 'skynet'\n"))
+	require.ErrorContains(t, err, "skynet")
+
+	_, err = ParseRepo(path, []byte("llm_timeout = '10'\n"))
+	require.ErrorContains(t, err, "invalid timeout")
+
+	_, err = ParseRepo(path, []byte("llm_effort = 'low'\n"))
+	require.ErrorContains(t, err, "unknown key(s) llm_effort")
+	assert.NotContains(t, err.Error(), "llm_model", "the error lists only the new names")
+}
+
 func TestParseRepoErrors(t *testing.T) {
 	t.Parallel()
 
@@ -65,12 +96,12 @@ func TestParseRepoErrors(t *testing.T) {
 		},
 		{
 			name:    "misspelt key",
-			content: "llm_modle = 'x'\n",
-			want:    []string{"llm_modle"},
+			content: "modle = 'x'\n",
+			want:    []string{"modle"},
 		},
 		{
 			name:    "unknown provider",
-			content: "llm_provider = 'skynet'\n",
+			content: "provider = 'skynet'\n",
 			want:    []string{"config.toml", "skynet", "gemini"},
 		},
 		{
@@ -96,6 +127,7 @@ func TestParseRepoErrors(t *testing.T) {
 
 			_, err := ParseRepo("/repo/.bark/config.toml", []byte(tt.content))
 			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "struct {", "the decoder prints an unnamed type in full")
 			for _, w := range tt.want {
 				assert.Contains(t, err.Error(), w)
 			}
@@ -239,28 +271,28 @@ func TestRepoLLMWarning(t *testing.T) {
 			name:  "provider and model",
 			saved: saved,
 			repo:  RepoData{LLMProvider: new("anthropic"), LLMModel: new("claude-opus-5-5")},
-			want:  []string{path, `llm_provider = "anthropic"`, `llm_model = "claude-opus-5-5"`, `"gemini"`, `"gemini-2.5-pro"`, "--provider", "--model"},
+			want:  []string{path, `provider = "anthropic"`, `model = "claude-opus-5-5"`, `"gemini"`, `"gemini-2.5-pro"`, "--provider", "--model"},
 		},
 		{
 			name:    "model only",
 			saved:   saved,
 			repo:    RepoData{LLMModel: new("gemini-3.1-pro-preview")},
-			want:    []string{`llm_model = "gemini-3.1-pro-preview"`, `"gemini-2.5-pro"`},
-			notWant: []string{"llm_provider"},
+			want:    []string{`model = "gemini-3.1-pro-preview"`, `"gemini-2.5-pro"`},
+			notWant: []string{"provider = "},
 		},
 		{
 			name:  "provider when the user's is auto-detected",
 			saved: Data{LLMModel: "gemini-2.5-pro"},
 			repo:  RepoData{LLMProvider: new("openai")},
-			want:  []string{`llm_provider = "openai"`, "auto-detected"},
+			want:  []string{`provider = "openai"`, "auto-detected"},
 		},
 		{
 			name:     "a flag replaces the repo's value",
 			saved:    saved,
 			repo:     RepoData{LLMProvider: new("anthropic"), LLMModel: new("claude-opus-5-5")},
 			model:    "gemini-3.6-flash",
-			want:     []string{`llm_provider = "anthropic"`},
-			notWant:  []string{"llm_model"},
+			want:     []string{`provider = "anthropic"`},
+			notWant:  []string{"model = "},
 			provider: "",
 		},
 		{
@@ -580,13 +612,13 @@ func TestNormaliseLLMTimeout(t *testing.T) {
 func TestParseRepo_LLMTimeout(t *testing.T) {
 	t.Parallel()
 
-	got, err := ParseRepo("/repo/.bark/config.toml", []byte("llm_timeout = ' 10m '\n"))
+	got, err := ParseRepo("/repo/.bark/config.toml", []byte("timeout = ' 10m '\n"))
 	require.NoError(t, err)
 	assert.Equal(t, RepoData{LLMTimeout: new("10m")}, got)
 
-	_, err = ParseRepo("/repo/.bark/config.toml", []byte("llm_timeout = '10'\n"))
+	_, err = ParseRepo("/repo/.bark/config.toml", []byte("timeout = '10'\n"))
 	require.Error(t, err)
-	for _, s := range []string{"config.toml", "llm_timeout", `"10"`} {
+	for _, s := range []string{"config.toml", "invalid timeout", `"10"`} {
 		assert.Contains(t, err.Error(), s)
 	}
 }

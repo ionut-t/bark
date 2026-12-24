@@ -17,8 +17,8 @@ import (
 
 type savedConfig struct {
 	Editor             string `toml:"editor"`
-	LLMProvider        string `toml:"llm_provider"`
-	LLMModel           string `toml:"llm_model"`
+	LLMProvider        string `toml:"provider"`
+	LLMModel           string `toml:"model"`
 	MaxDiffTokens      uint32 `toml:"max_diff_tokens"`
 	MaxPromptTokens    uint32 `toml:"max_prompt_tokens"`
 	MaxDiffLines       uint32 `toml:"max_diff_lines"`
@@ -28,7 +28,7 @@ type savedConfig struct {
 	MinSeverity        string `toml:"min_severity"`
 	FailOn             string `toml:"fail_on"`
 	Effort             string `toml:"effort"`
-	LLMTimeout         string `toml:"llm_timeout"`
+	LLMTimeout         string `toml:"timeout"`
 }
 
 func readSavedConfig(t *testing.T, path string) savedConfig {
@@ -169,7 +169,7 @@ func TestConfigCmd_SetsZeroValues(t *testing.T) {
 func TestConfigCmd_KeepsOtherValues(t *testing.T) {
 	t.Parallel()
 
-	const existing = "llm_provider = 'openai'\nllm_model = 'gpt-x'\nmax_diff_lines = 300\ncontext_enrichment = true\n"
+	const existing = "provider = 'openai'\nmodel = 'gpt-x'\nmax_diff_lines = 300\ncontext_enrichment = true\n"
 
 	got := runConfigCmd(t, existing, "-e", "nano")
 	assert.Equal(t, savedConfig{LLMProvider: "openai", LLMModel: "gpt-x", MaxDiffLines: 300, ContextEnrichment: true, CheckFindings: true}, got)
@@ -179,8 +179,8 @@ func TestConfigCmd_OldFlagNamesAreHiddenAndDeprecated(t *testing.T) {
 	t.Parallel()
 
 	renamed := map[string]string{
-		config.LLMProviderKey:       "provider",
-		config.LLMModelKey:          "model",
+		config.OldLLMProviderKey:    "provider",
+		config.OldLLMModelKey:       "model",
 		config.MaxDiffLinesKey:      "max-prompt-tokens",
 		config.ContextEnrichmentKey: "context-enrichment",
 	}
@@ -244,7 +244,7 @@ func TestConfigCmd_SetsEditor(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("editor = 'vi'\nllm_model = 'gpt-x'\n"), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte("editor = 'vi'\nmodel = 'gpt-x'\n"), 0o644))
 
 	cfg, err := loadConfig(path)
 	require.NoError(t, err)
@@ -286,6 +286,10 @@ func TestReadConfigData_ReadsEveryField(t *testing.T) {
 	fields := reflect.ValueOf(want)
 	defaults := reflect.ValueOf(config.DefaultData())
 	for i := range fields.NumField() {
+		if fields.Type().Field(i).Tag.Get("toml") == "-" {
+			continue // never in the file
+		}
+
 		require.NotEqual(t, defaults.Field(i).Interface(), fields.Field(i).Interface(),
 			"set %s to a value other than its default in this test", fields.Type().Field(i).Name)
 	}
@@ -317,7 +321,7 @@ func TestReadConfigData_MissingKeysUseDefaults(t *testing.T) {
 		},
 		{
 			name:     "only provider and model",
-			contents: "llm_provider = 'anthropic'\nllm_model = 'custom-model'\n",
+			contents: "provider = 'anthropic'\nmodel = 'custom-model'\n",
 			want: withDefaults(func(d *config.Data) {
 				d.LLMProvider = "anthropic"
 				d.LLMModel = "custom-model"
@@ -375,8 +379,8 @@ func TestLoadConfig_ReadsFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "config.toml")
 	const contents = `editor = 'nano'
-llm_provider = 'anthropic'
-llm_model = 'claude-sonnet-5-5'
+provider = 'anthropic'
+model = 'claude-sonnet-5-5'
 max_diff_tokens = 9000
 max_diff_lines = 300
 relative_number = true
@@ -460,7 +464,7 @@ func TestLoadConfigFrom_ReadsGivenFile(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "custom.toml")
-	require.NoError(t, os.WriteFile(path, []byte("llm_provider = 'anthropic'\nllm_model = 'custom-model'\n"), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte("provider = 'anthropic'\nmodel = 'custom-model'\n"), 0o644))
 
 	cfg, err := loadConfigFrom(path)
 	require.NoError(t, err)
@@ -485,7 +489,7 @@ func TestReadConfigData_AnyFileName(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(t.TempDir(), name)
-			require.NoError(t, os.WriteFile(path, []byte("llm_model = 'custom-model'\n"), 0o644))
+			require.NoError(t, os.WriteFile(path, []byte("model = 'custom-model'\n"), 0o644))
 
 			got, err := readConfigData(path)
 			require.NoError(t, err)
@@ -521,16 +525,109 @@ func TestReadConfigData_InvalidValues(t *testing.T) {
 	}
 }
 
+// The names provider, model and timeout had with an llm_ prefix still load,
+// and the new name wins when a file sets both, even to nothing.
+func TestReadConfigData_OldKeys(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		contents string
+		want     config.Data
+	}{
+		{
+			name:     "old names",
+			contents: "llm_provider = 'openai'\nllm_model = 'gpt-x'\nllm_timeout = ' 10m '\n",
+			want: withDefaults(func(d *config.Data) {
+				d.LLMProvider = "openai"
+				d.LLMModel = "gpt-x"
+				d.LLMTimeout = "10m"
+				d.OldKeys = []string{"llm_provider", "llm_model", "llm_timeout"}
+			}),
+		},
+		{
+			name:     "old and new names of different settings",
+			contents: "provider = 'openai'\nllm_model = 'gpt-x'\n",
+			want: withDefaults(func(d *config.Data) {
+				d.LLMProvider = "openai"
+				d.LLMModel = "gpt-x"
+				d.OldKeys = []string{"llm_model"}
+			}),
+		},
+		{
+			name:     "the new name wins in either order",
+			contents: "model = 'new'\nllm_model = 'old'\nllm_timeout = 'invalid but unused'\ntimeout = '5m'\n",
+			want: withDefaults(func(d *config.Data) {
+				d.LLMModel = "new"
+				d.LLMTimeout = "5m"
+				d.OldKeys = []string{"llm_model", "llm_timeout"}
+			}),
+		},
+		{
+			name:     "an empty new name wins",
+			contents: "provider = ''\nllm_provider = 'openai'\n",
+			want: withDefaults(func(d *config.Data) {
+				d.OldKeys = []string{"llm_provider"}
+			}),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.contents), 0o644))
+
+			got, err := readConfigData(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Saving any setting rewrites the old names as the new ones and keeps their
+// values.
+func TestConfigCmd_SavingRenamesOldKeys(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("editor = 'vi'\nllm_provider = 'openai'\nllm_model = 'gpt-x'\nllm_timeout = '10m'\n"), 0o644))
+
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+
+	cmd := configCmd(staticConfig(cfg))
+	cmd.SetArgs([]string{"--effort", "low"})
+	require.NoError(t, cmd.Execute())
+
+	want := savedConfig{
+		Editor:            "vi",
+		LLMProvider:       "openai",
+		LLMModel:          "gpt-x",
+		ContextEnrichment: true,
+		CheckFindings:     true,
+		Effort:            "low",
+		LLMTimeout:        "10m",
+	}
+	assert.Equal(t, want, readSavedConfig(t, path))
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "llm_")
+	assert.NotContains(t, string(content), "OldKeys")
+}
+
 func TestReadConfigData_InvalidLLMTimeout(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("llm_timeout = '300'\n"), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte("timeout = '300'\n"), 0o644))
 
 	_, err := readConfigData(path)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), path)
-	assert.Contains(t, err.Error(), "llm_timeout")
+	assert.Contains(t, err.Error(), "invalid timeout")
 }
 
 // An invalid --timeout is rejected without saving anything.
@@ -538,7 +635,7 @@ func TestConfigCmd_InvalidTimeout(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("llm_timeout = '10m'\n"), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte("timeout = '10m'\n"), 0o644))
 	cfg, err := loadConfig(path)
 	require.NoError(t, err)
 
@@ -593,7 +690,7 @@ func runConfigCmdWithEditor(t *testing.T, existing string, args ...string) (conf
 func TestConfigCmd_OpensEditorOnlyWithoutSettings(t *testing.T) {
 	t.Parallel()
 
-	const existing = "llm_provider = 'openai'\nllm_model = 'gpt-x'\nmin_severity = 'high'\nfail_on = 'critical'\neffort = 'low'\nllm_timeout = '10m'\n"
+	const existing = "provider = 'openai'\nmodel = 'gpt-x'\nmin_severity = 'high'\nfail_on = 'critical'\neffort = 'low'\ntimeout = '10m'\n"
 
 	tests := []struct {
 		name       string
@@ -687,7 +784,7 @@ func TestConfigCmd_InvalidValueKeepsEarlierSettings(t *testing.T) {
 		{flag: "--min-severity", wantErr: "min_severity", want: beforeSeverity},
 		{flag: "--fail-on", wantErr: "fail_on", want: beforeFailOn},
 		{flag: "--effort", wantErr: "effort", want: beforeEffort},
-		{flag: "--timeout", wantErr: "llm_timeout", want: beforeTimeout},
+		{flag: "--timeout", wantErr: "invalid timeout", want: beforeTimeout},
 	}
 
 	for _, tt := range tests {
