@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -59,6 +60,19 @@ import (
 // A property set from another file, or through another name of its object,
 // isn't seen, nor is a promise told from its value: an async function's
 // result is taken to be awaited.
+
+// copyingFuncs are the names of functions that copy an object's methods to
+// another argument or to the library: _.extend(api, { ... }),
+// expect.extend({ ... }), $.fn.extend({ ... }).
+var copyingFuncs = sets.Of("assign", "assignIn", "defaults", "extend", "merge", "mixin", "mixins")
+
+// tsWrappers are the expressions whose value is that of one they hold.
+var tsWrappers = sets.Of("await_expression", "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression",
+	"type_assertion")
+
+// logicalSets are the operators that set a variable to their right side, or
+// leave it.
+var logicalSets = sets.Of("=", "??=", "||=", "&&=")
 
 // tsPath is what is read from a value, in order: member names, tsCalled for
 // its result when called, an array's index, and tsAnyKey for a member that
@@ -213,11 +227,6 @@ type tsLibraryObject struct {
 	others []string
 	within []string
 }
-
-// copyingFuncs are the names of functions that copy an object's methods to
-// another argument or to the library: _.extend(api, { ... }),
-// expect.extend({ ... }), $.fn.extend({ ... }).
-var copyingFuncs = set("assign", "assignIn", "defaults", "extend", "merge", "mixin", "mixins")
 
 // tsHolder is a place in a name's value.
 type tsHolder struct {
@@ -461,10 +470,6 @@ func tsUnwrap(n *node, lang *gotreesitter.Language) *node {
 
 	return n
 }
-
-// tsWrappers are the expressions whose value is that of one they hold.
-var tsWrappers = set("await_expression", "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression",
-	"type_assertion")
 
 // readTSRoot returns the name the expression n starts with, and what it
 // reads from it; no name when it doesn't start with one.
@@ -880,10 +885,6 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 		}
 	}
 }
-
-// logicalSets are the operators that set a variable to their right side, or
-// leave it.
-var logicalSets = set("=", "??=", "||=", "&&=")
 
 // isDefaultExport reports whether the declaration n is export default's.
 func (f *parsedFile) isDefaultExport(n *node, lang *gotreesitter.Language) bool {

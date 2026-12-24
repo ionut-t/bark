@@ -571,7 +571,7 @@ func pyIdentsASCII(root *node, src []byte) bool {
 		if !ok {
 			return
 		}
-		if n.Type(lang) == "identifier" && !isASCII(n.Text(src)) {
+		if n.Type(lang) == "identifier" && !imports.IsASCII(n.Text(src)) {
 			ok = false
 			return
 		}
@@ -581,16 +581,6 @@ func pyIdentsASCII(root *node, src []byte) bool {
 	}
 	walk(root)
 	return ok
-}
-
-// isASCII reports whether s is all ASCII.
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }
 
 // namespaceCallee returns the module.attribute c, a call, calls through

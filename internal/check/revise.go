@@ -64,7 +64,7 @@ func RevisePrompt(events []findings.Event) string {
 		case e.Finding != nil && e.Finding.RaisedBefore != "":
 			fmt.Fprintf(&open, "- %s\n", raised(*e.Finding))
 		case e.Finding != nil:
-			fmt.Fprintf(&kept, "- %s: %s\n", summary(*e.Finding), oneLine(e.Finding.Body))
+			fmt.Fprintf(&kept, "- %s: %s\n", summary(*e.Finding), findings.OneLine(e.Finding.Body))
 		}
 	}
 	b.WriteString("## Findings that remain\n\n")
@@ -104,10 +104,6 @@ func where(f findings.Finding) string {
 		return f.Title
 	}
 	return f.Title + " (" + f.File + ")"
-}
-
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 // Revise rewrites the intro and verdict in events in the persona's voice so

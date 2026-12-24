@@ -29,7 +29,7 @@ func Escalated(f Finding) string {
 	if p == nil {
 		return ""
 	}
-	s := oneLine(p.Title)
+	s := OneLine(p.Title)
 	if loc := location(*p); loc != "" {
 		s += " (`" + loc + "`)"
 	}
@@ -155,7 +155,7 @@ func setAsideList(fs []Finding, why func(Finding) string) string {
 		}
 
 		if why != nil {
-			fmt.Fprintf(&b, "\n  %s", oneLine(why(f)))
+			fmt.Fprintf(&b, "\n  %s", OneLine(why(f)))
 		}
 
 		b.WriteByte('\n')
@@ -243,8 +243,10 @@ func belowMinNote(f Finding, minSeverity Severity) string {
 	return fmt.Sprintf("; also left out below %s severity", minSeverity)
 }
 
-// oneLine joins s onto one line, so it fits in a list item or a quote.
-func oneLine(s string) string {
+// OneLine joins s onto one line, each run of whitespace made one space, so it
+// fits in a list item or a quote. Titles are also compared this way, to tell
+// whether two findings make the same point.
+func OneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -281,13 +283,13 @@ func writeFinding(b *strings.Builder, f Finding, open string) {
 
 	switch {
 	case f.Dismissed != "":
-		fmt.Fprintf(b, "%s %s\n\n", DismissedNote, oneLine(f.Dismissed))
+		fmt.Fprintf(b, "%s %s\n\n", DismissedNote, OneLine(f.Dismissed))
 	case f.RaisedBefore != "":
-		fmt.Fprintf(b, "%s %s\n\n", RaisedBeforeNote, oneLine(f.RaisedBefore))
+		fmt.Fprintf(b, "%s %s\n\n", RaisedBeforeNote, OneLine(f.RaisedBefore))
 	case f.Doubt != "":
-		fmt.Fprintf(b, "%s %s\n\n", DoubtedNote, oneLine(f.Doubt))
+		fmt.Fprintf(b, "%s %s\n\n", DoubtedNote, OneLine(f.Doubt))
 	case f.Unchecked != "":
-		fmt.Fprintf(b, "%s %s\n\n", UncheckedNote, oneLine(f.Unchecked))
+		fmt.Fprintf(b, "%s %s\n\n", UncheckedNote, OneLine(f.Unchecked))
 	case f.Escalates != nil:
 		fmt.Fprintf(b, "%s %s\n\n", EscalatedNote, Escalated(f))
 	}

@@ -7,10 +7,32 @@ import (
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/library"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
 
 // Rust use, path and shadow tracking for libraryCalls and Related.
+
+// rustPreludeTraitMethods are methods of prelude traits often called as
+// T::method(...) without naming the trait; left out because they are
+// trait methods, not inherent associated functions.
+var rustPreludeTraitMethods = sets.Of(
+	"from", "try_from", "into", "try_into",
+	"default", "clone", "clone_from",
+	"from_iter", "into_iter",
+	"eq", "ne", "cmp", "partial_cmp",
+	"to_owned", "to_string",
+	"as_ref", "as_mut", "drop",
+)
+
+// rustRepoPrefixes are Rust path roots that always refer to the current
+// crate or module, never an external dependency.
+var rustRepoPrefixes = sets.Of("crate", "self", "super", "Self")
+
+// rustStdRelatedCrates are Rust standard library roots whose calls
+// Related leaves out (libraryCalls still omits all standard crates).
+// proc_macro and test are left out so local test modules aren't hidden.
+var rustStdRelatedCrates = sets.Of("std", "core", "alloc")
 
 // rustUse is a binding created by a Rust use declaration in scope.
 type rustUse struct {
@@ -592,27 +614,6 @@ func rustPatternNames(n *node, lang *gotreesitter.Language, src []byte) []string
 		return nil
 	}
 }
-
-// rustPreludeTraitMethods are methods of prelude traits often called as
-// T::method(...) without naming the trait; left out because they are
-// trait methods, not inherent associated functions.
-var rustPreludeTraitMethods = set(
-	"from", "try_from", "into", "try_into",
-	"default", "clone", "clone_from",
-	"from_iter", "into_iter",
-	"eq", "ne", "cmp", "partial_cmp",
-	"to_owned", "to_string",
-	"as_ref", "as_mut", "drop",
-)
-
-// rustRepoPrefixes are Rust path roots that always refer to the current
-// crate or module, never an external dependency.
-var rustRepoPrefixes = set("crate", "self", "super", "Self")
-
-// rustStdRelatedCrates are Rust standard library roots whose calls
-// Related leaves out (libraryCalls still omits all standard crates).
-// proc_macro and test are left out so local test modules aren't hidden.
-var rustStdRelatedCrates = set("std", "core", "alloc")
 
 // maxRustAliasHops caps how many chained use aliases are followed.
 const maxRustAliasHops = 8

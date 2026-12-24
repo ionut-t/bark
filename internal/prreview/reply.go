@@ -461,7 +461,7 @@ func threadOf(f, point findings.Finding, open []Thread, prior []findings.Finding
 }
 
 func samePoint(a, b findings.Finding) bool {
-	return a.File == b.File && strings.EqualFold(oneLine(a.Title), oneLine(b.Title))
+	return a.File == b.File && strings.EqualFold(findings.OneLine(a.Title), findings.OneLine(b.Title))
 }
 
 // onlyReplies reports whether the replies in plan are all that events have

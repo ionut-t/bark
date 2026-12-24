@@ -9,6 +9,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/enclosing/imports"
 	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 	"go.yaml.in/yaml/v3"
 )
@@ -19,6 +20,17 @@ import (
 // name, linked by the importer's package.json) and barrel files (export *
 // from), instead of by grep. That finds the right declaration of a common
 // name like Project, and one imported under an alias.
+
+// jsKeywords are JavaScript's and TypeScript's reserved words and the
+// contextual keywords their grammars read as keywords in some places:
+// spelled out, an escaped one may change how the code parses.
+var jsKeywords = sets.Of("break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
+	"else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof",
+	"new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
+	"with", "yield", "await", "let", "static", "implements", "interface", "package", "private", "protected",
+	"public", "async", "of", "get", "set", "as", "from", "type", "declare", "abstract", "readonly", "namespace",
+	"module", "global", "keyof", "infer", "is", "asserts", "satisfies", "accessor", "override", "out", "unique",
+	"any", "unknown", "never", "object", "symbol", "bigint", "number", "string", "boolean", "constructor", "using")
 
 // isTSValue reports whether n, an identifier, is passed as a value: an
 // argument, an array element or a property's value.
@@ -78,17 +90,6 @@ func tsSpelling(n *node, lang *gotreesitter.Language, src []byte) (name string, 
 	}
 	return name, jsKeywords[bare], true
 }
-
-// jsKeywords are JavaScript's and TypeScript's reserved words and the
-// contextual keywords their grammars read as keywords in some places:
-// spelled out, an escaped one may change how the code parses.
-var jsKeywords = set("break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-	"else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof",
-	"new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
-	"with", "yield", "await", "let", "static", "implements", "interface", "package", "private", "protected",
-	"public", "async", "of", "get", "set", "as", "from", "type", "declare", "abstract", "readonly", "namespace",
-	"module", "global", "keyof", "infer", "is", "asserts", "satisfies", "accessor", "override", "out", "unique",
-	"any", "unknown", "never", "object", "symbol", "bigint", "number", "string", "boolean", "constructor", "using")
 
 // maxExportDepth caps how many module and name pairs a lookup visits
 // through re-exports. It counts every file export * fans out to, not the

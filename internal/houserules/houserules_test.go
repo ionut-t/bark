@@ -245,6 +245,35 @@ diff --git "a/caf\303\251/x.go" "b/caf\303\251/x.go"
 	assert.Equal(t, []string{"pkg/a.go", "old/gone.go", "from/x.go", "to/x.go", "café/x.go"}, ChangedPaths(diff))
 }
 
+// The paths git quotes, and the ones it can't have written, which are left
+// out.
+func TestChangedPaths_Quoting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		lines string
+		want  []string
+	}{
+		{name: "every short escape", lines: `+++ "b/\a\b\t\n\v\f\r\"\\.go"`, want: []string{"\a\b\t\n\v\f\r\"\\.go"}},
+		{name: "octal bytes that aren't UTF-8", lines: `+++ "b/\377\001.go"`, want: []string{"\xff\x01.go"}},
+		{name: "a space, so a tab after it", lines: "--- a/my x.go\t\n+++ b/my x.go\t", want: []string{"my x.go"}},
+		{name: "only one tab is dropped", lines: "+++ b/x.go\t\t", want: []string{"x.go\t"}},
+		{name: "no such file, then a tab", lines: "--- /dev/null\t\n+++ b/x.go", want: []string{"x.go"}},
+		{name: "another prefix is kept", lines: "--- b/x.go\n+++ a/x.go", want: []string{"b/x.go", "a/x.go"}},
+		{name: "a rename keeps a leading a/ or b/", lines: "rename from a/x.go\nrename to \"b/caf\\303\\251.go\"", want: []string{"a/x.go", "b/caf\u00e9.go"}},
+		{name: "quotes that don't decode", lines: "--- \"a/x.go\n+++ \"b/\\q.go\""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, ChangedPaths("diff --git a/header.go b/header.go\n"+tt.lines+"\n"))
+		})
+	}
+}
+
 func TestLogField(t *testing.T) {
 	t.Parallel()
 

@@ -6,8 +6,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/pelletier/go-toml/v2"
 )
+
+// RustStdCrates are Rust's standard library crates, left out like Go's
+// standard library.
+var RustStdCrates = sets.Of("std", "core", "alloc", "proc_macro", "test")
 
 // Cargo answers Cargo.toml dependency questions about a repository.
 type Cargo struct {
@@ -56,10 +61,6 @@ func RelUnder(base, p string) (string, bool) {
 // nearest package declares, with hyphen-to-underscore normalization,
 // package renames, workspace inheritance, and exclusion of path, git,
 // alternate-registry, workspace-member and standard crates.
-
-// RustStdCrates are Rust's standard library crates, left out like Go's
-// standard library.
-var RustStdCrates = set("std", "core", "alloc", "proc_macro", "test")
 
 // RustCrateIdent returns the identifier Rust code uses for a Cargo crate
 // name: hyphens become underscores.
@@ -614,12 +615,4 @@ func (c *Cargo) Crate(from, ident string) (string, bool) {
 	}
 	name, ok := c.crates(from)[ident]
 	return name, ok
-}
-
-func set(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
 }

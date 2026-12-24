@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/ionut-t/bark/v2/internal/gitpath"
 	"github.com/ionut-t/bark/v2/internal/tokens"
 )
 
@@ -372,31 +372,14 @@ func ChangedPaths(diff string) []string {
 			inHeader = false
 		case !inHeader:
 		case strings.HasPrefix(l, "--- "):
-			add(diffPath(strings.TrimPrefix(l, "--- "), "a/"))
+			add(gitpath.FromHeader(strings.TrimPrefix(l, "--- "), "a/"))
 		case strings.HasPrefix(l, "+++ "):
-			add(diffPath(strings.TrimPrefix(l, "+++ "), "b/"))
+			add(gitpath.FromHeader(strings.TrimPrefix(l, "+++ "), "b/"))
 		case strings.HasPrefix(l, "rename from "):
-			add(diffPath(strings.TrimPrefix(l, "rename from "), ""))
+			add(gitpath.FromHeader(strings.TrimPrefix(l, "rename from "), ""))
 		case strings.HasPrefix(l, "rename to "):
-			add(diffPath(strings.TrimPrefix(l, "rename to "), ""))
+			add(gitpath.FromHeader(strings.TrimPrefix(l, "rename to "), ""))
 		}
 	}
 	return out
-}
-
-// diffPath reads a path from a diff header line, unquoting it and removing
-// prefix; "" for /dev/null.
-func diffPath(p, prefix string) string {
-	p = strings.TrimSuffix(p, "\t")
-	if p == "/dev/null" {
-		return ""
-	}
-	if strings.HasPrefix(p, `"`) {
-		unquoted, err := strconv.Unquote(p)
-		if err != nil {
-			return ""
-		}
-		p = unquoted
-	}
-	return strings.TrimPrefix(p, prefix)
 }

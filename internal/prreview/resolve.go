@@ -180,7 +180,7 @@ func recordedIndex(c reviewComment, title string, recorded []findings.Finding) i
 // postedAs reports whether comment c, titled title, can be the one that
 // posted f. A doubted finding gets no comment.
 func postedAs(f findings.Finding, c reviewComment, title string) bool {
-	return f.File == c.Path && f.Doubt == "" && strings.EqualFold(oneLine(f.Title), oneLine(title))
+	return f.File == c.Path && f.Doubt == "" && strings.EqualFold(findings.OneLine(f.Title), findings.OneLine(title))
 }
 
 // postedIndex returns the index in recorded, the findings of its review, of
@@ -302,7 +302,7 @@ func fixedBody(reason, head string) string {
 // quotedReason is the check's reason as Bark quotes it on a thread: one
 // line, cut to maxReason.
 func quotedReason(reason string) string {
-	reason = oneLine(reason)
+	reason = findings.OneLine(reason)
 	if len(reason) > maxReason {
 		reason = strings.ToValidUTF8(reason[:maxReason], "") + "…"
 	}

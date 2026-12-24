@@ -21,6 +21,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/execx"
 	"github.com/ionut-t/bark/v2/internal/github"
+	"github.com/ionut-t/bark/v2/internal/gitpath"
 )
 
 var (
@@ -822,7 +823,7 @@ func sectionNewPath(section []string) (string, bool) {
 	for _, line := range renameHeader(section) {
 		for _, prefix := range []string{"rename to ", "copy to "} {
 			if to, ok := strings.CutPrefix(line, prefix); ok {
-				return unquoteGitPath(to)
+				return gitpath.Unquote(to)
 			}
 		}
 	}
@@ -866,21 +867,6 @@ func headerNewPath(rest string) (string, bool) {
 	return "", false
 }
 
-// unquoteGitPath decodes a path as git prints it after "rename from " or
-// "rename to ": in C-style quotes if it has unusual characters. It is false
-// if a quoted path can't be decoded. It reads git's default quoting
-// (core.quotePath on: bytes outside ASCII are octal escapes), which is what
-// GitHub's pull request diff uses, the only input filterDiff and
-// pickSections read. A raw non-UTF-8 byte needs core.quotePath=false; it
-// would not decode exactly.
-func unquoteGitPath(p string) (string, bool) {
-	if !strings.HasPrefix(p, `"`) {
-		return p, true
-	}
-	u, err := strconv.Unquote(p)
-	return u, err == nil
-}
-
 // renameHeader returns the lines of a section's header: its diff --git line
 // and the extended lines that follow, up to the first line of content.
 func renameHeader(section []string) []string {
@@ -902,7 +888,7 @@ func renamedFromReviewed(section []string, rules ignoreRules) bool {
 		if !ok {
 			continue
 		}
-		from, ok = unquoteGitPath(from)
+		from, ok = gitpath.Unquote(from)
 		if !ok {
 			return true
 		}
@@ -1767,7 +1753,7 @@ func pickedSection(section []string, keep func(path string) bool) bool {
 		if !ok {
 			continue
 		}
-		from, ok = unquoteGitPath(from)
+		from, ok = gitpath.Unquote(from)
 		return ok && keep(from)
 	}
 	return false

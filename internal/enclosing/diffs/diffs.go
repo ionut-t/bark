@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/gitpath"
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
@@ -43,17 +44,10 @@ func NewFilePath(line string) string {
 	return strings.TrimPrefix(unquote(p), "b/")
 }
 
-// unquote undoes git's C-style quoting of a path. An unquoted path comes
-// back as is; a quoted one that doesn't parse comes back as "".
+// unquote is gitpath.Unquote for the headers read here, where a path that
+// can't be decoded is one the diff doesn't give: "".
 func unquote(p string) string {
-	if !strings.HasPrefix(p, "\"") {
-		return p
-	}
-
-	u, err := strconv.Unquote(p)
-	if err != nil {
-		return ""
-	}
+	u, _ := gitpath.Unquote(p)
 
 	return u
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
 
@@ -32,6 +33,10 @@ import (
 // of tests/smoke.rs). Callers are searched for by the function's name and
 // the use aliases of their own file: one through a renamed re-export
 // elsewhere (pub use a::render as draw) isn't found.
+
+// rustPathRoots are the path segments a repository path may start with
+// that name a module relative to the crate or the caller's module.
+var rustPathRoots = sets.Of("crate", "self", "super")
 
 // rustLoc is a module: its file, and the inline mod in it (zero for the
 // file's own).
@@ -65,10 +70,6 @@ func (r *related) rustModuleFn(d decl) bool {
 		return (o.callable || o.isType) && o.encloses(d)
 	})
 }
-
-// rustPathRoots are the path segments a repository path may start with
-// that name a module relative to the crate or the caller's module.
-var rustPathRoots = set("crate", "self", "super")
 
 // rustPathReaches reports, for c, a Rust call in f of d's name or of a
 // use alias of it, whether where it leads can be told (repo: see the top

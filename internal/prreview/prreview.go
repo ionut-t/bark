@@ -411,7 +411,7 @@ func commentBody(f findings.Finding, applicable bool) string {
 	fmt.Fprintf(&b, "**[%s] %s**\n\n", heading, f.Title)
 
 	if f.Unchecked != "" {
-		fmt.Fprintf(&b, "%s %s\n\n", findings.UncheckedNote, strings.Join(strings.Fields(f.Unchecked), " "))
+		fmt.Fprintf(&b, "%s %s\n\n", findings.UncheckedNote, findings.OneLine(f.Unchecked))
 	}
 	if f.Escalates != nil {
 		fmt.Fprintf(&b, "%s %s\n\n", findings.EscalatedNote, findings.Escalated(f))

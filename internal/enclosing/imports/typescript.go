@@ -7,8 +7,16 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
+
+// NodeBuiltins are Node's built-in modules that may be imported without
+// the node: prefix.
+var NodeBuiltins = sets.Of("assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
+	"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
+	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
+	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
 
 // TSImport is a name a file imports: the module and the name it exports
 // ("default", or "*" for import * as ns).
@@ -312,19 +320,4 @@ func SplitPackage(source string) (name, sub string) {
 	}
 
 	return name, "."
-}
-
-// NodeBuiltins are Node's built-in modules that may be imported without
-// the node: prefix.
-var NodeBuiltins = set("assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
-	"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
-	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
-	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
-
-func set(names ...string) map[string]bool {
-	m := make(map[string]bool, len(names))
-	for _, n := range names {
-		m[n] = true
-	}
-	return m
 }

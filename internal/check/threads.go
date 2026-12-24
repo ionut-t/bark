@@ -82,7 +82,7 @@ func writeThreads(b *strings.Builder, threads []Thread) {
 		if p.Severity != "" {
 			severity = fmt.Sprintf("[%s] ", p.Severity)
 		}
-		fmt.Fprintf(b, "%d. `%s` %s%s: %s\n", i+1, location(p), severity, oneLine(p.Title), oneLine(p.Body))
+		fmt.Fprintf(b, "%d. `%s` %s%s: %s\n", i+1, location(p), severity, findings.OneLine(p.Title), findings.OneLine(p.Body))
 		if old := linesOf(t.Before, p.Line, max(p.EndLine, p.Line)); old != "" {
 			fence := "```"
 			for strings.Contains(old, fence) {
