@@ -167,9 +167,8 @@ type decl struct {
 	results [][]call
 	// members are a type's fields and methods (see members).
 	members map[string][]member
-	// owner is the type a Go method's receiver or a Rust impl names, and
-	// self the name the method reads it through.
-	owner, self string
+	// owner is the type a method belongs to (see owner).
+	owner string
 	// at and endAt are where the declaration's node starts and ends, and
 	// local whether it is a TypeScript or Python function bound in a
 	// function or block: a local name, which only calls its binding
@@ -532,7 +531,7 @@ func parse(p string, src []byte) *parsedFile {
 				}
 				if d.callable {
 					d.params = params(sp.family, n, lang, src)
-					d.owner, d.self = owner(sp.family, n, t, lang, src)
+					d.owner = owner(sp.family, n, t, lang, src)
 
 					if sp.family == famRust {
 						d.trait = rustTraitOf(n, lang, src)

@@ -31,7 +31,7 @@ func TestApplyRepoConfig(t *testing.T) {
 	require.NoError(t, applyRepoConfig(cfg, root))
 
 	model, _ := cfg.GetLLMModel()
-	provider, _ := cfg.GetLLMProvider()
+	provider, _ := cfg.LLMProviderChoice()
 	assert.Equal(t, "claude-sonnet-5-5", model)
 	assert.Equal(t, "gemini", provider, "keys the repository doesn't set keep the user's value")
 	assert.Equal(t, "high", cfg.GetMinSeverity())

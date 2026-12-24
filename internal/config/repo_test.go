@@ -171,7 +171,7 @@ func TestApplyRepo_RepoBeatsSavedAndRunOverridesBeatRepo(t *testing.T) {
 	cfg := New("", saved)
 	cfg.ApplyRepo("/repo/.bark/config.toml", repo)
 
-	provider, _ := cfg.GetLLMProvider()
+	provider, _ := cfg.LLMProviderChoice()
 	model, _ := cfg.GetLLMModel()
 	assert.Equal(t, "anthropic", provider)
 	assert.Equal(t, "claude-sonnet-5-5", model)
@@ -195,7 +195,7 @@ func TestApplyRepo_RepoBeatsSavedAndRunOverridesBeatRepo(t *testing.T) {
 	require.NoError(t, cfg.OverrideMinSeverity("medium"))
 	require.NoError(t, cfg.OverrideFailOn(""))
 
-	provider, _ = cfg.GetLLMProvider()
+	provider, _ = cfg.LLMProviderChoice()
 	model, _ = cfg.GetLLMModel()
 	assert.Equal(t, "openai", provider)
 	assert.Equal(t, "gpt-x", model)
@@ -215,7 +215,7 @@ func TestApplyRepo_UnsetKeysUseSavedValues(t *testing.T) {
 	cfg := New("", Data{LLMProvider: "gemini", LLMModel: "gemini-2.5-pro", MaxDiffLines: 500, CheckFindings: true})
 	cfg.ApplyRepo("/repo/.bark/config.toml", RepoData{StructuredFindings: new(true)})
 
-	provider, _ := cfg.GetLLMProvider()
+	provider, _ := cfg.LLMProviderChoice()
 	model, _ := cfg.GetLLMModel()
 	assert.Equal(t, "gemini", provider)
 	assert.Equal(t, "gemini-2.5-pro", model)

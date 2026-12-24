@@ -81,21 +81,10 @@ func (m branchInputModel) View() string {
 	if m.inputErr != nil {
 		footer = m.styles.Error.Render(m.inputErr.Error())
 	} else {
-		footer = m.renderHelp()
+		footer = inputHelp(m.styles)
 	}
 
 	return m.inputView(footer)
-}
-
-func (m *branchInputModel) renderHelp() string {
-	key := m.styles.Subtext0.Render
-	desc := m.styles.Overlay1.Render
-
-	help := key("enter") + desc(" select")
-	help += desc(" • ") + key("esc") + desc(" back")
-	help += desc(" • ") + key("ctrl+c") + desc(" quit")
-
-	return help
 }
 
 func (m branchInputModel) inputView(footer string) string {

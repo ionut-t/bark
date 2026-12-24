@@ -964,13 +964,8 @@ func (l *libraryLookup) packageDir(req manifest.GoRequire, imp string) (string, 
 // insideDir returns p with its symlinks resolved, if it is a directory
 // inside root, also resolved.
 func insideDir(root, p string) (string, bool) {
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", false
-	}
-
-	real, err := filepath.EvalSymlinks(p)
-	if err != nil || !strings.HasPrefix(real, realRoot+string(filepath.Separator)) {
+	real, ok := resolveInside(root, p)
+	if !ok {
 		return "", false
 	}
 

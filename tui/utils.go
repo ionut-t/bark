@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/ionut-t/bark/v2/internal/config"
+	"github.com/ionut-t/coffee/styles"
 	editor "github.com/ionut-t/goeditor"
 	"github.com/ionut-t/goeditor/core"
 )
@@ -24,6 +25,18 @@ var viewMargin = lipgloss.NewStyle().Margin(2)
 // model replaces in setStyles.
 func newEditor(width, height int) editor.Model {
 	return editor.New(width, height, editor.WithDarkBackground(true))
+}
+
+// inputHelp is the key help under a single-field input.
+func inputHelp(s styles.Styles) string {
+	key := s.Subtext0.Render
+	desc := s.Overlay1.Render
+
+	help := key("enter") + desc(" select")
+	help += desc(" • ") + key("esc") + desc(" back")
+	help += desc(" • ") + key("ctrl+c") + desc(" quit")
+
+	return help
 }
 
 func promptPreview(system, prompt string) string {

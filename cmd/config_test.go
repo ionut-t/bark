@@ -394,8 +394,7 @@ structured_findings = true
 
 	assert.Equal(t, path, cfg.Path())
 	assert.Equal(t, "nano", cfg.GetEditor())
-	provider, err := cfg.GetLLMProvider()
-	require.NoError(t, err)
+	provider, _ := cfg.LLMProviderChoice()
 	assert.Equal(t, "anthropic", provider)
 	model, err := cfg.GetLLMModel()
 	require.NoError(t, err)
@@ -418,8 +417,8 @@ func TestLoadConfig_CreatesMissingFileWithDefaults(t *testing.T) {
 	_, err = cfg.GetLLMModel()
 	require.ErrorIs(t, err, config.ErrLLMModelNotSet, "no model works for every provider")
 	assert.Contains(t, err.Error(), "bark config --model")
-	_, err = cfg.GetLLMProvider()
-	assert.Error(t, err, "provider should be unset so it is auto-detected")
+	provider, _ := cfg.LLMProviderChoice()
+	assert.Empty(t, provider, "provider should be unset so it is auto-detected")
 
 	saved := readSavedConfig(t, path)
 	assert.Empty(t, saved.LLMModel)
@@ -470,8 +469,7 @@ func TestLoadConfigFrom_ReadsGivenFile(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, path, cfg.Path())
-	provider, err := cfg.GetLLMProvider()
-	require.NoError(t, err)
+	provider, _ := cfg.LLMProviderChoice()
 	assert.Equal(t, "anthropic", provider)
 
 	model, err := cfg.GetLLMModel()

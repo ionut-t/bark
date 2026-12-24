@@ -891,7 +891,7 @@ func RunCommit(opts CommitOptions) error {
 
 // RunPR generates a PR description and writes it to stdout.
 func RunPR(opts PROptions) error {
-	prInstructions, err := resolvePRInstructions(opts.Instructions, opts.Config)
+	prInstructions, err := instructions.ResolvePR(opts.Instructions, opts.Config.GetPRInstructions())
 	if err != nil {
 		return err
 	}
@@ -1506,17 +1506,6 @@ func resolveInstructions(values []string, storage string, repoFiles bool) (strin
 	}
 
 	return utils.ReadLocalOverride(".bark/review.md")
-}
-
-// resolvePRInstructions returns the PR instructions given by the
-// --instructions values (file paths or raw text), or the repo's .bark/pr.md
-// or configured ones when there are none.
-func resolvePRInstructions(values []string, cfg config.Config) (string, error) {
-	if len(values) > 0 {
-		return instructions.Resolve(values, nil)
-	}
-
-	return utils.GetInstructions(".bark/pr.md", cfg.GetPRInstructions())
 }
 
 // newMeteredClient creates the configured model's client, counting what its
