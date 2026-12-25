@@ -1238,8 +1238,8 @@ func (p ReviewDiffParams) WithPRDescription() ReviewDiffParams {
 // request's head. base is the pull request's merge base then, if known.
 // When that can't be done from the local repository (sha or the head
 // isn't there, sha is no longer in the pull request's history, the branch
-// merged other commits since, or the merge base changed), the whole pull
-// request is diffed and ReviewDiff.FullReason says why. Only has effect
+// merged other commits since, the merge base changed, or git fails), the
+// whole pull request is diffed and ReviewDiff.FullReason says why. Only has effect
 // with PRDiff.
 func (p ReviewDiffParams) Since(sha, base string) ReviewDiffParams {
 	p.since, p.sinceBase = sha, base
@@ -1296,8 +1296,8 @@ type ReviewDiff struct {
 	// changed in a pull request since an earlier review
 	// (ReviewDiffParams.Since), and "" when it's the whole pull request.
 	Since string
-	// FullReason says why the whole pull request was diffed although
-	// ReviewDiffParams.Since asked for less.
+	// FullReason says why the whole pull request was diffed although an
+	// earlier review recorded where to start.
 	FullReason string
 	// Ignored are the files the change touches, all of which .barkignore
 	// (or the defaults) leaves out, when that is why Diff is empty. It is
@@ -1332,8 +1332,10 @@ type ReviewDiff struct {
 	// if both commits are local.
 	prMergeBase string
 	// prDiff is the whole pull request's diff when Diff holds only what
-	// changed since an earlier review.
+	// changed since an earlier review, if prMergeBase is known.
 	prDiff string
+	// prCommits are the whole pull request's commits then.
+	prCommits []Commit
 	// pathsArgs is the git command, pathspecs left out, that diffs the
 	// change as Diff does, for PathsDiff; pathsUntracked says it needs new
 	// files in the index (the working tree's diff). prPathsDiff is, when
@@ -1599,12 +1601,23 @@ func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte
 
 // CommentDiff returns the diff whose lines GitHub accepts review comments
 // on: the whole pull request's, which is more than Diff when Diff was cut
-// to fit its limit or holds only what changed since an earlier review.
+// to fit its limit or holds only what changed since an earlier review. It's
+// empty if the whole pull request's diff is.
 func (r ReviewDiff) CommentDiff() string {
-	if r.prDiff != "" {
+	if r.Since != "" && r.prMergeBase != "" {
 		return r.prDiff
 	}
 	return r.WholeDiff()
+}
+
+// PRCommits returns the commits of the whole pull request, which is more
+// than Commits when the diff holds only what changed since an earlier
+// review. Most are listed twice then, from git and from GitHub.
+func (r ReviewDiff) PRCommits() []Commit {
+	if r.prCommits != nil {
+		return r.prCommits
+	}
+	return r.Commits
 }
 
 // sourceWorkingTree is the source of a working-tree diff; "" means none.
@@ -2241,16 +2254,37 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 		return fmt.Sprintf("could not diff the changes since %s: %s", short, oneLine(err))
 	}
 
+	commits := parseCommits(out)
+
+	// The whole pull request, for what looks past the new changes: which
+	// lines can take comments (so its diff isn't cut), and whether any of
+	// it speaks to the reviewer. A failure isn't passed over: the new
+	// changes would be taken for all of it. Without a merge base there's
+	// no whole diff: approval is held back anyway, as PRChangedPaths fails
+	// too.
+	var whole string
+	all := commits
 	if r.prMergeBase != "" {
-		// Not cut: it only says which lines can take comments.
-		if whole, err := rangeDiff(ctx, head, r.prMergeBase+".."+head); err == nil {
-			r.prDiff = whole
+		whole, err = rangeDiff(ctx, head, r.prMergeBase+".."+head)
+		if err != nil {
+			return fmt.Sprintf("could not diff the whole pull request: %s", oneLine(err))
 		}
+
+		out, err := execx.CommandContext(ctx, "git", "log", "--reverse", "-z", commitFormat, meta.BaseSHA+".."+head).Output()
+		if err != nil {
+			return fmt.Sprintf("could not list the pull request's commits: %s", oneLine(err))
+		}
+		all = parseCommits(out)
 	}
+
+	// GitHub may list only the first commits, and git leaves out those a
+	// shallow clone lacks, so take both, even if that repeats most.
+	all = slices.Concat(all, meta.Commits)
 
 	r.setDiff(diff, limit)
 	r.Since = since
-	r.Commits = parseCommits(out)
+	r.Commits = commits
+	r.prDiff, r.prCommits = whole, all
 	r.Stat = rangeStat(ctx, head, rng)
 	r.Notes += fmt.Sprintf("## Scope\n\nThis diff holds only the changes since Bark's last review of this pull request, at %s; the rest of the pull request was reviewed then.\n\n", short)
 	if r.Diff != "" {

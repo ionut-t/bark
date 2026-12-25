@@ -16,11 +16,16 @@ import "github.com/ionut-t/bark/v2/internal/findings"
 // nothing new. It's still shown, and the next review judges it afresh.
 //
 // A review whose head moved still adds something, even with only repeats:
-// the head it records is where the next review starts. A partial review
-// records where it started, so it doesn't count either.
+// the head it records is where the next review starts. A partial or
+// steered review records where it started, so it doesn't count either. Nor
+// does one that settles an earlier StartOver: unposted, the next review that
+// may approve would cover the whole pull request again.
 func NothingNew(events []findings.Event, scope Scope, last History) bool {
 	head := scope.recordedHead()
-	if scope.Partial || head == "" || head != last.Head {
+	if scope.mayMiss() || head == "" || head != last.Head {
+		return false
+	}
+	if last.StartOver && !scope.StartOver {
 		return false
 	}
 	if scope.Base != "" && last.Base != "" && scope.Base != last.Base {

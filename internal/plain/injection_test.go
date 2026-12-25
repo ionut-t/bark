@@ -128,7 +128,7 @@ func TestInjectionApproval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			ok, why := injectionApproval(tt.diff, tt.commits, tt.header)
+			ok, why := injectionApproval(changeInjection(tt.diff, tt.header), tt.commits)
 			assert.Equal(t, tt.why == "", ok)
 			assert.Equal(t, tt.why, why)
 		})

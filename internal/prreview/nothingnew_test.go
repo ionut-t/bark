@@ -48,6 +48,10 @@ func TestNothingNew(t *testing.T) {
 		{"head moved", with(repeat), Scope{Head: "0123456789abcdef0123456789abcdef01234567", Base: base}, last, false},
 		{"merge base moved", with(repeat), Scope{Head: head, Base: "0123456789abcdef0123456789abcdef01234567"}, last, false},
 		{"partial review", with(repeat), Scope{Head: head, Base: base, Partial: true}, last, false},
+		{"steered review", with(repeat), Scope{Head: head, Base: base, Steered: true}, last, false},
+		{"steered review since the last one", with(repeat), Scope{Head: "0123456789abcdef0123456789abcdef01234567", Base: base, Since: head, Steered: true}, last, false},
+		{"settles an earlier steered review", with(repeat), Scope{Head: head, Base: base}, History{Head: head, Base: base, StartOver: true}, false},
+		{"doesn't settle it", with(repeat), Scope{Head: head, Base: base, StartOver: true}, History{Head: head, Base: base, StartOver: true}, true},
 		{"no head now", with(repeat), Scope{}, last, false},
 		{"no earlier review recorded a head", with(repeat), Scope{Head: head, Base: base}, History{}, false},
 	}

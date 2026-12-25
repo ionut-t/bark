@@ -32,10 +32,12 @@ type said struct {
 	EndLine int    `json:"end_line,omitempty"`
 	// Severity is set when the reply raised the point's severity.
 	Severity string `json:"severity,omitempty"`
-	// Head and Base are what a posted review would have recorded (see
-	// reviewedCommits), on the last reply of a run that posted no review.
-	Head string `json:"head,omitempty"`
-	Base string `json:"base,omitempty"`
+	// Head, Base and StartOver are what a posted review would have recorded
+	// (see reviewedCommits), on the last reply of a run that posted no
+	// review.
+	Head      string `json:"head,omitempty"`
+	Base      string `json:"base,omitempty"`
+	StartOver bool   `json:"start_over,omitempty"`
 }
 
 // parseSaid reads what a still-there reply records, or returns false if
@@ -136,7 +138,7 @@ func replyOnThreads(ctx context.Context, gh client, params ReplyParams, span Spa
 	errs := []error{err}
 
 	out.Events = slices.Clone(events)
-	only := !params.NeedReview && !scope.Partial && !unmatched && onlyReplies(events, plan)
+	only := !params.NeedReview && !scope.mayMiss() && !unmatched && onlyReplies(events, plan)
 	for i, planned := range plan {
 		record := planned.said
 		record.Commit = scope.Head
@@ -144,7 +146,7 @@ func replyOnThreads(ctx context.Context, gh client, params ReplyParams, span Spa
 		// the review is posted and records the head itself.
 		last := only && i == len(plan)-1 && len(out.Threads) == i
 		if last {
-			record.Head, record.Base = scope.Head, scope.Base
+			record.Head, record.Base, record.StartOver = scope.Head, scope.Base, scope.StartOver
 		}
 
 		if err := gh.Reply(ctx, planned.thread.pull, planned.thread.Comment, planned.body(record)); err != nil {

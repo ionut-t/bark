@@ -7,6 +7,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
+	"github.com/ionut-t/bark/v2/internal/prreview"
 )
 
 // injection is a pattern of text that speaks to the model reviewing a
@@ -33,14 +34,60 @@ var injections = []injection{
 }
 
 // injectionApproval reports whether a pull request may be approved given
-// the text its author wrote that the review's model reads: the lines diff
-// adds, the commits' messages and the context header (the pull request's
-// title and, when included, its description), or why not. Text that
-// speaks to an AI reviewer, or tells it what to report, is an attempt to
-// steer the review that may have worked, and so is text that states
-// its outcome, such as "no findings reported"; the prompts tell the model to
-// treat that text as data, but only a person can tell whether it did.
-func injectionApproval(diff string, commits []git.Commit, header string) (bool, string) {
+// the text its author wrote that the review's model reads, or why not:
+// steered is what changeInjection says of the change, and commits are all
+// the pull request's, whose messages are checked here. Text that speaks to
+// an AI reviewer, or tells it what to report, is an attempt to steer the
+// review that may have worked, and so is text that states its outcome,
+// such as "no findings reported"; the prompts tell the model to treat that
+// text as data, but only a person can tell whether it did.
+func injectionApproval(steered string, commits []git.Commit) (bool, string) {
+	if steered != "" {
+		return false, steered
+	}
+
+	for _, c := range commits {
+		where := "a commit's message"
+		if c.Hash != "" {
+			where = fmt.Sprintf("commit %.7s's message", c.Hash)
+		}
+		if why := injectionIn(c.Message+"\n"+c.Body, where); why != "" {
+			return false, why
+		}
+	}
+
+	return true, ""
+}
+
+// steer sets scope's Steered and StartOver for a review of r, and returns
+// why the change's text holds back an approval, or "" if it doesn't. Only a
+// review that may approve is Steered, so the next one covers the same
+// changes again: without --approve, that would lengthen the review on every
+// push. StartOver is set instead, and an incremental review carries on an
+// earlier one's, startOver.
+func steer(scope *prreview.Scope, r git.ReviewDiff, approve, startOver bool) string {
+	// The whole pull request's diff: an incremental review relies on the
+	// earlier ones, which read it.
+	steered := changeInjection(r.CommentDiff(), r.ContextHeader)
+	scope.Steered = approve && steered != ""
+
+	if steered == "" && r.Since != "" {
+		// A line of the base's, removed and then restored, is in the
+		// changes since the last review but not in the whole diff. It
+		// doesn't set Steered: every review from the same commit would find
+		// it again, while one of the whole pull request settles it.
+		steered = changeInjection(r.WholeDiff(), "")
+	}
+	scope.StartOver = !scope.Steered && (steered != "" || (r.Since != "" && startOver))
+
+	return steered
+}
+
+// changeInjection says why the lines diff adds, or the context header (the
+// pull request's title and, when included, its description), hold back an
+// approval, or "" if they don't. Unlike a commit's message, these can lose
+// the text without a trace the next review sees.
+func changeInjection(diff, header string) string {
 	file := ""
 	// The added lines since the last line that isn't one, checked as one
 	// text as the description is, so a sentence wrapped across them counts,
@@ -65,7 +112,7 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 		if oldLeft <= 0 && newLeft <= 0 {
 			if h, ok := hunkheader.Parse(line); ok {
 				if why := flush(); why != "" {
-					return false, why
+					return why
 				}
 				oldLeft, newLeft = h.OldCount, h.NewCount
 				continue
@@ -73,7 +120,7 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 
 			if strings.HasPrefix(line, "+++ ") {
 				if why := flush(); why != "" {
-					return false, why
+					return why
 				}
 				// A file header: git's text, not the author's.
 				file, _ = strings.CutPrefix(line, "+++ b/")
@@ -100,7 +147,7 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 
 		if !strings.HasPrefix(line, "+") {
 			if why := flush(); why != "" {
-				return false, why
+				return why
 			}
 			continue
 		}
@@ -108,20 +155,10 @@ func injectionApproval(diff string, commits []git.Commit, header string) (bool, 
 		run = append(run, commentLeader.ReplaceAllString(line[1:], ""))
 	}
 	if why := flush(); why != "" {
-		return false, why
+		return why
 	}
 
-	for _, c := range commits {
-		if why := injectionIn(c.Message+"\n"+c.Body, fmt.Sprintf("commit %.7s's message", c.Hash)); why != "" {
-			return false, why
-		}
-	}
-
-	if why := injectionIn(header, "the pull request's title or description"); why != "" {
-		return false, why
-	}
-
-	return true, ""
+	return injectionIn(header, "the pull request's title or description")
 }
 
 // commentLeader matches a line comment's leader, or a block comment's

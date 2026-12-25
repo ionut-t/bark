@@ -201,7 +201,10 @@ func RunReview(opts ReviewOptions) error {
 		defer gitCancel()
 
 		diffParams := reviewDiffParams(opts).WithLimit(git.LimitFrom(opts.Config))
-		if incremental && hist.Head != "" {
+		// An approval vouches for the whole pull request, so it can't build
+		// on a review the change may have steered.
+		startOver := incremental && opts.Approve && hist.StartOver
+		if incremental && hist.Head != "" && !startOver {
 			diffParams = diffParams.Since(hist.Head, hist.Base)
 		}
 
@@ -209,6 +212,9 @@ func RunReview(opts ReviewOptions) error {
 		reviewDiff, err = git.GetReviewDiff(gitCtx, diffParams)
 		if err != nil {
 			return err
+		}
+		if startOver {
+			reviewDiff.FullReason = "text in the pull request may have steered an earlier review, which an approval can't rely on"
 		}
 		enclosing.AddGoVersionNote(gitCtx, &reviewDiff)
 		warnReviewDiff(os.Stderr, reviewDiff)
@@ -482,14 +488,24 @@ func RunReview(opts ReviewOptions) error {
 			resolved := resolveFixed(os.Stderr, fixedThreads(threads, verdicts.fixed), scope.Head)
 			hist.MarkResolved(resolved, scope.Head)
 			still := stillThreads(threads, verdicts.still)
+
+			// Outside the approval checks: later reviews need to know
+			// whatever else holds an approval back, and without --approve
+			// too.
+			steered := steer(&scope, reviewDiff, opts.Approve, hist.StartOver)
+			switch {
+			case scope.Steered:
+				fmt.Fprintln(os.Stderr, "bark: text in the pull request speaks to the reviewer, so this review may have missed something; every review covers these changes again until that text is gone")
+			case steered != "":
+				fmt.Fprintln(os.Stderr, "bark: text in the pull request speaks to the reviewer, so this review may have missed something; the next review with --approve covers the whole pull request")
+			}
+
 			approve := false
 			if opts.Approve {
 				var why string
 				approve, why = approval(events, scope, hist, approveThreshold)
 				if approve {
-					// The whole pull request's diff: an incremental
-					// review relies on the earlier ones, which read it.
-					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
+					approve, why = injectionApproval(steered, reviewDiff.PRCommits())
 				}
 				if approve {
 					approve, why = stillApproval(still, approveThreshold)

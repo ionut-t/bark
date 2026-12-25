@@ -236,6 +236,9 @@ func TestBuildRecordsHeadWithoutFindings(t *testing.T) {
 	assert.True(t, strings.HasSuffix(review.Body, "-->\n"), review.Body)
 	assert.Equal(t, Scope{Head: "abc1234", Base: "fed4321"}, RecordedScope(review.Body))
 	assert.Empty(t, Recorded(review.Body), "the head isn't a finding")
+
+	review = build([]findings.Event{{Intro: "i"}}, diff, Scope{Head: "abc1234", StartOver: true})
+	assert.Equal(t, Scope{Head: "abc1234", StartOver: true}, RecordedScope(review.Body))
 }
 
 func TestBuildRecordsHeadWithFindings(t *testing.T) {
@@ -335,6 +338,9 @@ func TestBuildPartialReviewRecordsWhereItStarted(t *testing.T) {
 	events := []findings.Event{{Intro: "i"}}
 	got := build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Since: "0001111", Partial: true})
 	assert.Equal(t, Scope{Head: "0001111", Base: "fed4321"}, RecordedScope(got.Body))
+
+	got = build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Since: "0001111", Steered: true})
+	assert.Equal(t, Scope{Head: "0001111", Base: "fed4321"}, RecordedScope(got.Body), "so does one the change may have steered")
 
 	got = build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Partial: true})
 	assert.Zero(t, RecordedScope(got.Body), "a partial review of the whole pull request records no commit")

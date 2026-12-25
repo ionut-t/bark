@@ -52,8 +52,9 @@ type inlineComments struct {
 	// by comment id, with the last severity such a reply raised it to.
 	said map[int64]said
 	// head and base are the commits the newest such reply that stood in
-	// for a review recorded, at headAt.
+	// for a review recorded, at headAt, and startOver its StartOver.
 	head, base, headAt string
+	startOver          bool
 }
 
 // isDismissed reports whether comment c was dismissed.
@@ -121,7 +122,7 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 		// point either.
 		if s, ok := parseSaid(c.Body); ok && canBeBark(c) {
 			if s.Head != "" && c.CreatedAt >= in.headAt {
-				in.head, in.base, in.headAt = s.Head, s.Base, c.CreatedAt
+				in.head, in.base, in.headAt, in.startOver = s.Head, s.Base, c.CreatedAt, s.StartOver
 			}
 
 			if s.Severity == "" {

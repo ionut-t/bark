@@ -95,16 +95,29 @@ type Scope struct {
 	// Partial is true when the review didn't see all of its diff: the diff
 	// was cut to fit its limit, or the model's output ended early.
 	Partial bool
+	// Steered is true when the change held text that speaks to the
+	// reviewer, so the review may have left out what it should have found.
+	Steered bool
+	// StartOver is true when the change may have steered this review or one
+	// it builds on, so the next review that may approve covers the whole
+	// pull request. Any other still starts from Head.
+	StartOver bool
 }
 
 // recordedHead is the commit the next review can start from: Head, or,
-// after a partial review, where this one started, so the next one covers
-// what this one missed again.
+// after a review that mayMiss something, where this one started, so the
+// next one covers what this one missed again.
 func (s Scope) recordedHead() string {
-	if s.Partial {
+	if s.mayMiss() {
 		return s.Since
 	}
 	return s.Head
+}
+
+// mayMiss reports whether the next review must cover the changes of this
+// one again.
+func (s Scope) mayMiss() bool {
+	return s.Partial || s.Steered
 }
 
 // shortHash is how many characters of a commit hash a review shows.
