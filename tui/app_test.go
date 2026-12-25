@@ -575,9 +575,16 @@ func TestCommitBehindFailedReload(t *testing.T) {
 			m, cmd := updateApp(m, keyCtrlS)
 			assert.Nil(t, cmd)
 
-			back, cmd := updateApp(m, keyPress('c'), keyCtrlS)
-			assert.Equal(t, "feat: x", committed(t, cmd), "c dismisses the screen")
-			assert.NoError(t, back.error)
+			// C in the editor would delete the line and start insert mode.
+			for _, key := range []rune{'c', 'C'} {
+				back, _ := updateApp(newCommitApp(t), loaded, keyPress(key))
+				assert.NoError(t, back.error)
+				assert.Empty(t, back.message)
+				assert.True(t, back.commitChanges.editor.IsNormalMode(), "%c only dismisses the screen", key)
+
+				_, cmd = updateApp(back, keyCtrlS)
+				assert.Equal(t, "feat: x", committed(t, cmd))
+			}
 
 			m, _ = updateApp(m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 			assert.True(t, m.preparing)

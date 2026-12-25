@@ -12,6 +12,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/coffee/styles"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPRModelSetSize(t *testing.T) {
@@ -123,4 +124,14 @@ func TestPRKeysWithoutDescription(t *testing.T) {
 			assert.True(t, m.editor.IsEmpty())
 		})
 	}
+}
+
+func TestPRUsesRelativeNumberSetting(t *testing.T) {
+	cfg := config.New(filepath.Join(t.TempDir(), "config.toml"), config.Data{LLMModel: "llama3"})
+	require.NoError(t, cfg.SetRelativeNumber(true))
+
+	m := &Model{config: cfg, width: 80, height: 24}
+	_, _ = m.handlePRDataLoaded(prDataLoadedMsg{content: "branch info"})
+	assert.True(t, m.pr.editor.GetEditor().GetState().RelativeNumbers)
+	assert.True(t, m.pr.promptEditor.GetEditor().GetState().RelativeNumbers)
 }

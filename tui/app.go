@@ -1301,6 +1301,7 @@ func (m *Model) handlePRDataLoaded(msg prDataLoadedMsg) (tea.Model, tea.Cmd) {
 	m.pr = newPRModel(m.llm, m.width, m.height)
 	m.pr.setStyles(m.styles, m.isDarkMode)
 	m.pr.loader.TakeOver(prepared)
+	m.pr.showRelativeLineNumbers(m.config.GetRelativeNumber())
 	m.pr.displayUsedModel(m.getLlmModelName(), msg.cut)
 	m.pr.setContent(
 		prompt.FormatPRSystem(msg.instructions),
