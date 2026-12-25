@@ -60,6 +60,10 @@ func (noGitHub) CanWrite(context.Context, github.Repo, string) (bool, error) {
 	return false, unexpected("CanWrite")
 }
 
+func (noGitHub) Viewer(context.Context) (string, error) {
+	return "", unexpected("Viewer")
+}
+
 func (noGitHub) ReviewThreads(context.Context, github.Pull) ([]github.ReviewThread, error) {
 	return nil, unexpected("ReviewThreads")
 }

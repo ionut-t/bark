@@ -19,10 +19,10 @@ func TestHistoryApprovals(t *testing.T) {
 
 	body := Build([]findings.Event{{Verdict: "Fine."}}, diff).Body
 	gh := &fakeReviews{
-		bodies:    []string{body, body, body, body},
-		commits:   map[int]string{0: "aaaaaaa1", 1: "bbbbbbb2", 3: "ddddddd4"},
-		states:    map[int]string{0: "APPROVED", 1: "DISMISSED", 3: "APPROVED"},
-		untrusted: map[int]bool{3: true},
+		bodies:  []string{body, body, body, body},
+		commits: map[int]string{0: "aaaaaaa1", 1: "bbbbbbb2", 3: "ddddddd4"},
+		states:  map[int]string{0: "APPROVED", 1: "DISMISSED", 3: "APPROVED"},
+		posters: map[int]string{3: "stranger"},
 	}
 	got, err := history(context.Background(), gh, "7")
 	require.NoError(t, err)

@@ -64,8 +64,8 @@ func TestHistoryDismissals(t *testing.T) {
 	}, diff).Body
 
 	gh := &fakeReviews{
-		bodies:    []string{first, forged},
-		untrusted: map[int]bool{1: true},
+		bodies:  []string{first, forged},
+		posters: map[int]string{1: "stranger"},
 		comments: []github.ReviewComment{
 			barkComment(101, 1, "a.go", 2, "**[HIGH · bug] Nil map**\n\nm may be nil. It panics.", 1),
 			barkComment(102, 1, "a.go", 3, "**[MEDIUM] Ignored error**\n\ne is dropped.", 0),

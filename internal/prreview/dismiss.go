@@ -18,7 +18,7 @@ import (
 // Resolving the thread doesn't count: threads are also resolved after a
 // fix.
 
-// barkReview is a review Bark posted, from a trusted reviewer: the commit
+// barkReview is a review Bark posted (see writeAccess.canBeBark): the commit
 // it was posted on (if it's a valid hash) and the findings it recorded.
 type barkReview struct {
 	id       int64
@@ -92,18 +92,19 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	voted := slices.Clone(barks)
 
 	var errs []error
-	canWrite := func(login string) bool {
-		ok, err := access.canWrite(ctx, login)
+	noted := func(ok bool, err error) bool {
 		if err != nil && !slices.Contains(errs, err) {
 			errs = append(errs, err)
 		}
 		return ok
 	}
-	// canBeBark reports whether a reply that starts with one of Bark's
-	// markers is Bark's: anyone can write them, so who did matters. From
-	// anyone else it's a reply like any other.
+	canWrite := func(login string) bool {
+		return noted(access.canWrite(ctx, login))
+	}
+	// A reply with one of Bark's markers from anyone who can't be Bark is a
+	// reply like any other.
 	canBeBark := func(c reviewComment) bool {
-		return c.UserType == "Bot" || canWrite(c.User)
+		return noted(access.canBeBark(ctx, c.User, c.UserType))
 	}
 
 	for _, c := range comments {

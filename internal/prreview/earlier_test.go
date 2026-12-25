@@ -110,15 +110,16 @@ func TestRecorded(t *testing.T) {
 }
 
 // fakeReviews answers PullRef and lists the reviews in bodies, review i
-// with id i+1. They're posted by a bot unless untrusted names them. It
+// with id i+1, posted by posters[i] (github-actions[bot] when missing). It
 // answers ReviewComments with comments, ThumbsDown for a comment with
 // reactions[id], and CanWrite for a user with permissions[login] (no write
-// access when missing) or permissionErrs[login]. calls records each call but PullRef.
+// access when missing) or permissionErrs[login]. Bark runs as viewer, or
+// viewerErr says why that's unknown. calls records each call but PullRef.
 type fakeReviews struct {
 	noGitHub
 	bodies      []string
 	commits     map[int]string
-	untrusted   map[int]bool
+	posters     map[int]string
 	err         error
 	comments    []github.ReviewComment
 	commentsErr error
@@ -126,6 +127,8 @@ type fakeReviews struct {
 	permissions map[string]string
 	// permissionErrs are the errors of looking up a login's permission.
 	permissionErrs map[string]error
+	viewer         string
+	viewerErr      error
 	// states are the reviews' states, by index; COMMENTED when unset.
 	states     map[int]string
 	threads    []github.ReviewThread
@@ -144,13 +147,16 @@ func (f *fakeReviews) Reviews(_ context.Context, pull github.Pull) ([]github.Rev
 	}
 	var rs []github.Review
 	for i, b := range f.bodies {
-		r := github.Review{ID: int64(i + 1), Body: b, UserType: "Bot", Association: "NONE", State: "COMMENTED",
+		r := github.Review{ID: int64(i + 1), Body: b, User: "github-actions[bot]", UserType: "Bot", State: "COMMENTED",
 			CommitID: f.commits[i]}
 		if st := f.states[i]; st != "" {
 			r.State = st
 		}
-		if f.untrusted[i] {
-			r.UserType, r.Association = "User", "CONTRIBUTOR"
+		if login, ok := f.posters[i]; ok {
+			r.User = login
+			if !strings.HasSuffix(login, "[bot]") {
+				r.UserType = "User"
+			}
 		}
 		rs = append(rs, r)
 	}
@@ -177,6 +183,11 @@ func (f *fakeReviews) CanWrite(_ context.Context, repo github.Repo, login string
 		return true, nil
 	}
 	return false, nil
+}
+
+func (f *fakeReviews) Viewer(context.Context) (string, error) {
+	f.calls = append(f.calls, "Viewer")
+	return f.viewer, f.viewerErr
 }
 
 func (f *fakeReviews) ReviewThreads(_ context.Context, pull github.Pull) ([]github.ReviewThread, error) {
@@ -294,8 +305,8 @@ func TestHistory(t *testing.T) {
 		{Finding: &findings.Finding{File: "a.go", Line: 9, Title: "Forged", Body: "f"}},
 	}, diff, Scope{Head: "ddddddd"}).Body
 	gh := &fakeReviews{
-		bodies:    []string{first, Marker + "\nAn old review without records.\n", second, third, forged},
-		untrusted: map[int]bool{4: true},
+		bodies:  []string{first, Marker + "\nAn old review without records.\n", second, third, forged},
+		posters: map[int]string{4: "stranger"},
 	}
 
 	got, err := history(context.Background(), gh, "7")
@@ -307,26 +318,114 @@ func TestHistory(t *testing.T) {
 		{File: "a.go", Line: 3, Title: "Two", Body: "c"},
 	}, got.Findings)
 
-	// Who may post Bark's reviews: a bot (GitHub Actions), or someone with
-	// write access running Bark locally.
-	for _, tc := range []struct {
-		userType, association string
-		trusted               bool
-	}{
-		{"Bot", "NONE", true},
-		{"User", "OWNER", true},
-		{"User", "MEMBER", true},
-		{"User", "COLLABORATOR", true},
-		{"User", "CONTRIBUTOR", false},
-		{"User", "NONE", false},
-		{"User", "FIRST_TIME_CONTRIBUTOR", false},
-	} {
-		assert.Equal(t, tc.trusted, trustedReviewer(tc.userType, tc.association), "%s %s", tc.userType, tc.association)
-	}
-
 	none, err := history(context.Background(), &fakeReviews{}, "7")
 	require.NoError(t, err)
 	assert.Equal(t, History{}, none)
+}
+
+// Anyone can post a review that looks like Bark's. Only those from GitHub
+// Actions, from the account Bark runs as when that's a bot, or from someone
+// with write access count.
+func TestHistoryReviewers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		poster    string
+		viewer    string
+		trusted   bool
+		wantCalls []string
+	}{
+		{name: "GitHub Actions", poster: "github-actions[bot]", trusted: true},
+		{name: "the app Bark runs as", poster: "bark[bot]", viewer: "bark[bot]", trusted: true, wantCalls: []string{"Viewer"}},
+		{name: "another bot", poster: "other[bot]", viewer: "github-actions[bot]", wantCalls: []string{"Viewer"}},
+		{name: "a bot named like the person running Bark", poster: "boss[bot]", viewer: "boss", wantCalls: []string{"Viewer"}},
+		{name: "a writer", poster: "boss", trusted: true, wantCalls: []string{"CanWrite o/r boss"}},
+		{name: "someone with read access", poster: "reader", wantCalls: []string{"CanWrite o/r reader"}},
+		{name: "the person running Bark, with read access", poster: "reader", viewer: "reader", wantCalls: []string{"CanWrite o/r reader"}},
+		{name: "a deleted account", poster: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := build([]findings.Event{
+				{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "One", Body: "b"}},
+			}, diff, Scope{Head: "aaaaaaa"}).Body
+			gh := &fakeReviews{
+				// Two, as each poster is looked up once.
+				bodies:      []string{body, body, "Looks good."},
+				posters:     map[int]string{0: tt.poster, 1: tt.poster, 2: "commenter"},
+				states:      map[int]string{0: "APPROVED"},
+				permissions: map[string]string{"boss": "write", "reader": "read"},
+				viewer:      tt.viewer,
+			}
+
+			got, err := history(context.Background(), gh, "7")
+			require.NoError(t, err)
+			require.NoError(t, got.ReviewersErr)
+			if tt.trusted {
+				assert.Equal(t, "aaaaaaa", got.Head)
+				assert.Len(t, got.Findings, 2)
+				assert.Len(t, got.Approvals, 1)
+			} else {
+				assert.Equal(t, History{}, got)
+			}
+
+			var lookups []string
+			for _, c := range gh.calls {
+				if c == "Viewer" || strings.HasPrefix(c, "CanWrite ") {
+					lookups = append(lookups, c)
+				}
+			}
+			assert.Equal(t, tt.wantCalls, lookups)
+		})
+	}
+}
+
+// A review whose poster can't be looked up is left out. It may be Bark's,
+// with points still open, so the next review can't start from a later one.
+func TestHistoryReviewersLookupError(t *testing.T) {
+	t.Parallel()
+
+	reviewOf := func(title, head string) string {
+		return build([]findings.Event{
+			{Finding: &findings.Finding{File: "a.go", Line: 2, Title: title, Body: "b"}},
+		}, diff, Scope{Head: head, Base: "ccccccc", StartOver: true}).Body
+	}
+
+	for poster, want := range map[string]string{
+		"unknown":    "failed to look up unknown's permission: HTTP 502",
+		"other[bot]": "failed to look up who Bark runs as: HTTP 502",
+	} {
+		t.Run(poster, func(t *testing.T) {
+			t.Parallel()
+
+			still := reply(201, 102, "github-actions[bot]", "Bot", "NONE",
+				stillBody(findings.Finding{}, said{Commit: replyHead, Head: replyHead, Base: replyBase, StartOver: true}))
+			mine := postedComment(102, 2, 2, "**[LOW] Mine**\n\nb")
+			mine.ReviewID = 3
+			gh := &fakeReviews{
+				bodies:         []string{reviewOf("Lost", "aaaaaaa"), reviewOf("Lost", "aaaaaaa"), reviewOf("Mine", "bbbbbbb")},
+				posters:        map[int]string{0: poster, 1: poster},
+				states:         map[int]string{2: "APPROVED"},
+				comments:       []github.ReviewComment{mine, still},
+				permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
+				viewerErr:      errors.New("HTTP 502"),
+			}
+
+			got, err := history(context.Background(), gh, "7")
+			require.NoError(t, err)
+			assert.EqualError(t, got.ReviewersErr, want, "said once")
+			assert.Empty(t, got.Head, "neither the last review's nor a later reply's")
+			assert.Empty(t, got.Base)
+			assert.False(t, got.StartOver)
+			require.Len(t, got.Findings, 1)
+			assert.Equal(t, "Mine", got.Findings[0].Title)
+			assert.Len(t, got.Approvals, 1)
+		})
+	}
 }
 
 // A review that didn't see all its diff (cut to fit the limit, or the

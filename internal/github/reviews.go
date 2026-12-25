@@ -15,18 +15,18 @@ type Review struct {
 	CommitID string `json:"commit_id"`
 	// State is APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or
 	// PENDING.
-	State    string `json:"state"`
-	Body     string `json:"body"`
+	State string `json:"state"`
+	Body  string `json:"body"`
+	// User is the poster's login, such as "github-actions[bot]" for a bot.
+	// It's "" when GitHub doesn't say, as for a deleted account.
+	User     string `json:"user"`
 	UserType string `json:"user_type"`
-	// Association is the poster's author_association with the repository,
-	// such as OWNER, MEMBER, COLLABORATOR or CONTRIBUTOR.
-	Association string `json:"author_association"`
 	// SubmittedAt is when it was posted, in RFC 3339 and UTC.
 	SubmittedAt string `json:"submitted_at"`
 }
 
 // reviewsQuery prints each review as a JSON object on a line of its own.
-const reviewsQuery = `.[] | {id, commit_id, state, body, user_type: .user.type, author_association, submitted_at} | @json`
+const reviewsQuery = `.[] | {id, commit_id, state, body, user: .user.login, user_type: .user.type, submitted_at} | @json`
 
 // Reviews lists the reviews of pull, oldest first.
 func (c *Client) Reviews(ctx context.Context, pull Pull) ([]Review, error) {
@@ -156,6 +156,20 @@ func (c *Client) CanWrite(ctx context.Context, repo Repo, login string) (bool, e
 		return true, nil
 	}
 	return false, nil
+}
+
+// viewerQuery asks who the token gh uses belongs to. GitHub's REST API
+// (GET /user) doesn't tell an app's token, such as GitHub Actions'.
+const viewerQuery = `query { viewer { login } }`
+
+// Viewer returns the login gh acts as, such as "github-actions[bot]" in
+// GitHub Actions.
+func (c *Client) Viewer(ctx context.Context) (string, error) {
+	out, err := c.run(ctx, nil, "api", "graphql", "-f", "query="+viewerQuery, "--jq", ".data.viewer.login")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // ReviewThread is a thread of inline comments.

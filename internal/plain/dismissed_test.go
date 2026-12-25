@@ -63,6 +63,23 @@ func TestHistoryNoteResolversError(t *testing.T) {
 	}
 }
 
+// A review whose poster couldn't be looked up changes what this one covers,
+// so that's said even without the check.
+func TestHistoryNoteReviewersError(t *testing.T) {
+	t.Parallel()
+
+	h := prreview.History{ReviewersErr: errors.New("failed to look up o's permission: HTTP 502")}
+	for _, checking := range []bool{true, false} {
+		var w strings.Builder
+		historyNote(&w, h, nil, checking, true)
+		assert.Equal(t, "bark: warning: failed to look up o's permission: HTTP 502; reviews they posted are left out, and the whole pull request is reviewed\n", w.String())
+
+		w.Reset()
+		historyNote(&w, h, nil, checking, false)
+		assert.Equal(t, "bark: warning: failed to look up o's permission: HTTP 502; reviews they posted are left out\n", w.String())
+	}
+}
+
 // The hint for the check: which findings are on unchanged lines of a
 // dismissed point. Failed lookups are a warning.
 func TestSameLinesHint(t *testing.T) {

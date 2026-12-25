@@ -313,8 +313,12 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 		})
 
 	read := func(user string, votes int) History {
-		escalation := reply(201, 101, user, "User", "MEMBER", raised)
-		repeat := reply(202, 101, user, "User", "MEMBER", last)
+		userType := "User"
+		if strings.HasSuffix(user, "[bot]") {
+			userType = "Bot"
+		}
+		escalation := reply(201, 101, user, userType, "MEMBER", raised)
+		repeat := reply(202, 101, user, userType, "MEMBER", last)
 		repeat.CreatedAt = "2026-12-23T10:00:00Z"
 		repeat.ThumbsDown = votes
 		gh := &fakeReviews{
@@ -353,6 +357,11 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 	assert.Equal(t, reviewHead, got.Head, "anyone could write the marker")
 	assert.Equal(t, findings.Low, got.Findings[0].Severity)
 
+	got = read("other[bot]", 0)
+	require.Len(t, got.Threads, 1, "a bot's reply doesn't answer the point")
+	assert.Equal(t, reviewHead, got.Head, "nor is another bot's marker Bark's")
+	assert.Equal(t, findings.Low, got.Findings[0].Severity)
+
 	got = read("maint", 1)
 	assert.Empty(t, got.Threads)
 	assert.Equal(t, "👎 from boss", got.Findings[0].Dismissed)
@@ -366,7 +375,7 @@ func TestHistoryHeadNewest(t *testing.T) {
 	const reviewHead = "fc4cb814c9a4b110f6b03b5f77182099e9f1dfee"
 	body := build([]findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "Nil map"}}}, diff, Scope{Head: reviewHead}).Body
 	for created, want := range map[string]string{"2026-12-23T09:00:00Z": reviewHead, "2026-12-23T11:00:00Z": replyHead} {
-		r := reply(201, 101, "bark[bot]", "Bot", "NONE", stillBody(findings.Finding{}, said{Commit: replyHead, Head: replyHead, StartOver: true}))
+		r := reply(201, 101, "github-actions[bot]", "Bot", "NONE", stillBody(findings.Finding{}, said{Commit: replyHead, Head: replyHead, StartOver: true}))
 		r.CreatedAt = created
 		gh := &datedReviews{
 			fakeReviews: &fakeReviews{bodies: []string{body}, comments: []github.ReviewComment{postedComment(101, 2, 2, "**[LOW] Nil map**"), r}},

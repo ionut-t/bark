@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
 	"github.com/ionut-t/bark/v2/internal/github"
@@ -21,6 +23,7 @@ type client interface {
 	Reply(ctx context.Context, pull github.Pull, id int64, body string) error
 	ThumbsDown(ctx context.Context, repo github.Repo, id int64) ([]github.Reactor, error)
 	CanWrite(ctx context.Context, repo github.Repo, login string) (bool, error)
+	Viewer(ctx context.Context) (string, error)
 	ReviewThreads(ctx context.Context, pull github.Pull) ([]github.ReviewThread, error)
 	ResolveThread(ctx context.Context, id string) error
 	UnresolveThread(ctx context.Context, id string) error
@@ -118,29 +121,30 @@ func post(ctx context.Context, gh client, pr string, events []findings.Event, di
 	return Result{}, fmt.Errorf("failed to post review: %w", errors.Join(errs...))
 }
 
-// trustedReviewer reports whether a review posted by a user of userType
-// with association to the repository (GitHub's author_association) can be
-// Bark's: one posted by a bot (GitHub Actions) or by someone with write
-// access running Bark locally. Anyone can post a review whose body looks
-// like Bark's, and its record decides which commits the next review skips
-// and which findings it sets aside.
-func trustedReviewer(userType, association string) bool {
-	switch {
-	case userType == "Bot":
-		return true
-	case association == "OWNER", association == "MEMBER", association == "COLLABORATOR":
-		return true
-	}
-	return false
-}
-
-// writeAccess looks up who has write access to repo, once for each login.
-// GitHub's author_association can't tell: members and collaborators may
-// have read access only.
+// writeAccess looks up who has write access to repo, once for each login:
+// GitHub's author_association can't tell, as members and collaborators may
+// have read access only. It also looks up who Bark runs as.
 type writeAccess struct {
 	gh    client
 	repo  github.Repo
 	known map[string]permission
+	// viewer returns the login Bark runs as, looked up once.
+	viewer func() (string, error)
+}
+
+func newWriteAccess(ctx context.Context, gh client, repo github.Repo) *writeAccess {
+	return &writeAccess{
+		gh:    gh,
+		repo:  repo,
+		known: map[string]permission{},
+		viewer: sync.OnceValues(func() (string, error) {
+			login, err := gh.Viewer(ctx)
+			if err != nil {
+				return "", fmt.Errorf("failed to look up who Bark runs as: %w", err)
+			}
+			return login, nil
+		}),
+	}
 }
 
 // permission is whether someone has write access, or why that couldn't be
@@ -169,6 +173,32 @@ func (a *writeAccess) canWrite(ctx context.Context, login string) (bool, error) 
 	return write, err
 }
 
+// actionsBot is who Bark posts as in GitHub Actions, with the token every
+// workflow gets.
+const actionsBot = "github-actions[bot]"
+
+// canBeBark reports whether a review or reply that starts with one of
+// Bark's markers, posted by login of userType, can be Bark's. Anyone can
+// write the markers, and what they record decides which commits the next
+// review skips and which points count as settled. So it's Bark's only from
+// GitHub Actions, from the bot Bark runs as now, or from someone with write
+// access running Bark locally.
+//
+// It doesn't cover other workflows of the repository, which post as
+// actionsBot too, nor a Bark that ran as another app than now: its reviews
+// aren't recognized.
+func (a *writeAccess) canBeBark(ctx context.Context, login, userType string) (bool, error) {
+	if userType != "Bot" {
+		return a.canWrite(ctx, login)
+	}
+	if login == actionsBot {
+		return true, nil
+	}
+
+	viewer, err := a.viewer()
+	return err == nil && login != "" && login == viewer, err
+}
+
 // canSettle reports whether a thread login resolved counts as resolved. A
 // pull request's author can resolve its threads without write access, so a
 // person needs it. A bot has it: GitHub lets an app's token resolve threads
@@ -194,10 +224,15 @@ type History struct {
 	Base string
 	// StartOver is that review's Scope.StartOver.
 	StartOver bool
-	// DismissalsErr is set when the inline comments, who reacted to them, or
-	// whether someone has write access couldn't all be read: some dismissed
-	// findings may lack Dismissed, and replies Bark posted as a person may
-	// be taken for that person's. The rest of the history is still good.
+	// ReviewersErr is set when Bark couldn't look up whether some reviews
+	// that look like its own are. They're left out, and Head, Base and
+	// StartOver are unset, so that the next review covers the whole pull
+	// request: they may have raised points that are still open.
+	ReviewersErr error
+	// DismissalsErr is set when the inline comments, who reacted to them,
+	// whether someone has write access, or who Bark runs as couldn't all be
+	// read: some dismissed findings may lack Dismissed, and replies Bark
+	// posted may be missed. The rest of the history is still good.
 	DismissalsErr error
 	// Threads are the open threads of Bark's inline comments that nobody
 	// answered or dismissed, with those someone without write access
@@ -238,8 +273,8 @@ func (h History) Dismissed() int {
 
 // ReadHistory returns what the reviews Bark posted earlier on pull request
 // pr (a number, URL or branch, as gh accepts) recorded. Reviews posted by
-// anyone but a bot or someone with write access are skipped; those posted
-// before Bark recorded findings add none.
+// anyone who can't be Bark (see writeAccess.canBeBark) are skipped; those
+// posted before Bark recorded findings add none.
 func ReadHistory(ctx context.Context, pr string) (History, error) {
 	return history(ctx, github.New(), pr)
 }
@@ -258,13 +293,20 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	var h History
 	var reviews []barkReview
 	headAt := ""
-	access := &writeAccess{gh: gh, repo: pull.Repo, known: map[string]permission{}}
+	access := newWriteAccess(ctx, gh, pull.Repo)
+	var reviewerErrs []error
 	for _, r := range all {
-		// Who posted it decides whether it can be Bark's: see
-		// trustedReviewer.
-		if !strings.HasPrefix(r.Body, Marker) || !trustedReviewer(r.UserType, r.Association) {
+		if !strings.HasPrefix(r.Body, Marker) {
 			continue
 		}
+		ok, err := access.canBeBark(ctx, r.User, r.UserType)
+		if err != nil && !slices.Contains(reviewerErrs, err) {
+			reviewerErrs = append(reviewerErrs, err)
+		}
+		if !ok {
+			continue
+		}
+
 		// It's read back into git commands: take only a hash.
 		if !commitHash.MatchString(r.CommitID) {
 			r.CommitID = ""
@@ -281,6 +323,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 			h.Head, h.Base, h.StartOver, headAt = s.Head, s.Base, s.StartOver, r.SubmittedAt
 		}
 	}
+	h.ReviewersErr = errors.Join(reviewerErrs...)
 	if len(reviews) == 0 {
 		return h, nil
 	}
@@ -296,6 +339,10 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	if inline.head != "" && inline.headAt >= headAt {
 		h.Head, h.Base, h.StartOver = inline.head, inline.base, inline.startOver
 	}
+	if h.ReviewersErr != nil {
+		h.Head, h.Base, h.StartOver = "", "", false
+	}
+
 	for _, r := range reviews {
 		inline.raiseSeverities(r)
 	}
