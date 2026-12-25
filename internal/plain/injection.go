@@ -71,7 +71,7 @@ func steer(scope *prreview.Scope, r git.ReviewDiff, approve, startOver bool) str
 	steered := changeInjection(r.CommentDiff(), r.ContextHeader)
 	scope.Steered = approve && steered != ""
 
-	if steered == "" {
+	if steered == "" && r.Since != "" {
 		// A line of the base's, removed and then restored, is in the
 		// changes since the last review but not in the whole diff. It
 		// doesn't set Steered: every review from the same commit would find
