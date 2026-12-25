@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/llm"
@@ -29,7 +30,7 @@ func TestGeneratedMessageTruncated(t *testing.T) {
 		m := newCommitChangesModel(nil, "", "", false, 80, 40)
 		m, cmd := m.Update(msg)
 		assert.NotNil(t, cmd, "the warning is cleared later")
-		assert.Equal(t, "feat: add the", m.response)
+		assert.Equal(t, "feat: add the", strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
 		assert.Contains(t, m.View(), "output limit")
 	})
 
@@ -41,7 +42,7 @@ func TestGeneratedMessageTruncated(t *testing.T) {
 		m := newPRModel(nil, 80, 40)
 		m, cmd := m.Update(msg)
 		assert.NotNil(t, cmd, "the warning is cleared later")
-		assert.Equal(t, "feat: add the", m.response)
+		assert.Equal(t, "feat: add the", strings.TrimRight(m.editor.GetCurrentContent(), "\n"))
 		assert.Contains(t, m.View(), "output limit")
 	})
 }
