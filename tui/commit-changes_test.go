@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ionut-t/coffee/styles"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,4 +94,114 @@ func TestListenCommitOutput(t *testing.T) {
 
 func TestCommitChangesModelInit(t *testing.T) {
 	assert.Nil(t, newCommitChangesModel(nil, "s", "p", false, 80, 24).Init())
+}
+
+var (
+	keyCtrlS    = tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+	keyAltEnter = tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt}
+)
+
+// generatedCommit is the commit view after the model's response.
+func generatedCommit(resp commitResponseMsg) commitChangesModel {
+	m := newCommitChangesModel(nil, "SYS", "DIFF", false, 80, 24)
+	m.setStyles(styles.New(true), true)
+	m, _ = m.Update(resp)
+
+	return m
+}
+
+func pressCommit(m commitChangesModel, keys ...tea.KeyPressMsg) (commitChangesModel, tea.Cmd) {
+	var cmd tea.Cmd
+	for _, k := range keys {
+		m, cmd = m.Update(k)
+	}
+
+	return m, cmd
+}
+
+// committed returns the message cmd commits, and fails the test if it
+// commits none. A blocked submit returns no command at all, so tests of one
+// check for nil instead of waiting for a message that must not come.
+func committed(t *testing.T, cmd tea.Cmd) string {
+	t.Helper()
+	require.NotNil(t, cmd)
+
+	batch, ok := cmd().(tea.BatchMsg)
+	require.True(t, ok, "a submit starts the loader and the commit")
+
+	for _, c := range batch {
+		if c == nil {
+			continue
+		}
+		if msg, ok := c().(commitChangesMsg); ok {
+			return msg.message
+		}
+	}
+
+	require.Fail(t, "no commit")
+
+	return ""
+}
+
+func TestCommitPromptIsNeverCommitted(t *testing.T) {
+	for name, submit := range map[string]tea.KeyPressMsg{"ctrl+s": keyCtrlS, "alt+enter": keyAltEnter} {
+		t.Run(name, func(t *testing.T) {
+			m, cmd := pressCommit(generatedCommit(commitResponseMsg{message: "feat: x"}), keyTab, submit)
+			assert.Nil(t, cmd, "nothing is committed from the prompt")
+			assert.False(t, m.loading)
+
+			_, cmd = pressCommit(m, keyTab, submit)
+			assert.Equal(t, "feat: x", committed(t, cmd))
+		})
+	}
+}
+
+func TestCommitPromptToggleKeepsMessageEdits(t *testing.T) {
+	m, _ := pressCommit(generatedCommit(commitResponseMsg{message: "feat: x"}),
+		keyPress('i'), keyPress('Z'), keyEsc, keyTab, keyTab)
+	assert.Contains(t, ansi.Strip(m.View()), "Zfeat: x")
+
+	_, cmd := pressCommit(m, keyCtrlS)
+	assert.Equal(t, "Zfeat: x", committed(t, cmd))
+}
+
+func TestCommitPromptToggleShowsSamePrompt(t *testing.T) {
+	m, _ := pressCommit(generatedCommit(commitResponseMsg{message: "feat: x"}), keyTab)
+	first := ansi.Strip(m.View())
+	assert.Contains(t, first, "SYS")
+	assert.Contains(t, first, "DIFF")
+	assert.NotContains(t, first, "edit prompt")
+
+	m, _ = pressCommit(m, keyTab, keyTab)
+	assert.Equal(t, first, ansi.Strip(m.View()))
+
+	m, _ = pressCommit(m, keyPress('i'), keyPress('Z'), keyEsc, keyPress('d'), keyPress('d'))
+	assert.Equal(t, first, ansi.Strip(m.View()), "the prompt is read-only")
+}
+
+// Tab in insert mode is text, not the toggle.
+func TestCommitTabInInsertMode(t *testing.T) {
+	m, _ := pressCommit(generatedCommit(commitResponseMsg{message: "feat: x"}), keyPress('i'), keyTab)
+	assert.False(t, m.isShowingPrompt)
+	assert.NotEqual(t, "feat: x", m.editor.GetCurrentContent())
+}
+
+func TestCommitFailedGenerationCommitsNothing(t *testing.T) {
+	for name, keys := range map[string][]tea.KeyPressMsg{
+		"message": {keyCtrlS},
+		"prompt":  {keyTab, keyCtrlS},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := generatedCommit(commitResponseMsg{error: errors.New("503")})
+			for _, k := range keys {
+				var cmd tea.Cmd
+				m, cmd = pressCommit(m, k)
+				assert.Nil(t, cmd)
+			}
+
+			assert.False(t, m.isShowingPrompt, "tab does nothing behind the error")
+			assert.True(t, m.canRetry())
+			assert.Contains(t, m.View(), "503")
+		})
+	}
 }

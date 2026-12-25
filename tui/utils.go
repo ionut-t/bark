@@ -43,6 +43,40 @@ func promptPreview(system, prompt string) string {
 	return system + "\n\n---\n\n" + prompt + "\n\n"
 }
 
+// newPromptEditor builds the read-only editor that shows the prompt.
+func newPromptEditor(width, height int) editor.Model {
+	e := newEditor(width, height)
+	e.DisableInsertMode(true)
+	e.SetExtraHighlightedContextLines(300)
+	e.Focus()
+	e.SetMoveAcrossLines(true)
+
+	return e
+}
+
+// updateEditors passes msg to the visible editor and, unless it is a key, to the hidden one.
+func updateEditors(msg tea.Msg, visible, hidden *editor.Model) tea.Cmd {
+	var cmd tea.Cmd
+	*visible, cmd = visible.Update(msg)
+
+	if _, ok := msg.(tea.KeyMsg); ok {
+		return cmd
+	}
+
+	var hiddenCmd tea.Cmd
+	*hidden, hiddenCmd = hidden.Update(msg)
+
+	return tea.Batch(cmd, hiddenCmd)
+}
+
+// setEditorStyles applies the theme and language to the editors.
+func setEditorStyles(s styles.Styles, isDarkMode bool, editors ...*editor.Model) {
+	for _, e := range editors {
+		e.WithTheme(styles.EditorTheme(s))
+		e.SetLanguage("markdown", styles.EditorLanguageTheme(isDarkMode))
+	}
+}
+
 // saveMessageDuration is how long the editor shows a save's outcome.
 const saveMessageDuration = 3 * time.Second
 

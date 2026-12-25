@@ -18,6 +18,7 @@ import (
 	"github.com/ionut-t/bark/v2/internal/instructions"
 	"github.com/ionut-t/bark/v2/internal/reviewers"
 	"github.com/ionut-t/coffee/styles"
+	editor "github.com/ionut-t/goeditor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -509,4 +510,119 @@ func TestSkipInstructionKeepsGivenOnes(t *testing.T) {
 	_, cmd = m.handleSelectedReviewer(&reviewers.Reviewer{})
 	_, cmd = m.Update(cmd())
 	assert.Equal(t, "Be brief.", selectedInstruction(t, cmd))
+}
+
+func newCommitApp(t *testing.T) Model {
+	t.Helper()
+
+	return Model{
+		config:        config.New(filepath.Join(t.TempDir(), "config.toml"), config.Data{}),
+		styles:        styles.New(true),
+		selectedTask:  TaskCommit,
+		currentView:   viewCommitChanges,
+		commitChanges: generatedCommit(commitResponseMsg{message: "feat: x"}),
+		width:         80,
+		height:        24,
+	}
+}
+
+func updateApp(m Model, msgs ...tea.Msg) (Model, tea.Cmd) {
+	var cmd tea.Cmd
+	for _, msg := range msgs {
+		var next tea.Model
+		next, cmd = m.Update(msg)
+		m = asModel(next)
+	}
+
+	return m, cmd
+}
+
+// Keys pressed on a failed commit's screen must not change the message that
+// r commits again.
+func TestCommitRetryAfterFailedCommit(t *testing.T) {
+	for name, keys := range map[string][]tea.Msg{
+		"r":           {keyPress('r')},
+		"tab then r":  {keyTab, keyPress('r')},
+		"dd then r":   {keyPress('d'), keyPress('d'), keyPress('r')},
+		"edit then r": {keyPress('i'), keyPress('Z'), keyPress('r')},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := updateApp(newCommitApp(t), commitStatusMsg{error: errors.New("hook failed")})
+			_, cmd := updateApp(m, keys...)
+			assert.Equal(t, "feat: x", committed(t, cmd))
+		})
+	}
+
+	t.Run("ctrl+s", func(t *testing.T) {
+		m, _ := updateApp(newCommitApp(t), commitStatusMsg{error: errors.New("hook failed")})
+		m, cmd := updateApp(m, keyCtrlS)
+		assert.Nil(t, cmd)
+
+		_, cmd = updateApp(m, keyEsc, keyCtrlS)
+		assert.Equal(t, "feat: x", committed(t, cmd), "esc goes back to the message")
+	})
+}
+
+// A reload that fails or finds nothing covers the commit view: the message
+// under it can't be committed until it shows again.
+func TestCommitBehindFailedReload(t *testing.T) {
+	for name, loaded := range map[string]commitDataLoadedMsg{
+		"error":      {err: errors.New("git diff failed")},
+		"no changes": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// C in the editor would delete the line and start insert mode.
+			for _, key := range []rune{'c', 'C'} {
+				back, cmd := updateApp(newCommitApp(t), loaded, keyCtrlS)
+				assert.Nil(t, cmd)
+
+				back, _ = updateApp(back, keyPress(key))
+				assert.NoError(t, back.error)
+				assert.Empty(t, back.message)
+				assert.True(t, back.commitChanges.editor.IsNormalMode(), "%c only dismisses the screen", key)
+
+				_, cmd = updateApp(back, keyCtrlS)
+				assert.Equal(t, "feat: x", committed(t, cmd))
+			}
+
+			m, _ := updateApp(newCommitApp(t), loaded, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+			assert.True(t, m.preparing)
+			assert.NoError(t, m.error, "a retry leaves the old outcome behind")
+			assert.Empty(t, m.message)
+		})
+	}
+}
+
+func TestCommitRegenerateAfterFailedCommit(t *testing.T) {
+	m, _ := updateApp(newCommitApp(t),
+		commitStatusMsg{error: errors.New("hook failed")},
+		tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl},
+	)
+	assert.True(t, m.preparing)
+	assert.NoError(t, m.commitErr)
+}
+
+func TestRelativeNumbersReachBothEditors(t *testing.T) {
+	m := newCommitApp(t)
+	m, _ = updateApp(m, editor.RelativeNumbersChangeMsg{Enabled: true})
+	assert.True(t, m.commitChanges.editor.GetEditor().GetState().RelativeNumbers)
+	assert.True(t, m.commitChanges.promptEditor.GetEditor().GetState().RelativeNumbers)
+
+	m.pr = newTestPR()
+	m.currentView = viewPRDescription
+	m, _ = updateApp(m, editor.RelativeNumbersChangeMsg{Enabled: true})
+	assert.True(t, m.pr.editor.GetEditor().GetState().RelativeNumbers)
+	assert.True(t, m.pr.promptEditor.GetEditor().GetState().RelativeNumbers)
+}
+
+func TestPRUsesRelativeNumberSetting(t *testing.T) {
+	cfg := config.New(filepath.Join(t.TempDir(), "config.toml"), config.Data{LLMModel: "llama3"})
+	require.NoError(t, cfg.SetRelativeNumber(true))
+
+	m := &Model{config: cfg, width: 80, height: 24}
+	_, _ = m.handlePRDataLoaded(prDataLoadedMsg{content: "branch info"})
+	t.Cleanup(m.operationCancelFunc)
+
+	assert.True(t, m.pr.editor.GetEditor().GetState().RelativeNumbers)
+	assert.True(t, m.pr.promptEditor.GetEditor().GetState().RelativeNumbers)
 }

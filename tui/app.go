@@ -486,6 +486,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case editor.RelativeNumbersChangeMsg:
+		switch m.currentView {
+		case viewCommitChanges:
+			m.commitChanges.showRelativeLineNumbers(msg.Enabled)
+		case viewPRDescription:
+			m.pr.showRelativeLineNumbers(msg.Enabled)
+		}
+
 		return m, setRelativeNumberCmd(m.config, msg.Enabled)
 
 	case taskSelectedMsg:
@@ -745,6 +752,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if m.commitErr != nil {
 				m.commitErr = nil
+				return m, nil
 			}
 
 		case "ctrl+g":
@@ -793,8 +801,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "c", "C":
+			covered := m.commitViewCovered()
 			m.message = ""
 			m.error = nil
+
+			if covered {
+				return m, nil
+			}
 
 			if m.selectedTask == TaskCommit && m.currentView != viewCommitChanges {
 				return m.handleCommitMessage(msg.String() == "C")
@@ -824,7 +837,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.review, cmd = m.review.Update(msg)
 
 	case viewCommitChanges:
-		m.commitChanges, cmd = m.commitChanges.Update(msg)
+		if _, isKey := msg.(tea.KeyMsg); !isKey || !m.commitViewCovered() {
+			m.commitChanges, cmd = m.commitChanges.Update(msg)
+		}
 
 	case viewPRDescription:
 		m.pr, cmd = m.pr.Update(msg)
@@ -1181,6 +1196,13 @@ func (m *Model) handleCommitMessage(commitAll bool) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.startPreparing(generationPhaseLoadingMessages[:]), loadCommitDataCmd(m.config.GetCommitInstructions, commitAll))
 }
 
+// commitViewCovered reports whether an error or a notice is on screen in
+// place of the commit view.
+func (m *Model) commitViewCovered() bool {
+	return m.currentView == viewCommitChanges &&
+		(m.commitErr != nil || m.error != nil || m.message != "")
+}
+
 // startPreparing shows the loader, with the next screen's loading
 // messages, until that screen's data is loaded.
 func (m *Model) startPreparing(messages []string) tea.Cmd {
@@ -1246,6 +1268,10 @@ func (m *Model) handleCommitDataLoaded(msg commitDataLoadedMsg) (tea.Model, tea.
 // diff, branch and instructions first, so changes made while the commit view
 // is open are part of the new prompt.
 func (m *Model) handleCommitMessageRetry() (tea.Model, tea.Cmd) {
+	m.commitErr = nil
+	m.error = nil
+	m.message = ""
+
 	return m.handleCommitMessage(m.commitChanges.commitAll)
 }
 
@@ -1275,6 +1301,7 @@ func (m *Model) handlePRDataLoaded(msg prDataLoadedMsg) (tea.Model, tea.Cmd) {
 	m.pr = newPRModel(m.llm, m.width, m.height)
 	m.pr.setStyles(m.styles, m.isDarkMode)
 	m.pr.loader.TakeOver(prepared)
+	m.pr.showRelativeLineNumbers(m.config.GetRelativeNumber())
 	m.pr.displayUsedModel(m.getLlmModelName(), msg.cut)
 	m.pr.setContent(
 		prompt.FormatPRSystem(msg.instructions),

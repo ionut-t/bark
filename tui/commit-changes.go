@@ -143,6 +143,7 @@ type commitChangesModel struct {
 	width, height int
 
 	editor          editor.Model
+	promptEditor    editor.Model
 	commitAll       bool
 	loading         bool
 	loader          loader
@@ -150,10 +151,8 @@ type commitChangesModel struct {
 	system          string
 	prompt          string
 	error           error
-	response        string
 	isShowingPrompt bool
 	styles          styles.Styles
-	isDarkMode      bool
 
 	outChan   <-chan string
 	errChan   <-chan error
@@ -185,17 +184,21 @@ func newCommitChangesModel(llm llm.LLM, system, prompt string, commitAll bool, w
 	textEditor.Focus()
 	textEditor.SetMoveAcrossLines(true)
 
+	promptEditor := newPromptEditor(width, height)
+	promptEditor.SetContent(promptPreview(system, prompt))
+
 	m := commitChangesModel{
-		width:     width,
-		height:    height,
-		editor:    textEditor,
-		loader:    newLoader(),
-		loading:   true,
-		llm:       llm,
-		system:    system,
-		prompt:    prompt,
-		commitAll: commitAll,
-		viewport:  viewport.New(),
+		width:        width,
+		height:       height,
+		editor:       textEditor,
+		promptEditor: promptEditor,
+		loader:       newLoader(),
+		loading:      true,
+		llm:          llm,
+		system:       system,
+		prompt:       prompt,
+		commitAll:    commitAll,
+		viewport:     viewport.New(),
 	}
 
 	m.viewport.SetWidth(width - 4)
@@ -206,16 +209,32 @@ func newCommitChangesModel(llm llm.LLM, system, prompt string, commitAll bool, w
 
 func (m *commitChangesModel) showRelativeLineNumbers(enabled bool) {
 	m.editor.ShowRelativeLineNumbers(enabled)
+	m.promptEditor.ShowRelativeLineNumbers(enabled)
+}
+
+// editors returns the editor on screen and the other one.
+func (m *commitChangesModel) editors() (visible, hidden *editor.Model) {
+	if m.isShowingPrompt {
+		return &m.promptEditor, &m.editor
+	}
+
+	return &m.editor, &m.promptEditor
+}
+
+// sizeEditor fits the visible editor under the header.
+func (m *commitChangesModel) sizeEditor() {
+	visible, _ := m.editors()
+	visible.SetSize(m.width, max(10, m.height-lipgloss.Height(m.getHeader())-1))
 }
 
 func (m *commitChangesModel) displayUsedModel(model string) {
 	m.editor.StatusLineFunc = createEditorStatusLine(model + " ")
+	m.promptEditor.StatusLineFunc = m.editor.StatusLineFunc
 }
 
 func (m *commitChangesModel) setStyles(s styles.Styles, isDarkMode bool) {
 	m.styles = s
-	m.isDarkMode = isDarkMode
-	m.editor.WithTheme(styles.EditorTheme(s))
+	setEditorStyles(s, isDarkMode, &m.editor, &m.promptEditor)
 	m.loader.SetStyles(s)
 }
 
@@ -257,7 +276,6 @@ func (m commitChangesModel) Update(msg tea.Msg) (commitChangesModel, tea.Cmd) {
 	case commitResponseMsg:
 		m.loading = false
 		m.loader.Stop()
-		m.isShowingPrompt = false
 
 		if msg.error != nil {
 			// Check if it's a context cancellation - don't show as error
@@ -269,44 +287,45 @@ func (m commitChangesModel) Update(msg tea.Msg) (commitChangesModel, tea.Cmd) {
 			return m, nil
 		}
 
-		m.response = utils.RemoveCodeFences(msg.message)
-		m.editor.SetContent(m.response)
-		m.editor.SetSize(m.width, max(10, m.height-lipgloss.Height(m.getHeader())-1))
+		m.editor.SetContent(utils.RemoveCodeFences(msg.message))
+		m.sizeEditor()
 		if msg.truncated {
 			return m, dispatchTruncatedWarning(&m.editor, "commit message")
 		}
 
 	case editor.SearchResultsMsg:
 		if len(msg.Positions) == 0 {
-			return m, dispatchNoSearchResultsError(&m.editor)
+			visible, _ := m.editors()
+			return m, dispatchNoSearchResultsError(visible)
 		}
 
 	case configErrMsg:
-		return m, m.editor.DispatchError(msg, 2*time.Second)
+		visible, _ := m.editors()
+		return m, visible.DispatchError(msg, 2*time.Second)
 
 	case tea.KeyMsg:
-		if m.loading {
-			// Don't process key events while loading
+		if m.loading || m.error != nil {
 			return m, nil
 		}
 
+		visible, _ := m.editors()
+
 		switch msg.String() {
 		case "tab":
-			if !m.editor.IsNormalMode() {
+			if !visible.IsNormalMode() {
 				break
 			}
 
 			m.isShowingPrompt = !m.isShowingPrompt
-			if m.isShowingPrompt {
-				m.editor.SetContent(promptPreview(m.system, m.prompt))
-				m.editor.SetLanguage("markdown", styles.EditorLanguageTheme(m.isDarkMode))
-				m.editor.SetExtraHighlightedContextLines(300)
-			} else {
-				m.editor.SetContent(m.response)
-				m.editor.SetLanguage("", "")
-			}
+			m.sizeEditor()
+
+			return m, nil
 
 		case "alt+enter", "ctrl+s":
+			if m.isShowingPrompt {
+				return m, nil
+			}
+
 			m.loading = true
 			return m, m.dispatch()
 		}
@@ -315,12 +334,8 @@ func (m commitChangesModel) Update(msg tea.Msg) (commitChangesModel, tea.Cmd) {
 	var cmds []tea.Cmd
 	var cmd tea.Cmd
 
-	m.editor, cmd = m.editor.Update(msg)
-	cmds = append(cmds, cmd)
-
-	if m.isShowingPrompt {
-		m.prompt = m.editor.GetCurrentContent()
-	}
+	visible, hidden := m.editors()
+	cmds = append(cmds, updateEditors(msg, visible, hidden))
 
 	m.viewport, cmd = m.viewport.Update(msg)
 	cmds = append(cmds, cmd)
@@ -352,16 +367,13 @@ func (m commitChangesModel) View() string {
 		return lipgloss.NewStyle().Padding(2).Render(m.getError())
 	}
 
-	header := m.getHeader()
-	headerHeight := lipgloss.Height(header)
-	editorHeight := m.height - headerHeight - 1
-
-	m.editor.SetSize(m.width, max(10, editorHeight))
+	m.sizeEditor()
+	visible, _ := m.editors()
 
 	return lipgloss.JoinVertical(
 		lipgloss.Left,
-		header,
-		m.editor.View(),
+		m.getHeader(),
+		visible.View(),
 	)
 }
 
@@ -414,7 +426,6 @@ func (m *commitChangesModel) commitChangesHelp() string {
 			Command     string
 			Description string
 		}{
-			{"i", "edit prompt"},
 			{"tab", "view commit message"},
 			{"ctrl+g", "generate a new commit message"},
 			{"ctrl+c", "quit"},
@@ -462,7 +473,8 @@ func getCommitMessage(ctx context.Context, llm llm.LLM, system, prompt string) t
 }
 
 func (m *commitChangesModel) canRetry() bool {
-	return !m.loading && m.editor.IsNormalMode()
+	visible, _ := m.editors()
+	return !m.loading && visible.IsNormalMode()
 }
 
 func (m *commitChangesModel) dispatch() tea.Cmd {

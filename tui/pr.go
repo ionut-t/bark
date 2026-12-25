@@ -140,16 +140,16 @@ type prResponseMsg struct {
 }
 
 type prModel struct {
-	editor     editor.Model
-	loading    bool
-	loader     loader
-	llm        llm.LLM
-	error      error
-	system     string
-	prompt     string
-	response   string
-	showPrompt bool
-	styles     styles.Styles
+	editor       editor.Model
+	promptEditor editor.Model
+	loading      bool
+	loader       loader
+	llm          llm.LLM
+	error        error
+	system       string
+	prompt       string
+	showPrompt   bool
+	styles       styles.Styles
 }
 
 func newPRModel(llm llm.LLM, width, height int) prModel {
@@ -159,40 +159,59 @@ func newPRModel(llm llm.LLM, width, height int) prModel {
 	textEditor.SetMoveAcrossLines(true)
 	textEditor.SetWriteFunc(writeFile)
 
+	promptEditor := newPromptEditor(width, height)
+	promptEditor.SetWriteFunc(writeFile)
+
 	return prModel{
-		editor:  textEditor,
-		loader:  newLoader(),
-		loading: true,
-		llm:     llm,
+		editor:       textEditor,
+		promptEditor: promptEditor,
+		loader:       newLoader(),
+		loading:      true,
+		llm:          llm,
 	}
 }
 
 func (m *prModel) setStyles(s styles.Styles, isDarkMode bool) {
 	m.styles = s
-
-	m.editor.WithTheme(styles.EditorTheme(s))
-
-	m.editor.SetLanguage("markdown", styles.EditorLanguageTheme(isDarkMode))
+	setEditorStyles(s, isDarkMode, &m.editor, &m.promptEditor)
 	m.loader.SetStyles(s)
 }
 
 func (m *prModel) setContent(system, prompt string) {
 	m.system = system
 	m.prompt = prompt
+	m.promptEditor.SetContent(promptPreview(system, prompt))
+}
+
+func (m *prModel) showRelativeLineNumbers(enabled bool) {
+	m.editor.ShowRelativeLineNumbers(enabled)
+	m.promptEditor.ShowRelativeLineNumbers(enabled)
+}
+
+// editors returns the editor on screen and the other one.
+func (m *prModel) editors() (visible, hidden *editor.Model) {
+	if m.showPrompt {
+		return &m.promptEditor, &m.editor
+	}
+
+	return &m.editor, &m.promptEditor
 }
 
 // displayUsedModel shows model in the status line, and cut, if not nil: the
 // description covers only part of the change.
 func (m *prModel) displayUsedModel(model string, cut *git.DiffCut) {
+	args := []string{model + " "}
 	if cut != nil {
-		m.editor.StatusLineFunc = createEditorStatusLine(cut.Short(), model+" ")
-		return
+		args = []string{cut.Short(), model + " "}
 	}
-	m.editor.StatusLineFunc = createEditorStatusLine(model + " ")
+
+	m.editor.StatusLineFunc = createEditorStatusLine(args...)
+	m.promptEditor.StatusLineFunc = m.editor.StatusLineFunc
 }
 
 func (m *prModel) setSize(width, height int) {
 	m.editor.SetSize(width, height)
+	m.promptEditor.SetSize(width, height)
 }
 
 func (m prModel) Init() tea.Cmd {
@@ -210,6 +229,8 @@ func (m *prModel) startPRDescriptionGeneration(ctx context.Context) tea.Cmd {
 }
 
 func (m prModel) Update(msg tea.Msg) (prModel, tea.Cmd) {
+	visible, hidden := m.editors()
+
 	switch msg := msg.(type) {
 	case spinner.TickMsg, loaderMessageMsg:
 		var cmd tea.Cmd
@@ -230,7 +251,6 @@ func (m prModel) Update(msg tea.Msg) (prModel, tea.Cmd) {
 			return m, nil
 		}
 
-		m.response = msg.message
 		m.editor.SetContent(msg.message + "\n\n")
 		if msg.truncated {
 			return m, dispatchTruncatedWarning(&m.editor, "PR description")
@@ -240,31 +260,31 @@ func (m prModel) Update(msg tea.Msg) (prModel, tea.Cmd) {
 		return m, tea.Quit
 
 	case editor.SaveMsg:
-		return m, handleSaveMsgSuccess(&m.editor, msg)
+		return m, handleSaveMsgSuccess(visible, msg)
 
 	case editor.ErrorMsg:
-		return m, handleEditorError(&m.editor, msg)
+		return m, handleEditorError(visible, msg)
 
 	case editor.SearchResultsMsg:
 		if len(msg.Positions) == 0 {
-			return m, dispatchNoSearchResultsError(&m.editor)
+			return m, dispatchNoSearchResultsError(visible)
 		}
 
 	case tea.KeyMsg:
+		if m.loading || m.error != nil {
+			return m, nil
+		}
+
 		switch msg.String() {
 		case "tab":
-			m.showPrompt = !m.showPrompt
-
-			if m.showPrompt {
-				m.editor.SetContent(promptPreview(m.system, m.prompt))
-			} else {
-				m.editor.SetContent(m.response + "\n\n")
+			if visible.IsNormalMode() {
+				m.showPrompt = !m.showPrompt
+				return m, nil
 			}
 		}
 	}
 
-	var cmd tea.Cmd
-	m.editor, cmd = m.editor.Update(msg)
+	cmd := updateEditors(msg, visible, hidden)
 
 	return m, cmd
 }
@@ -287,7 +307,9 @@ func (m prModel) View() string {
 		)
 	}
 
-	return m.editor.View()
+	visible, _ := m.editors()
+
+	return visible.View()
 }
 
 func getPRMessage(ctx context.Context, llm llm.LLM, system, prompt string) tea.Cmd {
