@@ -571,13 +571,12 @@ func TestCommitBehindFailedReload(t *testing.T) {
 		"no changes": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m, _ := updateApp(newCommitApp(t), loaded)
-			m, cmd := updateApp(m, keyCtrlS)
-			assert.Nil(t, cmd)
-
 			// C in the editor would delete the line and start insert mode.
 			for _, key := range []rune{'c', 'C'} {
-				back, _ := updateApp(newCommitApp(t), loaded, keyPress(key))
+				back, cmd := updateApp(newCommitApp(t), loaded, keyCtrlS)
+				assert.Nil(t, cmd)
+
+				back, _ = updateApp(back, keyPress(key))
 				assert.NoError(t, back.error)
 				assert.Empty(t, back.message)
 				assert.True(t, back.commitChanges.editor.IsNormalMode(), "%c only dismisses the screen", key)
@@ -586,7 +585,7 @@ func TestCommitBehindFailedReload(t *testing.T) {
 				assert.Equal(t, "feat: x", committed(t, cmd))
 			}
 
-			m, _ = updateApp(m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+			m, _ := updateApp(newCommitApp(t), loaded, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 			assert.True(t, m.preparing)
 			assert.NoError(t, m.error, "a retry leaves the old outcome behind")
 			assert.Empty(t, m.message)
@@ -612,6 +611,18 @@ func TestRelativeNumbersReachBothEditors(t *testing.T) {
 	m.pr = newTestPR()
 	m.currentView = viewPRDescription
 	m, _ = updateApp(m, editor.RelativeNumbersChangeMsg{Enabled: true})
+	assert.True(t, m.pr.editor.GetEditor().GetState().RelativeNumbers)
+	assert.True(t, m.pr.promptEditor.GetEditor().GetState().RelativeNumbers)
+}
+
+func TestPRUsesRelativeNumberSetting(t *testing.T) {
+	cfg := config.New(filepath.Join(t.TempDir(), "config.toml"), config.Data{LLMModel: "llama3"})
+	require.NoError(t, cfg.SetRelativeNumber(true))
+
+	m := &Model{config: cfg, width: 80, height: 24}
+	_, _ = m.handlePRDataLoaded(prDataLoadedMsg{content: "branch info"})
+	t.Cleanup(m.operationCancelFunc)
+
 	assert.True(t, m.pr.editor.GetEditor().GetState().RelativeNumbers)
 	assert.True(t, m.pr.promptEditor.GetEditor().GetState().RelativeNumbers)
 }
