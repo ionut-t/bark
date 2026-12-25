@@ -115,17 +115,25 @@ func (m AssetsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
+		if msg.String() == "ctrl+c" {
+			m.abort = true
+			return m, tea.Quit
+		}
+
+		if m.list.FilterState() == list.Filtering {
+			break
+		}
+
 		switch msg.String() {
-		case "ctrl+c", "esc":
+		case "esc":
 			m.abort = true
 			return m, tea.Quit
 
 		case "enter":
-			if len(m.list.Items()) == 0 {
-				break
+			selectedItem, ok := m.list.SelectedItem().(item)
+			if !ok {
+				return m, nil
 			}
-
-			selectedItem := m.list.SelectedItem().(item)
 
 			switch m.action {
 			case AssetActionDelete:
