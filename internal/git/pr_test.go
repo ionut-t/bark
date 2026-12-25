@@ -516,8 +516,50 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, reviewed, r.Since)
 		require.Len(t, r.PRCommits(), 2)
-		assert.Equal(t, "from GitHub", r.PRCommits()[0].Message)
-		assert.Equal(t, "add second.txt", r.PRCommits()[1].Message)
+		assert.Equal(t, "add second.txt", r.PRCommits()[0].Message)
+		assert.Equal(t, "from GitHub", r.PRCommits()[1].Message)
+	})
+
+	t.Run("whole diff is empty", func(t *testing.T) {
+		dir, view, _, reviewed := newReviewedPR(t)
+		runGit(t, dir, "checkout", "feature")
+		runGit(t, dir, "rm", "-f", "feature.txt", "second.txt")
+		runGit(t, dir, "commit", "-m", "undo it all")
+		view.HeadRefOid = revParse(t, dir, "feature")
+		runGit(t, dir, "checkout", "main")
+		fakeGH(t, view, "")
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+		require.NoError(t, err)
+		require.Contains(t, r.Diff, "feature.txt")
+		assert.Empty(t, r.CommentDiff(), "GitHub takes no comment on a pull request that changes nothing")
+	})
+
+	// git log leaves out what a shallow clone lacks without a word.
+	t.Run("merged branch is shallow", func(t *testing.T) {
+		dir, view, diff := newPRRepo(t)
+		runGit(t, dir, "checkout", "-b", "side", "feature~1")
+		commitFile(t, dir, "hidden.txt", "hidden\n")
+		commitFile(t, dir, "side.txt", "side\n")
+		runGit(t, dir, "checkout", "feature")
+		runGit(t, dir, "merge", "--no-edit", "side")
+		reviewed := revParse(t, dir, "feature")
+		commitFile(t, dir, "third.txt", "third\n")
+		view.HeadRefOid = revParse(t, dir, "feature")
+		runGit(t, dir, "checkout", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "shallow"), []byte(revParse(t, dir, "side")+"\n"), 0o644))
+		view.Commits = []any{map[string]string{"messageHeadline": "add hidden.txt"}}
+		fakeGH(t, view, diff)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+		require.NoError(t, err)
+		require.Equal(t, reviewed, r.Since)
+		var messages []string
+		for _, c := range r.PRCommits() {
+			messages = append(messages, c.Message)
+		}
+		assert.Contains(t, messages, "add hidden.txt", "from GitHub's list")
+		assert.Contains(t, messages, "add third.txt")
 	})
 
 	t.Run("rebased", func(t *testing.T) {

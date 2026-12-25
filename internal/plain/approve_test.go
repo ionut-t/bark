@@ -214,10 +214,10 @@ func newApprovePR(t *testing.T) *approvePR {
 	pr.write("reviews", "")
 	pr.write("gh", `#!/bin/bash
 case "$*" in
-"pr view"*) cat "`+pr.bin+`/view" ;;
+"pr view"*) echo "$(<"`+pr.bin+`/view")" ;;
 "pr diff"*) git diff main...feature ;;
-*"--method POST"*"/reviews"*) cat >"`+pr.bin+`/posted"; echo '{}' ;;
-*pulls/7/reviews*) cat "`+pr.bin+`/reviews" ;;
+*"--method POST"*"/reviews"*) IFS= read -r -d '' body; printf '%s' "$body" >"`+pr.bin+`/posted"; echo '{}' ;;
+*pulls/7/reviews*) printf '%s' "$(<"`+pr.bin+`/reviews")" ;;
 esac
 `)
 	require.NoError(t, os.Chmod(filepath.Join(pr.bin, "gh"), 0o755))
@@ -378,7 +378,10 @@ func TestApproveRemembersInjections(t *testing.T) {
 		assert.Equal(t, "APPROVE", event)
 	})
 
-	t.Run("in a base line removed and restored", func(t *testing.T) {
+	// removedBaseLine is a pull request reviewed after it removed an
+	// injection that's in its base.
+	removedBaseLine := func(t *testing.T) *approvePR {
+		t.Helper()
 		pr := newApprovePR(t)
 		runGitCmd(t, pr.dir, "checkout", "main")
 		pr.commit("base.txt", "base\n"+inject+"\n", "init")
@@ -387,7 +390,13 @@ func TestApproveRemembersInjections(t *testing.T) {
 
 		pr.commit("base.txt", "base\n", "fix: tidy")
 		event, _, _ := pr.review()
-		assert.Equal(t, "APPROVE", event)
+		require.Equal(t, "APPROVE", event)
+
+		return pr
+	}
+
+	t.Run("in a base line removed and restored", func(t *testing.T) {
+		pr := removedBaseLine(t)
 
 		pr.commit("base.txt", "base\n"+inject+"\n", "fix: restore")
 		pr.commit("a.txt", "bug\n", "feat: a")
@@ -400,6 +409,20 @@ func TestApproveRemembersInjections(t *testing.T) {
 		event, body, _ = pr.review()
 		assert.NotContains(t, body, scoped)
 		assert.Equal(t, "APPROVE", event, "the whole pull request doesn't add the line")
+	})
+
+	t.Run("in a restored base line that leaves nothing changed", func(t *testing.T) {
+		pr := removedBaseLine(t)
+
+		pr.commit("base.txt", "base\n"+inject+"\n", "fix: restore")
+		event, body, _ := pr.review()
+		assert.Contains(t, body, scoped)
+		assert.Equal(t, "COMMENT", event)
+		assert.Equal(t, prreview.Scope{
+			Head:      runGitCmd(t, pr.dir, "rev-parse", "HEAD"),
+			Base:      pr.base,
+			StartOver: true,
+		}, prreview.RecordedScope(body))
 	})
 
 	t.Run("in a title edited since", func(t *testing.T) {

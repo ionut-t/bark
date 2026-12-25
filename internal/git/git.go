@@ -1332,7 +1332,7 @@ type ReviewDiff struct {
 	// if both commits are local.
 	prMergeBase string
 	// prDiff is the whole pull request's diff when Diff holds only what
-	// changed since an earlier review.
+	// changed since an earlier review, if prMergeBase is known.
 	prDiff string
 	// prCommits are the whole pull request's commits then.
 	prCommits []Commit
@@ -1601,9 +1601,10 @@ func (r ReviewDiff) PRBaseFile(ctx context.Context, path string) (content []byte
 
 // CommentDiff returns the diff whose lines GitHub accepts review comments
 // on: the whole pull request's, which is more than Diff when Diff was cut
-// to fit its limit or holds only what changed since an earlier review.
+// to fit its limit or holds only what changed since an earlier review. It's
+// empty if the whole pull request's diff is.
 func (r ReviewDiff) CommentDiff() string {
-	if r.prDiff != "" {
+	if r.Since != "" && r.prMergeBase != "" {
 		return r.prDiff
 	}
 	return r.WholeDiff()
@@ -1611,7 +1612,7 @@ func (r ReviewDiff) CommentDiff() string {
 
 // PRCommits returns the commits of the whole pull request, which is more
 // than Commits when the diff holds only what changed since an earlier
-// review.
+// review. Most are listed twice then, from git and from GitHub.
 func (r ReviewDiff) PRCommits() []Commit {
 	if r.prCommits != nil {
 		return r.prCommits
@@ -2258,9 +2259,11 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 	// The whole pull request, for what looks past the new changes: which
 	// lines can take comments (so its diff isn't cut), and whether any of
 	// it speaks to the reviewer. A failure isn't passed over: the new
-	// changes would be taken for all of it.
+	// changes would be taken for all of it. Without a merge base there's
+	// no whole diff: approval is held back anyway, as PRChangedPaths fails
+	// too.
 	var whole string
-	var all []Commit
+	all := commits
 	if r.prMergeBase != "" {
 		whole, err = rangeDiff(ctx, head, r.prMergeBase+".."+head)
 		if err != nil {
@@ -2272,12 +2275,11 @@ func (r *ReviewDiff) loadSince(ctx context.Context, since, base string, meta *PR
 			return fmt.Sprintf("could not list the pull request's commits: %s", oneLine(err))
 		}
 		all = parseCommits(out)
-	} else {
-		// No whole diff here: approval is held back anyway, as
-		// PRChangedPaths fails too. GitHub may list only the first
-		// commits, so the new ones are added even if that repeats some.
-		all = slices.Concat(meta.Commits, commits)
 	}
+
+	// GitHub may list only the first commits, and git leaves out those a
+	// shallow clone lacks, so take both, even if that repeats most.
+	all = slices.Concat(all, meta.Commits)
 
 	r.setDiff(diff, limit)
 	r.Since = since
