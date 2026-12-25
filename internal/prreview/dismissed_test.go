@@ -74,6 +74,8 @@ func TestHistoryDismissals(t *testing.T) {
 			barkComment(103, 1, "a.go", 20, "**[LOW] Third**\n\nx.", 2),
 			reply(202, 103, "drive-by", "User", "CONTRIBUTOR", "won't fix"),
 			reply(203, 103, "some-bot[bot]", "Bot", "NONE", "wontfix"),
+			// Belonging to the organization doesn't mean write access.
+			reply(205, 103, "reader", "User", "MEMBER", "Is it?"),
 			// A comment whose finding the review didn't record.
 			barkComment(104, 1, "b.go", 7, "**[LOW · style] Not recorded**\n\nFirst. Second.", 1),
 			// On the forged review.
@@ -84,10 +86,10 @@ func TestHistoryDismissals(t *testing.T) {
 		},
 		reactions: map[int64][]github.Reactor{
 			101: {{User: "owner", UserType: "User"}},
-			103: {{User: "stranger", UserType: "User"}, {User: "dependabot[bot]", UserType: "Bot"}},
+			103: {{User: "stranger", UserType: "User"}, {User: "reader", UserType: "User"}, {User: "dependabot[bot]", UserType: "Bot"}},
 			104: {{User: "maint", UserType: "User"}},
 		},
-		permissions: map[string]string{"owner": "admin", "stranger": "read"},
+		permissions: map[string]string{"owner": "admin", "stranger": "read", "reader": "read", "maint": "write"},
 	}
 
 	got, err := history(context.Background(), gh, "7")
@@ -111,7 +113,7 @@ func TestHistoryDismissals(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 3, reactionCalls, "only Bark comments with a 👎 on a trusted review: %v", gh.calls)
-	assert.Equal(t, 2, permissionCalls, "maint is known to be a member; bots aren't asked about: %v", gh.calls)
+	assert.Equal(t, 4, permissionCalls, "everyone who reacted is looked up; bots aren't: %v", gh.calls)
 	assert.Contains(t, gh.calls, "ThumbsDown o/r 101")
 	assert.Contains(t, gh.calls, "CanWrite o/r owner")
 }

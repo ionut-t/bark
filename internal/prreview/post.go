@@ -135,6 +135,8 @@ func trustedReviewer(userType, association string) bool {
 }
 
 // writeAccess looks up who has write access to repo, once for each login.
+// GitHub's author_association can't tell: members and collaborators may
+// have read access only.
 type writeAccess struct {
 	gh    client
 	repo  github.Repo
@@ -146,11 +148,6 @@ type writeAccess struct {
 type permission struct {
 	write bool
 	err   error
-}
-
-// trust records that login has write access, so it needs no lookup.
-func (a *writeAccess) trust(login string) {
-	a.known[login] = permission{write: true}
 }
 
 // canWrite reports whether login, a person, has write access.

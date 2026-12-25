@@ -309,7 +309,7 @@ A full review of a PR whose head hasn't moved since the last review is shown but
 
 Disagree with the robot? React 👎 to its inline comment (or to its "Still there" reply) or reply "won't fix". Later repeats aren't posted and `--fail-on` stops counting them.
 
-- Only people with write access can dismiss (owners, members, collaborators). Bots can't.
+- A 👎 counts only from people with write access, and "won't fix" only from owners, members and collaborators. Bots can't dismiss.
 - Resolving a thread doesn't dismiss it, because threads also get resolved after a fix (see below).
 - The check decides what counts as a repeat. To help it, Bark points out new findings on the same lines as a dismissed one, if those lines haven't changed. This needs the earlier review's commit locally (`fetch-depth: 0`, again).
 

@@ -127,6 +127,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 	}
 	fromBark := marker("github-actions[bot]", "Bot", "NONE")
 	forged := marker("author", "User", "CONTRIBUTOR")
+	fromReader := reply(201, 101, "reader", "User", "MEMBER", "Looks fine.")
 	open := thread("T101", 101, false)
 
 	tests := []struct {
@@ -143,6 +144,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 		{name: "a bot resolved it", thread: resolvedThread("T101", 101, "github-actions[bot]"), resolved: resolvedNote},
 		{name: "Bark found it fixed", thread: resolvedThread("T101", 101, "github-actions[bot]"), reply: fromBark, resolved: fixedNote, fixed: true},
 		{name: "the author resolved it", thread: resolvedThread("T101", 101, "author"), threads: 1},
+		{name: "a read-only member who replied resolved it", thread: resolvedThread("T101", 101, "reader"), reply: &fromReader, answered: 1},
 		{name: "a deleted account resolved it", thread: resolvedThread("T101", 101, ""), threads: 1},
 		{name: "the lookup failed", thread: resolvedThread("T101", 101, "unknown"), err: "failed to look up unknown's permission: HTTP 502"},
 		{name: "forged marker, open", thread: open, reply: forged, answered: 1},
@@ -162,7 +164,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 				}, diff).Body},
 				comments:       []github.ReviewComment{postedComment(101, 2, 2, "**[LOW] One**\n\nb.")},
 				threads:        []github.ReviewThread{tt.thread},
-				permissions:    map[string]string{"boss": "write"},
+				permissions:    map[string]string{"boss": "write", "reader": "read"},
 				permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
 			}
 			if tt.reply != nil {

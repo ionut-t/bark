@@ -62,10 +62,9 @@ func (in inlineComments) isDismissed(c reviewComment) bool {
 }
 
 // readInline reads the inline comments of the reviews in bark (by id) on
-// pull: which were dismissed, and which were answered. access gets the
-// logins this finds to have write access. Comments whose dismissal it
-// couldn't decide on count as not dismissed and the error says why; the
-// rest are still returned.
+// pull: which were dismissed, and which were answered. access says whose
+// 👎 counts. Comments whose dismissal it couldn't decide on count as not
+// dismissed and the error says why; the rest are still returned.
 func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64]bool, access *writeAccess) (inlineComments, error) {
 	var in inlineComments
 	comments, err := gh.ReviewComments(ctx, pull)
@@ -76,9 +75,6 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	var barks []reviewComment
 	isBark := map[int64]bool{}
 	for _, c := range comments {
-		if c.UserType != "Bot" && trustedReviewer(c.UserType, c.Association) {
-			access.trust(c.User)
-		}
 		if bark[c.ReviewID] && c.InReplyTo == 0 {
 			barks = append(barks, c)
 			isBark[c.ID] = true
