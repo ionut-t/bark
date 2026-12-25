@@ -324,7 +324,7 @@ The check decides, so resolving is off when the check is (`--check=false`). It h
 
 If the problem comes back after Bark resolved it, Bark posts it again as a new finding. If you unresolve a thread, Bark leaves it alone.
 
-GitHub lets a PR's author resolve threads without write access to the repo. Bark doesn't take their word for it: such a thread counts as open until the check finds the point fixed and Bark resolves it itself. Someone with write access can also [dismiss](#dismissing-a-finding) the point, or unresolve the thread and resolve it again. Once a person has replied there, those are the only ways, since Bark doesn't resolve such threads.
+GitHub lets a PR's author resolve threads without write access to the repo. Bark doesn't take their word for it: such a thread counts as open until the check finds the point fixed and Bark resolves it itself. Someone with write access can also [dismiss](#dismissing-a-finding) the point, and they or another bot can unresolve the thread and resolve it again. Bark doesn't resolve threads a person has replied to, so those always need one of these.
 
 In GitHub Actions, resolving needs `contents: write` on top of `pull-requests: write`. The workflows [`bark actions`](#github-actions) writes grant it to the review job for this alone. Without it, threads stay open and the run warns. To turn it off:
 
