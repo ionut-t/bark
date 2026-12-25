@@ -188,9 +188,9 @@ inputs:
 
       With only the changes since Bark's last review reviewed, it also
       needs every point raised earlier to be dismissed, doubted by Bark's
-      check, or resolved (Bark resolves the ones its check finds fixed;
-      see resolve-fixed). Set full-review to check them again on every
-      push.
+      check, or resolved by someone with write access or a bot (Bark
+      resolves the ones its check finds fixed; see resolve-fixed). Set
+      full-review to check them again on every push.
 
       A pull request that changes a file in .bark, .barkignore or (with
       house rules on) a house-rules file isn't approved: Bark reads them

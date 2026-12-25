@@ -206,10 +206,11 @@ func TestCanWrite(t *testing.T) {
 func TestReviewThreads(t *testing.T) {
 	t.Parallel()
 
-	c, f := client(`{"id":"T1","resolved":true,"comment":101}`+"\n"+`{"id":"T2","resolved":false,"comment":102}`+"\n", nil)
+	c, f := client(`{"id":"T1","resolved":true,"resolved_by":"maint","comment":101}`+"\n"+
+		`{"id":"T2","resolved":false,"resolved_by":null,"comment":102}`+"\n", nil)
 	got, err := c.ReviewThreads(t.Context(), pull)
 	require.NoError(t, err)
-	assert.Equal(t, []ReviewThread{{ID: "T1", Resolved: true, Comment: 101}, {ID: "T2", Comment: 102}}, got)
+	assert.Equal(t, []ReviewThread{{ID: "T1", Resolved: true, ResolvedBy: "maint", Comment: 101}, {ID: "T2", Comment: 102}}, got)
 	assert.Equal(t, [][]string{{"api", "graphql", "--paginate", "-f", "query=" + threadsQuery,
 		"-f", "owner=o", "-f", "repo=r", "-F", "number=7", "--jq", threadsJQ}}, f.args)
 }

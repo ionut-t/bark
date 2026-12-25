@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ionut-t/bark/v2/internal/findings"
@@ -24,8 +25,21 @@ func postedComment(id int64, line, end int, body string) github.ReviewComment {
 	return c
 }
 
+// thread is the thread of a comment, resolved by GitHub Actions if it is.
 func thread(id string, comment int64, resolved bool) github.ReviewThread {
-	return github.ReviewThread{ID: id, Resolved: resolved, Comment: comment}
+	if resolved {
+		return resolvedThread(id, comment, "github-actions[bot]")
+	}
+	return github.ReviewThread{ID: id, Comment: comment}
+}
+
+func resolvedThread(id string, comment int64, by string) github.ReviewThread {
+	return github.ReviewThread{
+		ID:         id,
+		Resolved:   true,
+		ResolvedBy: by,
+		Comment:    comment,
+	}
 }
 
 // The threads Bark may resolve once its check finds them fixed are its own
@@ -68,6 +82,7 @@ func TestHistoryThreads(t *testing.T) {
 			thread("T104", 104, true), thread("T105", 105, false), thread("T106", 106, false),
 			thread("T107", 107, true),
 		},
+		permissions: map[string]string{"maint": "write"},
 	}
 
 	got, err := history(context.Background(), gh, "7")
@@ -98,6 +113,128 @@ func TestHistoryThreads(t *testing.T) {
 	assert.Equal(t, `"won't fix" from maint`, got.Findings[2].Dismissed)
 	assert.Empty(t, got.Findings[4].Dismissed, "Bark's reply saying it's fixed isn't a dismissal, whatever it quotes")
 	assert.Contains(t, gh.calls, "ReviewThreads 7")
+}
+
+// A thread's author can resolve it without write access, and anyone can
+// write the marker of Bark's reply saying a point is fixed: only a bot or
+// someone with write access settles a point. Anyone else's resolution
+// leaves the thread open, for Bark's check to look at.
+func TestHistoryThreadTrust(t *testing.T) {
+	t.Parallel()
+
+	marker := func(user, userType, association string) *github.ReviewComment {
+		c := reply(201, 101, user, userType, association, fixedMarker+"\nFixed.")
+		return &c
+	}
+	fromBark := marker("github-actions[bot]", "Bot", "NONE")
+	forged := marker("author", "User", "CONTRIBUTOR")
+	readerForged := marker("reader", "User", "MEMBER")
+	fromReader := reply(201, 101, "reader", "User", "MEMBER", "Looks fine.")
+	open := thread("T101", 101, false)
+
+	tests := []struct {
+		name     string
+		thread   github.ReviewThread
+		reply    *github.ReviewComment
+		resolved string
+		fixed    bool
+		threads  int
+		answered int
+		err      string
+	}{
+		{name: "a writer resolved it", thread: resolvedThread("T101", 101, "boss"), resolved: resolvedNote},
+		{name: "a bot resolved it", thread: resolvedThread("T101", 101, "github-actions[bot]"), resolved: resolvedNote},
+		{name: "Bark found it fixed", thread: resolvedThread("T101", 101, "github-actions[bot]"), reply: fromBark, resolved: fixedNote, fixed: true},
+		{name: "the author resolved it", thread: resolvedThread("T101", 101, "author"), threads: 1},
+		{name: "a read-only member who replied resolved it", thread: resolvedThread("T101", 101, "reader"), reply: &fromReader, answered: 1},
+		{name: "a deleted account resolved it", thread: resolvedThread("T101", 101, ""), threads: 1},
+		{name: "the lookup failed", thread: resolvedThread("T101", 101, "unknown"), err: "failed to look up unknown's permission: HTTP 502"},
+		{name: "a deleted account's marker", thread: open, reply: marker("", "User", "NONE"), answered: 1},
+		{name: "forged marker, open", thread: open, reply: forged, answered: 1},
+		{name: "forged marker from a read-only member, open", thread: open, reply: readerForged, answered: 1},
+		{name: "forged marker from a read-only member, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: readerForged, resolved: resolvedNote},
+		{name: "forged marker, resolved by the author", thread: resolvedThread("T101", 101, "author"), reply: forged, answered: 1},
+		{name: "forged marker, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: forged, resolved: resolvedNote},
+		{name: "reopened after Bark's fix", thread: open, reply: fromBark},
+		{name: "reopened, then the author resolved it", thread: resolvedThread("T101", 101, "author"), reply: fromBark},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gh := &fakeReviews{
+				bodies: []string{Build([]findings.Event{
+					{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "One", Body: "b."}},
+				}, diff).Body},
+				comments:       []github.ReviewComment{postedComment(101, 2, 2, "**[LOW] One**\n\nb.")},
+				threads:        []github.ReviewThread{tt.thread},
+				permissions:    map[string]string{"boss": "write", "reader": "read"},
+				permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
+			}
+			if tt.reply != nil {
+				gh.comments = append(gh.comments, *tt.reply)
+			}
+
+			h, err := history(context.Background(), gh, "7")
+			require.NoError(t, err)
+			require.NoError(t, h.ThreadsErr)
+			require.Len(t, h.Findings, 1)
+			assert.Equal(t, tt.resolved, h.Findings[0].Resolved)
+			assert.Equal(t, tt.fixed, h.Findings[0].Fixed)
+			assert.Len(t, h.Threads, tt.threads)
+			assert.Len(t, h.Answered, tt.answered)
+
+			assert.NotContains(t, gh.calls, "CanWrite o/r ", "a deleted account has no login to look up")
+			if tt.thread.Resolved {
+				assert.Empty(t, h.replyThreads(), "a reply on a resolved thread is hidden")
+			}
+
+			if tt.err == "" {
+				assert.NoError(t, h.ResolversErr)
+			} else {
+				assert.EqualError(t, h.ResolversErr, tt.err)
+			}
+		})
+	}
+}
+
+// Each person's permission is looked up once, whether it's for a 👎 or for
+// the threads they resolved, and also when the lookup fails.
+func TestHistoryResolversLookedUpOnce(t *testing.T) {
+	t.Parallel()
+
+	var events []findings.Event
+	gh := &fakeReviews{
+		reactions:      map[int64][]github.Reactor{101: {{User: "boss", UserType: "User"}}},
+		permissions:    map[string]string{"boss": "write"},
+		permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
+	}
+	for i, by := range []string{"", "boss", "boss", "unknown", "unknown"} {
+		id, line := int64(101+i), 2+i
+		title := fmt.Sprintf("Point %d", i)
+		events = append(events, findings.Event{Finding: &findings.Finding{File: "a.go", Line: line, Title: title, Body: "b."}})
+		gh.comments = append(gh.comments, postedComment(id, line, line, "**[LOW] "+title+"**\n\nb."))
+		if by != "" {
+			gh.threads = append(gh.threads, resolvedThread(fmt.Sprintf("T%d", id), id, by))
+		}
+	}
+	gh.comments[0].ThumbsDown = 1
+	gh.bodies = []string{Build(events, diff).Body}
+
+	h, err := history(context.Background(), gh, "7")
+	require.NoError(t, err)
+	assert.Equal(t, "👎 from boss", h.Findings[0].Dismissed)
+	assert.Equal(t, resolvedNote, h.Findings[1].Resolved)
+	assert.EqualError(t, h.ResolversErr, "failed to look up unknown's permission: HTTP 502", "said once")
+
+	var lookups []string
+	for _, c := range gh.calls {
+		if strings.HasPrefix(c, "CanWrite ") {
+			lookups = append(lookups, c)
+		}
+	}
+	assert.Equal(t, []string{"CanWrite o/r boss", "CanWrite o/r unknown"}, lookups)
 }
 
 // Without an inline comment of Bark's, the threads aren't read; when they
@@ -281,6 +418,23 @@ func TestResolve(t *testing.T) {
 	assert.Equal(t, []int64{101}, slices.Sorted(maps.Keys(gh.replies)))
 	assert.Equal(t, fixedMarker+"\nFixed in `abcdef1`: m is checked for nil now.\n\n"+
 		"_Bark's check found this fixed, so it resolved the thread. Unresolve it if it isn't fixed._", gh.replies[101])
+}
+
+// A thread resolved by someone without write access is unresolved first, so
+// GitHub records that Bark resolved it: the next run would take it as open
+// otherwise.
+func TestResolveTakesOverResolution(t *testing.T) {
+	t.Parallel()
+
+	first, second := openThread("T101", 101, "One"), openThread("T102", 102, "Two")
+	first.resolved, second.resolved = true, true
+	gh := &fakeResolve{unresolveErr: map[string]error{"T102": errors.New("HTTP 403")}}
+
+	got, err := resolve(context.Background(), gh, []Fixed{{Thread: first, Reason: "x"}, {Thread: second, Reason: "y"}}, "abcdef1234")
+	assert.Equal(t, []Thread{first}, got)
+	assert.ErrorContains(t, err, `failed to reopen the thread of "Two"`)
+	assert.ErrorContains(t, err, "HTTP 403")
+	assert.Equal(t, []string{"unresolve T101", "resolve T101", "reply 101", "unresolve T102"}, gh.order)
 }
 
 // When the time for resolving runs out between resolving a thread and

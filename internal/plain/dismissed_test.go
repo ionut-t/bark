@@ -43,11 +43,24 @@ func TestHistoryNoteWithDismissals(t *testing.T) {
 	w.Reset()
 	historyNote(&w, h, nil, true, true)
 	assert.Equal(t, "bark: earlier reviews of this pull request raised 2 finding(s); 1 dismissed\n"+
-		"bark: warning: failed to read review comments: HTTP 403; some dismissals (👎 or \"won't fix\") may be missed\n", w.String())
+		"bark: warning: failed to read review comments: HTTP 403; some dismissals (👎 or \"won't fix\") and Bark's own replies may be missed\n", w.String())
 
 	w.Reset()
 	historyNote(&w, h, nil, false, true)
 	assert.Empty(t, w.String(), "dismissals only matter to the check")
+}
+
+// Whose resolutions count matters to approving, so a failed lookup is said
+// even without the check.
+func TestHistoryNoteResolversError(t *testing.T) {
+	t.Parallel()
+
+	h := prreview.History{ResolversErr: errors.New("failed to look up o's permission: HTTP 502")}
+	for _, checking := range []bool{true, false} {
+		var w strings.Builder
+		historyNote(&w, h, nil, checking, true)
+		assert.Equal(t, "bark: warning: failed to look up o's permission: HTTP 502; points whose threads they resolved count as open\n", w.String())
+	}
 }
 
 // The hint for the check: which findings are on unchanged lines of a

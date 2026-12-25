@@ -309,9 +309,9 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 			Base:   replyBase,
 		})
 
-	read := func(association string, votes int) History {
-		escalation := reply(201, 101, "maint", "User", association, raised)
-		repeat := reply(202, 101, "maint", "User", association, last)
+	read := func(user string, votes int) History {
+		escalation := reply(201, 101, user, "User", "MEMBER", raised)
+		repeat := reply(202, 101, user, "User", "MEMBER", last)
 		repeat.CreatedAt = "2026-12-23T10:00:00Z"
 		repeat.ThumbsDown = votes
 		gh := &fakeReviews{
@@ -324,14 +324,14 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 			},
 			threads:     []github.ReviewThread{thread("T101", 101, false), thread("T102", 102, false)},
 			reactions:   map[int64][]github.Reactor{202: {{User: "boss", UserType: "User"}}},
-			permissions: map[string]string{"boss": "admin"},
+			permissions: map[string]string{"boss": "admin", "maint": "write", "reader": "read"},
 		}
 		got, err := history(context.Background(), gh, "7")
 		require.NoError(t, err)
 		return got
 	}
 
-	got := read("OWNER", 0)
+	got := read("maint", 0)
 	require.Len(t, got.Threads, 1, "Bark's own reply doesn't answer the point")
 	assert.Equal(t, findings.High, got.Threads[0].Point.Severity, "as the reply raised it")
 	commit, line, end := got.Threads[0].lastSaid()
@@ -345,12 +345,12 @@ func TestHistoryReadsStillThereReplies(t *testing.T) {
 	assert.Equal(t, replyHead, got.Head)
 	assert.Equal(t, replyBase, got.Base)
 
-	got = read("CONTRIBUTOR", 0)
+	got = read("reader", 0)
 	assert.Empty(t, got.Threads)
 	assert.Equal(t, reviewHead, got.Head, "anyone could write the marker")
 	assert.Equal(t, findings.Low, got.Findings[0].Severity)
 
-	got = read("OWNER", 1)
+	got = read("maint", 1)
 	assert.Empty(t, got.Threads)
 	assert.Equal(t, "👎 from boss", got.Findings[0].Dismissed)
 }

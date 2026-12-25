@@ -102,9 +102,10 @@ func TestHistoryRecordsCommitOfUnrecordedDismissal(t *testing.T) {
 	t.Parallel()
 
 	gh := &fakeReviews{
-		bodies:   []string{Marker + "\nAn old review without records.\n"},
-		commits:  map[int]string{0: "abc1234"},
-		comments: []github.ReviewComment{barkComment(101, 1, "a.go", 7, "**[LOW] Not recorded**\n\nb.", 0), reply(201, 101, "o", "User", "OWNER", "won't fix")},
+		bodies:      []string{Marker + "\nAn old review without records.\n"},
+		commits:     map[int]string{0: "abc1234"},
+		permissions: map[string]string{"o": "admin"},
+		comments:    []github.ReviewComment{barkComment(101, 1, "a.go", 7, "**[LOW] Not recorded**\n\nb.", 0), reply(201, 101, "o", "User", "OWNER", "won't fix")},
 	}
 	got, err := history(t.Context(), gh, "7")
 	require.NoError(t, err)
