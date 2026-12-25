@@ -108,13 +108,13 @@ func TestFileContent(t *testing.T) {
 func TestReviews(t *testing.T) {
 	t.Parallel()
 
-	c, f := client(`{"id":1,"commit_id":"abc","state":"APPROVED","body":"b","user_type":"Bot","author_association":"NONE"}`+
-		"\nnot json\n"+`{"id":2,"body":"c","user_type":"User","author_association":"MEMBER"}`+"\n", nil)
+	c, f := client(`{"id":1,"commit_id":"abc","state":"APPROVED","body":"b","user":"github-actions[bot]","user_type":"Bot"}`+
+		"\nnot json\n"+`{"id":2,"body":"c","user":"o","user_type":"User"}`+"\n", nil)
 	got, err := c.Reviews(t.Context(), pull)
 	require.NoError(t, err)
 	assert.Equal(t, []Review{
-		{ID: 1, CommitID: "abc", State: "APPROVED", Body: "b", UserType: "Bot", Association: "NONE"},
-		{ID: 2, Body: "c", UserType: "User", Association: "MEMBER"},
+		{ID: 1, CommitID: "abc", State: "APPROVED", Body: "b", User: "github-actions[bot]", UserType: "Bot"},
+		{ID: 2, Body: "c", User: "o", UserType: "User"},
 	}, got, "lines that aren't JSON are skipped")
 	assert.Equal(t, [][]string{{"api", "--paginate", "repos/o/r/pulls/7/reviews", "--jq", reviewsQuery}}, f.args)
 }
@@ -174,6 +174,20 @@ func TestThumbsDown(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []Reactor{{User: "owner", UserType: "User"}, {User: "dependabot[bot]", UserType: "Bot"}}, got)
 	assert.Equal(t, [][]string{{"api", "--paginate", "repos/o/r/pulls/comments/101/reactions?content=-1", "--jq", reactionsQuery}}, f.args)
+}
+
+func TestViewer(t *testing.T) {
+	t.Parallel()
+
+	c, f := client("github-actions[bot]\n", nil)
+	got, err := c.Viewer(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "github-actions[bot]", got)
+	assert.Equal(t, [][]string{{"api", "graphql", "-f", "query=query { viewer { login } }", "--jq", ".data.viewer.login"}}, f.args)
+
+	c, _ = client("", errors.New("HTTP 502"))
+	_, err = c.Viewer(t.Context())
+	assert.ErrorContains(t, err, "HTTP 502")
 }
 
 func TestCanWrite(t *testing.T) {

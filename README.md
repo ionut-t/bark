@@ -299,7 +299,7 @@ Once Bark has posted on a pull request, later `--comment` runs review only what 
 - the last review ran with `--approve` and something in the diff, title or description [talked to the reviewer](#approving-pull-requests), so it may have missed something. Every review covers those changes again until that text is gone;
 - this run has `--approve`, and it would build on an earlier review that such text may have steered, even if the text is gone by now.
 
-Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone with write access. If nothing changed since the last review, it posts nothing. To review everything anyway:
+Bark only trusts earlier reviews posted by GitHub Actions, by the app it's running as, or by someone with write access. It ignores the rest, along with any points they raised. If nothing changed since the last review, it posts nothing. To review everything anyway:
 
 ```bash
 bark review --pr 42 --comment --full

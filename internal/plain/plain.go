@@ -218,7 +218,9 @@ func RunReview(opts ReviewOptions) error {
 		}
 		enclosing.AddGoVersionNote(gitCtx, &reviewDiff)
 		warnReviewDiff(os.Stderr, reviewDiff)
-		if opts.Comment && (histOK || opts.Full) {
+		// After a failed lookup, historyNote has said why; this would claim
+		// that no earlier review recorded a commit.
+		if opts.Comment && ((histOK && hist.ReviewersErr == nil) || opts.Full) {
 			noteReviewScope(os.Stderr, opts.Full, hist.Head, reviewDiff)
 		}
 		if reviewDiff.Since != "" && reviewDiff.Diff == "" {
@@ -1314,6 +1316,13 @@ func historyNote(w io.Writer, h prreview.History, err error, checking, increment
 		}
 		_, _ = fmt.Fprintf(w, "bark: %v; %s\n", err, strings.Join(without, ", and "))
 		return
+	}
+	if h.ReviewersErr != nil {
+		whole := ""
+		if incremental {
+			whole = ", and the whole pull request is reviewed"
+		}
+		_, _ = fmt.Fprintf(w, "bark: warning: %v; reviews they posted are left out%s\n", h.ReviewersErr, whole)
 	}
 	if h.ResolversErr != nil {
 		_, _ = fmt.Fprintf(w, "bark: warning: %v; points whose threads they resolved count as open\n", h.ResolversErr)

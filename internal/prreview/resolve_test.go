@@ -127,6 +127,8 @@ func TestHistoryThreadTrust(t *testing.T) {
 		return &c
 	}
 	fromBark := marker("github-actions[bot]", "Bot", "NONE")
+	fromApp := marker("bark[bot]", "Bot", "NONE")
+	fromOtherBot := marker("other[bot]", "Bot", "NONE")
 	forged := marker("author", "User", "CONTRIBUTOR")
 	readerForged := marker("reader", "User", "MEMBER")
 	fromReader := reply(201, 101, "reader", "User", "MEMBER", "Looks fine.")
@@ -155,6 +157,9 @@ func TestHistoryThreadTrust(t *testing.T) {
 		{name: "forged marker from a read-only member, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: readerForged, resolved: resolvedNote},
 		{name: "forged marker, resolved by the author", thread: resolvedThread("T101", 101, "author"), reply: forged, answered: 1},
 		{name: "forged marker, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: forged, resolved: resolvedNote},
+		{name: "forged marker from another bot, open", thread: open, reply: fromOtherBot, threads: 1},
+		{name: "forged marker from another bot, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: fromOtherBot, resolved: resolvedNote},
+		{name: "the app Bark runs as found it fixed", thread: resolvedThread("T101", 101, "bark[bot]"), reply: fromApp, resolved: fixedNote, fixed: true},
 		{name: "reopened after Bark's fix", thread: open, reply: fromBark},
 		{name: "reopened, then the author resolved it", thread: resolvedThread("T101", 101, "author"), reply: fromBark},
 	}
@@ -171,6 +176,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 				threads:        []github.ReviewThread{tt.thread},
 				permissions:    map[string]string{"boss": "write", "reader": "read"},
 				permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
+				viewer:         "bark[bot]",
 			}
 			if tt.reply != nil {
 				gh.comments = append(gh.comments, *tt.reply)
