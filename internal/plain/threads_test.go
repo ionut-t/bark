@@ -122,6 +122,7 @@ func TestChangedThreadsFixedElsewhere(t *testing.T) {
 	require.Len(t, toCheck, len(kept))
 	assert.Equal(t, []prreview.Thread{changed, again}, kept[:2])
 	assert.False(t, toCheck[0].Elsewhere)
+	assert.True(t, toCheck[0].DiffIsNew, "the diff starts after it was raised")
 	for i, th := range kept[2:] {
 		want := int64(100 + n - 2 - i)
 		assert.Equal(t, want, th.Comment, "newest readable first")
@@ -132,6 +133,7 @@ func TestChangedThreadsFixedElsewhere(t *testing.T) {
 			EndLine:   22,
 			Before:    "old " + th.Point.File,
 			Elsewhere: true,
+			DiffIsNew: true,
 		}, toCheck[i+2])
 	}
 	assert.Equal(t, 1, reads["a.go"], "a file is read once for threads sharing it")

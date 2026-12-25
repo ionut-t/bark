@@ -72,6 +72,10 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 		return b, err
 	}
 
+	diffIsNew := func(commit string) bool {
+		return code.startsAfter != nil && code.startsAfter(commit)
+	}
+
 	failed := 0
 	var errs []error
 	fail := func(err error) {
@@ -91,10 +95,10 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 		}
 
 		if !changed {
-			if code.startsAfter == nil || !code.startsAfter(p.Commit) {
-				uncovered = append(uncovered, p.Title)
-			} else {
+			if diffIsNew(p.Commit) {
 				elsewhere = append(elsewhere, candidate{t, start, end})
+			} else {
+				uncovered = append(uncovered, p.Title)
 			}
 			continue
 		}
@@ -107,11 +111,12 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 
 		kept = append(kept, t)
 		toCheck = append(toCheck, check.Thread{
-			ID:      t.ID,
-			Point:   p,
-			Line:    start,
-			EndLine: end,
-			Before:  string(before),
+			ID:        t.ID,
+			Point:     p,
+			Line:      start,
+			EndLine:   end,
+			Before:    string(before),
+			DiffIsNew: diffIsNew(p.Commit),
 		})
 	}
 
@@ -143,6 +148,7 @@ func changedThreads(w io.Writer, threads []prreview.Thread, code threadCode) ([]
 			EndLine:   c.end,
 			Before:    string(before),
 			Elsewhere: true,
+			DiffIsNew: true,
 		})
 	}
 
