@@ -131,7 +131,7 @@ func (m AssetsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "enter":
 			selectedItem, ok := m.list.SelectedItem().(item)
-			if !ok {
+			if !ok || !m.matchesFilter(selectedItem) {
 				return m, nil
 			}
 
@@ -167,6 +167,17 @@ func (m AssetsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 
 	return m, tea.Batch(cmds...)
+}
+
+// matchesFilter reports whether i matches the applied filter's text. The list
+// computes matches in the background, so it can still show those of an older
+// text.
+func (m AssetsModel) matchesFilter(i item) bool {
+	if m.list.FilterState() != list.FilterApplied {
+		return true
+	}
+
+	return len(m.list.Filter(m.list.FilterValue(), []string{i.FilterValue()})) > 0
 }
 
 func (m AssetsModel) View() tea.View {

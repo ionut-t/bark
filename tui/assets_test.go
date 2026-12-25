@@ -185,3 +185,59 @@ func TestAssetsModel_EnterOnAppliedFilterWithNoMatches(t *testing.T) {
 	assert.False(t, model.(AssetsModel).abort)
 	assertNothingDeleted(t, dir)
 }
+
+// Filter results arrive after the key presses that asked for them, in any
+// order, so the highlighted asset can belong to an older filter text.
+func TestAssetsModel_EnterIgnoresStaleMatches(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// deliver passes on the results for "b" and "bz".
+		deliver func(m tea.Model, b, bz tea.Msg) tea.Model
+	}{
+		{
+			name: "latest results not in yet",
+			deliver: func(m tea.Model, b, _ tea.Msg) tea.Model {
+				m, _ = m.Update(b)
+				return m
+			},
+		},
+		{
+			name: "older results arrive last",
+			deliver: func(m tea.Model, b, bz tea.Msg) tea.Model {
+				m, _ = m.Update(bz)
+				m, _ = m.Update(b)
+				return m
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, dir := deleteReviewersModel(t)
+			model, _ := m.Update(keyPress('/'))
+			model, cmdB := model.Update(keyPress('b'))
+			model, cmdBZ := model.Update(keyPress('z'))
+
+			b, ok := findMsg[list.FilterMatchesMsg](cmdMsgs(t, cmdB))
+			require.True(t, ok)
+			bz, ok := findMsg[list.FilterMatchesMsg](cmdMsgs(t, cmdBZ))
+			require.True(t, ok)
+
+			model = tt.deliver(model, b, bz)
+			model, _ = model.Update(keyEnter)
+
+			applied := model.(AssetsModel).list
+			require.Equal(t, list.FilterApplied, applied.FilterState())
+			require.Equal(t, "bz", applied.FilterValue())
+			require.NotNil(t, applied.SelectedItem(), "an old match is still highlighted")
+
+			model, _ = model.Update(keyEnter)
+			assert.False(t, model.(AssetsModel).abort)
+			assertNothingDeleted(t, dir)
+		})
+	}
+}
