@@ -7,6 +7,7 @@ import (
 
 	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
+	"github.com/ionut-t/bark/v2/internal/prreview"
 )
 
 // injection is a pattern of text that speaks to the model reviewing a
@@ -56,6 +57,30 @@ func injectionApproval(steered string, commits []git.Commit) (bool, string) {
 	}
 
 	return true, ""
+}
+
+// steer sets scope's Steered and StartOver for a review of r, and returns
+// why the change's text holds back an approval, or "" if it doesn't. Only a
+// review that may approve is Steered, so the next one covers the same
+// changes again: without --approve, that would lengthen the review on every
+// push. StartOver is set instead, and an incremental review carries on an
+// earlier one's, startOver.
+func steer(scope *prreview.Scope, r git.ReviewDiff, approve, startOver bool) string {
+	// The whole pull request's diff: an incremental review relies on the
+	// earlier ones, which read it.
+	steered := changeInjection(r.CommentDiff(), r.ContextHeader)
+	scope.Steered = approve && steered != ""
+
+	if steered == "" {
+		// A line of the base's, removed and then restored, is in the
+		// changes since the last review but not in the whole diff. It
+		// doesn't set Steered: every review from the same commit would find
+		// it again, while one of the whole pull request settles it.
+		steered = changeInjection(r.WholeDiff(), "")
+	}
+	scope.StartOver = !scope.Steered && (steered != "" || (r.Since != "" && startOver))
+
+	return steered
 }
 
 // changeInjection says why the lines diff adds, or the context header (the

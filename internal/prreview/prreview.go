@@ -98,6 +98,10 @@ type Scope struct {
 	// Steered is true when the change held text that speaks to the
 	// reviewer, so the review may have left out what it should have found.
 	Steered bool
+	// StartOver is true when the change may have steered this review or one
+	// it builds on, so the next review that may approve covers the whole
+	// pull request. Any other still starts from Head.
+	StartOver bool
 }
 
 // recordedHead is the commit the next review can start from: Head, or,

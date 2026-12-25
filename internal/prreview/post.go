@@ -192,6 +192,8 @@ type History struct {
 	Head string
 	// Base is the pull request's merge base that review recorded, if any.
 	Base string
+	// StartOver is that review's Scope.StartOver.
+	StartOver bool
 	// DismissalsErr is set when the inline comments, who reacted to them, or
 	// whether someone has write access couldn't all be read: some dismissed
 	// findings may lack Dismissed, and replies Bark posted as a person may
@@ -276,7 +278,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 			h.Approvals = append(h.Approvals, Approval{ID: r.ID, Commit: r.CommitID, pull: pull})
 		}
 		if s := RecordedScope(r.Body); s.Head != "" {
-			h.Head, h.Base, headAt = s.Head, s.Base, r.SubmittedAt
+			h.Head, h.Base, h.StartOver, headAt = s.Head, s.Base, s.StartOver, r.SubmittedAt
 		}
 	}
 	if len(reviews) == 0 {
@@ -292,7 +294,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	// A run that only replied on threads posted no review, so its last
 	// reply says where the next one starts.
 	if inline.head != "" && inline.headAt >= headAt {
-		h.Head, h.Base = inline.head, inline.base
+		h.Head, h.Base, h.StartOver = inline.head, inline.base, inline.startOver
 	}
 	for _, r := range reviews {
 		inline.raiseSeverities(r)

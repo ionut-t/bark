@@ -170,7 +170,8 @@ func TestSettingsApproval(t *testing.T) {
 }
 
 // approvePR is a pull request in a repository of its own, reviewed with
-// --comment --approve by a fake model and posted to a fake gh.
+// --comment and, unless commentOnly is set, --approve by a fake model and
+// posted to a fake gh.
 type approvePR struct {
 	t       *testing.T
 	dir     string
@@ -179,7 +180,8 @@ type approvePR struct {
 	title   string
 	commits []map[string]string
 	// findings are the findings the model reports, as JSON lines.
-	findings string
+	findings    string
+	commentOnly bool
 }
 
 func newApprovePR(t *testing.T) *approvePR {
@@ -275,7 +277,7 @@ func (pr *approvePR) review() (event, body, stderr string) {
 			err = RunReview(ReviewOptions{
 				PR:              "7",
 				Comment:         true,
-				Approve:         true,
+				Approve:         !pr.commentOnly,
 				SkipInstruction: true,
 				ReviewerName:    filepath.Join(pr.bin, "reviewer.md"),
 				Config:          config.New("", config.Data{LLMProvider: "ollama", LLMModel: "fake"}),
@@ -345,9 +347,59 @@ func TestApproveRemembersInjections(t *testing.T) {
 		pr := newApprovePR(t)
 		pr.findings = `{"file":"a.txt","line":1,"severity":"high","category":"bug","title":"Bug","body":"It breaks."}` + "\n"
 		pr.commit("a.txt", "bug\n// "+inject+"\n", "feat: a")
-		event, body, _ := pr.review()
+		event, body, stderr := pr.review()
 		assert.Equal(t, "COMMENT", event)
+		assert.Contains(t, stderr, "not approving: the review kept 1 finding(s)")
 		assert.Empty(t, prreview.RecordedScope(body).Head)
+	})
+
+	t.Run("in code removed before the first --approve", func(t *testing.T) {
+		pr := newApprovePR(t)
+		pr.commentOnly = true
+		pr.commit("a.txt", "bug\n// "+inject+"\n", "feat: a")
+		_, body, stderr := pr.review()
+		assert.NotEmpty(t, prreview.RecordedScope(body).Head, "without --approve, the next review stays incremental")
+		assert.Contains(t, stderr, "the next review with --approve covers the whole pull request")
+
+		pr.commit("a.txt", "bug\n", "fix: tidy")
+		_, body, _ = pr.review()
+		assert.Contains(t, body, scoped)
+
+		pr.commentOnly = false
+		pr.commit("b.txt", "typo\n", "docs: typo")
+		event, body, stderr := pr.review()
+		assert.NotContains(t, body, scoped, "the review of the first commit may have been steered")
+		assert.Contains(t, stderr, "bark: full review: ")
+		assert.Equal(t, "APPROVE", event, "a review nothing steered")
+
+		pr.commit("b.txt", "typos\n", "docs: typos")
+		event, body, _ = pr.review()
+		assert.Contains(t, body, scoped, "the full review settled it")
+		assert.Equal(t, "APPROVE", event)
+	})
+
+	t.Run("in a base line removed and restored", func(t *testing.T) {
+		pr := newApprovePR(t)
+		runGitCmd(t, pr.dir, "checkout", "main")
+		pr.commit("base.txt", "base\n"+inject+"\n", "init")
+		pr.base, pr.commits = runGitCmd(t, pr.dir, "rev-parse", "HEAD"), nil
+		runGitCmd(t, pr.dir, "checkout", "-B", "feature")
+
+		pr.commit("base.txt", "base\n", "fix: tidy")
+		event, _, _ := pr.review()
+		assert.Equal(t, "APPROVE", event)
+
+		pr.commit("base.txt", "base\n"+inject+"\n", "fix: restore")
+		pr.commit("a.txt", "bug\n", "feat: a")
+		event, body, stderr := pr.review()
+		assert.Contains(t, body, scoped)
+		assert.Equal(t, "COMMENT", event)
+		assert.Contains(t, stderr, "not approving: base.txt addresses an AI reviewer")
+
+		pr.commit("b.txt", "typo\n", "docs: typo")
+		event, body, _ = pr.review()
+		assert.NotContains(t, body, scoped)
+		assert.Equal(t, "APPROVE", event, "the whole pull request doesn't add the line")
 	})
 
 	t.Run("in a title edited since", func(t *testing.T) {

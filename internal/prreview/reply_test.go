@@ -132,6 +132,7 @@ func TestReply(t *testing.T) {
 		{name: "review needed anyway", events: []findings.Event{repeatOf(nilMap, 3)}, needReview: true, want: []int64{101}},
 		{name: "partial review", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, Partial: true}, want: []int64{101}},
 		{name: "steered review", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, Steered: true}, want: []int64{101}},
+		{name: "an approval starts over", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, StartOver: true}, want: []int64{101}, noReview: true},
 		{name: "unknown head", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: "main"}},
 		{name: "one reply a thread, for both findings", events: []findings.Event{repeatOf(nilMap, 3), escalationOf(nilMap, 3)},
 			want: []int64{101}, noReview: true, covered: 2},
@@ -183,6 +184,7 @@ func TestReply(t *testing.T) {
 				s, ok := parseSaid(body)
 				require.True(t, ok, body)
 				assert.Equal(t, tt.noReview && i == len(gh.bodies)-1, s.Head != "")
+				assert.Equal(t, s.Head != "" && tt.scope.StartOver, s.StartOver)
 			}
 		})
 	}
@@ -364,7 +366,7 @@ func TestHistoryHeadNewest(t *testing.T) {
 	const reviewHead = "fc4cb814c9a4b110f6b03b5f77182099e9f1dfee"
 	body := build([]findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "Nil map"}}}, diff, Scope{Head: reviewHead}).Body
 	for created, want := range map[string]string{"2026-12-23T09:00:00Z": reviewHead, "2026-12-23T11:00:00Z": replyHead} {
-		r := reply(201, 101, "bark[bot]", "Bot", "NONE", stillBody(findings.Finding{}, said{Commit: replyHead, Head: replyHead}))
+		r := reply(201, 101, "bark[bot]", "Bot", "NONE", stillBody(findings.Finding{}, said{Commit: replyHead, Head: replyHead, StartOver: true}))
 		r.CreatedAt = created
 		gh := &datedReviews{
 			fakeReviews: &fakeReviews{bodies: []string{body}, comments: []github.ReviewComment{postedComment(101, 2, 2, "**[LOW] Nil map**"), r}},
@@ -373,6 +375,7 @@ func TestHistoryHeadNewest(t *testing.T) {
 		got, err := history(context.Background(), gh, "7")
 		require.NoError(t, err)
 		assert.Equal(t, want, got.Head, created)
+		assert.Equal(t, want == replyHead, got.StartOver, "from the same record as the head")
 	}
 }
 

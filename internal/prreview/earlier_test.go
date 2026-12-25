@@ -236,6 +236,9 @@ func TestBuildRecordsHeadWithoutFindings(t *testing.T) {
 	assert.True(t, strings.HasSuffix(review.Body, "-->\n"), review.Body)
 	assert.Equal(t, Scope{Head: "abc1234", Base: "fed4321"}, RecordedScope(review.Body))
 	assert.Empty(t, Recorded(review.Body), "the head isn't a finding")
+
+	review = build([]findings.Event{{Intro: "i"}}, diff, Scope{Head: "abc1234", StartOver: true})
+	assert.Equal(t, Scope{Head: "abc1234", StartOver: true}, RecordedScope(review.Body))
 }
 
 func TestBuildRecordsHeadWithFindings(t *testing.T) {

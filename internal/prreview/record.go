@@ -45,6 +45,8 @@ type recorded struct {
 type reviewedCommits struct {
 	Head string `json:"head"`
 	Base string `json:"base,omitempty"`
+	// StartOver is Scope.StartOver.
+	StartOver bool `json:"start_over,omitempty"`
 }
 
 // record renders the hidden block for every finding in events, posted or
@@ -61,7 +63,7 @@ type reviewedCommits struct {
 func record(events []findings.Event, scope Scope) string {
 	var b strings.Builder
 	if head := scope.recordedHead(); head != "" {
-		line, _ := json.Marshal(reviewedCommits{Head: head, Base: scope.Base})
+		line, _ := json.Marshal(reviewedCommits{Head: head, Base: scope.Base, StartOver: scope.StartOver})
 		b.WriteString(recordStart + "\n")
 		b.Write(line)
 		b.WriteByte('\n')
@@ -114,14 +116,14 @@ var commitHash = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 // RecordedScope returns the commits the hidden block of the review with
 // body records: the one the next review can start from (Head) and the pull
-// request's merge base then (Base, if known). It's zero if the block
-// records none, as in reviews posted before Bark recorded them.
+// request's merge base then (Base, if known), with StartOver. It's zero if
+// the block records none, as in reviews posted before Bark recorded them.
 func RecordedScope(body string) Scope {
 	for line := range strings.SplitSeq(recordBlock(body), "\n") {
 		var c reviewedCommits
 		// They're read back into git commands: take only hashes.
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &c) == nil && commitHash.MatchString(c.Head) {
-			s := Scope{Head: c.Head}
+			s := Scope{Head: c.Head, StartOver: c.StartOver}
 			if commitHash.MatchString(c.Base) {
 				s.Base = c.Base
 			}

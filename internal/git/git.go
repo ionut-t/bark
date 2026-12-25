@@ -1296,8 +1296,8 @@ type ReviewDiff struct {
 	// changed in a pull request since an earlier review
 	// (ReviewDiffParams.Since), and "" when it's the whole pull request.
 	Since string
-	// FullReason says why the whole pull request was diffed although
-	// ReviewDiffParams.Since asked for less.
+	// FullReason says why the whole pull request was diffed although an
+	// earlier review recorded where to start.
 	FullReason string
 	// Ignored are the files the change touches, all of which .barkignore
 	// (or the defaults) leaves out, when that is why Diff is empty. It is
