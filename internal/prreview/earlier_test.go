@@ -113,7 +113,7 @@ func TestRecorded(t *testing.T) {
 // with id i+1. They're posted by a bot unless untrusted names them. It
 // answers ReviewComments with comments, ThumbsDown for a comment with
 // reactions[id], and CanWrite for a user with permissions[login] (no write
-// access when missing). calls records each call but PullRef.
+// access when missing) or permissionErrs[login]. calls records each call but PullRef.
 type fakeReviews struct {
 	noGitHub
 	bodies      []string
@@ -124,6 +124,8 @@ type fakeReviews struct {
 	commentsErr error
 	reactions   map[int64][]github.Reactor
 	permissions map[string]string
+	// permissionErrs are the errors of looking up a login's permission.
+	permissionErrs map[string]error
 	// states are the reviews' states, by index; COMMENTED when unset.
 	states     map[int]string
 	threads    []github.ReviewThread
@@ -167,6 +169,9 @@ func (f *fakeReviews) ThumbsDown(_ context.Context, repo github.Repo, id int64) 
 
 func (f *fakeReviews) CanWrite(_ context.Context, repo github.Repo, login string) (bool, error) {
 	f.calls = append(f.calls, fmt.Sprintf("CanWrite %s/%s %s", repo.Owner, repo.Name, login))
+	if err := f.permissionErrs[login]; err != nil {
+		return false, err
+	}
 	switch f.permissions[login] {
 	case "admin", "maintain", "write":
 		return true, nil

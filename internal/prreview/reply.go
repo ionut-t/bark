@@ -482,9 +482,12 @@ func onlyReplies(events []findings.Event, plan []plannedReply) bool {
 }
 
 // replyThreads are the threads Bark may reply on: the open ones, answered
-// or not.
+// or not. One someone without write access resolved is left out: GitHub
+// folds it, so nobody would see the reply.
 func (h History) replyThreads() []Thread {
-	return slices.Concat(h.Threads, h.Answered)
+	return slices.DeleteFunc(slices.Concat(h.Threads, h.Answered), func(t Thread) bool {
+		return t.resolved
+	})
 }
 
 // lastSaid returns the commit Bark last said something about on t, and the

@@ -134,6 +134,56 @@ func trustedReviewer(userType, association string) bool {
 	return false
 }
 
+// writeAccess looks up who has write access to repo, once for each login.
+type writeAccess struct {
+	gh    client
+	repo  github.Repo
+	known map[string]permission
+}
+
+// permission is whether someone has write access, or why that couldn't be
+// looked up.
+type permission struct {
+	write bool
+	err   error
+}
+
+// trust records that login has write access, so it needs no lookup.
+func (a *writeAccess) trust(login string) {
+	a.known[login] = permission{write: true}
+}
+
+// canWrite reports whether login, a person, has write access.
+func (a *writeAccess) canWrite(ctx context.Context, login string) (bool, error) {
+	if p, ok := a.known[login]; ok {
+		return p.write, p.err
+	}
+
+	write, err := a.gh.CanWrite(ctx, a.repo, login)
+	if err != nil {
+		err = fmt.Errorf("failed to look up %s's permission: %w", login, err)
+	}
+	a.known[login] = permission{write: write, err: err}
+
+	return write, err
+}
+
+// canSettle reports whether a thread login resolved counts as resolved. A
+// pull request's author can resolve its threads without write access, so a
+// person needs it. A bot has it: GitHub lets an app's token resolve threads
+// only with contents: write. GitHub's permission lookup says a bot has
+// none, so a bot is told by its login instead: a person's can't have
+// brackets. login is "" when GitHub doesn't say who it was.
+func (a *writeAccess) canSettle(ctx context.Context, login string) (bool, error) {
+	switch {
+	case login == "":
+		return false, nil
+	case strings.HasSuffix(login, "[bot]"):
+		return true, nil
+	}
+	return a.canWrite(ctx, login)
+}
+
 // History is what the reviews Bark posted earlier on a pull request
 // recorded.
 type History struct {
@@ -149,8 +199,9 @@ type History struct {
 	// Dismissed. The rest of the history is still good.
 	DismissalsErr error
 	// Threads are the open threads of Bark's inline comments that nobody
-	// answered or dismissed: the points Bark may resolve once its check
-	// finds them fixed (see Resolve).
+	// answered or dismissed, with those someone without write access
+	// resolved: the points Bark may resolve once its check finds them fixed
+	// (see Resolve).
 	Threads []Thread
 	// Answered are the other open threads of Bark's inline comments that
 	// weren't dismissed: someone replied, so Bark doesn't resolve them, but
@@ -159,6 +210,10 @@ type History struct {
 	// ThreadsErr is set when the review threads couldn't be read: Threads
 	// and Answered are empty, and no finding has Resolved.
 	ThreadsErr error
+	// ResolversErr is set when Bark couldn't look up whether some people
+	// who resolved threads have write access: the points of those threads
+	// lack Resolved, and the threads are in neither Threads nor Answered.
+	ResolversErr error
 	// Approvals are Bark's approving reviews still in force (not
 	// dismissed), oldest first.
 	Approvals []Approval
@@ -202,8 +257,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	var h History
 	var reviews []barkReview
 	headAt := ""
-	// Logins known to have write access, so their 👎 needs no lookup.
-	trusted := map[string]bool{}
+	access := &writeAccess{gh: gh, repo: pull.Repo, known: map[string]permission{}}
 	for _, r := range all {
 		// Who posted it decides whether it can be Bark's: see
 		// trustedReviewer.
@@ -234,7 +288,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 	for _, r := range reviews {
 		ids[r.id] = true
 	}
-	inline, err := readInline(ctx, gh, pull, ids, trusted)
+	inline, err := readInline(ctx, gh, pull, ids, access)
 	h.DismissalsErr = err
 	// A run that only replied on threads posted no review, so its last
 	// reply says where the next one starts.
@@ -263,7 +317,7 @@ func history(ctx context.Context, gh client, pr string) (History, error) {
 		for _, r := range reviews {
 			recorded[r.id] = r.findings
 		}
-		h.ThreadsErr = h.readThreads(ctx, gh, pull, inline, recorded)
+		h.ThreadsErr = h.readThreads(ctx, gh, pull, inline, recorded, access)
 	}
 	return h, nil
 }

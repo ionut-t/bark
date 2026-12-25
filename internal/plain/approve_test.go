@@ -55,7 +55,7 @@ func TestApproval(t *testing.T) {
 			scope:     prreview.Scope{Head: "abc", Since: "def"},
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Old"}, {Title: "Gone", Dismissed: "👎"}}},
 			threshold: findings.Low,
-			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request may still be open (review the whole pull request to check them again, or dismiss or resolve them)"},
+			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
 		{name: "incremental with earlier points all dismissed", events: []findings.Event{verdict},
 			scope:     prreview.Scope{Head: "abc", Since: "def"},
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Gone", Dismissed: "👎"}}},

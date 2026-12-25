@@ -163,6 +163,10 @@ type ReviewThread struct {
 	// ID is its GraphQL node id.
 	ID       string `json:"id"`
 	Resolved bool   `json:"resolved"`
+	// ResolvedBy is the login of who resolved it, such as
+	// "github-actions[bot]" for a bot. It's "" when it isn't resolved, or
+	// when GitHub doesn't say, as for a deleted account.
+	ResolvedBy string `json:"resolved_by"`
 	// Comment is the id of the comment that starts it.
 	Comment int64 `json:"comment"`
 }
@@ -174,16 +178,16 @@ const threadsQuery = `query($owner: String!, $repo: String!, $number: Int!, $end
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { id isResolved comments(first: 1) { nodes { databaseId } } }
+        nodes { id isResolved resolvedBy { login } comments(first: 1) { nodes { databaseId } } }
       }
     }
   }
 }`
 
 // threadsJQ prints each thread as a JSON object on a line of its own: its
-// id, whether it's resolved, and the id of the comment that starts it.
+// id, whether it's resolved and by whom, and the id of the comment that starts it.
 const threadsJQ = `.data.repository.pullRequest.reviewThreads.nodes[] | ` +
-	`{id, resolved: .isResolved, comment: .comments.nodes[0].databaseId} | @json`
+	`{id, resolved: .isResolved, resolved_by: .resolvedBy.login, comment: .comments.nodes[0].databaseId} | @json`
 
 // ReviewThreads lists the review threads of pull.
 func (c *Client) ReviewThreads(ctx context.Context, pull Pull) ([]ReviewThread, error) {

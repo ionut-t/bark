@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,9 @@ type Thread struct {
 	// said is what Bark's last reply that the point is still there
 	// recorded, or nil without one.
 	said *said
+	// resolved is set when someone without write access resolved it, which
+	// doesn't count: Bark still takes it as open.
+	resolved bool
 	// pull is the pull request it's on.
 	pull github.Pull
 }
@@ -52,17 +56,20 @@ func fixedReply(body string) bool {
 }
 
 // The Resolved of a point whose thread was resolved on the pull request
-// before this review: by someone, or by Bark after saying it's fixed.
+// before this review: by someone with write access, or by Bark after saying
+// it's fixed.
 const (
 	resolvedNote = "resolved on the pull request"
 	fixedNote    = "fixed, as Bark's check found"
 )
 
-// readThreads reads the review threads of pull and, of Bark's inline comments in inline, marks the findings
-// whose thread is resolved and keeps the open threads nobody answered as
-// h.Threads, and those someone did as h.Answered. recorded are the findings each of Bark's reviews recorded, by
-// review id: a thread covers every line its finding did (see recordedLines).
-func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, inline inlineComments, recorded map[int64][]findings.Finding) error {
+// readThreads reads the review threads of pull and, of Bark's inline
+// comments in inline, marks the findings whose thread was resolved by
+// someone who can settle it (see canSettle). It keeps the other threads
+// nobody answered as h.Threads, and those someone did as h.Answered.
+// recorded are the findings each of Bark's reviews recorded, by review id:
+// a thread covers every line its finding did (see recordedLines).
+func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, inline inlineComments, recorded map[int64][]findings.Finding, access *writeAccess) error {
 	all, err := gh.ReviewThreads(ctx, pull)
 	if err != nil {
 		return fmt.Errorf("failed to read review threads: %w", err)
@@ -74,6 +81,7 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 		}
 	}
 
+	var resolverErrs []error
 	for _, c := range inline.bark {
 		t, ok := threads[c.ID]
 		if !ok {
@@ -83,7 +91,20 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 		if !ok {
 			continue
 		}
+		settled := false
 		if t.Resolved {
+			settled, err = access.canSettle(ctx, t.ResolvedBy)
+			if err != nil {
+				// It may well be settled: leave the thread alone, and
+				// the point open.
+				if !slices.Contains(resolverErrs, err) {
+					resolverErrs = append(resolverErrs, err)
+				}
+				continue
+			}
+		}
+
+		if settled {
 			// Bark's reply saying it's fixed, on a resolved thread: Bark
 			// resolved it, and nobody reopened it.
 			if inline.fixed[c.ID] {
@@ -107,7 +128,7 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 
 		line, end := recordedLines(c, title, recorded[c.ReviewID])
 		open := Thread{
-			ID: t.ID, Comment: c.ID, pull: pull,
+			ID: t.ID, Comment: c.ID, resolved: t.Resolved, pull: pull,
 			Point: findings.Finding{
 				File: c.Path, Line: line, EndLine: end, Title: title, Body: body, Commit: c.Commit,
 			},
@@ -127,6 +148,7 @@ func (h *History) readThreads(ctx context.Context, gh client, pull github.Pull, 
 			h.Threads = append(h.Threads, open)
 		}
 	}
+	h.ResolversErr = errors.Join(resolverErrs...)
 
 	return nil
 }
@@ -248,7 +270,9 @@ func (h *History) markResolved(id int64, how string, fixed bool) {
 // as of commit head, with the check's reason. Resolving first means a
 // token that may not resolve threads posts nothing; a thread Bark resolved
 // but couldn't reply on is unresolved again, so a resolved thread always
-// says why. It returns the threads it resolved; the errors for the rest are
+// says why. A thread someone without write access resolved is unresolved
+// first, so GitHub records Bark as who resolved it and the next review
+// counts it. It returns the threads it resolved; the errors for the rest are
 // joined.
 func Resolve(ctx context.Context, fixed []Fixed, head string) ([]Thread, error) {
 	return resolve(ctx, github.New(), fixed, head)
@@ -259,6 +283,12 @@ func resolve(ctx context.Context, gh client, fixed []Fixed, head string) ([]Thre
 	var errs []error
 	for _, f := range fixed {
 		t := f.Thread
+		if t.resolved {
+			if err := gh.UnresolveThread(ctx, t.ID); err != nil {
+				errs = append(errs, fmt.Errorf("failed to reopen the thread of %q, which someone without write access resolved: %w", t.Point.Title, err))
+				continue
+			}
+		}
 		if err := gh.ResolveThread(ctx, t.ID); err != nil {
 			errs = append(errs, fmt.Errorf("failed to resolve the thread of %q: %w", t.Point.Title, err))
 			continue

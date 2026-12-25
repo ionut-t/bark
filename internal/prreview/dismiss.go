@@ -62,11 +62,11 @@ func (in inlineComments) isDismissed(c reviewComment) bool {
 }
 
 // readInline reads the inline comments of the reviews in bark (by id) on
-// pull: which were dismissed, and which were answered. trusted holds logins known to have write access, and
-// gets the ones this finds. Comments whose dismissal it couldn't decide on
-// count as not dismissed and the error says why; the rest are still
-// returned.
-func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64]bool, trusted map[string]bool) (inlineComments, error) {
+// pull: which were dismissed, and which were answered. access gets the
+// logins this finds to have write access. Comments whose dismissal it
+// couldn't decide on count as not dismissed and the error says why; the
+// rest are still returned.
+func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64]bool, access *writeAccess) (inlineComments, error) {
 	var in inlineComments
 	comments, err := gh.ReviewComments(ctx, pull)
 	if err != nil {
@@ -77,7 +77,7 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	isBark := map[int64]bool{}
 	for _, c := range comments {
 		if c.UserType != "Bot" && trustedReviewer(c.UserType, c.Association) {
-			trusted[c.User] = true
+			access.trust(c.User)
 		}
 		if bark[c.ReviewID] && c.InReplyTo == 0 {
 			barks = append(barks, c)
@@ -97,15 +97,17 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 			continue
 		}
 		// Bark's own reply saying the point is fixed is posted as whoever
-		// runs it, which may be a member: it's never a dismissal.
-		if fixedReply(c.Body) {
+		// runs it, which may be a member: it's never a dismissal. Anyone can
+		// write its marker, so who did matters: from anyone else it's a
+		// reply like any other.
+		if fixedReply(c.Body) && trustedReviewer(c.UserType, c.Association) {
 			in.answered[c.InReplyTo] = true
 			in.fixed[c.InReplyTo] = true
 			continue
 		}
 
 		// Nor is one saying it's still there, which doesn't answer the
-		// point either. Anyone can write the marker, so who did matters.
+		// point either.
 		if s, ok := parseSaid(c.Body); ok && trustedReviewer(c.UserType, c.Association) {
 			if s.Head != "" && c.CreatedAt >= in.headAt {
 				in.head, in.base, in.headAt = s.Head, s.Base, c.CreatedAt
@@ -131,19 +133,6 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	}
 
 	var errs []error
-	canWrite := func(login string) bool {
-		if ok, known := trusted[login]; known {
-			return ok
-		}
-		ok, err := gh.CanWrite(ctx, pull.Repo, login)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to look up %s's permission: %w", login, err))
-			return false
-		}
-		trusted[login] = ok
-		return ok
-	}
-
 	for _, c := range voted {
 		root := c.ID
 		if c.InReplyTo != 0 {
@@ -161,7 +150,12 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 			if r.User == "" || r.UserType == "Bot" {
 				continue
 			}
-			if canWrite(r.User) {
+			ok, err := access.canWrite(ctx, r.User)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if ok {
 				how[root] = "👎 from " + r.User
 				break
 			}
