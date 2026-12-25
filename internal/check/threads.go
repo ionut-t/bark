@@ -36,7 +36,7 @@ type Thread struct {
 	// it is found fixed only with evidence from lines the diff adds.
 	Elsewhere bool
 	// DiffIsNew is true when the diff starts at Point.Commit or after it, so
-	// every line it adds is new since the point was raised. Otherwise code
+	// every change in it was made since the point was raised. Otherwise code
 	// quoted from another file doesn't show a fix: Before can't say whether
 	// it was there.
 	DiffIsNew bool
@@ -141,6 +141,13 @@ func parseThreadVerdicts(output string) map[int]Verdict {
 	return out
 }
 
+// Why a thread the check called fixed stays open, when what it quoted
+// doesn't show a change.
+const (
+	alreadyThere = "the check called it fixed, but the code it quoted was already there when the point was raised"
+	notKnownNew  = "the check called it fixed, but Bark can't tell that any of the code it quoted is new since the point was raised"
+)
+
 // applyThreads returns the open threads of in that the verdicts find fixed,
 // by index, with the check's reason, and why each other thread stays open.
 // A thread is fixed only with a reason, and with evidence quoted from the
@@ -163,7 +170,7 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 
 	shown := in.excerpts(fs)
 	now := newCorpus("", shown, in.Related)
-	added := addedLines(in.Diff)
+	added, removed := changedLines(in.Diff)
 	// The files the diff adds whole aren't in the excerpts, but the check
 	// sees them all in the diff.
 	whole := addedWhole(in.Diff, in.Files)
@@ -172,15 +179,9 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 			now = now.with(added[p])
 		}
 	}
-	// addedOutside is every line the diff adds to files other than path.
-	addedOutside := func(path string) corpus {
-		var out corpus
-		for p, c := range added {
-			if p != path {
-				out.lines = append(out.lines, c.lines...)
-			}
-		}
-		return out
+	var allAdded corpus
+	for _, c := range added {
+		allAdded.lines = append(allAdded.lines, c.lines...)
 	}
 
 	// inFile is the code the check was shown of the file at path now.
@@ -229,22 +230,25 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 		case t.Before == "":
 			open[i] = "the check called it fixed, but Bark couldn't read the code it was about then"
 		case t.Elsewhere:
-			if addedOutside("").contains(v.Evidence) {
-				fixed[i] = reason
-			} else {
+			switch {
+			case !allAdded.contains(v.Evidence):
 				open[i] = "the check called it fixed, but its code didn't change and the code it quoted isn't all in lines the diff adds"
+			case !slices.ContainsFunc(strings.Split(v.Evidence, "\n"), func(l string) bool { return newInDiff(l, allAdded, removed) }):
+				open[i] = notKnownNew
+			default:
+				fixed[i] = reason
 			}
 		case !now.with(added[t.Point.File]).contains(v.Evidence):
 			open[i] = "the check called it fixed, but the code it quoted isn't in the code now"
 		default:
 			own, others := splitEvidence(v.Evidence, inFile(t.Point.File), now)
 			switch {
-			case t.showsChange(own, others, in.Files[t.Point.File], addedOutside(t.Point.File)):
+			case t.showsChange(own, others, in.Files[t.Point.File], allAdded, removed):
 				fixed[i] = reason
 			case len(others) > 0:
-				open[i] = "the check called it fixed, but Bark can't tell that any of the code it quoted is new since the point was raised"
+				open[i] = notKnownNew
 			default:
-				open[i] = "the check called it fixed, but the code it quoted was already there when the point was raised"
+				open[i] = alreadyThere
 			}
 		}
 	}
@@ -273,17 +277,19 @@ func splitEvidence(evidence string, file, shown corpus) (own string, others []st
 // since t's point was raised. own is the part quoted from t's file, now,
 // which is compared with the file as it was (newCode). others are the lines
 // quoted from other files, whose old content isn't known: one shows a
-// change only if the diff adds it to one of them (added), all the diff adds
-// is new since the point, and it wasn't in t's file then.
+// change only if it's new in a diff that starts after the point was raised
+// (newInDiff), and it wasn't in t's file then.
 //
 // Evidence has its secrets masked, as the check was sent the code, so now is
 // masked too. Before is taken both masked and as it is: a private key's
 // lines are masked in a whole file, but not in an excerpt that starts after
 // the key does. A secret replaced by another of its kind looks unchanged.
-func (t Thread) showsChange(own string, others []string, now string, added corpus) bool {
+func (t Thread) showsChange(own string, others []string, now string, added, removed corpus) bool {
 	before := t.Before
 	if masked, matches := redact.Mask(before); len(matches) > 0 {
-		before += "\n" + masked
+		// No code matches the line between the two, so the last line of
+		// one isn't taken for the line before the first of the other.
+		before += "\n\x00\n" + masked
 	}
 	now, _ = redact.Mask(now)
 
@@ -292,15 +298,39 @@ func (t Thread) showsChange(own string, others []string, now string, added corpu
 	}
 
 	return t.DiffIsNew && slices.ContainsFunc(others, func(l string) bool {
-		return added.contains(l) && newLine(l, before)
+		return newInDiff(l, added, removed) && newLine(l, before)
 	})
 }
 
-// addedLines returns the lines diff adds to each file, as NumberDiffLines
-// numbers them (a number, a space, then "+"), with secrets masked as in
-// the prompt.
-func addedLines(diff string) map[string]corpus {
-	out := map[string]corpus{}
+// newInDiff reports whether a line of evidence shows code the diff adds and
+// doesn't also remove, from any file: a whole added line that isn't a whole
+// removed one (as when the end of a line is removed), or a part of an added
+// line that isn't part of a removed one.
+//
+// It doesn't cover a line that was there when a point was raised, was
+// removed before the diff starts, and is added back by it.
+func newInDiff(evidence string, added, removed corpus) bool {
+	text, whole, ok := matchLine(evidence, added.lines)
+	if !ok || len(text) < minEvidence {
+		return false
+	}
+
+	if whole {
+		return !slices.Contains(removed.lines, text)
+	}
+
+	return !removed.has(text)
+}
+
+// removedPrefix is what NumberDiffLines puts before a removed line, and its
+// diff marker.
+const removedPrefix = "       -"
+
+// changedLines returns the lines diff adds to each file, as NumberDiffLines
+// numbers them (a number, a space, then "+"), and the lines it removes from
+// any file, with secrets masked as in the prompt.
+func changedLines(diff string) (added map[string]corpus, removed corpus) {
+	added = map[string]corpus{}
 	var file string
 	diff, _ = redact.Mask(diff)
 
@@ -312,6 +342,9 @@ func addedLines(diff string) map[string]corpus {
 		case strings.HasPrefix(l, "+++ "):
 			file = diffs.NewFilePath(l)
 			continue
+		case strings.HasPrefix(l, removedPrefix):
+			removed.add(l[len(removedPrefix):])
+			continue
 		}
 		t := strings.TrimLeft(l, " ")
 		i := 0
@@ -320,13 +353,13 @@ func addedLines(diff string) map[string]corpus {
 		}
 
 		if i > 0 && strings.HasPrefix(t[i:], " +") {
-			c := out[file]
+			c := added[file]
 			c.add(t[i+2:])
-			out[file] = c
+			added[file] = c
 		}
 	}
 
-	return out
+	return added, removed
 }
 
 // orNil returns m, or nil when it's empty.

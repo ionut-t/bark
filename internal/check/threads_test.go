@@ -22,12 +22,6 @@ const (
 	fixedA  = "package a\n\nfunc f(m map[string]int) {\n\tif m == nil {\n\t\treturn\n\t}\n\tm[\"x\"] = 1\n}\n"
 )
 
-// Why a thread the check called fixed stays open.
-const (
-	alreadyThere = "the check called it fixed, but the code it quoted was already there when the point was raised"
-	notKnownNew  = "the check called it fixed, but Bark can't tell that any of the code it quoted is new since the point was raised"
-)
-
 func nilMapThread() Thread {
 	return Thread{
 		Point: findings.Finding{File: "a.go", Line: 4, EndLine: 4, Title: "Nil map", Body: "m may be nil. It panics.", Commit: postedOn},
@@ -786,6 +780,101 @@ func TestApplyThreadsEvidenceWithMaskedSecret(t *testing.T) {
 
 		assertFixed(t, in, nil, fmt.Sprintf("%064d", 60), alreadyThere)
 	})
+}
+
+// A line the diff adds may hold code that was already there: code is new
+// only if it's not in what the diff removes either. That goes for a
+// thread whose own code didn't change too.
+func TestApplyThreadsEvidenceTheDiffAlsoRemoves(t *testing.T) {
+	t.Parallel()
+
+	secret := func(id string) string { return "const accessKey = \"AKIA" + id + "\"" }
+
+	tests := []struct {
+		name           string
+		removed, added []string
+		evidence, open string
+	}{
+		{
+			name:     "part of a line whose comment changed",
+			removed:  []string{"return check(other) // old comment"},
+			added:    []string{"return check(other) // new comment"},
+			evidence: "return check(other)",
+			open:     notKnownNew,
+		},
+		{
+			name:     "part of a line that changed, the part that did",
+			removed:  []string{"return check(other)"},
+			added:    []string{"return check(other) && other != nil"},
+			evidence: "1\tother != nil",
+		},
+		{
+			name:     "secret replaced by another of its kind",
+			removed:  []string{secret("IOSFODNN7EXAMPLE")},
+			added:    []string{secret("IOSFODNN7EXAMPLF")},
+			evidence: `const accessKey = "[REDACTED:aws-access-key-id]"`,
+			open:     notKnownNew,
+		},
+		{
+			name:     "line that only moved or was indented",
+			removed:  []string{"return check(other)"},
+			added:    []string{"\treturn check(other)"},
+			evidence: "return check(other)",
+			open:     notKnownNew,
+		},
+		{
+			name:     "whole line whose end was removed",
+			removed:  []string{"return check(other) || true"},
+			added:    []string{"return check(other)"},
+			evidence: "return check(other)",
+		},
+		{
+			name:     "old line with a new one",
+			removed:  []string{"return check(other)"},
+			added:    []string{"if other == nil {", "return check(other)"},
+			evidence: "if other == nil {\nreturn check(other)",
+		},
+	}
+	for _, tt := range tests {
+		var d, now strings.Builder
+		fmt.Fprintf(&d, "diff --git a/c.go b/c.go\n--- a/c.go\n+++ b/c.go\n@@ -1,%d +1,%d @@\n", len(tt.removed), len(tt.added))
+		for _, l := range tt.removed {
+			d.WriteString("       -" + l + "\n")
+		}
+		for i, l := range tt.added {
+			fmt.Fprintf(&d, "%6d +%s\n", i+1, l)
+			now.WriteString(l + "\n")
+		}
+
+		changed := nilMapThread()
+		changed.DiffIsNew = true
+		for name, thread := range map[string]Thread{"changed": changed, "elsewhere": elsewhereThread()} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				in := threadInput(thread)
+				in.Diff = d.String()
+				in.Files["c.go"] = now.String()
+				fs := []findings.Finding{{File: "c.go", Line: 1, Title: "t"}}
+
+				assertFixed(t, in, fs, tt.evidence, tt.open)
+			})
+		}
+	}
+}
+
+// The old file is compared both masked and as it was, but its last line
+// isn't next to its first one because of that.
+func TestApplyThreadsLastLineMovedFirstInFileWithSecret(t *testing.T) {
+	t.Parallel()
+
+	key := "const accessKey = \"AKIA" + "IOSFODNN7EXAMPLE\"\n"
+	thread := nilMapThread()
+	thread.Before = "alpha()\n" + key + "omega()\n"
+	in := threadInput(thread)
+	in.Files["a.go"] = "omega()\nalpha()\n" + key
+
+	assertFixed(t, in, nil, "omega()\nalpha()", "")
 }
 
 // assertFixed checks that the only thread of in, called fixed with
