@@ -484,12 +484,21 @@ func RunReview(opts ReviewOptions) error {
 			still := stillThreads(threads, verdicts.still)
 			approve := false
 			if opts.Approve {
+				// The whole pull request's diff: an incremental review
+				// relies on the earlier ones, which read it. Checked
+				// whatever else holds the approval back: the next review
+				// mustn't rely on this one if the change may have steered
+				// it, even once that text is gone.
+				steered := changeInjection(reviewDiff.CommentDiff(), reviewDiff.ContextHeader)
+				scope.Steered = steered != ""
+				if scope.Steered {
+					fmt.Fprintln(os.Stderr, "bark: text in the pull request speaks to the reviewer, so this review may have missed something; every review covers these changes again until that text is gone")
+				}
+
 				var why string
 				approve, why = approval(events, scope, hist, approveThreshold)
 				if approve {
-					// The whole pull request's diff: an incremental
-					// review relies on the earlier ones, which read it.
-					approve, why = injectionApproval(reviewDiff.CommentDiff(), reviewDiff.Commits, reviewDiff.ContextHeader)
+					approve, why = injectionApproval(steered, reviewDiff.PRCommits())
 				}
 				if approve {
 					approve, why = stillApproval(still, approveThreshold)

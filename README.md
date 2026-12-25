@@ -295,7 +295,8 @@ Once Bark has posted on a pull request, later `--comment` runs review only what 
 - that commit isn't in the PR's history anymore, or isn't in the local repo (rebase, force-push, shallow clone);
 - the branch merged other commits since, such as the base branch;
 - the PR was retargeted at another base branch;
-- the last review didn't see its whole diff (cut to fit [`max_prompt_tokens`](#large-diffs), or the model's output ended early), so the next one covers it again.
+- the last review didn't see its whole diff (cut to fit [`max_prompt_tokens`](#large-diffs), or the model's output ended early), so the next one covers it again;
+- the last review ran with `--approve` and something in the diff, title or description [talked to the reviewer](#approving-pull-requests), so it may have missed something. Every review covers those changes again until that text is gone.
 
 Bark only trusts earlier reviews posted by a bot (GitHub Actions) or by someone with write access. If nothing changed since the last review, it posts nothing. To review everything anyway:
 

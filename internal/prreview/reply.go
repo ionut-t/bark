@@ -136,7 +136,7 @@ func replyOnThreads(ctx context.Context, gh client, params ReplyParams, span Spa
 	errs := []error{err}
 
 	out.Events = slices.Clone(events)
-	only := !params.NeedReview && !scope.Partial && !unmatched && onlyReplies(events, plan)
+	only := !params.NeedReview && !scope.mayMiss() && !unmatched && onlyReplies(events, plan)
 	for i, planned := range plan {
 		record := planned.said
 		record.Commit = scope.Head

@@ -86,6 +86,20 @@ func fakeGHAPI(t *testing.T, view *prView, diff string, api map[string]string) (
 	return log
 }
 
+// breakGit puts a git on PATH that fails when its arguments contain args,
+// and otherwise runs the real one.
+func breakGit(t *testing.T, args string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := "#!/bin/bash\n" +
+		"case \"$*\" in *\"" + args + "\"*) echo broken >&2; exit 128;; esac\n" +
+		"exec \"" + real + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // revParse returns the commit rev names in the repository at dir.
 func revParse(t *testing.T, dir, rev string) string {
 	t.Helper()
@@ -381,6 +395,9 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		assert.NotContains(t, r.Stat, "feature.txt")
 		require.Len(t, r.Commits, 1, "only the new commits")
 		assert.Equal(t, "add second.txt", r.Commits[0].Message)
+		require.Len(t, r.PRCommits(), 2, "the whole pull request's")
+		assert.Equal(t, "add feature.txt", r.PRCommits()[0].Message)
+		assert.Equal(t, "add second.txt", r.PRCommits()[1].Message)
 		assert.Equal(t, view.HeadRefOid, r.PRHead())
 		assert.Contains(t, r.ContextHeader, "Add feature", "the pull request header stays")
 		assert.Contains(t, r.Notes, "only the changes since Bark's last review")
@@ -474,6 +491,34 @@ func TestGetReviewDiff_PRSince(t *testing.T) {
 		assert.Contains(t, r.FullReason, reason)
 		assert.Equal(t, r.Diff, r.CommentDiff(), "comments go on the diff reviewed")
 	}
+
+	// What reads the whole pull request (the approval guard, the inline
+	// comments) must not take the new changes for it.
+	t.Run("whole diff fails", func(t *testing.T) {
+		dir, view, diff, reviewed := newReviewedPR(t)
+		breakGit(t, "diff "+revParse(t, dir, "feature~2")+".."+view.HeadRefOid+" --")
+		full(t, view, diff, reviewed, "", "could not diff the whole pull request")
+	})
+
+	t.Run("whole log fails", func(t *testing.T) {
+		_, view, diff, reviewed := newReviewedPR(t)
+		breakGit(t, view.BaseRefOid+".."+view.HeadRefOid)
+		full(t, view, diff, reviewed, "", "could not list the pull request's commits")
+	})
+
+	t.Run("base isn't local", func(t *testing.T) {
+		_, view, diff, reviewed := newReviewedPR(t)
+		view.BaseRefOid = strings.Repeat("b", 40)
+		view.Commits = []any{map[string]string{"messageHeadline": "from GitHub"}}
+		fakeGH(t, view, diff)
+
+		r, err := GetReviewDiff(t.Context(), PRDiff("7").Since(reviewed, ""))
+		require.NoError(t, err)
+		require.Equal(t, reviewed, r.Since)
+		require.Len(t, r.PRCommits(), 2)
+		assert.Equal(t, "from GitHub", r.PRCommits()[0].Message)
+		assert.Equal(t, "add second.txt", r.PRCommits()[1].Message)
+	})
 
 	t.Run("rebased", func(t *testing.T) {
 		dir, view, _, reviewed := newReviewedPR(t)

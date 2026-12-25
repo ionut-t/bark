@@ -336,6 +336,9 @@ func TestBuildPartialReviewRecordsWhereItStarted(t *testing.T) {
 	got := build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Since: "0001111", Partial: true})
 	assert.Equal(t, Scope{Head: "0001111", Base: "fed4321"}, RecordedScope(got.Body))
 
+	got = build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Since: "0001111", Steered: true})
+	assert.Equal(t, Scope{Head: "0001111", Base: "fed4321"}, RecordedScope(got.Body), "so does one the change may have steered")
+
 	got = build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Partial: true})
 	assert.Zero(t, RecordedScope(got.Body), "a partial review of the whole pull request records no commit")
 	assert.NotContains(t, got.Body, recordStart)

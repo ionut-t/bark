@@ -131,6 +131,7 @@ func TestReply(t *testing.T) {
 		{name: "unread output needs a review", events: []findings.Event{repeatOf(nilMap, 3), {Text: `{"file"`}}, want: []int64{101}},
 		{name: "review needed anyway", events: []findings.Event{repeatOf(nilMap, 3)}, needReview: true, want: []int64{101}},
 		{name: "partial review", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, Partial: true}, want: []int64{101}},
+		{name: "steered review", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: replyHead, Steered: true}, want: []int64{101}},
 		{name: "unknown head", events: []findings.Event{repeatOf(nilMap, 3)}, scope: Scope{Head: "main"}},
 		{name: "one reply a thread, for both findings", events: []findings.Event{repeatOf(nilMap, 3), escalationOf(nilMap, 3)},
 			want: []int64{101}, noReview: true, covered: 2},
