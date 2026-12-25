@@ -757,8 +757,8 @@ func approvalThreshold(w io.Writer, approveBelow, failOn findings.Severity) find
 // as fail_on counts them. A review of only the changes since the last one
 // doesn't see the code earlier findings were about, so it also needs every
 // point raised earlier to have been dismissed, doubted by Bark's check, or
-// resolved (by someone with write access, or by Bark once its check found
-// it fixed).
+// resolved (by someone with write access or a bot, such as Bark once its
+// check found it fixed).
 func approval(events []findings.Event, scope prreview.Scope, hist prreview.History, threshold findings.Severity) (bool, string) {
 	if scope.Partial {
 		return false, "the review didn't see the whole change (the diff was cut to fit its limit, or the model's output ended early)"
@@ -1313,7 +1313,7 @@ func historyNote(w io.Writer, h prreview.History, err error, checking, increment
 		_, _ = fmt.Fprintf(w, "bark: earlier reviews of this pull request raised %d finding(s)%s\n", len(h.Findings), dismissed)
 	}
 	if h.DismissalsErr != nil {
-		_, _ = fmt.Fprintf(w, "bark: warning: %v; some dismissals (👎 or \"won't fix\") may be missed\n", h.DismissalsErr)
+		_, _ = fmt.Fprintf(w, "bark: warning: %v; some dismissals (👎 or \"won't fix\") and Bark's own replies may be missed\n", h.DismissalsErr)
 	}
 }
 

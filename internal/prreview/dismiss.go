@@ -13,10 +13,10 @@ import (
 )
 
 // A finding Bark posted as an inline comment is dismissed on the pull
-// request by a 👎 on that comment, or on Bark's reply that it's still there,
-// from someone with write access, or by a reply saying "won't fix" from an
-// owner, member or collaborator. Resolving the thread doesn't count: threads
-// are also resolved after a fix.
+// request by someone with write access: with a 👎 on that comment, or on
+// Bark's reply that it's still there, or with a reply saying "won't fix".
+// Resolving the thread doesn't count: threads are also resolved after a
+// fix.
 
 // barkReview is a review Bark posted, from a trusted reviewer: the commit
 // it was posted on (if it's a valid hash) and the findings it recorded.
@@ -63,8 +63,9 @@ func (in inlineComments) isDismissed(c reviewComment) bool {
 
 // readInline reads the inline comments of the reviews in bark (by id) on
 // pull: which were dismissed, and which were answered. access says whose
-// 👎 counts. Comments whose dismissal it couldn't decide on count as not
-// dismissed and the error says why; the rest are still returned.
+// 👎, "won't fix" and Bark's markers count. Comments whose dismissal it
+// couldn't decide on count as not dismissed and the error says why; the
+// rest are still returned.
 func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64]bool, access *writeAccess) (inlineComments, error) {
 	var in inlineComments
 	comments, err := gh.ReviewComments(ctx, pull)
@@ -88,15 +89,29 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 	// The comments whose 👎 count: Bark's own, and its replies saying a
 	// point is still there.
 	voted := slices.Clone(barks)
+
+	var errs []error
+	canWrite := func(login string) bool {
+		ok, err := access.canWrite(ctx, login)
+		if err != nil && !slices.Contains(errs, err) {
+			errs = append(errs, err)
+		}
+		return ok
+	}
+	// canBeBark reports whether a reply that starts with one of Bark's
+	// markers is Bark's: anyone can write them, so who did matters. From
+	// anyone else it's a reply like any other.
+	canBeBark := func(c reviewComment) bool {
+		return c.UserType == "Bot" || canWrite(c.User)
+	}
+
 	for _, c := range comments {
 		if !isBark[c.InReplyTo] {
 			continue
 		}
 		// Bark's own reply saying the point is fixed is posted as whoever
-		// runs it, which may be a member: it's never a dismissal. Anyone can
-		// write its marker, so who did matters: from anyone else it's a
-		// reply like any other.
-		if fixedReply(c.Body) && trustedReviewer(c.UserType, c.Association) {
+		// runs it, which may be a member: it's never a dismissal.
+		if fixedReply(c.Body) && canBeBark(c) {
 			in.answered[c.InReplyTo] = true
 			in.fixed[c.InReplyTo] = true
 			continue
@@ -104,7 +119,7 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 
 		// Nor is one saying it's still there, which doesn't answer the
 		// point either.
-		if s, ok := parseSaid(c.Body); ok && trustedReviewer(c.UserType, c.Association) {
+		if s, ok := parseSaid(c.Body); ok && canBeBark(c) {
 			if s.Head != "" && c.CreatedAt >= in.headAt {
 				in.head, in.base, in.headAt = s.Head, s.Base, c.CreatedAt
 			}
@@ -122,13 +137,11 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 			in.answered[c.InReplyTo] = true
 		}
 
-		if how[c.InReplyTo] == "" && c.UserType != "Bot" &&
-			trustedReviewer(c.UserType, c.Association) && wontFix(c.Body) {
+		if how[c.InReplyTo] == "" && c.UserType != "Bot" && wontFix(c.Body) && canWrite(c.User) {
 			how[c.InReplyTo] = fmt.Sprintf("%q from %s", "won't fix", c.User)
 		}
 	}
 
-	var errs []error
 	for _, c := range voted {
 		root := c.ID
 		if c.InReplyTo != 0 {
@@ -143,15 +156,10 @@ func readInline(ctx context.Context, gh client, pull github.Pull, bark map[int64
 			continue
 		}
 		for _, r := range reactors {
-			if r.User == "" || r.UserType == "Bot" {
+			if r.UserType == "Bot" {
 				continue
 			}
-			ok, err := access.canWrite(ctx, r.User)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if ok {
+			if canWrite(r.User) {
 				how[root] = "👎 from " + r.User
 				break
 			}

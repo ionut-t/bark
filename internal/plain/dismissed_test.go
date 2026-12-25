@@ -43,7 +43,7 @@ func TestHistoryNoteWithDismissals(t *testing.T) {
 	w.Reset()
 	historyNote(&w, h, nil, true, true)
 	assert.Equal(t, "bark: earlier reviews of this pull request raised 2 finding(s); 1 dismissed\n"+
-		"bark: warning: failed to read review comments: HTTP 403; some dismissals (👎 or \"won't fix\") may be missed\n", w.String())
+		"bark: warning: failed to read review comments: HTTP 403; some dismissals (👎 or \"won't fix\") and Bark's own replies may be missed\n", w.String())
 
 	w.Reset()
 	historyNote(&w, h, nil, false, true)

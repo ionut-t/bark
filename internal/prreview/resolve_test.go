@@ -82,6 +82,7 @@ func TestHistoryThreads(t *testing.T) {
 			thread("T104", 104, true), thread("T105", 105, false), thread("T106", 106, false),
 			thread("T107", 107, true),
 		},
+		permissions: map[string]string{"maint": "write"},
 	}
 
 	got, err := history(context.Background(), gh, "7")
@@ -127,6 +128,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 	}
 	fromBark := marker("github-actions[bot]", "Bot", "NONE")
 	forged := marker("author", "User", "CONTRIBUTOR")
+	readerForged := marker("reader", "User", "MEMBER")
 	fromReader := reply(201, 101, "reader", "User", "MEMBER", "Looks fine.")
 	open := thread("T101", 101, false)
 
@@ -147,7 +149,10 @@ func TestHistoryThreadTrust(t *testing.T) {
 		{name: "a read-only member who replied resolved it", thread: resolvedThread("T101", 101, "reader"), reply: &fromReader, answered: 1},
 		{name: "a deleted account resolved it", thread: resolvedThread("T101", 101, ""), threads: 1},
 		{name: "the lookup failed", thread: resolvedThread("T101", 101, "unknown"), err: "failed to look up unknown's permission: HTTP 502"},
+		{name: "a deleted account's marker", thread: open, reply: marker("", "User", "NONE"), answered: 1},
 		{name: "forged marker, open", thread: open, reply: forged, answered: 1},
+		{name: "forged marker from a read-only member, open", thread: open, reply: readerForged, answered: 1},
+		{name: "forged marker from a read-only member, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: readerForged, resolved: resolvedNote},
 		{name: "forged marker, resolved by the author", thread: resolvedThread("T101", 101, "author"), reply: forged, answered: 1},
 		{name: "forged marker, resolved by a writer", thread: resolvedThread("T101", 101, "boss"), reply: forged, resolved: resolvedNote},
 		{name: "reopened after Bark's fix", thread: open, reply: fromBark},
@@ -180,6 +185,7 @@ func TestHistoryThreadTrust(t *testing.T) {
 			assert.Len(t, h.Threads, tt.threads)
 			assert.Len(t, h.Answered, tt.answered)
 
+			assert.NotContains(t, gh.calls, "CanWrite o/r ", "a deleted account has no login to look up")
 			if tt.thread.Resolved {
 				assert.Empty(t, h.replyThreads(), "a reply on a resolved thread is hidden")
 			}

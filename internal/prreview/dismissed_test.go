@@ -49,9 +49,8 @@ func reply(id, to int64, user, userType, association, body string) github.Review
 		User: user, UserType: userType, Association: association}
 }
 
-// A 👎 from someone with write access, or a "won't fix" reply from an
-// owner, member or collaborator, on one of Bark's inline comments dismisses
-// the finding it posted.
+// A 👎 or a "won't fix" reply from someone with write access, on one of
+// Bark's inline comments, dismisses the finding it posted.
 func TestHistoryDismissals(t *testing.T) {
 	t.Parallel()
 
@@ -75,7 +74,7 @@ func TestHistoryDismissals(t *testing.T) {
 			reply(202, 103, "drive-by", "User", "CONTRIBUTOR", "won't fix"),
 			reply(203, 103, "some-bot[bot]", "Bot", "NONE", "wontfix"),
 			// Belonging to the organization doesn't mean write access.
-			reply(205, 103, "reader", "User", "MEMBER", "Is it?"),
+			reply(205, 103, "reader", "User", "MEMBER", "won't fix"),
 			// A comment whose finding the review didn't record.
 			barkComment(104, 1, "b.go", 7, "**[LOW · style] Not recorded**\n\nFirst. Second.", 1),
 			// On the forged review.
@@ -113,7 +112,7 @@ func TestHistoryDismissals(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 3, reactionCalls, "only Bark comments with a 👎 on a trusted review: %v", gh.calls)
-	assert.Equal(t, 4, permissionCalls, "everyone who reacted is looked up; bots aren't: %v", gh.calls)
+	assert.Equal(t, 5, permissionCalls, "everyone who may have dismissed one is looked up; bots aren't: %v", gh.calls)
 	assert.Contains(t, gh.calls, "ThumbsDown o/r 101")
 	assert.Contains(t, gh.calls, "CanWrite o/r owner")
 }
@@ -157,6 +156,28 @@ func TestHistoryDismissalsError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []findings.Finding{{File: "a.go", Line: 2, Title: "One", Body: "b"}}, got.Findings)
 	assert.ErrorContains(t, got.DismissalsErr, "HTTP 403")
+}
+
+// When someone's permission can't be looked up, nothing they did counts,
+// and the error says so once.
+func TestHistoryDismissalsLookupError(t *testing.T) {
+	t.Parallel()
+
+	first := Build([]findings.Event{{Finding: &findings.Finding{File: "a.go", Line: 2, Title: "One", Body: "b"}}}, diff).Body
+	gh := &fakeReviews{
+		bodies: []string{first},
+		comments: []github.ReviewComment{
+			barkComment(101, 1, "a.go", 2, "**[HIGH] One**\n\nb", 1),
+			reply(201, 101, "unknown", "User", "MEMBER", "won't fix"),
+		},
+		reactions:      map[int64][]github.Reactor{101: {{User: "unknown", UserType: "User"}}},
+		permissionErrs: map[string]error{"unknown": errors.New("HTTP 502")},
+	}
+
+	got, err := history(context.Background(), gh, "7")
+	require.NoError(t, err)
+	assert.Zero(t, got.Dismissed())
+	assert.EqualError(t, got.DismissalsErr, "failed to look up unknown's permission: HTTP 502")
 }
 
 // A 👎 from someone without write access doesn't count, and isn't an

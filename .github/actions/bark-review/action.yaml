@@ -188,7 +188,7 @@ inputs:
 
       With only the changes since Bark's last review reviewed, it also
       needs every point raised earlier to be dismissed, doubted by Bark's
-      check, or resolved by someone with write access or by Bark (it
+      check, or resolved by someone with write access or a bot (Bark
       resolves the ones its check finds fixed; see resolve-fixed). Set
       full-review to check them again on every push.
 

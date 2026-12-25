@@ -150,8 +150,12 @@ type permission struct {
 	err   error
 }
 
-// canWrite reports whether login, a person, has write access.
+// canWrite reports whether login, a person, has write access. login is ""
+// when GitHub doesn't say who it was, as for a deleted account.
 func (a *writeAccess) canWrite(ctx context.Context, login string) (bool, error) {
+	if login == "" {
+		return false, nil
+	}
 	if p, ok := a.known[login]; ok {
 		return p.write, p.err
 	}
@@ -170,12 +174,9 @@ func (a *writeAccess) canWrite(ctx context.Context, login string) (bool, error) 
 // person needs it. A bot has it: GitHub lets an app's token resolve threads
 // only with contents: write. GitHub's permission lookup says a bot has
 // none, so a bot is told by its login instead: a person's can't have
-// brackets. login is "" when GitHub doesn't say who it was.
+// brackets.
 func (a *writeAccess) canSettle(ctx context.Context, login string) (bool, error) {
-	switch {
-	case login == "":
-		return false, nil
-	case strings.HasSuffix(login, "[bot]"):
+	if strings.HasSuffix(login, "[bot]") {
 		return true, nil
 	}
 	return a.canWrite(ctx, login)
@@ -191,9 +192,10 @@ type History struct {
 	Head string
 	// Base is the pull request's merge base that review recorded, if any.
 	Base string
-	// DismissalsErr is set when the inline comments, or who reacted to
-	// them, couldn't all be read: some dismissed findings may lack
-	// Dismissed. The rest of the history is still good.
+	// DismissalsErr is set when the inline comments, who reacted to them, or
+	// whether someone has write access couldn't all be read: some dismissed
+	// findings may lack Dismissed, and replies Bark posted as a person may
+	// be taken for that person's. The rest of the history is still good.
 	DismissalsErr error
 	// Threads are the open threads of Bark's inline comments that nobody
 	// answered or dismissed, with those someone without write access
