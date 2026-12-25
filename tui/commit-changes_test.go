@@ -199,6 +199,7 @@ func TestCommitFailedGenerationCommitsNothing(t *testing.T) {
 				assert.Nil(t, cmd)
 			}
 
+			assert.False(t, m.isShowingPrompt, "tab does nothing behind the error")
 			assert.True(t, m.canRetry())
 			assert.Contains(t, m.View(), "503")
 		})
