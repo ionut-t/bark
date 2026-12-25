@@ -115,17 +115,25 @@ func (m AssetsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
+		if msg.String() == "ctrl+c" {
+			m.abort = true
+			return m, tea.Quit
+		}
+
+		if m.list.FilterState() == list.Filtering {
+			break
+		}
+
 		switch msg.String() {
-		case "ctrl+c", "esc":
+		case "esc":
 			m.abort = true
 			return m, tea.Quit
 
 		case "enter":
-			if len(m.list.Items()) == 0 {
-				break
+			selectedItem, ok := m.list.SelectedItem().(item)
+			if !ok || !m.matchesFilter(selectedItem) {
+				return m, nil
 			}
-
-			selectedItem := m.list.SelectedItem().(item)
 
 			switch m.action {
 			case AssetActionDelete:
@@ -159,6 +167,17 @@ func (m AssetsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 
 	return m, tea.Batch(cmds...)
+}
+
+// matchesFilter reports whether i matches the applied filter's text. The list
+// computes matches in the background, so it can still show those of an older
+// text.
+func (m AssetsModel) matchesFilter(i item) bool {
+	if m.list.FilterState() != list.FilterApplied {
+		return true
+	}
+
+	return len(m.list.Filter(m.list.FilterValue(), []string{i.FilterValue()})) > 0
 }
 
 func (m AssetsModel) View() tea.View {
