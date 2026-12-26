@@ -39,11 +39,6 @@ func TestMaskPartOfPrivateKey(t *testing.T) {
 			joinLines("+++ b/a.pem", "@@ -9,2 +9,2 @@", " "+maskedKey, "-"+maskedKey, "+"+maskedKey),
 		},
 		{
-			"a line git repeats in the hunk header",
-			joinLines("+++ b/a.pem", "@@ -9 +9 @@ "+keyLine1, "-"+keyLine2, "+"+keyLine3),
-			joinLines("+++ b/a.pem", "@@ -9 +9 @@ "+maskedKey, "-"+maskedKey, "+"+maskedKey),
-		},
-		{
 			"only the end, then code",
 			joinLines("+++ b/a.go", "@@ -9,3 +9,3 @@ main", "-"+keyTail, "+Zx4=", " "+pemEnd+"`", " return"),
 			joinLines("+++ b/a.go", "@@ -9,3 +9,3 @@ main", "-"+maskedKey, "+"+maskedKey, " "+pemEnd+"`", " return"),
@@ -72,6 +67,31 @@ func TestMaskPartOfPrivateKey(t *testing.T) {
 			"the last line in one string with the END line",
 			joinLines(`+  "`+keyLine1+`\n" +`, `+  "`+keyTail+`\n`+pemEnd+`\n"`, "@@ -40 +40 @@", `+"`+keyTail+`\n`+pemEnd+`"`),
 			joinLines(`+  "`+maskedKey+`\n" +`, `+  "`+maskedKey+`\n`+pemEnd+`\n"`, "@@ -40 +40 @@", `+"`+maskedKey+`\n`+pemEnd+`"`),
+		},
+		{
+			"commented out",
+			joinLines("+// "+keyLine1, "-# "+keyLine2, "     7  -- "+keyLine3, "8\t * "+keyTail),
+			joinLines("+// "+maskedKey, "-# "+maskedKey, "     7  -- "+maskedKey, "8\t * "+maskedKey),
+		},
+		{
+			"several lines in one string",
+			joinLines(`+  "`+keyLine1+`\n`+keyLine2+`\n" +`, `+  "`+keyLine3+`\r\n`+keyTail+`\n`+pemEnd+`"`),
+			joinLines(`+  "`+maskedKey+`\n`+maskedKey+`\n" +`, `+  "`+maskedKey+`\r\n`+maskedKey+`\n`+pemEnd+`"`),
+		},
+		{
+			"the last line and the END line in the hunk header",
+			joinLines("@@ -9 +9 @@ "+keyTail+`\n`+pemEnd+`"`, "+return"),
+			joinLines("@@ -9 +9 @@ "+maskedKey+`\n`+pemEnd+`"`, "+return"),
+		},
+		{
+			"a hunk header from above other code",
+			joinLines("@@ -9,2 +9,2 @@ "+keyLine1, " continue", "+done"),
+			joinLines("@@ -9,2 +9,2 @@ "+maskedKey, " continue", "+done"),
+		},
+		{
+			"a blank line before the END line",
+			joinLines("@@ -9,3 +9,3 @@", "     9  "+keyTail, "    10  ", "    11  "+pemEnd),
+			joinLines("@@ -9,3 +9,3 @@", "     9  "+maskedKey, "    10  ", "    11  "+pemEnd),
 		},
 		{
 			"a last line without a newline",
@@ -108,7 +128,9 @@ func TestMaskLeavesWhatIsNotPartOfPrivateKey(t *testing.T) {
 		{"SHA-256 hashes", joinLines("@@ -9 +9 @@", "-"+strings.Repeat("0a1b2c3d", 8), "+"+strings.Repeat("4e5f6a7b", 8))},
 		{"one long line of base64", joinLines("@@ -9 +9 @@", "+"+strings.Repeat(keyLine1, 4))},
 		{"a certificate's start", joinLines("@@ -9,0 +9,2 @@", "+-----BEGIN CERTIFICATE-----", "+"+keyLine1)},
-		{"a certificate's end", joinLines("@@ -9,2 +9,3 @@ "+keyLine1, "+"+keyLine2, " "+keyTail, " -----END CERTIFICATE-----")},
+		{"a certificate's end after a blank line", joinLines("@@ -9,2 +9,3 @@", "+"+keyLine2, " ", " -----END CERTIFICATE-----")},
+		{"a PGP public key's start", joinLines("@@ -9,0 +9,4 @@", "+-----BEGIN PGP PUBLIC KEY BLOCK-----", "+Version: GnuPG v2", "+", "+"+keyLine1)},
+		{"a word above an END line in code", joinLines("@@ -9,2 +9,2 @@", " else", `+	end = "`+pemEnd+`"`)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -2,20 +2,34 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
+// keyLineStart is what can be before the base64 on a line of a key, after its
+// linePrefix: a comment marker, a concatenation's "+" and a quote.
+const keyLineStart = "\\s*(?:(?://+|#+|\\*|--?|;+)\\s*)?(?:\\+\\s+)?[\"'`]?"
+
 var (
 	// keyTextRE matches a line, after its linePrefix, that holds nothing but
-	// base64 (its first group), which may be a quoted string of a list or a
-	// concatenation. A PGP key's checksum starts with "=". It doesn't cover a
-	// line with a comment marker or other code around the base64.
-	keyTextRE = regexp.MustCompile("^\\s*(?:\\+\\s+)?[\"'`]?" + `(=?[A-Za-z0-9+/]+={0,2})(?:\\r)?(?:\\n)?` + "[\"'`]?" + `[\s+,;.)\]}\\]*$`)
+	// base64 (its first group), which may be commented out or a quoted
+	// string of a list or a concatenation, with escaped newlines in it. A PGP
+	// key's checksum starts with "=". It doesn't cover a line with any other
+	// text around the base64.
+	keyTextRE = regexp.MustCompile("^" + keyLineStart + `(=?[A-Za-z0-9+/]+={0,2}(?:(?:\\r)?\\n=?[A-Za-z0-9+/]+={0,2})*)(?:\\r)?(?:\\n)?` + "[\"'`]?" + `[\s+,;.)\]}\\]*$`)
+	// keyEndRE matches a private key's END line that is all its line holds,
+	// or the start of it, unlike one in code (end = "-----END …"). It has
+	// the linePrefix, which on its own takes the first "-" for a marker.
+	keyEndRE = regexp.MustCompile(linePrefix.String() + keyLineStart + pemEndRE.String())
 	// pemEdgeRE matches the first or last line of any PEM block, and which
 	// it is.
 	pemEdgeRE = regexp.MustCompile(`-----(BEGIN|END) [A-Z0-9 ]+-----`)
+	// blankRE matches a blank line, numbered or not, and armorHeaderRE a
+	// header between a PGP block's BEGIN line and its base64.
+	blankRE       = regexp.MustCompile(`^\s*(?:\d+\s+)?[+-]?\s*$`)
+	armorHeaderRE = regexp.MustCompile(`^\s*[A-Za-z-]+: `)
 
 	lowerRE = regexp.MustCompile(`[a-z]`)
 	upperRE = regexp.MustCompile(`[A-Z]`)
@@ -29,14 +43,18 @@ const (
 	maxKeyLine = 76
 )
 
-// keyText returns the base64 l holds if it holds nothing else, or "".
-func keyText(l string) string {
-	m := keyTextRE.FindStringSubmatch(l[len(linePrefix.FindString(l)):])
+// afterPrefix returns l without its linePrefix.
+func afterPrefix(l string) string { return l[len(linePrefix.FindString(l)):] }
+
+// keyText returns the lines of base64 l holds if it holds nothing else: one,
+// or more if they're joined by escaped newlines.
+func keyText(l string) []string {
+	m := keyTextRE.FindStringSubmatch(afterPrefix(l))
 	if m == nil {
-		return ""
+		return nil
 	}
 
-	return m[1]
+	return strings.Split(strings.ReplaceAll(m[1], `\r`, ""), `\n`)
 }
 
 // cutKeyEnd cuts a line that holds the end of a key's body and its END line in
@@ -44,7 +62,7 @@ func keyText(l string) string {
 // "" for any other line, such as code that holds only an END line.
 func cutKeyEnd(l string) (tail, end string) {
 	loc := pemEndRE.FindStringIndex(l)
-	if loc == nil || !strings.HasSuffix(l[:loc[0]], `\n`) || keyText(l[:loc[0]]) == "" {
+	if loc == nil || !strings.HasSuffix(l[:loc[0]], `\n`) || keyText(l[:loc[0]]) == nil {
 		return "", ""
 	}
 
@@ -65,45 +83,47 @@ func isFullKeyLine(text string) bool {
 //
 // A part is a run of lines of base64 that has a full line of a key's body, or
 // that a key's END line follows. A run next to the BEGIN or END line of
-// something else, such as a certificate, isn't one; the headers of a PGP
-// block, between its BEGIN line and the base64, hide it. Without those lines a
+// something else, such as a certificate, isn't one. Without those lines a
 // certificate's base64 can't be told from a key's, so it's masked too, and
 // every match is Generic. A key's short last line is missed when neither a
 // full line nor the END line is next to it.
 func maskKeyParts(lines []string, at []position) []Match {
 	var matches []Match
 
-	for i := 0; i < len(lines); {
-		start := i
-		full := false
-		var text strings.Builder
+	add := func(line int, text string) {
+		matches = append(matches, Match{
+			Kind:    privateKey,
+			File:    at[line].file,
+			ID:      id(text),
+			Line:    line,
+			Generic: true,
+		})
+	}
 
+	for i := 0; i < len(lines); {
 		// Git repeats a line from above the hunk in its header, and a line
-		// of a key can be the one it picks.
+		// of a key can be the one it picks. It may be from far above, so it
+		// says nothing about the lines below.
 		if header, ok := hunkheader.Parse(lines[i]); ok {
-			i++
-			t := keyText(header.After)
-			if !isFullKeyLine(t) {
-				continue
+			if text, certain := readKeyLine(header.After); certain {
+				lines[i] = strings.TrimSuffix(lines[i], header.After) + maskKeyLine(header.After)
+				add(i, text)
 			}
-			full = true
-			text.WriteString(t)
+			i++
+			continue
 		}
 
-		for ; i < len(lines) && (i == start || !at[i].boundary); i++ {
-			if tail, _ := cutKeyEnd(lines[i]); tail != "" {
-				full = true
-				text.WriteString(keyText(tail))
-				i++
-				break
-			}
+		start := i
+		certain := false
+		var run strings.Builder
 
-			t := keyText(lines[i])
-			if t == "" && (i == start || !isNoNewline(lines[i])) {
+		for ; i < len(lines) && (i == start || !at[i].boundary); i++ {
+			text, sure := readKeyLine(lines[i])
+			if text == "" && (i == start || !isNoNewline(lines[i])) {
 				break
 			}
-			full = full || isFullKeyLine(t)
-			text.WriteString(t)
+			certain = certain || sure
+			run.WriteString(text)
 		}
 
 		if i == start {
@@ -111,60 +131,76 @@ func maskKeyParts(lines []string, at []position) []Match {
 			continue
 		}
 
-		if !isKeyPart(lines, at, start, i, full) {
-			continue
+		if isKeyPart(lines, at, start, i, certain) {
+			for j := start; j < i; j++ {
+				lines[j] = maskKeyLine(lines[j])
+			}
+			add(start, run.String())
 		}
-
-		for j := start; j < i; j++ {
-			lines[j] = maskKeyLine(lines[j])
-		}
-		matches = append(matches, Match{
-			Kind:    privateKey,
-			File:    at[start].file,
-			ID:      id(text.String()),
-			Line:    start,
-			Generic: true,
-		})
 	}
 
 	return matches
 }
 
-// isKeyPart reports whether the run of base64 in lines[start:end] is part of
-// a private key (see maskKeyParts). full says whether it has a full line of
-// a key's body, or ends in one string with the key's END line.
-func isKeyPart(lines []string, at []position, start, end int, full bool) bool {
-	if start > 0 && !at[start].boundary {
-		if m := pemEdgeRE.FindStringSubmatch(lines[start-1]); m != nil && m[1] == "BEGIN" {
-			return false
-		}
+// readKeyLine returns the base64 on l, or "" if l can't be a line of a key's
+// body, and whether l is certain enough to be one on its own: it has a full
+// line of it, or its end and the END line in one string.
+func readKeyLine(l string) (string, bool) {
+	tail, _ := cutKeyEnd(l)
+	if tail != "" {
+		l = tail
 	}
+	text := keyText(l)
 
-	if end < len(lines) && !at[end].boundary {
-		if pemEndRE.MatchString(lines[end]) {
-			return true
-		}
-		if m := pemEdgeRE.FindStringSubmatch(lines[end]); m != nil && m[1] == "END" {
-			return false
-		}
-	}
-
-	return full
+	return strings.Join(text, ""), tail != "" || slices.ContainsFunc(text, isFullKeyLine)
 }
 
-// maskKeyLine is maskBody for a line of a run, which may also be a hunk's
-// header (only the text after its ranges is masked) or git's no newline line
-// (kept), or end with the key's END line (kept too).
+// isKeyPart reports whether the run of base64 in lines[start:end] is part of
+// a private key (see maskKeyParts). certain says whether one of its lines is
+// certain enough on its own (see readKeyLine).
+func isKeyPart(lines []string, at []position, start, end int, certain bool) bool {
+	first := start
+	for first > 0 && !at[first].boundary && (blankRE.MatchString(lines[first-1]) || armorHeaderRE.MatchString(afterPrefix(lines[first-1]))) {
+		first--
+	}
+	if first > 0 && !at[first].boundary {
+		if m := pemEdgeRE.FindStringSubmatch(lines[first-1]); m != nil && m[1] == "BEGIN" {
+			return false
+		}
+	}
+
+	for end < len(lines) && !at[end].boundary && blankRE.MatchString(lines[end]) {
+		end++
+	}
+	if end < len(lines) && !at[end].boundary {
+		if keyEndRE.MatchString(lines[end]) {
+			return true
+		}
+		if m := pemEdgeRE.FindStringSubmatch(lines[end]); m != nil && m[1] == "END" && !pemEndRE.MatchString(lines[end]) {
+			return false
+		}
+	}
+
+	return certain
+}
+
+// maskKeyLine masks the base64 on a line of a run, or in the text of a hunk's
+// header. Git's no newline line, the key's END line and escaped newlines stay.
 func maskKeyLine(l string) string {
 	if isNoNewline(l) {
 		return l
 	}
-	if tail, end := cutKeyEnd(l); tail != "" {
-		return maskBody(tail) + end
-	}
-	if header, ok := hunkheader.Parse(l); ok {
-		return strings.TrimSuffix(l, header.After) + maskBody(header.After)
+
+	body, end := cutKeyEnd(l)
+	if body == "" {
+		body = l
 	}
 
-	return maskBody(l)
+	// Apart, or the "n" of an escaped newline would count as base64.
+	parts := strings.Split(body, `\n`)
+	for i, part := range parts {
+		parts[i] = maskBody(part)
+	}
+
+	return strings.Join(parts, `\n`) + end
 }

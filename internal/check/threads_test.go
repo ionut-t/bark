@@ -768,12 +768,12 @@ func TestApplyThreadsEvidenceWithMaskedSecret(t *testing.T) {
 
 	// A long file is masked in parts. Where the part shown starts after a
 	// private key does, the key's lines are masked if they look like a
-	// key's on their own; commented out, they're masked only in the whole
-	// file.
-	commented := strings.ReplaceAll(pem, "\n0", "\n// 0")
+	// key's on their own; with other text around them, they're masked only
+	// in the whole file.
+	quoted := strings.ReplaceAll(pem, "\n0", "\n> 0")
 	for _, tt := range []struct{ name, pem, evidence string }{
 		{"private key that starts before the lines shown", pem, "[REDACTED:private-key]"},
-		{"commented private key that starts before the lines shown", commented, fmt.Sprintf("// %064d", 60)},
+		{"private key with text around it that starts before the lines shown", quoted, fmt.Sprintf("> %064d", 60)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

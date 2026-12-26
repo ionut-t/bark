@@ -246,7 +246,7 @@ func maskPattern(l string, p pattern, m Match, matches *[]Match) string {
 // the key goes into its ID, not the diff markers or line numbers around it,
 // so the key has the same ID in a diff and in a file.
 func writeKey(b *strings.Builder, l string) {
-	l = l[len(linePrefix.FindString(l)):]
+	l = afterPrefix(l)
 	for _, run := range pemBodyRE.FindAllString(l, -1) {
 		b.WriteString(run)
 	}
