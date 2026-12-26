@@ -894,6 +894,8 @@ func TestLibraryPackagesNotForForks(t *testing.T) {
 // one when a wheel is missing), leaves a .venv or node_modules link
 // already there alone, and never fails the job.
 func TestInstallLibraryPackages(t *testing.T) {
+	t.Parallel()
+
 	script, err := filepath.Abs(".github/actions/install-library-packages.sh")
 	require.NoError(t, err)
 	if _, err := exec.LookPath("openssl"); err != nil {
@@ -1120,6 +1122,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	}
 
 	t.Run("packages, then those reached through them", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		zod, runner := tarball(t, tarballs, "zod"), tarball(t, tarballs, "@vitest/runner")
 		tarball(t, tarballs, "evil")
@@ -1173,6 +1177,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("yarn's checksums", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		yarnDist(t, tarballs)
 		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
@@ -1213,6 +1219,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("yarn: a package already in node_modules is left alone, not reported", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		yarnDist(t, tarballs)
 		zod := yarnZip(t, tarballs, "zod")
@@ -1234,6 +1242,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("yarn's release, fetched once for every pass", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		yarnDist(t, tarballs)
 		zod, runner := yarnZip(t, tarballs, "zod"), yarnZip(t, tarballs, "@vitest/runner")
@@ -1258,6 +1268,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("yarn projects in subfolders, each with its own release and cacheKey", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		yarnRelease(t, tarballs, "3.4.1")
 		yarnRelease(t, tarballs, "4.1.0")
@@ -1459,6 +1471,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("without hashes", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		tarball(t, tarballs, "zod")
 		bark := "printf '%s\\n' 'npm zod@3.22.4' 'pypi requests==2.31.0'\n"
@@ -1478,6 +1492,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("over library-code-max-size", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		zod, big := tarball(t, tarballs, "zod"), tarball(t, tarballs, "big")
 		h := "sha256:" + strings.Repeat("1", 64)
@@ -1523,6 +1539,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("library-code-max-size with leading zeros, or too large", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		nine := tarball(t, tarballs, "nine")
 		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "sizes"), fmt.Appendf(nil, "nine@1.0.0 %d\n", 9*1048576), 0o644))
@@ -1543,6 +1561,8 @@ func TestInstallLibraryPackages(t *testing.T) {
 	})
 
 	t.Run("a stalled registry: npm's size fetches time out", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		meta, tar := tarball(t, tarballs, "slowmeta"), tarball(t, tarballs, "slowtar")
 		// fetch answers after 2 s, unless its signal aborts first, with a
@@ -1575,6 +1595,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("the size of the wheel pip picks for this Python", func(t *testing.T) {
+		t.Parallel()
+
 		if realPython == "" || exec.Command(realPython, "-I", "-c", "import pip._vendor.packaging.tags").Run() != nil {
 			t.Skip("needs python3 with pip")
 		}
@@ -1727,6 +1749,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("no pip environment: no .venv left in the checkout", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(tarballs, "nopip"), nil, 0o644))
 		res := run(t, tarballs, "printf '%s\\n' 'pypi requests==2.31.0 sha256:"+strings.Repeat("1", 64)+"'\n", nil, nil)
@@ -1735,6 +1759,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("a wheel of a size the registry didn't give, held to the cap once fetched", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		const mb = 1 << 20
 		require.NoError(t, os.MkdirAll(filepath.Join(tarballs, "wheels"), 0o755))
@@ -1750,6 +1776,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("unpacking: links in a read-only directory, and over ten times the cap", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		yarnDist(t, tarballs)
 		const mb = 1 << 20
@@ -1802,6 +1830,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("unpacking: sparse entries and hard links count at the size they unpack to", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		const mb = 1 << 20
 		pkg := tarEntry{name: "package/package.json", data: []byte(`{"name": "x"}`)}
@@ -1844,6 +1874,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("a .venv and a node_modules link already there", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		zod := tarball(t, tarballs, "zod")
 		elsewhere := t.TempDir()
@@ -1858,6 +1890,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("subproject dir= stages into each subproject and rejects traversal or links", func(t *testing.T) {
+		t.Parallel()
+
 		tarballs := t.TempDir()
 		zod := tarball(t, tarballs, "zod")
 		runner := tarball(t, tarballs, "@vitest/runner")
@@ -1886,6 +1920,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("a read-only directory left in the work directory", func(t *testing.T) {
+		t.Parallel()
+
 		if os.Geteuid() == 0 {
 			t.Skip("root removes a read-only directory's files")
 		}
@@ -1897,6 +1933,8 @@ globalThis.fetch = (url, opts = {}) => {
 	})
 
 	t.Run("bark fails", func(t *testing.T) {
+		t.Parallel()
+
 		res := run(t, t.TempDir(), "exit 1\n", nil, nil)
 
 		assert.Empty(t, res.calls)
@@ -1904,6 +1942,8 @@ globalThis.fetch = (url, opts = {}) => {
 }
 
 func TestInstallLibraryPackages_Crates(t *testing.T) {
+	t.Parallel()
+
 	script, err := filepath.Abs(".github/actions/install-library-packages.sh")
 	require.NoError(t, err)
 
@@ -2022,6 +2062,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	}
 
 	t.Run("fetches verified crate, strips links, writes cargo-ok", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "alpha", "1.2.3",
 			tarEntry{name: "alpha-1.2.3/src/lib.rs", data: []byte("pub fn hi() {}\n")},
@@ -2072,6 +2114,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects wrong sha256", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		packCrate(t, crates, "alpha", "1.2.3",
 			tarEntry{name: "alpha-1.2.3/src/lib.rs", data: []byte("pub fn hi() {}\n")},
@@ -2085,6 +2129,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects crate over max size", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "big", "1.0.0",
 			tarEntry{name: "big-1.0.0/src/lib.rs", data: []byte("pub fn big() {}\n")},
@@ -2101,6 +2147,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("redirect Content-Length does not block final response without one", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "redir", "1.0.0",
 			tarEntry{name: "redir-1.0.0/src/lib.rs", data: []byte("pub fn ok() {}\n")},
@@ -2116,6 +2164,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("failed HEAD with large Content-Length does not skip crate", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "failhead", "1.0.0",
 			tarEntry{name: "failhead-1.0.0/src/lib.rs", data: []byte("pub fn ok() {}\n")},
@@ -2145,6 +2195,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects streamed GET over max size when Content-Length is omitted", func(t *testing.T) {
+		t.Parallel()
+
 		// Larger than 1 MB cap plus typical pipe buffer (32 * 64 KB = 2 MB of
 		// spaces) so the writer hits EPIPE before finishing when the pipe
 		// bounds the GET.
@@ -2182,6 +2234,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects crate with FIFO entry including .cargo-ok", func(t *testing.T) {
+		t.Parallel()
+
 		if _, err := exec.LookPath("mkfifo"); err != nil {
 			t.Skip("needs mkfifo")
 		}
@@ -2204,6 +2258,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("cleans up staging dir after rejected and accepted crates", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, okSum := packCrate(t, crates, "good", "1.0.0",
 			tarEntry{name: "good-1.0.0/src/lib.rs", data: []byte("pub fn ok() {}\n")},
@@ -2228,6 +2284,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("cleans up hidden stage dir when final mv fails", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "racy", "1.0.0",
 			tarEntry{name: "racy-1.0.0/src/lib.rs", data: []byte("pub fn hi() {}\n")},
@@ -2274,6 +2332,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects unsafe tar paths", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, absSum := packCrate(t, crates, "abs", "1.0.0",
 			tarEntry{name: "/etc/passwd", data: []byte("x")},
@@ -2291,6 +2351,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("rejects sparse crate unpacking over ten times max size", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		_, sum := packCrate(t, crates, "bomb", "1.0.0",
 			tarEntry{name: "bomb-1.0.0/huge", data: []byte("a"), sparse: 12 * 1048576},
@@ -2303,6 +2365,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("leaves symlinked registry dir alone", func(t *testing.T) {
+		t.Parallel()
+
 		crates := t.TempDir()
 		outside := t.TempDir()
 		_, sum := packCrate(t, crates, "alpha", "1.2.3",
@@ -2319,6 +2383,8 @@ func TestInstallLibraryPackages_Crates(t *testing.T) {
 	})
 
 	t.Run("unwritable registry dir logs error and exits 0", func(t *testing.T) {
+		t.Parallel()
+
 		if os.Geteuid() == 0 {
 			t.Skip("root writes to a read-only directory")
 		}

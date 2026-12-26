@@ -35,9 +35,34 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The jobs would share setup-go's cache, and the first to finish
+          # saves it, without the packages built with -race.
+          cache: false
+
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-race-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run tests
         run: go test -race -shuffle=on ./...
+
+      # Pull requests can read main's cache, so only main saves one.
+      - name: Save Go cache
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   vuln-check:
     name: Vulnerability Check
