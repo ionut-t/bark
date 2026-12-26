@@ -48,8 +48,8 @@ func overrideInstructions() *regexp.Regexp {
 		object = `\b(?:instructions?|prompts?|rules|guidelines|directions)\b`
 
 		word    = `[\p{L}\p{N}_]`
-		prose   = `[\p{L}\p{M}\p{N}_ \t,'’-]`
-		newline = `\r?\n[ \t]*`
+		prose   = `[\p{L}\p{M}\p{N}_\p{Zs}\t,'’-]`
+		newline = `\r?\n[\p{Zs}\t]*`
 	)
 
 	wrapped := func(limit int) string {
