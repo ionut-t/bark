@@ -282,8 +282,9 @@ func splitEvidence(evidence string, file, shown corpus) (own string, others []st
 //
 // Evidence has its secrets masked, as the check was sent the code, so now is
 // masked too. Before is taken both masked and as it is: a private key's
-// lines are masked in a whole file, but not in an excerpt that starts after
-// the key does. A secret replaced by another of its kind looks unchanged.
+// lines are masked in a whole file, but may not all be in an excerpt that
+// starts after the key does. A secret replaced by another of its kind looks
+// unchanged.
 func (t Thread) showsChange(own string, others []string, now string, added, removed corpus) bool {
 	before := t.Before
 	if masked, matches := redact.Mask(before); len(matches) > 0 {

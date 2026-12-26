@@ -766,20 +766,27 @@ func TestApplyThreadsEvidenceWithMaskedSecret(t *testing.T) {
 		})
 	}
 
-	// A long file is masked in parts, so the lines of a private key that
-	// starts before the part shown aren't masked there, but are in the
-	// whole file.
-	t.Run("private key that starts before the lines shown", func(t *testing.T) {
-		t.Parallel()
+	// A long file is masked in parts. Where the part shown starts after a
+	// private key does, the key's lines are masked if they look like a
+	// key's on their own; commented out, they're masked only in the whole
+	// file.
+	commented := strings.ReplaceAll(pem, "\n0", "\n// 0")
+	for _, tt := range []struct{ name, pem, evidence string }{
+		{"private key that starts before the lines shown", pem, "[REDACTED:private-key]"},
+		{"commented private key that starts before the lines shown", commented, fmt.Sprintf("// %064d", 60)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		thread := nilMapThread()
-		thread.Before = pem + strings.Repeat("\n", wholeFileLines) + beforeA
-		thread.Line, thread.EndLine = 200, 200
-		in := threadInput(thread)
-		in.Files["a.go"] = pem + strings.Repeat("\n", wholeFileLines) + fixedA
+			thread := nilMapThread()
+			thread.Before = tt.pem + strings.Repeat("\n", wholeFileLines) + beforeA
+			thread.Line, thread.EndLine = 200, 200
+			in := threadInput(thread)
+			in.Files["a.go"] = tt.pem + strings.Repeat("\n", wholeFileLines) + fixedA
 
-		assertFixed(t, in, nil, fmt.Sprintf("%064d", 60), alreadyThere)
-	})
+			assertFixed(t, in, nil, tt.evidence, alreadyThere)
+		})
+	}
 }
 
 // A line the diff adds may hold code that was already there: code is new

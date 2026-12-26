@@ -9,9 +9,11 @@
 package redact
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -29,8 +31,8 @@ type Match struct {
 	// counting from 0.
 	Line int
 	// Generic is set for a secret found by its name and how random it
-	// looks rather than its format: masked, but not certain enough to
-	// report as a finding.
+	// looks rather than its format, or a part of a private key without its
+	// BEGIN line: masked, but not certain enough to report as a finding.
 	Generic bool
 }
 
@@ -132,7 +134,8 @@ var (
 const maxPEMLines = 120
 
 // Mask returns s with every secret it finds replaced by a placeholder, and
-// the secrets it found (a private key once, however many lines it spans).
+// the secrets it found (a private key once for each hunk it's in, however
+// many lines it spans).
 func Mask(s string) (string, []Match) {
 	if s == "" {
 		return s, nil
@@ -157,7 +160,8 @@ func Mask(s string) (string, []Match) {
 		file := at[i].file
 		if pem != nil && at[i].boundary {
 			// At a new file or hunk, the key ended without an END line (a
-			// diff cut short, say).
+			// diff cut short, say). maskKeyParts looks for more of it in
+			// the next hunk.
 			endPEM()
 		}
 
@@ -191,15 +195,24 @@ func Mask(s string) (string, []Match) {
 				l = l[:loc[0]] + placeholder(privateKey)
 			}
 		}
-
-		for _, p := range patterns {
-			l = maskPattern(l, p, Match{Kind: p.kind, File: file, Line: i}, &matches)
-		}
 		lines[i] = l
 	}
 	if pem != nil {
 		endPEM()
 	}
+
+	// Before the patterns, which could mask a piece of a line of a key.
+	matches = append(matches, maskKeyParts(lines, at)...)
+
+	for i, l := range lines {
+		for _, p := range patterns {
+			l = maskPattern(l, p, Match{Kind: p.kind, File: at[i].file, Line: i}, &matches)
+		}
+		lines[i] = l
+	}
+	// In the order they're in the text, not the order they were looked for.
+	slices.SortStableFunc(matches, func(a, b Match) int { return cmp.Compare(a.Line, b.Line) })
+
 	// After Bark's own rules, so a secret both find keeps Bark's name.
 	maskBetterleaks(lines, at, &matches)
 	return strings.Join(lines, "\n"), matches
