@@ -1,13 +1,25 @@
 name: Bark AI Code Review
 
+# Reviews run when a pull request is opened or reopened, and on every push
+# to it.
+#
+# Two labels start a review, which then removes them so they can be added
+# again: "bark: review" reviews what's new since Bark's last review, and
+# "bark: full review" the whole pull request. (With inline comments off, both
+# review all of it.) No other label starts anything; "bark: as <name>" only
+# picks the reviewer for the pull request's later reviews.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
 
 jobs:
   review:
     name: AI Code Review
     runs-on: ubuntu-latest
+    if: >-
+      github.event.action != 'labeled'
+      || github.event.label.name == 'bark: review'
+      || github.event.label.name == 'bark: full review'
     permissions:
       # Only for resolving the threads of findings Bark's check finds fixed
       # (resolve-fixed, on by default with inline comments): GitHub refuses
@@ -38,14 +50,26 @@ jobs:
           # last review was made at. Set BARK_INLINE_COMMENTS to false to post
           # one comment with the whole review instead.
           inline-comments: ${{ vars.BARK_INLINE_COMMENTS || 'true' }}
-          # Review the whole pull request on every run, not only the new commits.
-          # full-review: true
+          # Set to true to review the whole pull request on every run.
+          full-review: "${{ github.event.label.name == 'bark: full review' }}"
           # Leave the threads of findings fixed since open instead of
           # resolving them (then the job needs only contents: read).
           # resolve-fixed: false
           # Fail the job when the review keeps a finding of this severity or
           # higher (critical, high, medium or low), after posting it. With
-          # inline comments, only new commits are reviewed: add full-review
-          # to fail on every unfixed issue each run.
+          # inline comments, only new commits are reviewed: set full-review
+          # to true to fail on every unfixed issue each run.
           # fail-on: high
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove review label
+        # Runs even if the review failed, so adding the label again retries.
+        if: always() && github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL" ||
+            echo "::warning::Couldn't remove the \"$LABEL\" label. Remove it by hand before adding it again."
