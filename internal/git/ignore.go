@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // IgnoreFileName is the file at a repository's root that lists paths Bark
@@ -154,21 +155,36 @@ func patternGlobs(p string) []string {
 }
 
 // globRegexp compiles a pathspec glob into a regexp matching the same
-// repository-relative paths.
+// repository-relative paths. Git reads a longer run of stars as "**".
+//
+// Not covered: git matches bytes, so its "?" is one byte of a non-ASCII
+// character, and here it's the whole character.
 func globRegexp(glob string) (*regexp.Regexp, error) {
 	var b strings.Builder
-	b.WriteString("^")
+	// Paths can contain newlines, so "." has to match them.
+	b.WriteString("(?s)^")
+
+	// Git compares the literal text before the first wildcard on its own,
+	// so stars right after it count as starting a segment too.
+	firstWildcard := strings.IndexAny(glob, `*?[\`)
+
 	for i := 0; i < len(glob); i++ {
-		atSegmentStart := i == 0 || glob[i-1] == '/'
 		switch c := glob[i]; {
-		case atSegmentStart && strings.HasPrefix(glob[i:], "**/"):
-			b.WriteString("(?:.*/)?")
-			i += 2
-		case atSegmentStart && glob[i:] == "**":
-			b.WriteString(".*")
-			i++
 		case c == '*':
-			b.WriteString("[^/]*")
+			atSegmentStart := i == firstWildcard || glob[i-1] == '/'
+			rest := strings.TrimLeft(glob[i:], "*")
+			stars := len(glob) - i - len(rest)
+			i += stars - 1
+
+			switch {
+			case atSegmentStart && stars > 1 && strings.HasPrefix(rest, "/"):
+				b.WriteString("(?:.*/)?")
+				i++
+			case atSegmentStart && stars > 1 && (rest == "" || strings.HasPrefix(rest, `\/`)):
+				b.WriteString(".*")
+			default:
+				b.WriteString("[^/]*")
+			}
 		case c == '?':
 			b.WriteString("[^/]")
 		case c == '\\' && i+1 < len(glob):
@@ -190,7 +206,14 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 }
 
 // bracket converts the character class at the start of s and returns it
-// and how many bytes of s it used.
+// and how many bytes of s it used. It takes only plain ASCII characters and
+// ranges: git also reads "[:alpha:]" and backslash escapes in a class, and
+// matches the bytes of other characters one by one. A pattern read
+// differently here could get past the check for protectedPaths, so those are
+// errors.
+//
+// Not covered: a range that spans "/", such as [+-9], matches it here but
+// not in git.
 func bracket(s string) (string, int, error) {
 	i := 1
 	negate := i < len(s) && (s[i] == '!' || s[i] == '^')
@@ -209,13 +232,19 @@ func bracket(s string) (string, int, error) {
 		return "", 0, errors.New("unclosed [")
 	}
 
+	class := s[start:i]
+	if strings.ContainsFunc(class, func(r rune) bool { return r == '[' || r == '\\' || r > unicode.MaxASCII }) {
+		return "", 0, errors.New("a character class can hold only ASCII characters and ranges, without '[' or '\\'")
+	}
+
 	var b strings.Builder
 	b.WriteString("[")
 	if negate {
 		b.WriteString("^/")
 	}
-	for _, r := range s[start:i] {
-		if r == '\\' || r == '[' || r == ']' || r == '^' {
+	for j, r := range class {
+		// A leading '-' is a literal, not a range from the "/" above.
+		if r == ']' || r == '^' || (r == '-' && j == 0) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
