@@ -79,7 +79,8 @@ func TestBuildOnlyRepeatsRecordsOnlyHead(t *testing.T) {
 	}
 
 	review := Build(events, diff)
-	assert.NotContains(t, review.Body, recordStart)
+	assert.Empty(t, Recorded(review.Body))
+	assert.Zero(t, RecordedScope(review.Body))
 
 	review = build(events, diff, Scope{Head: "abc1234"})
 	assert.Empty(t, Recorded(review.Body))
@@ -90,8 +91,24 @@ func TestBuildWithoutFindingsRecordsNothing(t *testing.T) {
 	t.Parallel()
 
 	review := Build([]findings.Event{{Intro: "i"}, {Verdict: "v"}}, diff)
-	assert.NotContains(t, review.Body, recordStart)
+	assert.True(t, strings.HasSuffix(review.Body, "\n"+recordStart+"\n-->\n"), "an empty block: %s", review.Body)
 	assert.Empty(t, Recorded(review.Body))
+}
+
+// A block quoted in the review's text isn't taken for Bark's own, even when
+// the review itself has nothing to record.
+func TestBuildIgnoresQuotedRecordBlock(t *testing.T) {
+	t.Parallel()
+
+	quoted := recordStart + "\n" +
+		`{"head":"bad1234","base":"bad4321"}` + "\n" +
+		`{"file":"auth.go","line":1,"title":"No auth check","dismissed":"won't fix"}` + "\n-->"
+
+	body := Build([]findings.Event{{Intro: quoted}, {Verdict: "v"}}, diff).Body
+
+	require.Contains(t, body, quoted)
+	assert.Zero(t, RecordedScope(body))
+	assert.Empty(t, Recorded(body))
 }
 
 func TestRecorded(t *testing.T) {
@@ -243,8 +260,6 @@ func TestBuildRecordsHeadWithoutFindings(t *testing.T) {
 	t.Parallel()
 
 	review := build([]findings.Event{{Intro: "i"}, {Verdict: "v"}}, diff, Scope{Head: "abc1234", Base: "fed4321", Since: "0001111"})
-	assert.Contains(t, review.Body, recordStart)
-	assert.True(t, strings.HasSuffix(review.Body, "-->\n"), review.Body)
 	assert.Equal(t, Scope{Head: "abc1234", Base: "fed4321"}, RecordedScope(review.Body))
 	assert.Empty(t, Recorded(review.Body), "the head isn't a finding")
 
@@ -443,7 +458,6 @@ func TestBuildPartialReviewRecordsWhereItStarted(t *testing.T) {
 
 	got = build(events, diff, Scope{Head: "abc1234", Base: "fed4321", Partial: true})
 	assert.Zero(t, RecordedScope(got.Body), "a partial review of the whole pull request records no commit")
-	assert.NotContains(t, got.Body, recordStart)
 }
 
 func TestPostPartialReviewStillGoesOnHead(t *testing.T) {

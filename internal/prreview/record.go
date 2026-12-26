@@ -51,7 +51,9 @@ type reviewedCommits struct {
 
 // record renders the hidden block for every finding in events, posted or
 // doubted, one JSON object per line, and the commits of scope the next
-// review can start from, if any. It's empty without either.
+// review can start from, if any. Without either the block is still written,
+// empty: recordBlock reads the last one in the body, which would otherwise
+// be one the review's text quotes from the change.
 //
 // Findings set aside as repeats of a point raised before, or of a
 // dismissed one, are left out: that point is already recorded (and its
@@ -62,20 +64,20 @@ type reviewedCommits struct {
 // records what's new (see said).
 func record(events []findings.Event, scope Scope) string {
 	var b strings.Builder
+	b.WriteString(recordStart + "\n")
+
 	if head := scope.recordedHead(); head != "" {
 		line, _ := json.Marshal(reviewedCommits{Head: head, Base: scope.Base, StartOver: scope.StartOver})
-		b.WriteString(recordStart + "\n")
 		b.Write(line)
 		b.WriteByte('\n')
 	}
+
 	for _, e := range events {
 		f := e.Finding
 		if f == nil || f.RaisedBefore != "" || f.Dismissed != "" || f.Replied {
 			continue
 		}
-		if b.Len() == 0 {
-			b.WriteString(recordStart + "\n")
-		}
+
 		// json.Marshal escapes < and >, so no title or body can end the
 		// comment early.
 		r := recorded{
@@ -92,17 +94,17 @@ func record(events []findings.Event, scope Scope) string {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
-	if b.Len() > 0 {
-		b.WriteString("-->\n")
-	}
+
+	b.WriteString("-->\n")
 	return b.String()
 }
 
 // recordBlock returns the hidden block of a review body Bark posted, or ""
 // if it has none.
 func recordBlock(body string) string {
-	// The block is the last thing in the body; a finding shown above it
-	// could quote recordStart.
+	// The block is the last thing in the body; the text above it could
+	// quote recordStart. Reviews posted before record always wrote the block
+	// may lack it, so for those a quoted one is still read.
 	_, after, ok := strings.CutLast(body, recordStart)
 	if !ok {
 		return ""
