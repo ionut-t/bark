@@ -197,9 +197,10 @@ inputs:
       from the pull request's own checkout, so it could set its own bar.
 
       A later review that doesn't approve dismisses Bark's earlier
-      approvals. Pushes don't run Bark, so to drop an approval on every
-      push, turn on "Dismiss stale pull request approvals when new commits
-      are pushed" in the branch's ruleset.
+      approvals. Until then they stand, even after a push with code Bark
+      hasn't reviewed. To drop them on every push, turn on "Dismiss stale
+      pull request approvals when new commits are pushed" in the branch's
+      ruleset.
 
       GitHub only lets GitHub Actions approve when the repository (or
       organization) allows it: Settings → Actions → General → "Allow

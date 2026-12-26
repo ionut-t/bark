@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rhysd/actionlint"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
@@ -134,4 +135,289 @@ func TestActionTemplatePermissions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only two labels start a review: "bark: review" and "bark: full review".
+//
+// The conditions are parsed with actionlint's parser and evaluated by
+// evalNode, which models only what the templates use. So this doesn't prove
+// that GitHub evaluates them the same way, or that the label is really
+// removed: only a run on a real pull request does.
+func TestActionTemplateTriggers(t *testing.T) {
+	t.Parallel()
+
+	const (
+		review   = "review"
+		describe = "pr-description"
+	)
+
+	type event struct {
+		name          string
+		action, label string
+		describeFails bool
+	}
+
+	opened := event{name: "opened", action: "opened"}
+	openedDescribeFails := event{name: "opened, description fails", action: "opened", describeFails: true}
+	synchronize := event{name: "synchronize", action: "synchronize"}
+	reopened := event{name: "reopened", action: "reopened"}
+
+	labeled := func(label string) event {
+		return event{name: "labeled " + label, action: "labeled", label: label}
+	}
+
+	events := []event{
+		opened,
+		openedDescribeFails,
+		synchronize,
+		reopened,
+		labeled("bark: review"),
+		labeled("bark: full review"),
+		labeled("bark: describe"),
+		labeled("bark: as Yoda"),
+		labeled("Reviewed by Yoda"),
+		labeled("bug"),
+	}
+
+	// The jobs each event runs; an event that isn't listed runs none.
+	tests := []struct {
+		name string
+		tmpl string
+		want map[string][]string
+	}{
+		{
+			name: "review",
+			tmpl: GetDefaultReviewActionTemplate(),
+			want: map[string][]string{
+				opened.name:                 {review},
+				openedDescribeFails.name:    {review},
+				synchronize.name:            {review},
+				reopened.name:               {review},
+				"labeled bark: review":      {review},
+				"labeled bark: full review": {review},
+			},
+		},
+		{
+			name: "pr-description",
+			tmpl: GetDefaultPRDescriptionActionTemplate(),
+			want: map[string][]string{
+				opened.name:              {describe},
+				openedDescribeFails.name: {describe},
+				"labeled bark: describe": {describe},
+			},
+		},
+		{
+			name: "combined",
+			tmpl: GetDefaultCombinedActionTemplate(),
+			want: map[string][]string{
+				opened.name:                 {describe, review},
+				openedDescribeFails.name:    {describe},
+				synchronize.name:            {review},
+				reopened.name:               {review},
+				"labeled bark: review":      {review},
+				"labeled bark: full review": {review},
+				"labeled bark: describe":    {describe},
+			},
+		},
+	}
+	for _, tt := range tests {
+		for _, ev := range events {
+			t.Run(tt.name+"/"+ev.name, func(t *testing.T) {
+				t.Parallel()
+
+				var wf triggerWorkflow
+				require.NoError(t, yaml.Unmarshal([]byte(tt.tmpl), &wf))
+
+				payload := map[string]any{"action": ev.action}
+				if ev.label != "" {
+					payload["label"] = map[string]any{"name": ev.label}
+				}
+
+				needs := map[string]any{}
+				vars := map[string]any{
+					"github": map[string]any{"event": payload},
+					"needs":  needs,
+				}
+
+				var ran []string
+				// The description job first: the review can need its result.
+				for _, name := range []string{describe, review} {
+					job, ok := wf.Jobs[name]
+					if !ok || !slices.Contains(wf.On.PullRequest.Types, ev.action) {
+						continue
+					}
+
+					needsMet := true
+					if job.Needs != "" {
+						result := needs[job.Needs].(map[string]any)["result"]
+						needsMet = result == "success"
+					}
+
+					result := "skipped"
+					if evalIf(t, job.If, vars, needsMet) {
+						ran = append(ran, name)
+						result = "success"
+						if name == describe && ev.describeFails {
+							result = "failure"
+						}
+					}
+					needs[name] = map[string]any{"result": result}
+				}
+				assert.Equal(t, tt.want[ev.name], ran)
+
+				for _, name := range ran {
+					steps := wf.Jobs[name].Steps
+					require.Len(t, steps, 2, "%s: the action, then the label's removal", name)
+
+					if name == review {
+						assert.Equal(t, ev.label == "bark: full review", evalValue(t, steps[0].With["full-review"], vars))
+					}
+
+					// Removed even after a failure, so adding it again retries.
+					remove := steps[1]
+					assert.Contains(t, remove.Run, `--remove-label "$LABEL"`)
+					for _, passed := range []bool{true, false} {
+						assert.Equal(t, ev.action == "labeled", evalIf(t, remove.If, vars, passed))
+					}
+					if ev.action == "labeled" {
+						assert.Equal(t, ev.label, evalValue(t, remove.Env["LABEL"], vars))
+					}
+				}
+			})
+		}
+	}
+}
+
+// triggerWorkflow is the part of a workflow that decides what an event runs.
+type triggerWorkflow struct {
+	On struct {
+		PullRequest struct {
+			Types []string `yaml:"types"`
+		} `yaml:"pull_request"`
+	} `yaml:"on"`
+	Jobs map[string]struct {
+		Needs string `yaml:"needs"`
+		If    string `yaml:"if"`
+		Steps []struct {
+			If   string            `yaml:"if"`
+			With map[string]string `yaml:"with"`
+			Env  map[string]string `yaml:"env"`
+			Run  string            `yaml:"run"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+// evalIf evaluates a job's or step's if. As on GitHub, one that doesn't call
+// always() also needs what came before it to have succeeded.
+func evalIf(t *testing.T, cond string, vars map[string]any, succeeded bool) bool {
+	t.Helper()
+
+	if cond == "" {
+		return succeeded
+	}
+
+	expr := parseExpr(t, cond)
+
+	always := false
+	actionlint.VisitExprNode(expr, func(node, _ actionlint.ExprNode, _ bool) {
+		if call, ok := node.(*actionlint.FuncCallNode); ok && call.Callee == "always" {
+			always = true
+		}
+	})
+
+	return evalBool(t, expr, vars) && (always || succeeded)
+}
+
+// evalValue evaluates a value that is one ${{ }} expression.
+func evalValue(t *testing.T, value string, vars map[string]any) any {
+	t.Helper()
+
+	expr, opened := strings.CutPrefix(value, "${{")
+	expr, closed := strings.CutSuffix(expr, "}}")
+	require.True(t, opened && closed, "%q isn't one expression", value)
+
+	return evalNode(t, parseExpr(t, expr), vars)
+}
+
+func parseExpr(t *testing.T, expr string) actionlint.ExprNode {
+	t.Helper()
+
+	// The lexer reads up to the }} that ends an expression.
+	node, err := actionlint.NewExprParser().Parse(actionlint.NewExprLexer(expr + "}}"))
+	if err != nil {
+		require.FailNow(t, "invalid expression", "%s: %s", expr, err.Message)
+	}
+
+	return node
+}
+
+func evalBool(t *testing.T, node actionlint.ExprNode, vars map[string]any) bool {
+	t.Helper()
+
+	value, ok := evalNode(t, node, vars).(bool)
+	require.True(t, ok, "not a boolean: %T", node)
+
+	return value
+}
+
+// evalNode evaluates the part of GitHub's expression language the templates
+// use: contexts, strings, ==, !=, &&, || on booleans, and always(). It fails
+// the test on anything else, rather than guess what GitHub does.
+func evalNode(t *testing.T, node actionlint.ExprNode, vars map[string]any) any {
+	t.Helper()
+
+	switch n := node.(type) {
+	case *actionlint.StringNode:
+		return n.Value
+
+	case *actionlint.VariableNode:
+		require.Contains(t, vars, n.Name, "unknown context")
+		return vars[n.Name]
+
+	case *actionlint.ObjectDerefNode:
+		// A property of something missing is null, as on GitHub.
+		object, _ := evalNode(t, n.Receiver, vars).(map[string]any)
+		return object[n.Property]
+
+	case *actionlint.FuncCallNode:
+		require.Equal(t, "always", n.Callee, "unsupported function")
+		return true
+
+	case *actionlint.LogicalOpNode:
+		left, right := evalBool(t, n.Left, vars), evalBool(t, n.Right, vars)
+		if n.Kind == actionlint.LogicalOpNodeKindAnd {
+			return left && right
+		}
+		return left || right
+
+	case *actionlint.CompareOpNode:
+		equal := equalStrings(t, evalNode(t, n.Left, vars), evalNode(t, n.Right, vars))
+		switch n.Kind {
+		case actionlint.CompareOpNodeKindEq:
+			return equal
+		case actionlint.CompareOpNodeKindNotEq:
+			return !equal
+		}
+	}
+
+	require.FailNow(t, "unsupported expression", "%T", node)
+	return nil
+}
+
+// equalStrings compares a context's value, null when it's missing, with a
+// non-empty string. GitHub ignores case.
+func equalStrings(t *testing.T, left, right any) bool {
+	t.Helper()
+
+	want, ok := right.(string)
+	require.True(t, ok && want != "", "the right side isn't a non-empty string: %v", right)
+
+	if left == nil {
+		return false
+	}
+
+	got, ok := left.(string)
+	require.True(t, ok, "the left side isn't a string: %v", left)
+
+	return strings.EqualFold(got, want)
 }
