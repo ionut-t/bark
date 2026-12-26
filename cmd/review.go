@@ -46,7 +46,7 @@ func reviewCmd(getCfg configFunc) *cobra.Command {
 	addEffortFlag(cmd)
 	addTimeoutFlag(cmd)
 	cmd.Flags().Bool("comment", false, "Post the review to the pull request, with findings as inline comments and fixes as suggestions (requires --pr; implies --structured)")
-	cmd.Flags().Bool("approve", false, "Post the review as an approval when it keeps no finding at or above --approve-below and no earlier point on the pull request may still be open (requires --comment)")
+	cmd.Flags().Bool("approve", false, "Post the review as an approval when it keeps no finding at or above --approve-below; a review of only the changes since the last one also needs no earlier finding still open at or above it, or whose severity Bark can't tell (requires --comment)")
 	cmd.Flags().String("approve-below", "", "With --approve, approve only when every finding is below this severity: "+strings.Join(config.Severities(), ", ")+" (default medium, so low findings are left as comments on the approval; a lower --fail-on wins)")
 	cmd.Flags().Bool("no-resolve", false, "With --comment, leave open the threads of Bark's earlier inline comments that its check finds fixed (by default Bark replies on each with the reason and resolves it)")
 	cmd.Flags().Bool("full", false, "Review the whole pull request, not only the changes since Bark's last posted review of it (requires --pr; matters with --comment)")
