@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.48.1](https://github.com/ionut-t/bark/compare/v2.48.0...v2.48.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **check:** prevent false thread resolution from unchanged code ([#426](https://github.com/ionut-t/bark/issues/426)) ([6df0904](https://github.com/ionut-t/bark/commit/6df0904a0c781d5800f6ef55eca4ab856eaaa3ed))
+* **genai:** reject incomplete Gemini responses ([#425](https://github.com/ionut-t/bark/issues/425)) ([dbf1384](https://github.com/ionut-t/bark/commit/dbf138491eb3f202ffb4a04ae37b0b9ccb180a5b))
+* **git:** keep .barkignore from hiding protected paths ([#434](https://github.com/ionut-t/bark/issues/434)) ([b285026](https://github.com/ionut-t/bark/commit/b28502607f70a5b106e58fcc1f1f602125ce42c2))
+* **prreview:** ignore untrusted thread resolutions ([#427](https://github.com/ionut-t/bark/issues/427)) ([63de40e](https://github.com/ionut-t/bark/commit/63de40e59a42cbbb54b75326525ddebd9b25239d))
+* **prreview:** trust only Bark's own reviews ([#429](https://github.com/ionut-t/bark/issues/429)) ([7a4b591](https://github.com/ionut-t/bark/commit/7a4b59193b0cf238ace9dbbe74ead21a8e61bcfd))
+* **redact:** mask secrets hidden by lookalike text ([#422](https://github.com/ionut-t/bark/issues/422)) ([a510e21](https://github.com/ionut-t/bark/commit/a510e2169fb7ab5f2a75d339192a886e57bece25))
+* **review:** ignore a findings block quoted in a review ([#436](https://github.com/ionut-t/bark/issues/436)) ([8efc942](https://github.com/ionut-t/bark/commit/8efc942f28760f3ccf4a03dbb1d6de769d7c529c))
+* **review:** keep injections from slipping past approval ([#428](https://github.com/ionut-t/bark/issues/428)) ([cbfdb28](https://github.com/ionut-t/bark/commit/cbfdb28c71731c52ef4a4ce638612f871f64c6ec))
+* **review:** limit a secret's dismissal to that secret ([#435](https://github.com/ionut-t/bark/issues/435)) ([5673da9](https://github.com/ionut-t/bark/commit/5673da94e367967b070120804c363bb5bf0008b4))
+* **templates:** start reviews only from review labels ([#433](https://github.com/ionut-t/bark/issues/433)) ([7879af1](https://github.com/ionut-t/bark/commit/7879af139270e3e2c9fe5550bc4df1c80425f4d0))
+* **tui:** handle key events correctly during asset list filtering ([#430](https://github.com/ionut-t/bark/issues/430)) ([39911d1](https://github.com/ionut-t/bark/commit/39911d1574a3a259b72abd187378cdfe04e41135))
+* **tui:** isolate prompt preview and guard hidden editor keys ([#431](https://github.com/ionut-t/bark/issues/431)) ([11b54f9](https://github.com/ionut-t/bark/commit/11b54f94366f1e4d5ea4e5f37285089fc25f1e78))
+
 ## [2.48.0](https://github.com/ionut-t/bark/compare/v2.47.0...v2.48.0) (2026-12-24)
 
 
