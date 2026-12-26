@@ -39,6 +39,12 @@ jobs:
           # saves it, without the packages built with -race.
           cache: false
 
+      # In the cache key, so main saves a new cache once a week, not on
+      # every change.
+      - name: Get the week
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Go cache
         id: go-cache
         uses: actions/cache/restore@v6
@@ -46,7 +52,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('**/*.go') }}
+          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ steps.week.outputs.week }}
           restore-keys: |
             go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-
             go-race-${{ runner.os }}-${{ runner.arch }}-
