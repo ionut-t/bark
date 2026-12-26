@@ -34,4 +34,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           LABEL: ${{ github.event.label.name }}
-        run: gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL" || true
+        run: |
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL" ||
+            echo "::warning::Couldn't remove the \"$LABEL\" label. Remove it by hand before adding it again."

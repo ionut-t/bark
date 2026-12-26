@@ -2,6 +2,9 @@ package templates
 
 import (
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -284,6 +287,51 @@ func TestActionTemplateTriggers(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// A label that can't be removed doesn't fail the job, but the run says so:
+// until someone removes it, adding it again does nothing.
+func TestActionTemplateLabelRemoval(t *testing.T) {
+	t.Parallel()
+
+	templates := map[string]string{
+		"review":         GetDefaultReviewActionTemplate(),
+		"pr-description": GetDefaultPRDescriptionActionTemplate(),
+		"combined":       GetDefaultCombinedActionTemplate(),
+	}
+	for name, tmpl := range templates {
+		var wf triggerWorkflow
+		require.NoError(t, yaml.Unmarshal([]byte(tmpl), &wf))
+
+		for jobName, job := range wf.Jobs {
+			for _, status := range []string{"0", "1"} {
+				t.Run(name+"/"+jobName+"/gh exits "+status, func(t *testing.T) {
+					t.Parallel()
+
+					bin := t.TempDir()
+					gh := "#!/usr/bin/env bash\nexit " + status + "\n"
+					require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755))
+
+					// -e, as GitHub runs a step's script.
+					cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", job.Steps[len(job.Steps)-1].Run)
+					cmd.Env = append(os.Environ(),
+						"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+						"LABEL=bark: review",
+						"PR_NUMBER=1",
+						"REPO=owner/repo",
+					)
+					out, err := cmd.Output()
+					require.NoError(t, err)
+
+					if status == "0" {
+						assert.Empty(t, string(out))
+						return
+					}
+					assert.Regexp(t, `^::warning::.*"bark: review"`, string(out))
+				})
+			}
 		}
 	}
 }
