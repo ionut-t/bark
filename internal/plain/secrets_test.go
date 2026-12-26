@@ -204,6 +204,16 @@ func TestSecretFindingsOfTheSameKind(t *testing.T) {
 			wantDismissed: secretTitle + " (`aws.go:2`)",
 		},
 		{
+			name:  "both on the line were raised, each on its own",
+			line:  key + " " + otherAWSKey,
+			prior: []findings.Finding{point(2, nil), point(4, nil)},
+		},
+		{
+			name:  "one on the line was raised, the other dismissed",
+			line:  key + " " + otherAWSKey,
+			prior: []findings.Finding{point(2, nil), point(4, dismiss)},
+		},
+		{
 			name:  "only doubted",
 			line:  key,
 			prior: []findings.Finding{point(2, doubt)},
@@ -213,15 +223,35 @@ func TestSecretFindingsOfTheSameKind(t *testing.T) {
 			line:        key,
 			prior:       []findings.Finding{point(2, dismiss)},
 			fileAt:      unreadable,
-			wantRaised:  secretTitle + " (`aws.go:2`)",
 			wantWarning: "commit is gone",
+		},
+		{
+			name:        "the raised point's file can't be read",
+			line:        key,
+			prior:       []findings.Finding{point(2, nil)},
+			fileAt:      unreadable,
+			wantWarning: "commit is gone",
+		},
+		{
+			name: "raised again since the point that can't be read",
+			line: key,
+			prior: []findings.Finding{
+				point(2, func(f *findings.Finding) { f.Commit = "gone" }),
+				point(3, nil),
+			},
+			fileAt: func(commit, path string) ([]byte, error) {
+				if commit == "gone" {
+					return unreadable(commit, path)
+				}
+				return secretFileAt(commit, path)
+			},
+			wantRaised: secretTitle + " (`aws.go:3`)",
 		},
 		{
 			name:        "no secret on the dismissed point's line",
 			line:        key,
 			prior:       []findings.Finding{point(1, dismiss)},
-			wantRaised:  secretTitle + " (`aws.go:1`)",
-			wantWarning: "still counts",
+			wantWarning: "no such secret on line 1",
 		},
 	}
 

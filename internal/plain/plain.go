@@ -334,11 +334,16 @@ func RunReview(opts ReviewOptions) error {
 		diff = prompt.NumberDiffLines(diff)
 	}
 	if structured && !opts.DryRun {
-		secrets = secretFindings(redact.Writer(os.Stderr), reviewDiff.WholeDiff(), hist.Findings, func(commit, path string) ([]byte, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-			defer cancel()
-			return reviewDiff.PRFileAt(ctx, commit, path)
-		})
+		// One timeout for all the files it reads.
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		secrets = secretFindings(redact.Writer(os.Stderr),
+			reviewDiff.WholeDiff(),
+			hist.Findings,
+			func(commit, path string) ([]byte, error) {
+				return reviewDiff.PRFileAt(ctx, commit, path)
+			})
+
+		cancel()
 	} else {
 		// No finding will show the ones the model isn't sent.
 		if warning := redact.LeftOutWarning(reviewDiff.WholeDiff(), reviewDiff.Diff); warning != "" {

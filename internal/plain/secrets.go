@@ -11,11 +11,10 @@ import (
 )
 
 // secretFindings returns Bark's own finding for each secret diff adds (see
-// redact.Findings). prior are the points raised before on the pull
-// request: a finding about the same secrets as one of them in its file is
-// marked raised before, or dismissed if that point was dismissed. fileAt
-// reads a file at the commit a point was raised on, to tell which secrets it
-// was about. w gets a warning when a dismissal is lost because it can't.
+// redact.Findings), marked if it repeats points in prior, those raised before
+// on the pull request (see markRepeat). fileAt reads a file at the commit a
+// point was raised on, to tell which secrets it was about. w gets a warning
+// when that fails and the finding counts as new.
 func secretFindings(w io.Writer, diff string, prior []findings.Finding, fileAt func(commit, path string) ([]byte, error)) []findings.Event {
 	events := redact.Findings(diff)
 	earlier := earlierSecrets{
@@ -28,14 +27,15 @@ func secretFindings(w io.Writer, diff string, prior []findings.Finding, fileAt f
 	return events
 }
 
-// markRepeat marks finding f raised before, or dismissed, if points in prior
-// with its file and title were about the same secrets: all of them, if its
-// line holds several. Unless it was dismissed, a point Bark resolved as fixed
-// isn't repeated (the secret is back, so f is new), nor is one Bark's check
-// doubted, which wasn't posted. If Bark can't tell which secret a point was
-// about, f counts as raised before, but never as dismissed.
+// markRepeat marks finding f dismissed if dismissed points in prior with its
+// file and title cover its secrets (every one, if its line holds several).
+// Otherwise it marks f raised before if a single undismissed point covers
+// them all. An undismissed point that Bark resolved as fixed (the secret is
+// back, so f is new) or its check doubted (it wasn't posted) doesn't count.
+// Neither does one whose secrets Bark can't tell: posting f again costs one
+// duplicate, as Bark can read the commit that one is posted on.
 func markRepeat(w io.Writer, f *findings.Finding, prior []findings.Finding, earlier earlierSecrets) {
-	var raised, dismissed []string
+	var dismissed []string
 	var raisedBy, dismissedBy, unknown *findings.Finding
 	var unknownErr error
 
@@ -48,19 +48,14 @@ func markRepeat(w io.Writer, f *findings.Finding, prior []findings.Finding, earl
 		}
 
 		ids, err := earlier.ids(p)
-		if err != nil {
-			// A dismissed one is worth the warning: its dismissal is lost.
-			if unknown == nil || p.Dismissed != "" || unknown.Dismissed == "" {
-				unknown, unknownErr = &p, err
+		switch {
+		case err != nil:
+			unknown, unknownErr = &p, err
+		case p.Dismissed == "":
+			if containsAll(ids, f.SecretIDs) {
+				raisedBy = &p
 			}
-			continue
-		}
-		if !slices.ContainsFunc(f.SecretIDs, func(id string) bool { return slices.Contains(ids, id) }) {
-			continue
-		}
-
-		raised, raisedBy = append(raised, ids...), &p
-		if p.Dismissed != "" {
+		case slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(f.SecretIDs, id) }):
 			dismissed = append(dismissed, ids...)
 			if dismissedBy == nil {
 				dismissedBy = &p
@@ -71,14 +66,11 @@ func markRepeat(w io.Writer, f *findings.Finding, prior []findings.Finding, earl
 	switch {
 	case dismissedBy != nil && containsAll(dismissed, f.SecretIDs):
 		f.Dismissed = pointName(*dismissedBy)
-	case raisedBy != nil && containsAll(raised, f.SecretIDs):
+	case raisedBy != nil:
 		f.RaisedBefore, f.Repeats = pointName(*raisedBy), raisedBy
 	case unknown != nil:
-		f.RaisedBefore, f.Repeats = pointName(*unknown), unknown
-		if unknown.Dismissed != "" {
-			_, _ = fmt.Fprintf(w, "bark: warning: couldn't tell whether the secret at %s:%d is the one dismissed at line %d, so it still counts: %v\n",
-				f.File, f.Line, unknown.Line, unknownErr)
-		}
+		_, _ = fmt.Fprintf(w, "bark: warning: couldn't tell whether the secret at %s:%d is the one raised before at line %d, so it counts as new: %v\n",
+			f.File, f.Line, unknown.Line, unknownErr)
 	}
 }
 

@@ -145,6 +145,41 @@ func TestHistoryDismissesOnlyTheCommentsFinding(t *testing.T) {
 	assert.Equal(t, "👎 from owner", got.Findings[1].Dismissed)
 }
 
+// A comment moved off its finding's lines could be either of two with its
+// title, so it dismisses neither: the point is recorded on its own.
+func TestMarkDismissedAmbiguousComment(t *testing.T) {
+	t.Parallel()
+
+	recorded := []findings.Finding{
+		{File: "a.go", Line: 2, Title: "Nil map"},
+		{File: "a.go", Line: 9, Title: "Nil map"},
+	}
+	got := markDismissed(recorded, []dismissedComment{
+		{comment: barkComment(101, 1, "a.go", 5, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+	}, "c1")
+
+	assert.Equal(t, []findings.Finding{
+		{File: "a.go", Line: 2, Title: "Nil map"},
+		{File: "a.go", Line: 9, Title: "Nil map"},
+		{File: "a.go", Line: 5, Title: "Nil map", Body: "x.", Dismissed: "👎 from owner", Commit: "c1"},
+	}, got)
+}
+
+// Two dismissed comments the review didn't record are two points, even with
+// one title.
+func TestMarkDismissedUnrecordedComments(t *testing.T) {
+	t.Parallel()
+
+	got := markDismissed(nil, []dismissedComment{
+		{comment: barkComment(101, 1, "a.go", 2, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+		{comment: barkComment(102, 1, "a.go", 9, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+	}, "c1")
+
+	require.Len(t, got, 2)
+	assert.Equal(t, 2, got[0].Line)
+	assert.Equal(t, 9, got[1].Line)
+}
+
 func TestWontFix(t *testing.T) {
 	t.Parallel()
 
