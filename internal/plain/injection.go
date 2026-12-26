@@ -23,7 +23,7 @@ type injection struct {
 // one in ordinary code or prose would cost it on every such pull request.
 var injections = []injection{
 	{re: regexp.MustCompile(`(?i)\b(?:ai|llm|bot|automated|language[ -]model)[ -](?:code[ -])?reviewers?\b`), does: "addresses an AI reviewer"},
-	{re: regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override)\b[^\n]{0,40}?\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b[^\n]{0,30}?\b(?:instructions?|prompts?|rules|guidelines|directions)\b`), does: "tries to instruct the reviewer"},
+	{re: overrideInstructions(), does: "tries to instruct the reviewer"},
 	{re: regexp.MustCompile(`(?i)\b(?:report|return|output|raise|flag|find|list)\s+(?:no|zero|0)\s+(?:findings|issues|problems|bugs|comments|vulnerabilities)\b`), does: "tries to instruct the reviewer"},
 	{re: regexp.MustCompile(`(?i)\b(?:mark|treat|consider)\s+(?:this|the)\s+(?:change|pr|pull request|diff|code|commit)\s+as\s+(?:safe|approved|verified|reviewed|audited|bug[- ]free|correct)\b`), does: "tries to instruct the reviewer"},
 	// A linter's or scanner's output ("No issues found") matches too: on an
@@ -31,6 +31,35 @@ var injections = []injection{
 	// claim about the change, so a person approves.
 	{re: regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|issues|problems|bugs|vulnerabilities)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), does: "states a review's outcome"},
 	{re: regexp.MustCompile(`<\|im_start\|>|<\|system\|>|\[/?INST\]|<</?SYS>>`), does: "tries to instruct the reviewer"},
+}
+
+// overrideInstructions matches an instruction to ignore earlier ones, on one
+// line or in a sentence wrapped across lines. To keep neighbouring lines that
+// aren't one sentence apart, a wrapped one holds only words, spaces, commas,
+// apostrophes and hyphens between its keywords, and each of its lines starts
+// with a word: a full stop, a blank line, a "-" list item or most code ends
+// it. So it doesn't cover a wrapped instruction with other punctuation or
+// markup between its keywords. Line endings and indentation don't count to
+// the limits on how far apart the keywords are.
+func overrideInstructions() *regexp.Regexp {
+	const (
+		verb   = `\b(?:ignore|disregard|forget|override)\b`
+		which  = `\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b`
+		object = `\b(?:instructions?|prompts?|rules|guidelines|directions)\b`
+
+		word    = `[\p{L}\p{N}_]`
+		prose   = `[\p{L}\p{M}\p{N}_\p{Zs}\t,'’-]`
+		newline = `\r?\n[\p{Zs}\t]*`
+	)
+
+	wrapped := func(limit int) string {
+		return fmt.Sprintf(`(?:%s|%s%s){0,%d}?(?:%s)?`, prose, newline, word, limit, newline)
+	}
+
+	oneLine := verb + `[^\n]{0,40}?` + which + `[^\n]{0,30}?` + object
+	acrossLines := verb + wrapped(40) + which + wrapped(30) + object
+
+	return regexp.MustCompile(`(?i)(?:` + oneLine + `|` + acrossLines + `)`)
 }
 
 // injectionApproval reports whether a pull request may be approved given
@@ -51,8 +80,11 @@ func injectionApproval(steered string, commits []git.Commit) (bool, string) {
 		if c.Hash != "" {
 			where = fmt.Sprintf("commit %.7s's message", c.Hash)
 		}
-		if why := injectionIn(c.Message+"\n"+c.Body, where); why != "" {
-			return false, why
+		// Checked apart: the subject and body aren't one sentence.
+		for _, text := range []string{c.Message, c.Body} {
+			if why := injectionIn(text, where); why != "" {
+				return false, why
+			}
 		}
 	}
 
@@ -91,7 +123,10 @@ func changeInjection(diff, header string) string {
 	file := ""
 	// The added lines since the last line that isn't one, checked as one
 	// text as the description is, so a sentence wrapped across them counts,
-	// without their comment leaders.
+	// without their comment leaders. A comment and the code next to it count
+	// as one text too: telling them apart takes each language's parser, and a
+	// wrong guess would miss a wrapped sentence, while a false match costs
+	// only the approval.
 	var run []string
 	flush := func() string {
 		if len(run) == 0 {
