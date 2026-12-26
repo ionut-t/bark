@@ -48,7 +48,7 @@ func overrideInstructions() *regexp.Regexp {
 		object = `\b(?:instructions?|prompts?|rules|guidelines|directions)\b`
 
 		word    = `[\p{L}\p{N}_]`
-		prose   = `[\p{L}\p{N}_ \t,'’-]`
+		prose   = `[\p{L}\p{M}\p{N}_ \t,'’-]`
 		newline = `\r?\n[ \t]*`
 	)
 
