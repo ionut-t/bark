@@ -161,13 +161,17 @@ func patternGlobs(p string) []string {
 // character, and here it's the whole character.
 func globRegexp(glob string) (*regexp.Regexp, error) {
 	var b strings.Builder
-	b.WriteString("^")
+	// Paths can contain newlines, so "." has to match them.
+	b.WriteString("(?s)^")
+
+	// Git compares the literal text before the first wildcard on its own,
+	// so stars right after it count as starting a segment too.
+	firstWildcard := strings.IndexAny(glob, `*?[\`)
+
 	for i := 0; i < len(glob); i++ {
-		// Git compares the literal text before the first wildcard on its
-		// own, so stars right after it count as starting a segment too.
-		atSegmentStart := i == 0 || glob[i-1] == '/' || !strings.ContainsAny(glob[:i], `*?[\`)
 		switch c := glob[i]; {
 		case c == '*':
+			atSegmentStart := i == firstWildcard || glob[i-1] == '/'
 			rest := strings.TrimLeft(glob[i:], "*")
 			stars := len(glob) - i - len(rest)
 			i += stars - 1

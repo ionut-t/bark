@@ -192,24 +192,93 @@ func TestParseIgnoreErrors(t *testing.T) {
 // the same files as the Go matcher used on pull request diffs.
 func TestIgnorePathspecsMatchGit(t *testing.T) {
 	file := strings.Join([]string{
-		"*.snap", "vendor/", "/gen.go", "docs/*.md", "docs/**/*.md",
-		"testdata/case?.[jt]son", "!*.lock", "\\#notes.txt",
-		"dash[!-z].txt", "range[a-c-e].txt", "close[]x].txt", "stars/***/x.txt", "all/***", "one***.txt",
-		"pre**/x.txt", "q?r**/x.txt", "esc/**\\/x.txt",
+		"*.snap",
+		"vendor/",
+		"/gen.go",
+		"docs/*.md",
+		"docs/**/*.md",
+		"testdata/case?.[jt]son",
+		"!*.lock",
+		"\\#notes.txt",
+
+		"dash[!-z].txt",
+		"range[a-c-e].txt",
+		"close[]x].txt",
+
+		"stars/***/x.txt",
+		"all/***",
+		"one***.txt",
+		"pre**/x.txt",
+		"q?r**/x.txt",
+		"esc/**\\/x.txt",
 	}, "\n")
 	rules, err := parseIgnore(file)
 	require.NoError(t, err)
 
 	paths := []string{
-		"main.go", "go.sum", "a/b/go.sum", "Cargo.lock", "web/yarn.lock", "api/x.pb.go",
-		"x.snap", "a/b/x.snap", "x.snap.go", "vendor/a.go", "pkg/vendor/x/a.go", "vendors/a.go",
-		"gen.go", "a/gen.go", "docs/a.md", "docs/x/a.md", "docs/x/y/a.md", "a/docs/a.md",
-		"testdata/case1.json", "testdata/case10.json", "#notes.txt", "notes.txt",
-		"dashb.txt", "dash-.txt", "dashz.txt", "rangeb.txt", "ranged.txt", "range-.txt", "rangee.txt",
-		"close].txt", "closex.txt", "closey.txt", "stars/x.txt", "stars/a/b/x.txt", "stars/y.txt",
-		"all/a/b.txt", "one.txt", "one-two.txt", "one/two.txt",
-		"prex.txt", "pre/a/x.txt", "pred/a/b/x.txt", "pre/a/y.txt", "qarb/x.txt", "qar/a/x.txt",
-		"esc/x.txt", "esc/a/b/x.txt",
+		"main.go",
+		"go.sum",
+		"a/b/go.sum",
+		"Cargo.lock",
+		"web/yarn.lock",
+		"api/x.pb.go",
+
+		"x.snap",
+		"a/b/x.snap",
+		"x.snap.go",
+
+		"vendor/a.go",
+		"pkg/vendor/x/a.go",
+		"vendors/a.go",
+
+		"gen.go",
+		"a/gen.go",
+
+		"docs/a.md",
+		"docs/x/a.md",
+		"docs/x/y/a.md",
+		"a/docs/a.md",
+
+		"testdata/case1.json",
+		"testdata/case10.json",
+		"#notes.txt",
+		"notes.txt",
+
+		"dashb.txt",
+		"dash-.txt",
+		"dashz.txt",
+
+		"rangeb.txt",
+		"ranged.txt",
+		"range-.txt",
+		"rangee.txt",
+
+		"close].txt",
+		"closex.txt",
+		"closey.txt",
+
+		"stars/x.txt",
+		"stars/a/b/x.txt",
+		"stars/first\nsecond/x.txt",
+		"stars/y.txt",
+
+		"all/a/b.txt",
+		"all/first\nsecond.txt",
+
+		"one.txt",
+		"one-two.txt",
+		"one/two.txt",
+
+		"prex.txt",
+		"pre/a/x.txt",
+		"pred/a/b/x.txt",
+		"pre/a/y.txt",
+
+		"qarb/x.txt",
+		"qar/a/x.txt",
+
+		"esc/x.txt",
+		"esc/a/b/x.txt",
 	}
 
 	dir := newDivergedRepo(t)
@@ -223,13 +292,13 @@ func TestIgnorePathspecsMatchGit(t *testing.T) {
 	// From the root: with only exclude pathspecs, ls-files lists just the
 	// current directory (diff uses the whole tree; see
 	// TestBarkignoreAppliesToDiffs).
-	cmd := exec.Command("git", append([]string{"ls-files", "--"}, rules.pathspecs()...)...)
+	cmd := exec.Command("git", append([]string{"ls-files", "-z", "--"}, rules.pathspecs()...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	require.NoError(t, err)
 	var fromGit []string
-	for line := range strings.Lines(string(out)) {
-		fromGit = append(fromGit, strings.TrimSpace(line))
+	for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		fromGit = append(fromGit, path)
 	}
 
 	var fromGo []string
@@ -826,6 +895,7 @@ func TestBarkignoreCantHideItself(t *testing.T) {
 func TestBarkignoreCantHideProtectedPathsFromGit(t *testing.T) {
 	patterns := []string{
 		"[[:punct:]]barkignore",
+		"[[:punct:]]bark/",
 		".b**/arkignore",
 	}
 
