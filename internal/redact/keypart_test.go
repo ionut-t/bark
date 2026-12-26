@@ -114,6 +114,11 @@ func TestMaskPartOfPrivateKey(t *testing.T) {
 			joinLines(`+"` + maskedKey + `\n\n` + maskedKey + `\n\n` + pemEnd + `"`),
 		},
 		{
+			"an escaped blank line at the start of a string",
+			joinLines(`+"\n`+keyLine1+`\n" +`, " )", `+"\r\n\n`+keyTail+`\n`+pemEnd+`"`),
+			joinLines(`+"\n`+maskedKey+`\n" +`, " )", `+"\r\n\n`+maskedKey+`\n`+pemEnd+`"`),
+		},
+		{
 			"a last line without a newline",
 			joinLines("@@ -9 +9 @@", "-"+keyTail, `\ No newline at end of file`, "+"+keyLine1),
 			joinLines("@@ -9 +9 @@", "-"+maskedKey, `\ No newline at end of file`, "+"+maskedKey),
