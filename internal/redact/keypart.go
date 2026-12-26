@@ -20,7 +20,8 @@ const (
 	// and what closes or continues a list or a concatenation.
 	keyLineEnd = `(?:\\r)?` + quote + `[\s+,;.)\]}\\]*$`
 
-	escapedNewline = `(?:(?:\\r)?\\n)`
+	// escapedNewline has the space around it: a key in a string can be indented.
+	escapedNewline = `(?:\s*(?:\\r)?\\n\s*)`
 	// base64Line is a line of a key's body. A PGP key's checksum starts with "=".
 	base64Line  = `=?[A-Za-z0-9+/]+={0,2}`
 	base64Lines = base64Line + `(?:` + escapedNewline + `+` + base64Line + `)*`
@@ -68,7 +69,12 @@ func keyText(l string) []string {
 		return nil
 	}
 
-	return strings.Split(strings.ReplaceAll(m[1], `\r`, ""), `\n`)
+	text := strings.Split(strings.ReplaceAll(m[1], `\r`, ""), `\n`)
+	for i, t := range text {
+		text[i] = strings.TrimSpace(t)
+	}
+
+	return text
 }
 
 // cutKeyEnd cuts a line that holds the end of a key's body and its END line in
