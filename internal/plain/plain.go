@@ -783,9 +783,9 @@ func approvalThreshold(w io.Writer, approveBelow, failOn findings.Severity) find
 // every finding read) that keeps no finding at or above threshold, counted
 // as fail_on counts them. A review of only the changes since the last one
 // doesn't see the code earlier findings were about, so it also needs every
-// point raised earlier to have been dismissed, doubted by Bark's check, or
-// resolved (by someone with write access or a bot, such as Bark once its
-// check found it fixed).
+// point raised earlier that mayBlock at threshold to have been dismissed,
+// doubted by Bark's check, or resolved (by someone with write access or a
+// bot, such as Bark once its check found it fixed).
 func approval(events []findings.Event, scope prreview.Scope, hist prreview.History, threshold findings.Severity) (bool, string) {
 	if scope.Partial {
 		return false, "the review didn't see the whole change (the diff was cut to fit its limit, or the model's output ended early)"
@@ -802,15 +802,24 @@ func approval(events []findings.Event, scope prreview.Scope, hist prreview.Histo
 	if scope.Since != "" {
 		open := 0
 		for _, f := range hist.Findings {
-			if f.Dismissed == "" && f.Doubt == "" && f.Resolved == "" {
+			if f.Dismissed == "" && f.Doubt == "" && f.Resolved == "" && mayBlock(f, hist, threshold) {
 				open++
 			}
 		}
+
 		if open > 0 {
-			return false, fmt.Sprintf("it reviewed only the changes since the last review, and %d point(s) raised earlier on the pull request may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)", open)
+			msg := fmt.Sprintf("it reviewed only the changes since the last review, and %d point(s) raised earlier on the pull request, at or above %s severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)", open, threshold)
+			return false, msg
 		}
 	}
 	return true, ""
+}
+
+// mayBlock reports whether f, a point of hist, is at or above threshold, or
+// could be: its review recorded no severity, or Bark couldn't read all of
+// its own replies, one of which may have raised it.
+func mayBlock(f findings.Finding, hist prreview.History, threshold findings.Severity) bool {
+	return f.Severity == "" || hist.DismissalsErr != nil || f.Severity.AtLeast(threshold)
 }
 
 // settingsApproval reports whether a pull request that changes the paths

@@ -65,7 +65,7 @@ func TestApproval(t *testing.T) {
 			scope:     prreview.Scope{Head: "abc", Since: "def"},
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Old"}, {Title: "Gone", Dismissed: "👎"}}},
 			threshold: findings.Low,
-			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
+			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request, at or above low severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
 		{name: "incremental with earlier points all dismissed", events: []findings.Event{verdict},
 			scope:     prreview.Scope{Head: "abc", Since: "def"},
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Gone", Dismissed: "👎"}}},
@@ -78,6 +78,27 @@ func TestApproval(t *testing.T) {
 			scope:     prreview.Scope{Head: "abc", Since: "def"},
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Fixed", Resolved: "fixed in abc"}, {Title: "Gone", Dismissed: "👎"}}},
 			threshold: findings.Low, want: true},
+		{name: "incremental with an earlier point below the threshold", events: []findings.Event{verdict},
+			scope:     prreview.Scope{Head: "abc", Since: "def"},
+			hist:      prreview.History{Findings: []findings.Finding{{Title: "Nit", Severity: findings.Low}}},
+			threshold: findings.Medium, want: true},
+		{name: "incremental counts only earlier points that block", events: []findings.Event{verdict},
+			scope: prreview.Scope{Head: "abc", Since: "def"},
+			hist: prreview.History{Findings: []findings.Finding{
+				{Title: "Nit", Severity: findings.Low},
+				{Title: "Bug", Severity: findings.Medium},
+				{Title: "Unknown"},
+			}},
+			threshold: findings.Medium,
+			why:       "it reviewed only the changes since the last review, and 2 point(s) raised earlier on the pull request, at or above medium severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
+		{name: "incremental with Bark's replies unread, which may have raised a low point", events: []findings.Event{verdict},
+			scope: prreview.Scope{Head: "abc", Since: "def"},
+			hist: prreview.History{
+				Findings:      []findings.Finding{{Title: "Nit", Severity: findings.Low}},
+				DismissalsErr: errors.New("HTTP 502"),
+			},
+			threshold: findings.Medium,
+			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request, at or above medium severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
 		{name: "whole review ignores earlier points", events: []findings.Event{verdict}, scope: whole,
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Old"}}},
 			threshold: findings.Low, want: true},
@@ -499,4 +520,33 @@ func TestApproveRemembersInjections(t *testing.T) {
 		assert.Equal(t, "APPROVE", event)
 		assert.Contains(t, body, scoped)
 	})
+}
+
+// A low finding that didn't stop the review that raised it from approving
+// doesn't stop the next one either.
+func TestApproveIncrementalWithEarlierLowFinding(t *testing.T) {
+	finding := func(line int, severity, title string) string {
+		return fmt.Sprintf(`{"file":"a.txt","line":%d,"severity":%q,"category":"bug","title":%q,"body":"It breaks."}`+"\n", line, severity, title)
+	}
+
+	for _, tc := range []struct {
+		name, findings, want string
+	}{
+		{name: "low", findings: finding(1, "low", "Nit"), want: "APPROVE"},
+		{name: "high", findings: finding(1, "low", "Nit") + finding(2, "high", "Bug"), want: "COMMENT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := newApprovePR(t)
+			pr.findings = tc.findings
+			pr.commit("a.txt", "one\ntwo\n", "feat: a")
+			event, _, _ := pr.review()
+			require.Equal(t, tc.want, event)
+
+			pr.findings = ""
+			pr.commit("b.txt", "b\n", "feat: b")
+			event, body, stderr := pr.review()
+			assert.Contains(t, body, "changes since")
+			assert.Equal(t, tc.want, event, stderr)
+		})
+	}
 }
