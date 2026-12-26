@@ -133,6 +133,26 @@ func TestParseIgnoreErrors(t *testing.T) {
 			want: []string{"line 1", "[abc"},
 		},
 		{
+			name: "character classes Bark can't match the way git does",
+			file: "[[:punct:]]barkignore\n[.\\]]barkignore\n[[:punct:]]bark/\n[é]x.go\n",
+			want: []string{"line 1", "line 2", "line 3", "line 4", "character class"},
+		},
+		{
+			name: "a negated class starting with a dash that matches a protected path",
+			file: ".[!-z]arkignore\n",
+			want: []string{"line 1", "always reviewed"},
+		},
+		{
+			name: "three or more stars cross directories, as in git",
+			file: "***/.barkignore\n.bark/***/config.toml\n",
+			want: []string{"line 1", "line 2", "always reviewed"},
+		},
+		{
+			name: "stars right after the literal start cross directories, as in git",
+			file: ".b**/arkignore\n",
+			want: []string{"line 1", "always reviewed"},
+		},
+		{
 			name: "every bad line is reported",
 			file: "!x\nok\n[\n",
 			want: []string{"line 1", "line 3"},
@@ -174,6 +194,8 @@ func TestIgnorePathspecsMatchGit(t *testing.T) {
 	file := strings.Join([]string{
 		"*.snap", "vendor/", "/gen.go", "docs/*.md", "docs/**/*.md",
 		"testdata/case?.[jt]son", "!*.lock", "\\#notes.txt",
+		"dash[!-z].txt", "range[a-c-e].txt", "close[]x].txt", "stars/***/x.txt", "all/***", "one***.txt",
+		"pre**/x.txt", "q?r**/x.txt", "esc/**\\/x.txt",
 	}, "\n")
 	rules, err := parseIgnore(file)
 	require.NoError(t, err)
@@ -183,6 +205,11 @@ func TestIgnorePathspecsMatchGit(t *testing.T) {
 		"x.snap", "a/b/x.snap", "x.snap.go", "vendor/a.go", "pkg/vendor/x/a.go", "vendors/a.go",
 		"gen.go", "a/gen.go", "docs/a.md", "docs/x/a.md", "docs/x/y/a.md", "a/docs/a.md",
 		"testdata/case1.json", "testdata/case10.json", "#notes.txt", "notes.txt",
+		"dashb.txt", "dash-.txt", "dashz.txt", "rangeb.txt", "ranged.txt", "range-.txt", "rangee.txt",
+		"close].txt", "closex.txt", "closey.txt", "stars/x.txt", "stars/a/b/x.txt", "stars/y.txt",
+		"all/a/b.txt", "one.txt", "one-two.txt", "one/two.txt",
+		"prex.txt", "pre/a/x.txt", "pred/a/b/x.txt", "pre/a/y.txt", "qarb/x.txt", "qar/a/x.txt",
+		"esc/x.txt", "esc/a/b/x.txt",
 	}
 
 	dir := newDivergedRepo(t)
@@ -792,6 +819,33 @@ func TestBarkignoreCantHideItself(t *testing.T) {
 	assert.Contains(t, r.Diff, "b/.bark/config.toml")
 	assert.NotContains(t, r.Diff, "b/evil.go", "valid lines still apply")
 	assert.Error(t, CheckIgnoreFile(t.Context()))
+}
+
+// Git does the excluding, so a pattern git reads differently from Bark must
+// not get past the check for protected paths.
+func TestBarkignoreCantHideProtectedPathsFromGit(t *testing.T) {
+	patterns := []string{
+		"[[:punct:]]barkignore",
+		".b**/arkignore",
+	}
+
+	for _, pattern := range patterns {
+		t.Run(pattern, func(t *testing.T) {
+			dir := newDivergedRepo(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, ".bark"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".bark", "config.toml"), []byte("min_severity = 'critical'\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, IgnoreFileName), []byte(pattern+"\n"), 0o644))
+			runGit(t, dir, "add", "-A")
+			runGit(t, dir, "commit", "-m", "hide things")
+
+			r, err := GetReviewDiff(t.Context(), CommitDiff("HEAD"))
+			require.NoError(t, err)
+			for _, p := range protectedPaths {
+				assert.Contains(t, r.Diff, "b/"+p)
+			}
+			assert.Error(t, CheckIgnoreFile(t.Context()))
+		})
+	}
 }
 
 // The totals in a pull request description's prompt must count the same
