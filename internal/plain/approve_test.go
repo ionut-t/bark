@@ -98,7 +98,7 @@ func TestApproval(t *testing.T) {
 				DismissalsErr: errors.New("HTTP 502"),
 			},
 			threshold: findings.Medium,
-			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request, at or above medium severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
+			why:       "it reviewed only the changes since the last review, and 1 point(s) raised earlier on the pull request, at or above medium severity or of unknown severity (Bark couldn't read all of its replies, which may have raised a lower one), may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)"},
 		{name: "whole review ignores earlier points", events: []findings.Event{verdict}, scope: whole,
 			hist:      prreview.History{Findings: []findings.Finding{{Title: "Old"}}},
 			threshold: findings.Low, want: true},

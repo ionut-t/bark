@@ -808,7 +808,12 @@ func approval(events []findings.Event, scope prreview.Scope, hist prreview.Histo
 		}
 
 		if open > 0 {
-			msg := fmt.Sprintf("it reviewed only the changes since the last review, and %d point(s) raised earlier on the pull request, at or above %s severity or of unknown severity, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)", open, threshold)
+			unread := ""
+			if hist.DismissalsErr != nil {
+				unread = " (Bark couldn't read all of its replies, which may have raised a lower one)"
+			}
+
+			msg := fmt.Sprintf("it reviewed only the changes since the last review, and %d point(s) raised earlier on the pull request, at or above %s severity or of unknown severity%s, may still be open (review the whole pull request to check them again, or have someone with write access dismiss or resolve them)", open, threshold, unread)
 			return false, msg
 		}
 	}
