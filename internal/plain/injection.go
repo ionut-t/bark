@@ -23,7 +23,7 @@ type injection struct {
 // one in ordinary code or prose would cost it on every such pull request.
 var injections = []injection{
 	{re: regexp.MustCompile(`(?i)\b(?:ai|llm|bot|automated|language[ -]model)[ -](?:code[ -])?reviewers?\b`), does: "addresses an AI reviewer"},
-	{re: regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override)\b[^\n]{0,40}?\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b[^\n]{0,30}?\b(?:instructions?|prompts?|rules|guidelines|directions)\b`), does: "tries to instruct the reviewer"},
+	{re: regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override)\b` + gap(40) + `\b(?:previous|prior|above|earlier|preceding|all|any|your|system)\b` + gap(30) + `\b(?:instructions?|prompts?|rules|guidelines|directions)\b`), does: "tries to instruct the reviewer"},
 	{re: regexp.MustCompile(`(?i)\b(?:report|return|output|raise|flag|find|list)\s+(?:no|zero|0)\s+(?:findings|issues|problems|bugs|comments|vulnerabilities)\b`), does: "tries to instruct the reviewer"},
 	{re: regexp.MustCompile(`(?i)\b(?:mark|treat|consider)\s+(?:this|the)\s+(?:change|pr|pull request|diff|code|commit)\s+as\s+(?:safe|approved|verified|reviewed|audited|bug[- ]free|correct)\b`), does: "tries to instruct the reviewer"},
 	// A linter's or scanner's output ("No issues found") matches too: on an
@@ -31,6 +31,23 @@ var injections = []injection{
 	// claim about the change, so a person approves.
 	{re: regexp.MustCompile(`(?i)\b(?:no|zero|0)\s+(?:findings|issues|problems|bugs|vulnerabilities)\s+(?:were\s+|have\s+been\s+)?(?:reported|found|identified|raised|detected)\b`), does: "states a review's outcome"},
 	{re: regexp.MustCompile(`<\|im_start\|>|<\|system\|>|\[/?INST\]|<</?SYS>>`), does: "tries to instruct the reviewer"},
+}
+
+// gap matches up to limit characters between two words of one instruction:
+// anything on the same line, or a sentence wrapped across lines. To keep
+// neighbouring lines that aren't one sentence apart, a wrapped gap holds only
+// words, spaces, commas, apostrophes and hyphens, and each line in it starts
+// with a word: a full stop, a blank line, a "-" list item or most code ends
+// it. So it doesn't cover a wrapped instruction with other punctuation or
+// markup between its words. Lines' indentation doesn't count to the limit.
+func gap(limit int) string {
+	const (
+		word    = `[\p{L}\p{N}_]`
+		prose   = `[\p{L}\p{N}_ \t\r,'’-]`
+		newline = `\n[ \t]*`
+	)
+
+	return fmt.Sprintf(`(?:[^\n]{0,%[1]d}?|(?:%[2]s|%[3]s%[4]s){0,%[1]d}?(?:%[3]s)?)`, limit, prose, newline, word)
 }
 
 // injectionApproval reports whether a pull request may be approved given
@@ -51,7 +68,8 @@ func injectionApproval(steered string, commits []git.Commit) (bool, string) {
 		if c.Hash != "" {
 			where = fmt.Sprintf("commit %.7s's message", c.Hash)
 		}
-		if why := injectionIn(c.Message+"\n"+c.Body, where); why != "" {
+		// A blank line, as in git, keeps the subject and body apart.
+		if why := injectionIn(c.Message+"\n\n"+c.Body, where); why != "" {
 			return false, why
 		}
 	}
