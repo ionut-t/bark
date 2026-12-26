@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -294,6 +295,9 @@ func TestActionTemplateTriggers(t *testing.T) {
 // A label that can't be removed doesn't fail the job, but the run says so:
 // until someone removes it, adding it again does nothing.
 func TestActionTemplateLabelRemoval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the step's script and the fake gh need bash")
+	}
 	t.Parallel()
 
 	templates := map[string]string{
@@ -311,13 +315,15 @@ func TestActionTemplateLabelRemoval(t *testing.T) {
 					t.Parallel()
 
 					bin := t.TempDir()
-					gh := "#!/usr/bin/env bash\nexit " + status + "\n"
+					argsFile := filepath.Join(bin, "args")
+					gh := "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$GH_ARGS\"\nexit " + status + "\n"
 					require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755))
 
 					// -e, as GitHub runs a step's script.
 					cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", job.Steps[len(job.Steps)-1].Run)
 					cmd.Env = append(os.Environ(),
 						"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+						"GH_ARGS="+argsFile,
 						"LABEL=bark: review",
 						"PR_NUMBER=1",
 						"REPO=owner/repo",
@@ -325,11 +331,19 @@ func TestActionTemplateLabelRemoval(t *testing.T) {
 					out, err := cmd.Output()
 					require.NoError(t, err)
 
-					if status == "0" {
-						assert.Empty(t, string(out))
-						return
+					args, err := os.ReadFile(argsFile)
+					require.NoError(t, err)
+					assert.Equal(t, []string{
+						"pr", "edit", "1",
+						"--repo", "owner/repo",
+						"--remove-label", "bark: review",
+					}, strings.Split(strings.TrimSpace(string(args)), "\n"))
+
+					want := ""
+					if status == "1" {
+						want = "::warning::Couldn't remove the \"bark: review\" label. Remove it by hand before adding it again.\n"
 					}
-					assert.Regexp(t, `^::warning::.*"bark: review"`, string(out))
+					assert.Equal(t, want, string(out))
 				})
 			}
 		}
