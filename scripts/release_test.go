@@ -1,7 +1,9 @@
 package scripts
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +11,23 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// setup skips a test when jq, which the scripts need, is missing. It also
+// reads the files the scripts depend on: Go reuses a cached test result
+// unless a file the test itself opened has changed, and it doesn't see what
+// the scripts open.
+func setup(t *testing.T) {
+	t.Helper()
+
+	for _, file := range []string{"release-tags.sh", "third-party-notices.sh", "../go.mod", "../go.sum", "../LICENSE"} {
+		_, err := os.ReadFile(file)
+		require.NoError(t, err)
+	}
+
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is not installed")
+	}
+}
 
 // output runs a command in the repository root and returns what it prints.
 func output(t *testing.T, name string, args ...string) string {
@@ -28,9 +47,11 @@ func output(t *testing.T, name string, args ...string) string {
 // TestReleaseTags checks which grammars a release leaves out. If an update of
 // gotreesitter changes the list, check the new grammar's license.
 func TestReleaseTags(t *testing.T) {
+	setup(t)
+
 	const module = "github.com/odvcencio/gotreesitter/grammars"
 
-	tags := output(t, "scripts/release-tags.sh")
+	tags := output(t, "bash", "scripts/release-tags.sh")
 
 	embedded := func(tags string) []string {
 		return strings.Fields(output(t, "go", "list", "-tags", tags, "-f", `{{join .EmbedFiles "\n"}}`, module))
@@ -60,16 +81,29 @@ func TestReleaseTags(t *testing.T) {
 }
 
 func TestThirdPartyNotices(t *testing.T) {
-	notices := output(t, "scripts/third-party-notices.sh")
+	setup(t)
 
-	for _, want := range []string{
-		"\nThe Go standard library and runtime\n",
-		"\ngithub.com/spf13/cobra v",
-		"\ngithub.com/odvcencio/gotreesitter v",
-		"\n--- THIRD_PARTY_NOTICES ---\n",
+	// A workspace must not change what a release ships.
+	t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing", "go.work"))
+
+	notices := output(t, "bash", "scripts/third-party-notices.sh")
+	sections := strings.Split(notices, "\n"+strings.Repeat("=", 80)+"\n")
+
+	// Each section must hold the license text, not only its heading.
+	for _, want := range []struct {
+		heading string
+		text    string
+	}{
+		{"Bark\n", "Permission is hereby granted, free of charge"},
+		{"The Go standard library and runtime\n", "Copyright 2009 The Go Authors."},
+		{"github.com/spf13/cobra v", "Apache License"},
+		{"github.com/odvcencio/gotreesitter v", "https://github.com/tree-sitter/tree-sitter-python"},
 		// Linked into the Windows binaries only.
-		"\ngithub.com/inconshreveable/mousetrap v",
+		{"github.com/inconshreveable/mousetrap v", "Apache License"},
 	} {
-		assert.Contains(t, notices, want)
+		i := slices.IndexFunc(sections, func(s string) bool { return strings.HasPrefix(s, want.heading) })
+		if assert.NotEqual(t, -1, i, "no section for %q", want.heading) {
+			assert.Contains(t, sections[i], want.text)
+		}
 	}
 }

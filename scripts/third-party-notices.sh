@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the licenses and notices of everything the release binaries contain:
-# Go itself, every module linked in on any release target, and gotreesitter's
+# Bark, Go itself, every module linked in on any release target, and gotreesitter's
 # grammars.
 #
 # Usage:
@@ -11,6 +11,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# A go.work would swap in local modules, not the versions in go.mod.
+export GOWORK=off
 
 # The targets release-please.yaml builds.
 targets="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
@@ -33,22 +36,23 @@ files() {
 		! -name '*.go' | sort
 }
 
-# section TITLE [URL] prints a heading.
+# section TITLE URL prints a heading.
 section() {
-	printf '\n%s\n%s\n' "================================================================================" "$1"
-	if [ -n "${2:-}" ]; then
-		printf 'Source: %s\n' "$2"
-	fi
+	printf '\n%s\n%s\nSource: %s\n' "================================================================================" "$1" "$2"
 }
 
 cat <<'INTRO'
 Bark's release binaries contain the third-party software below, each part
-under its own license. Bark itself is under the MIT license.
+under its own license. Bark's own license comes first.
 
 The binaries leave out gotreesitter's copyleft grammars (caddy, disassembly,
 jq and nim), though gotreesitter's own notices, included here in full, still
 list them.
 INTRO
+
+section "Bark" "https://github.com/ionut-t/bark"
+echo
+cat LICENSE
 
 section "The Go standard library and runtime" "https://go.dev"
 echo
@@ -74,14 +78,10 @@ while IFS=$'\t' read -r path version dir; do
 					package=$(dirname "$package")
 				done
 				echo "$dir"
-			done | sort -u | while read -r package; do files "$package"; done
+			done | sort -u | while read -r package; do files "$package" || exit 1; done
 	)
 
 	if [ -z "$found" ]; then
-		# Bark's author wrote these, so Bark's own license covers them here.
-		case "$path" in
-		github.com/ionut-t/*) continue ;;
-		esac
 		echo "no license file in $path $version" >&2
 		exit 1
 	fi
