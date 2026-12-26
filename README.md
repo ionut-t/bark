@@ -616,7 +616,7 @@ Two sets of rules do the finding:
   - Stripe secret keys and webhook secrets
   - Slack webhook URLs and tokens
   - passwords in database and broker URLs (`postgres://user:password@host`, and the same for MySQL, MongoDB, Redis, AMQP and others), but not placeholders like `${DB_PASSWORD}`
-  - private keys (`-----BEGIN … PRIVATE KEY-----` blocks)
+  - private keys (`-----BEGIN … PRIVATE KEY-----` blocks, and lines that look like part of one when the diff doesn't show its start)
 - **[Betterleaks](https://github.com/betterleaks/betterleaks)'**, a few hundred of them: GitLab, npm, PyPI, SendGrid, Twilio, Hugging Face and Azure storage keys, JWTs, and some generic ones (a random-looking value assigned to something like `api_key`). It's built in, needs nothing installed, makes no network calls, and skips lock files, `go.sum` and vendored code.
 
 A masked secret becomes a placeholder naming its kind, like `[REDACTED:github-token]`. The prompt ends with a note telling the model the placeholder stands for a masked value rather than text in the code, and not to copy it into code it writes. Bark warns on stderr once per secret (the TUI does it when it exits):
@@ -633,7 +633,7 @@ With structured findings on (`--comment`, `fail_on` or `structured_findings`), a
 
 Exceptions and details:
 
-- Generic matches are masked but not reported, since they might not be secrets.
+- Generic matches, and parts of a private key without its `BEGIN` line, are masked but not reported, since they might not be secrets.
 - A secret in the part of the diff a [limit](#large-diffs) cuts is still a finding: Bark looks for them in the whole diff. Without structured findings, you get a warning.
 - Secrets on removed or unchanged lines only get a warning.
 - The model is told not to report the placeholders (no duplicates), but still to report hard-coded secrets Bark missed.
