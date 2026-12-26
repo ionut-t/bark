@@ -124,7 +124,8 @@ func changeInjection(diff, header string) string {
 	// The added lines since the last line that isn't one, checked as one
 	// text as the description is, so a sentence wrapped across them counts,
 	// without their comment leaders. A line comment and the code next to it
-	// are separate texts: inComment is whether run's last line ends in one.
+	// are separate texts, as are a block comment and what's above it.
+	// inComment is whether run's last line ends in a line comment.
 	var run []string
 	inComment := false
 	flush := func() string {
@@ -188,7 +189,8 @@ func changeInjection(diff, header string) string {
 
 		text := line[1:]
 		isComment := lineComment.MatchString(text)
-		if isComment != inComment {
+		opensBlock := strings.HasPrefix(strings.TrimSpace(text), "/*")
+		if isComment != inComment || opensBlock {
 			if why := flush(); why != "" {
 				return why
 			}
@@ -209,13 +211,18 @@ func changeInjection(diff, header string) string {
 var commentLeader = regexp.MustCompile(`^\s*(?://+|/\*+|\*+|#+|--|;+)\s*`)
 
 // lineComment matches a line that is a line comment, and trailingComment one
-// that ends in one. A block comment's lines aren't told from code, as they
-// need no leader. trailingComment covers only "//" and "#" with a space on
-// each side, as "--" and ";" are punctuation in prose, and it takes one in a
-// string for a comment. lineComment takes a Markdown heading for one.
+// that ends in one. They're rough, as telling comments from code exactly
+// takes each language's parser: a wrong guess costs an approval, or misses a
+// sentence wrapped across lines.
+//   - Neither covers a block comment's lines, as they need no leader.
+//   - lineComment takes a Markdown heading for a comment.
+//   - trailingComment covers only "//", except after ":" (a URL), and "#"
+//     after a space, except before a digit (an issue number). It leaves out
+//     "--" and ";", which are punctuation in prose, and takes a "//" or "#"
+//     in a string for a comment.
 var (
 	lineComment     = regexp.MustCompile(`^\s*(?://|#|--|;)`)
-	trailingComment = regexp.MustCompile(`\s(?://|#)\s`)
+	trailingComment = regexp.MustCompile(`[^:]//|\s#\D`)
 )
 
 // injectionIn says why text, found in where, holds back an approval, or ""
