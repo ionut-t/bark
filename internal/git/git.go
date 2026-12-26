@@ -1644,6 +1644,22 @@ func (r ReviewDiff) NewSideFile(ctx context.Context, path string) ([]byte, error
 	return nil, errors.New("no source for the new side of the diff")
 }
 
+// PRFileAt returns path as it was at commit, one of the pull request's, from
+// the local repository if it has the commit, otherwise from GitHub.
+func (r ReviewDiff) PRFileAt(ctx context.Context, commit, path string) ([]byte, error) {
+	if r.prHead == "" {
+		return nil, errors.New("the review isn't of a pull request")
+	}
+	if !IsCommitSHA(commit) {
+		return nil, fmt.Errorf("invalid commit SHA %q", commit)
+	}
+
+	if HasCommit(ctx, commit) {
+		return r.readFile(ctx, commit, path)
+	}
+	return ghFileContent(ctx, r.prRepo, commit, path)
+}
+
 // NewSideIsRemote reports whether NewSideFile reads from GitHub rather than
 // the local repository: a pull request in another repository, or one whose
 // head commit isn't local.

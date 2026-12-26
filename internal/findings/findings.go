@@ -88,6 +88,10 @@ type Finding struct {
 	// A finding that repeats a dismissed point isn't posted and doesn't
 	// count for fail_on.
 	Dismissed string `json:"-"`
+	// SecretIDs tell the secrets a finding of Bark's own is about from
+	// others of their kind, without holding them (see redact.Match.ID).
+	// They stay in memory: a short secret could be guessed from its ID.
+	SecretIDs []string `json:"-"`
 	// Commit is, on a point raised before, the commit its review was
 	// posted on, which its line numbers refer to; empty if unknown.
 	Commit string `json:"-"`

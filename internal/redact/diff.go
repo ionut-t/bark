@@ -20,14 +20,21 @@ type Secret struct {
 // are left out: the change doesn't add them. So are generic ones (see
 // Match.Generic), which are masked but may not be secrets.
 func Added(diff string) []Secret {
+	secrets, _ := addedIDs(diff)
+	return secrets
+}
+
+// addedIDs returns the secrets diff adds (see Added) and, for each, the IDs
+// (Match.ID) of every secret of its kind on its line.
+func addedIDs(diff string) ([]Secret, map[Secret][]string) {
 	_, matches := Mask(diff)
 	if len(matches) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	at := positions(strings.Split(diff, "\n"))
 	var out []Secret
-	seen := map[Secret]bool{}
+	ids := map[Secret][]string{}
 	for _, m := range matches {
 		p := at[m.Line]
 		if p.added == 0 || m.Generic {
@@ -35,12 +42,12 @@ func Added(diff string) []Secret {
 		}
 
 		s := Secret{File: p.file, Line: p.added, Kind: m.Kind}
-		if !seen[s] {
-			seen[s] = true
+		if ids[s] == nil {
 			out = append(out, s)
 		}
+		ids[s] = append(ids[s], m.ID)
 	}
-	return out
+	return out, ids
 }
 
 // LeftOutWarning says which secrets whole, a diff, adds in the part missing

@@ -222,31 +222,34 @@ func commentParts(body string) (title, para string, ok bool) {
 	return findings.CleanTitle(m[1]), strings.TrimSpace(para), true
 }
 
-// markDismissed marks the findings a review recorded that the comments in
-// dismissed posted, matched by file and title. A dismissed comment whose
-// finding the review didn't record is added as a finding of its own, with
-// commit, the one the review was posted on.
+// markDismissed marks the recorded finding each dismissed comment posted. If
+// the review didn't record it, or it can't tell which one it is, the comment
+// is added as a finding of its own, with commit, the one the review was
+// posted on.
 func markDismissed(recorded []findings.Finding, dismissed []dismissedComment, commit string) []findings.Finding {
+	// Not the ones added below: each is another comment's.
+	posted := len(recorded)
 	for _, d := range dismissed {
 		title, body, ok := commentFinding(d.comment.Body)
 		if !ok {
 			continue
 		}
-		matched := false
-		for i, f := range recorded {
-			if f.File == d.comment.Path && strings.EqualFold(findings.OneLine(f.Title), findings.OneLine(title)) {
-				matched = true
-				if recorded[i].Dismissed == "" {
-					recorded[i].Dismissed = d.how
-				}
+
+		if i := postedIndex(d.comment, recorded[:posted]); i >= 0 {
+			if recorded[i].Dismissed == "" {
+				recorded[i].Dismissed = d.how
 			}
+			continue
 		}
-		if !matched {
-			recorded = append(recorded, findings.Finding{
-				File: d.comment.Path, Line: d.comment.Line, Title: title, Body: body,
-				Dismissed: d.how, Commit: commit,
-			})
-		}
+
+		recorded = append(recorded, findings.Finding{
+			File:      d.comment.Path,
+			Line:      d.comment.Line,
+			Title:     title,
+			Body:      body,
+			Dismissed: d.how,
+			Commit:    commit,
+		})
 	}
 	return recorded
 }

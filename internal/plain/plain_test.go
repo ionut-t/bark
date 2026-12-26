@@ -1149,7 +1149,7 @@ func TestCheckFindingsNoRewriteWhenKeptAtOrAboveMinSeverity(t *testing.T) {
 // without sending it to the check or duplicating it in the rendered review or
 // returned events. Secrets alone do not trigger a rewrite.
 func TestCheckFindingsReviseWithSecrets(t *testing.T) {
-	secrets := secretFindings(secretDiff, nil)
+	secrets := secretFindings(io.Discard, secretDiff, nil, nil)
 	require.Len(t, secrets, 1)
 
 	t.Run("secret counts as remaining in rewrite prompt", func(t *testing.T) {

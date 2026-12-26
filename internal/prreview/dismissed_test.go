@@ -117,6 +117,69 @@ func TestHistoryDismissals(t *testing.T) {
 	assert.Contains(t, gh.calls, "CanWrite o/r owner")
 }
 
+// A dismissal counts for the finding its comment posted, not for another in
+// the same review with the same title, such as a second hard-coded secret.
+func TestHistoryDismissesOnlyTheCommentsFinding(t *testing.T) {
+	t.Parallel()
+
+	const title = "Hard-coded secret (aws-access-key-id)"
+	body := Build([]findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 2, Title: title, Body: "x."}},
+		{Finding: &findings.Finding{File: "a.go", Line: 3, Title: title, Body: "x."}},
+	}, diff).Body
+
+	gh := &fakeReviews{
+		bodies: []string{body},
+		comments: []github.ReviewComment{
+			barkComment(101, 1, "a.go", 2, "**[CRITICAL · security] "+title+"**\n\nx.", 0),
+			barkComment(102, 1, "a.go", 3, "**[CRITICAL · security] "+title+"**\n\nx.", 1),
+		},
+		reactions:   map[int64][]github.Reactor{102: {{User: "owner", UserType: "User"}}},
+		permissions: map[string]string{"owner": "admin"},
+	}
+
+	got, err := history(context.Background(), gh, "7")
+	require.NoError(t, err)
+	require.Len(t, got.Findings, 2)
+	assert.Empty(t, got.Findings[0].Dismissed)
+	assert.Equal(t, "👎 from owner", got.Findings[1].Dismissed)
+}
+
+// A comment moved off its finding's lines could be either of two with its
+// title, so it dismisses neither: the point is recorded on its own.
+func TestMarkDismissedAmbiguousComment(t *testing.T) {
+	t.Parallel()
+
+	recorded := []findings.Finding{
+		{File: "a.go", Line: 2, Title: "Nil map"},
+		{File: "a.go", Line: 9, Title: "Nil map"},
+	}
+	got := markDismissed(recorded, []dismissedComment{
+		{comment: barkComment(101, 1, "a.go", 5, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+	}, "c1")
+
+	assert.Equal(t, []findings.Finding{
+		{File: "a.go", Line: 2, Title: "Nil map"},
+		{File: "a.go", Line: 9, Title: "Nil map"},
+		{File: "a.go", Line: 5, Title: "Nil map", Body: "x.", Dismissed: "👎 from owner", Commit: "c1"},
+	}, got)
+}
+
+// Two dismissed comments the review didn't record are two points, even with
+// one title.
+func TestMarkDismissedUnrecordedComments(t *testing.T) {
+	t.Parallel()
+
+	got := markDismissed(nil, []dismissedComment{
+		{comment: barkComment(101, 1, "a.go", 2, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+		{comment: barkComment(102, 1, "a.go", 9, "**[LOW] Nil map**\n\nx.", 1), how: "👎 from owner"},
+	}, "c1")
+
+	require.Len(t, got, 2)
+	assert.Equal(t, 2, got[0].Line)
+	assert.Equal(t, 9, got[1].Line)
+}
+
 func TestWontFix(t *testing.T) {
 	t.Parallel()
 
