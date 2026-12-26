@@ -94,6 +94,26 @@ func TestMaskPartOfPrivateKey(t *testing.T) {
 			joinLines("@@ -9,3 +9,3 @@", "     9  "+maskedKey, "    10  ", "    11  "+pemEnd),
 		},
 		{
+			"a word after the END line in one string",
+			joinLines(`+"`+keyTail+`\n`+pemEnd+`"`, "+done"),
+			joinLines(`+"`+maskedKey+`\n`+pemEnd+`"`, "+done"),
+		},
+		{
+			"a certificate's end after the END line in one string",
+			joinLines(`+"`+keyTail+`\n`+pemEnd+`"`, "+-----END CERTIFICATE-----"),
+			joinLines(`+"`+maskedKey+`\n`+pemEnd+`"`, "+-----END CERTIFICATE-----"),
+		},
+		{
+			"a certificate's start in the hunk header",
+			joinLines("@@ -9 +9,2 @@ const c = `-----BEGIN CERTIFICATE-----", "+", "+"+keyLine1),
+			joinLines("@@ -9 +9,2 @@ const c = `-----BEGIN CERTIFICATE-----", "+", "+"+maskedKey),
+		},
+		{
+			"escaped blank lines in one string",
+			joinLines(`+"` + keyLine1 + `\n\n` + keyTail + `\n\n` + pemEnd + `"`),
+			joinLines(`+"` + maskedKey + `\n\n` + maskedKey + `\n\n` + pemEnd + `"`),
+		},
+		{
 			"a last line without a newline",
 			joinLines("@@ -9 +9 @@", "-"+keyTail, `\ No newline at end of file`, "+"+keyLine1),
 			joinLines("@@ -9 +9 @@", "-"+maskedKey, `\ No newline at end of file`, "+"+maskedKey),
@@ -130,6 +150,7 @@ func TestMaskLeavesWhatIsNotPartOfPrivateKey(t *testing.T) {
 		{"a certificate's start", joinLines("@@ -9,0 +9,2 @@", "+-----BEGIN CERTIFICATE-----", "+"+keyLine1)},
 		{"a certificate's end after a blank line", joinLines("@@ -9,2 +9,3 @@", "+"+keyLine2, " ", " -----END CERTIFICATE-----")},
 		{"a PGP public key's start", joinLines("@@ -9,0 +9,4 @@", "+-----BEGIN PGP PUBLIC KEY BLOCK-----", "+Version: GnuPG v2", "+", "+"+keyLine1)},
+		{"a commented PGP public key's start", joinLines("@@ -9,0 +9,4 @@", "+# -----BEGIN PGP PUBLIC KEY BLOCK-----", "+# Version: GnuPG v2", "+#", "+# "+keyLine1)},
 		{"a word above an END line in code", joinLines("@@ -9,2 +9,2 @@", " else", `+	end = "`+pemEnd+`"`)},
 	}
 	for _, tt := range tests {
