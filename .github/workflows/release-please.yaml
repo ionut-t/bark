@@ -78,6 +78,8 @@ jobs:
           # Without cgo the binaries are static and don't depend on the
           # runner's libc.
           CGO_ENABLED: "0"
+          # Build the modules the release scripts look at.
+          GOWORK: "off"
         run: |
           COMMIT=$(git rev-parse --short HEAD)
           LDFLAGS="-X 'github.com/ionut-t/bark/v2/internal/version.version=$VERSION' -X 'github.com/ionut-t/bark/v2/internal/version.commit=$COMMIT' -X 'github.com/ionut-t/bark/v2/internal/version.date=$BUILD_DATE'"

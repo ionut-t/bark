@@ -25,6 +25,8 @@ func setup(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("jq"); err != nil {
+		// A skip in CI would pass, and be cached, without checking anything.
+		require.Empty(t, os.Getenv("CI"), "jq is not installed")
 		t.Skip("jq is not installed")
 	}
 }
@@ -48,6 +50,7 @@ func output(t *testing.T, name string, args ...string) string {
 // gotreesitter changes the list, check the new grammar's license.
 func TestReleaseTags(t *testing.T) {
 	setup(t)
+	t.Setenv("GOWORK", "off")
 
 	const module = "github.com/odvcencio/gotreesitter/grammars"
 
