@@ -23,12 +23,27 @@ var secretDiff = "diff --git a/aws.go b/aws.go\n" +
 	" package aws\n" +
 	"+const key = \"" + "AKIA" + "IOSFODNN7EXAMPLE" + "\"\n"
 
+// secretFileAt reads aws.go as every earlier commit has it: secretDiff's key
+// is on lines 2 and 3, and another one on line 4.
+func secretFileAt(_, path string) ([]byte, error) {
+	if path != "aws.go" {
+		return nil, errors.New("no such file")
+	}
+
+	return []byte("package aws\n" +
+		"const key = \"" + "AKIA" + "IOSFODNN7EXAMPLE" + "\"\n" +
+		"const same = \"" + "AKIA" + "IOSFODNN7EXAMPLE" + "\"\n" +
+		"const other = \"" + otherAWSKey + "\"\n"), nil
+}
+
+const otherAWSKey = "AKIA" + "Z7VRSQTN5WYMP3KD"
+
 const secretTitle = "Hard-coded secret (aws-access-key-id)"
 
 func TestSecretFindings(t *testing.T) {
 	t.Parallel()
 
-	events := secretFindings(secretDiff, nil)
+	events := secretFindings(io.Discard, secretDiff, nil, nil)
 	require.Len(t, events, 1)
 	f := events[0].Finding
 	require.NotNil(t, f)
@@ -41,7 +56,7 @@ func TestSecretFindings(t *testing.T) {
 	assert.NotContains(t, f.Body, "IOSFODNN7EXAMPLE")
 	assert.Empty(t, f.Suggestion)
 
-	assert.Nil(t, secretFindings("+++ b/a.go\n@@ -1 +1 @@\n-x := 1\n+x := 2\n", nil))
+	assert.Nil(t, secretFindings(io.Discard, "+++ b/a.go\n@@ -1 +1 @@\n-x := 1\n+x := 2\n", nil, nil))
 }
 
 // On a pull request, a secret Bark reported before isn't posted again but
@@ -50,7 +65,7 @@ func TestSecretFindings(t *testing.T) {
 func TestSecretFindingsRaisedBefore(t *testing.T) {
 	t.Parallel()
 
-	raised := secretFindings(secretDiff, []findings.Finding{{File: "aws.go", Line: 3, Title: secretTitle}})
+	raised := secretFindings(io.Discard, secretDiff, []findings.Finding{{File: "aws.go", Line: 3, Title: secretTitle}}, secretFileAt)
 	require.Len(t, raised, 1)
 	assert.Equal(t, secretTitle+" (`aws.go:3`)", raised[0].Finding.RaisedBefore)
 	require.NotNil(t, raised[0].Finding.Repeats)
@@ -58,12 +73,12 @@ func TestSecretFindingsRaisedBefore(t *testing.T) {
 	assert.Empty(t, raised[0].Finding.Dismissed)
 	assert.Len(t, findings.Blocking(raised, findings.Critical), 1)
 
-	dismissed := secretFindings(secretDiff, []findings.Finding{{File: "aws.go", Line: 2, Title: strings.ToLower(secretTitle), Dismissed: "👎"}})
+	dismissed := secretFindings(io.Discard, secretDiff, []findings.Finding{{File: "aws.go", Line: 2, Title: strings.ToLower(secretTitle), Dismissed: "👎"}}, secretFileAt)
 	require.Len(t, dismissed, 1)
 	assert.Equal(t, strings.ToLower(secretTitle)+" (`aws.go:2`)", dismissed[0].Finding.Dismissed)
 	assert.Empty(t, findings.Blocking(dismissed, findings.Low))
 
-	other := secretFindings(secretDiff, []findings.Finding{{File: "other.go", Line: 2, Title: secretTitle}})
+	other := secretFindings(io.Discard, secretDiff, []findings.Finding{{File: "other.go", Line: 2, Title: secretTitle}}, secretFileAt)
 	assert.Empty(t, other[0].Finding.RaisedBefore)
 }
 
@@ -118,7 +133,7 @@ func TestSecretFindingsAfterFix(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			events := secretFindings(secretDiff, tt.prior)
+			events := secretFindings(io.Discard, secretDiff, tt.prior, secretFileAt)
 
 			require.Len(t, events, 1)
 			f := events[0].Finding
@@ -129,11 +144,119 @@ func TestSecretFindingsAfterFix(t *testing.T) {
 	}
 }
 
+// A dismissal, or a point raised before, is about one secret: another of the
+// same kind in the file is a new finding, wherever it is.
+func TestSecretFindingsOfTheSameKind(t *testing.T) {
+	t.Parallel()
+
+	const key = "AKIA" + "IOSFODNN7EXAMPLE"
+	point := func(line int, change func(*findings.Finding)) findings.Finding {
+		f := findings.Finding{File: "aws.go", Line: line, Title: secretTitle, Commit: "c1"}
+		if change != nil {
+			change(&f)
+		}
+		return f
+	}
+	dismiss := func(f *findings.Finding) { f.Dismissed = "👎 from o" }
+	doubt := func(f *findings.Finding) { f.Doubt = findings.DoubtedEarlier }
+	unreadable := func(string, string) ([]byte, error) { return nil, errors.New("commit is gone") }
+
+	tests := []struct {
+		name          string
+		line          string
+		prior         []findings.Finding
+		fileAt        func(commit, path string) ([]byte, error)
+		wantRaised    string
+		wantDismissed string
+		wantWarning   string
+	}{
+		{
+			name:  "another secret was dismissed",
+			line:  otherAWSKey,
+			prior: []findings.Finding{point(2, dismiss)},
+		},
+		{
+			name:  "another secret was raised",
+			line:  otherAWSKey,
+			prior: []findings.Finding{point(2, nil)},
+		},
+		{
+			name:          "the dismissed secret moved",
+			line:          key,
+			prior:         []findings.Finding{point(2, dismiss)},
+			wantDismissed: secretTitle + " (`aws.go:2`)",
+		},
+		{
+			name:       "one was dismissed, this one only raised",
+			line:       otherAWSKey,
+			prior:      []findings.Finding{point(2, dismiss), point(4, nil)},
+			wantRaised: secretTitle + " (`aws.go:4`)",
+		},
+		{
+			name:  "a new secret beside the dismissed one",
+			line:  key + " " + otherAWSKey,
+			prior: []findings.Finding{point(2, dismiss)},
+		},
+		{
+			name:          "both on the line were dismissed",
+			line:          key + " " + otherAWSKey,
+			prior:         []findings.Finding{point(2, dismiss), point(4, dismiss)},
+			wantDismissed: secretTitle + " (`aws.go:2`)",
+		},
+		{
+			name:  "only doubted",
+			line:  key,
+			prior: []findings.Finding{point(2, doubt)},
+		},
+		{
+			name:        "the dismissed point's file can't be read",
+			line:        key,
+			prior:       []findings.Finding{point(2, dismiss)},
+			fileAt:      unreadable,
+			wantRaised:  secretTitle + " (`aws.go:2`)",
+			wantWarning: "commit is gone",
+		},
+		{
+			name:        "no secret on the dismissed point's line",
+			line:        key,
+			prior:       []findings.Finding{point(1, dismiss)},
+			wantRaised:  secretTitle + " (`aws.go:1`)",
+			wantWarning: "still counts",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fileAt := tt.fileAt
+			if fileAt == nil {
+				fileAt = secretFileAt
+			}
+			diff := "+++ b/aws.go\n@@ -199,0 +200,1 @@\n+const k = \"" + tt.line + "\"\n"
+
+			var w strings.Builder
+			events := secretFindings(&w, diff, tt.prior, fileAt)
+
+			require.Len(t, events, 1)
+			f := events[0].Finding
+			assert.Equal(t, tt.wantRaised, f.RaisedBefore)
+			assert.Equal(t, tt.wantDismissed, f.Dismissed)
+			assert.NotContains(t, w.String(), key)
+			if tt.wantWarning == "" {
+				assert.Empty(t, w.String())
+			} else {
+				assert.Contains(t, w.String(), tt.wantWarning)
+			}
+		})
+	}
+}
+
 // Secret findings come first in the review, and aren't sent to the check.
 func TestFinishReviewWithSecrets(t *testing.T) {
 	t.Parallel()
 
-	secrets := secretFindings(secretDiff, nil)
+	secrets := secretFindings(io.Discard, secretDiff, nil, nil)
 	var checked []findings.Event
 	checkFn := func(events []findings.Event) ([]findings.Event, int) {
 		checked = events
@@ -166,7 +289,7 @@ func TestFinishReviewWithSecrets(t *testing.T) {
 func TestFinishReviewStreamedCheckReportLeavesOutSecrets(t *testing.T) {
 	t.Parallel()
 
-	secrets := secretFindings(secretDiff, []findings.Finding{{File: "aws.go", Line: 2, Title: secretTitle}})
+	secrets := secretFindings(io.Discard, secretDiff, []findings.Finding{{File: "aws.go", Line: 2, Title: secretTitle}}, secretFileAt)
 	require.NotEmpty(t, secrets[0].Finding.RaisedBefore)
 	keep := func(events []findings.Event) ([]findings.Event, int) { return events, 1 }
 

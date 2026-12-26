@@ -31,6 +31,31 @@ func TestFindings(t *testing.T) {
 	assert.NotContains(t, f.Body, awsKeyID, "the finding never repeats the secret")
 }
 
+// A secret has the same IDs in a diff and in the whole file, and another of
+// its kind has others.
+func TestFindingsInFile(t *testing.T) {
+	const otherKeyID = "AKIA" + "Z7VRSQTN5WYMP3KD"
+	pem := func(prefix string) string {
+		return prefix + pemBegin + "\n" + prefix + pemBody1 + "\n" + prefix + pemEnd + "\n"
+	}
+
+	diff := Findings("+++ b/config.go\n@@ -10,1 +10,5 @@\n \tx := 1\n+\tkey := \"" + awsKeyID + "\"\n" + pem("+"))
+	file := FindingsInFile("config.go", "package config\n\nvar a = \""+awsKeyID+"\"\nvar b = \""+otherKeyID+"\"\n"+pem(""))
+
+	require.Len(t, diff, 2)
+	require.Len(t, file, 3)
+	assert.Equal(t, 3, file[0].Finding.Line)
+	assert.Equal(t, diff[0].Finding.SecretIDs, file[0].Finding.SecretIDs)
+	assert.Equal(t, 4, file[1].Finding.Line)
+	assert.NotEqual(t, file[0].Finding.SecretIDs, file[1].Finding.SecretIDs)
+	assert.Equal(t, 5, file[2].Finding.Line)
+	assert.Equal(t, diff[1].Finding.SecretIDs, file[2].Finding.SecretIDs)
+
+	both := FindingsInFile("a.go", "k := \""+awsKeyID+" "+otherKeyID+"\"")
+	require.Len(t, both, 1)
+	assert.Subset(t, both[0].Finding.SecretIDs, append(file[0].Finding.SecretIDs, file[1].Finding.SecretIDs...))
+}
+
 func TestFindingsNone(t *testing.T) {
 	assert.Empty(t, Findings(""))
 	assert.Empty(t, Findings("+++ b/a.go\n@@ -1 +1 @@\n-x := 1\n+x := 2\n"))

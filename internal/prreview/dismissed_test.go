@@ -117,6 +117,34 @@ func TestHistoryDismissals(t *testing.T) {
 	assert.Contains(t, gh.calls, "CanWrite o/r owner")
 }
 
+// A dismissal counts for the finding its comment posted, not for another in
+// the same review with the same title, such as a second hard-coded secret.
+func TestHistoryDismissesOnlyTheCommentsFinding(t *testing.T) {
+	t.Parallel()
+
+	const title = "Hard-coded secret (aws-access-key-id)"
+	body := Build([]findings.Event{
+		{Finding: &findings.Finding{File: "a.go", Line: 2, Title: title, Body: "x."}},
+		{Finding: &findings.Finding{File: "a.go", Line: 3, Title: title, Body: "x."}},
+	}, diff).Body
+
+	gh := &fakeReviews{
+		bodies: []string{body},
+		comments: []github.ReviewComment{
+			barkComment(101, 1, "a.go", 2, "**[CRITICAL · security] "+title+"**\n\nx.", 0),
+			barkComment(102, 1, "a.go", 3, "**[CRITICAL · security] "+title+"**\n\nx.", 1),
+		},
+		reactions:   map[int64][]github.Reactor{102: {{User: "owner", UserType: "User"}}},
+		permissions: map[string]string{"owner": "admin"},
+	}
+
+	got, err := history(context.Background(), gh, "7")
+	require.NoError(t, err)
+	require.Len(t, got.Findings, 2)
+	assert.Empty(t, got.Findings[0].Dismissed)
+	assert.Equal(t, "👎 from owner", got.Findings[1].Dismissed)
+}
+
 func TestWontFix(t *testing.T) {
 	t.Parallel()
 

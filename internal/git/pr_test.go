@@ -720,6 +720,37 @@ func TestReviewDiff_PRBaseFile(t *testing.T) {
 	require.Error(t, err, "without the pull request's base, Bark can't tell")
 }
 
+func TestPRFileAt(t *testing.T) {
+	_, view, diff := newPRRepo(t)
+	fakeGH(t, view, diff)
+
+	r, err := GetReviewDiff(t.Context(), PRDiff("7"))
+	require.NoError(t, err)
+
+	want, err := GetFileContent(t.Context(), view.HeadRefOid, "feature.txt")
+	require.NoError(t, err)
+	got, err := r.PRFileAt(t.Context(), view.HeadRefOid, "feature.txt")
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got), "read from the local commit")
+
+	_, err = r.PRFileAt(t.Context(), view.HeadRefOid, "missing.txt")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	notLocal := strings.Repeat("b", 40)
+	fakeGHAPI(t, nil, "", map[string]string{
+		"repos/{owner}/{repo}/contents/a.go?ref=" + notLocal: "package a\n",
+	})
+	got, err = r.PRFileAt(t.Context(), notLocal, "a.go")
+	require.NoError(t, err)
+	assert.Equal(t, "package a\n", string(got), "read from GitHub")
+
+	_, err = r.PRFileAt(t.Context(), "", "a.go")
+	require.Error(t, err, "not a commit")
+
+	_, err = ReviewDiff{}.PRFileAt(t.Context(), notLocal, "a.go")
+	require.Error(t, err, "not a pull request")
+}
+
 func TestGetPRInfo(t *testing.T) {
 	_, view, diff := newPRRepo(t)
 	view.Commits = []any{

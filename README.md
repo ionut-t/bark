@@ -637,7 +637,7 @@ Exceptions and details:
 - A secret in the part of the diff a [limit](#large-diffs) cuts is still a finding: Bark looks for them in the whole diff. Without structured findings, you get a warning.
 - Secrets on removed or unchanged lines only get a warning.
 - The model is told not to report the placeholders (no duplicates), but still to report hard-coded secrets Bark missed.
-- On a PR, a secret already reported isn't posted again but still counts. Dismiss it (👎 or "won't fix", for a fake key in a test, say) and it's set aside.
+- On a PR, a secret already reported isn't posted again but still counts. Dismiss it (👎 or "won't fix", for a fake key in a test, say) and it's set aside, even if it moves in the file. Another secret there, of the same kind or not, still counts.
 - Suggestions that would put a placeholder into your code aren't offered as one-click fixes.
 - `BARK_DEBUG` logs show the prompts masked, exactly as sent.
 
