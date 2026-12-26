@@ -8,20 +8,31 @@ import (
 	"github.com/ionut-t/bark/v2/internal/hunkheader"
 )
 
-// commentStart is an optional comment marker, with the space around it.
-const commentStart = `\s*(?:(?://+|#+|\*|--?|;+)\s*)?`
+// The parts of the patterns below.
+const (
+	// commentStart is an optional comment marker, with the space around it.
+	commentStart = `\s*(?:(?://+|#+|\*|--?|;+)\s*)?`
+	quote        = "[\"'`]?"
+	// keyLineStart is what can be before the base64 on a line of a key, after
+	// its linePrefix: a comment marker, a concatenation's "+" and a quote.
+	keyLineStart = commentStart + `(?:\+\s+)?` + quote
+	// keyLineEnd is what can be after it: a "\r" cut from its "\n", a quote,
+	// and what closes or continues a list or a concatenation.
+	keyLineEnd = `(?:\\r)?` + quote + `[\s+,;.)\]}\\]*$`
 
-// keyLineStart is what can be before the base64 on a line of a key, after its
-// linePrefix: a comment marker, a concatenation's "+" and a quote.
-const keyLineStart = commentStart + "(?:\\+\\s+)?[\"'`]?"
+	// escapedNewline has the space around it: a key in a string can be indented.
+	escapedNewline = `(?:\s*(?:\\r)?\\n\s*)`
+	// base64Line is a line of a key's body. A PGP key's checksum starts with "=".
+	base64Line  = `=?[A-Za-z0-9+/]+={0,2}`
+	base64Lines = base64Line + `(?:` + escapedNewline + `+` + base64Line + `)*`
+)
 
 var (
 	// keyTextRE matches a line, after its linePrefix, that holds nothing but
 	// base64 (its first group), which may be commented out or a quoted
-	// string of a list or a concatenation, with escaped newlines in it. A PGP
-	// key's checksum starts with "=". It doesn't cover a line with any other
-	// text around the base64.
-	keyTextRE = regexp.MustCompile("^" + keyLineStart + `(=?[A-Za-z0-9+/]+={0,2}(?:(?:(?:\\r)?\\n)+=?[A-Za-z0-9+/]+={0,2})*)(?:(?:\\r)?\\n)*(?:\\r)?` + "[\"'`]?" + `[\s+,;.)\]}\\]*$`)
+	// string of a list or a concatenation, with escaped newlines in it. It
+	// doesn't cover a line with any other text around the base64.
+	keyTextRE = regexp.MustCompile(`^` + keyLineStart + escapedNewline + `*(` + base64Lines + `)` + escapedNewline + `*` + keyLineEnd)
 	// keyEndRE matches a private key's END line that is all its line holds,
 	// or the start of it, unlike one in code (end = "-----END …"). It has
 	// the linePrefix, which on its own takes the first "-" for a marker.
@@ -58,7 +69,12 @@ func keyText(l string) []string {
 		return nil
 	}
 
-	return strings.Split(strings.ReplaceAll(m[1], `\r`, ""), `\n`)
+	text := strings.Split(strings.ReplaceAll(m[1], `\r`, ""), `\n`)
+	for i, t := range text {
+		text[i] = strings.TrimSpace(t)
+	}
+
+	return text
 }
 
 // cutKeyEnd cuts a line that holds the end of a key's body and its END line in
@@ -66,7 +82,7 @@ func keyText(l string) []string {
 // "" for any other line, such as code that holds only an END line.
 func cutKeyEnd(l string) (tail, end string) {
 	loc := pemEndRE.FindStringIndex(l)
-	if loc == nil || !strings.HasSuffix(l[:loc[0]], `\n`) || keyText(l[:loc[0]]) == nil {
+	if loc == nil || !strings.HasSuffix(strings.TrimRight(l[:loc[0]], " \t"), `\n`) || keyText(l[:loc[0]]) == nil {
 		return "", ""
 	}
 
