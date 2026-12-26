@@ -82,7 +82,7 @@ func keyText(l string) []string {
 // "" for any other line, such as code that holds only an END line.
 func cutKeyEnd(l string) (tail, end string) {
 	loc := pemEndRE.FindStringIndex(l)
-	if loc == nil || !strings.HasSuffix(l[:loc[0]], `\n`) || keyText(l[:loc[0]]) == nil {
+	if loc == nil || !strings.HasSuffix(strings.TrimRight(l[:loc[0]], " \t"), `\n`) || keyText(l[:loc[0]]) == nil {
 		return "", ""
 	}
 
