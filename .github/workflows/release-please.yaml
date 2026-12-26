@@ -64,6 +64,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # CI's jobs write this cache, and Go trusts the build output in it:
+          # released binaries are built from source alone.
+          cache: false
 
       - name: Build ${{ matrix.bin }}
         env:
