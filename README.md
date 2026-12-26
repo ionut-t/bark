@@ -89,7 +89,7 @@ gh pr diff 12 | bark review --as linus
 
 Bark only reads stdin when no flag says what to review, and it waits until the pipe closes. If nothing arrives after a few seconds it grumbles on stderr. Running it from a script, agent or task runner that leaves stdin open? Pass one of the flags above, or `</dev/null`, or enjoy waiting forever. (Same rule for `bark pr`, with `--branch` or `--pr`, and `bark commit`, with `--all`.)
 
-**Plain mode.** With `--plain`, output piped somewhere, a piped diff, or any of `--comment`, `--fail-on`, `--dry-run` and `--format json`, there's no TUI to ask you questions. So Bark needs a flag or a piped diff, and fails if it gets neither. `--commit` is a menu, so it's TUI-only; use `--hash` instead. It also needs a reviewer from `--as`, `.bark/reviewer.md` or `preferred_reviewers`, since there's nobody to pick one.
+**Plain mode.** There's no TUI to ask you questions if you pass `--plain`, pipe the output somewhere, pipe in a diff, or use any of `--comment`, `--fail-on`, `--dry-run` and `--format json`. So Bark needs a flag or a piped diff, and fails if it gets neither. `--commit` is a menu, so it's TUI-only; use `--hash` instead. It also needs a reviewer from `--as`, `.bark/reviewer.md` or `preferred_reviewers`, since there's nobody to pick one.
 
 ### Picking a reviewer
 
@@ -132,7 +132,7 @@ TypeScript, Python and Rust get the same, from what is installed:
 - **Python:** signatures and docstrings, from `VIRTUAL_ENV`, else `.venv`, else Conda's `CONDA_PREFIX`. A stub package's `.pyi` files come first.
 - **Rust:** declarations and doc comments of crates.io crates, from `$CARGO_HOME/registry/src/index.crates.io-*/` (`CARGO_HOME` defaults to `~/.cargo`), at the version `Cargo.lock` pins. Crates not there yet are left out (`cargo fetch` fills it), and so are git, path and other-registry crates. Bark doesn't read `vendor/` directories, but for a vendored crate whose `Cargo.lock` entry is crates.io it uses the crates.io copy.
 - **Versions:** a package is used only when its installed version is the one the nearest lockfile pins: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `==` pins in `requirements*.txt` and `requirements/*.txt`, or `Cargo.lock`.
-- **Not the change's own:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
+- **Nothing the change brings itself:** a change that commits files under `node_modules` or `.venv` gets no TypeScript or Python library code, and a `.venv` that is a link, or links out of itself, is skipped.
 
 Bark itself never installs anything, never runs cargo and never starts Python. To get library code in CI, see the action's [`library-code` input](#library-code-in-ci).
 
@@ -165,7 +165,7 @@ Turn it off with `--house-rules=false` (one review), `bark config --house-rules=
 Curious what you're about to send (and pay for)? `--dry-run` builds the exact prompt the review would use, same flags, same config, same masked secrets, prints the system prompt and prompt on stdout, and exits. No model call, nothing posted, no API key needed.
 
 ```bash
-bark review --changes --with-context --as linus --dry-run 2>&1 | less
+bark review --changes --as linus --dry-run 2>&1 | less
 ```
 
 On stderr it estimates the input tokens and, with a [prices file](#costs), what that input would cost. Output, thinking and the check's call can't be known in advance, so they aren't counted. With `--pr --comment` you see the diff the review would see (only what changed since Bark's last review, unless `--full`).
@@ -179,9 +179,9 @@ bark prompt --changes | pbcopy                     # paste it into your agent
 bark prompt --branch main | claude -p --tools ""   # or skip the pasting, with its built-in tools off
 ```
 
-It takes the same `--changes`, `--staged`, `--branch`, `--hash`, `--pr` or piped diff as a review, and holds the same diff, related code, instructions and house rules, with secrets masked. The agent is told to review from the prompt alone, without opening files or running commands, and to answer in Markdown, so it works in a plain chat too. Bark can't enforce that, and masking covers the prompt only: for code you don't trust, run the agent without access to files or a shell.
+It takes the same `--changes`, `--staged`, `--branch`, `--hash`, `--pr` or piped diff as a review, and the prompt holds the same diff, related code, instructions and house rules, with secrets masked. The agent is told to review from the prompt alone, without opening files or running commands, and to answer in Markdown, so it works in a plain chat too. Bark can't enforce that, and masking covers the prompt only: for code you don't trust, run the agent without access to files or a shell.
 
-It always holds the whole diff: [`max_prompt_tokens`](#large-diffs) doesn't apply, since Bark isn't paying for a call.
+The prompt always holds the whole diff: [`max_prompt_tokens`](#large-diffs) doesn't apply, since Bark isn't paying for a call.
 
 There's no reviewer unless you ask for one with `--as`; `.bark/reviewer.md` and `preferred_reviewers` aren't used. To see what `bark review` itself would send, use `--dry-run`.
 
@@ -194,7 +194,7 @@ There's no reviewer unless you ask for one with `--as`; `.bark/reviewer.md` and 
 LLMs are confident. Not always right, but confident. So before a structured review is shown in full or posted, Bark makes a second model call to check it. The check reads the files the findings point at (whole, or just the lines around each finding for files over 1,500 lines) and has to quote the code each finding relies on. Three kinds of findings get set aside:
 
 - **Doesn't hold up.** Goes in a "Doubted by Bark's check" section, with the reason.
-- **Already raised** (`--pr` only). Goes in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same PR, whether it's still open or someone resolved it. Three exceptions: a point Bark [resolved as fixed](#resolving-fixed-threads) that shows up again is a regression, a point the check doubted last time is judged afresh, and a repeat at a higher severity than the point was posted at (a low nit now found high) is still there and worse. All three get posted like new findings; the last one has a note naming the earlier point, which then counts at the new severity. With `--comment`, a point whose thread is still open may get [a reply there](#replying-on-earlier-threads) instead. A repeat of a dismissed point stays dismissed, whatever its severity. Bark finds the earlier points through a hidden comment each posted review leaves behind, and compares against the 40 most recent. They aren't posted again, but they're still in the code, so the verdict still asks for a fix and `--fail-on` still counts them.
+- **Already raised** (`--pr` only). Goes in a "Raised before on this pull request" block. These repeat a point from Bark's earlier reviews of the same PR, whether it's still open or someone resolved it. Three exceptions: a point Bark [resolved as fixed](#resolving-fixed-threads) that shows up again is a regression, a point the check doubted last time is judged afresh, and a repeat at a higher severity than the point was posted at (a low nit now found high) is still there and worse. All three get posted like new findings; the last one has a note naming the earlier point, which then counts at the new severity. With `--comment`, a point whose thread is still open may get [a reply there](#replying-on-earlier-threads) instead. A repeat of a dismissed point stays dismissed, whatever its severity. Bark finds the earlier points through a hidden comment each posted review leaves behind, and compares against the 40 most recent. Repeats aren't posted again, but they're still in the code, so the verdict still asks for a fix and `--fail-on` still counts them.
 - **Dismissed** (`--pr` only). Goes in a "Dismissed on this pull request" block. See [Dismissing a finding](#dismissing-a-finding).
 
 In a posted review those sections are collapsed and get no inline comments.
@@ -343,7 +343,7 @@ With `--comment`, when a point Bark raised earlier is still there and its thread
 - the thread's lines changed since Bark last spoke there and the problem is still there ("Still there after `abc1234`");
 - or it's now more severe than the point was posted at. The point then counts at the new severity.
 
-Any other repeat stays quiet, so a push doesn't notify every open thread. A run with nothing to add to its replies posts no new review, and the next one still starts from the commit it reviewed. Bark also replies on threads someone answered, but not on dismissed or resolved ones. When it can't tell which thread a point belongs to, it goes in the review as before. The check matches the repeats, so this is off when the check is (`--check=false`), except for the secrets Bark finds itself.
+Any other repeat stays quiet, so a push doesn't notify every open thread. A run with nothing to add to its replies posts no new review, and the next one still starts from the commit it reviewed. Bark also replies on threads someone answered, but not on dismissed or resolved ones. When it can't tell which thread a point belongs to, the point goes in the review as before. The check matches the repeats, so this is off when the check is (`--check=false`), except for the secrets Bark finds itself.
 
 A review can miss a point it raised last time. While the check looks for [fixed threads](#resolving-fixed-threads), it also says which ones are still there, and Bark replies on those too, with the check's reason. The check has to quote the code that still has the problem; if it can't tell, Bark stays quiet. `--no-resolve` turns this part off, since the check then doesn't look at threads.
 
@@ -365,7 +365,7 @@ If the review keeps a finding at that severity or above, Bark exits with **statu
 - Findings below `min_severity` are dropped before counting, so a `fail_on` lower than `min_severity` warns and behaves like `min_severity`.
 - With `--pr`, Bark also fails if the PR edits its settings (`.bark/`, `.barkignore`, house rules), even with no findings. Bark reads them from the PR, so the PR could lower its own bar. Deleting `fail_on` from `.bark/config.toml` doesn't dodge this: Bark checks the base branch's copy too.
 
-The catch: incremental reviews only look at new commits. A push that doesn't touch the code an old finding is about won't find it again, so the job can pass with the problem still there. Use `--full` (or the `full-review` input) to re-review the whole PR each time, and [dismiss](#dismissing-a-finding) whatever you've decided to live with.
+The catch: incremental reviews only look at new commits. If a push doesn't touch the code an old finding is about, Bark won't find it again, so the job can pass with the problem still there. Use `--full` (or the `full-review` input) to re-review the whole PR each time, and [dismiss](#dismissing-a-finding) whatever you've decided to live with.
 
 In GitHub Actions, set the `fail-on` input of the `bark-review` action. It posts the review, adds the label, then fails the job.
 
@@ -436,7 +436,7 @@ Each npm, Python or Rust package must match a hash from your lockfile. That way 
 
 Also left out:
 
-- **Packages over 200 MB**, such as PyTorch's wheels, by the size the registry gives before anything is downloaded (for a Rust `.crate` with no size given, the download stops near the cap and the crate is left out if it goes over), and packages that would unpack to more than ten times that. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
+- **Packages over 200 MB**, such as PyTorch's wheels, and packages that would unpack to more than ten times that. The 200 MB is checked against the size the registry gives before anything is downloaded. For a Rust `.crate` with no size given, the download stops near the cap and the crate is left out if it goes over. The job log names each one. Set `library-code-max-size` to another number of MB, or to `0` for no cap.
 - **Private packages**, since no registry credentials are used.
 - **Git, path and other-registry Rust crates.** Bark doesn't read `vendor/` directories, but for a vendored crate whose `Cargo.lock` entry is crates.io the action fetches the crates.io copy.
 - **Packages your lockfile pins at more than one version.**
@@ -559,7 +559,7 @@ Bark estimates tokens locally at 2.5 characters per token. The estimate errs hig
 - The diff gets up to three quarters of that, and the context the rest. Either can use what the other doesn't need. A PR description has no context, so its diff gets all the room.
 - Context goes in whole pieces: library code is left out first, then related code, then enclosing declarations. Bark says on stderr how much it left out, and `--dry-run` lists it.
 - The diff is cut at a line end and marked as truncated. If there's no room to show any change, Bark stops with an error before calling the model.
-- It covers the review's own call. The check of its findings isn't covered: it can send the whole review prompt again and add to it.
+- The limit covers the review's own call. The check of its findings isn't covered: it can send the whole review prompt again and add to it.
 
 When it has to cut the diff, it keeps the important files first:
 
@@ -595,7 +595,7 @@ testdata/**/*.golden
 - A pattern without a slash matches at any depth. A leading or middle slash anchors it to the top level. A trailing slash means a directory.
 - `*` and `?` stay within one directory; `**` crosses them.
 - `!` can only switch off one of the built-in defaults above.
-- `.barkignore` and `.bark/config.toml` are always reviewed, so patterns that would match them (`.bark/`, `.*`, `*`) are skipped. In CI a PR's own copies apply to its review, and this stops a PR from quietly hiding files or lowering the bar.
+- `.barkignore` and `.bark/config.toml` are always reviewed, so patterns that would match them (`.bark/`, `.*`, `*`) are skipped. In CI a PR's own copies apply to its review, so always reviewing them stops a PR from quietly hiding files or lowering the bar.
 - Lines Bark can't use get a warning; the rest still apply.
 - It applies to reviews, commit messages and PR descriptions, `--pr` reviews included. Piped diffs are used as they are.
 
@@ -605,7 +605,7 @@ If every file a change touches is ignored (a release that only edits `CHANGELOG.
 
 ## Masking secrets
 
-Before anything goes to the model provider, Bark masks the secrets it finds. Always on, every provider (Ollama too), every prompt: the diff, the files and code the check reads, commit messages, PR descriptions, house rules and instructions. It's a pattern match, no model involved.
+Before anything goes to the model provider, Bark masks the secrets it finds. Masking is always on, for every provider (Ollama too) and every prompt: the diff, the files and code the check reads, commit messages, PR descriptions, house rules and instructions. It's a pattern match, no model involved.
 
 Two sets of rules do the finding:
 
@@ -659,7 +659,7 @@ With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, 
 bark: cost $0.0234: review $0.0123, check $0.0101, verdict rewrite $0.0010 (prices from 2026-11-09)
 ```
 
-In the TUI, `ctrl+t` shows the last task's cost, prompt-cache reads and writes, and the tokens spent thinking (not on Anthropic, which doesn't count them apart). For a review that covers the review, the check and any verdict rewrite. When a provider reports prompt-cache usage, plain mode also prints a `bark: cache:` line on stderr (even without a prices file). `BARK_DEBUG=1` logs show each call's cost and thinking tokens.
+In the TUI, `ctrl+t` shows the last task's cost, prompt-cache reads and writes, and the tokens spent thinking (not on Anthropic, which doesn't count them apart). For a review, that covers the review, the check and any verdict rewrite. When a provider reports prompt-cache usage, plain mode also prints a `bark: cache:` line on stderr (even without a prices file). `BARK_DEBUG=1` logs show each call's cost and thinking tokens.
 
 - Prices are USD, standard paid tier. Cached input, thinking and long-prompt pricing are counted; batch, regional and free-tier pricing aren't.
 - Bark never downloads prices on its own. Providers change them, so run `bark prices` now and then.
