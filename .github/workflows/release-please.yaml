@@ -81,8 +81,10 @@ jobs:
         run: |
           COMMIT=$(git rev-parse --short HEAD)
           LDFLAGS="-X 'github.com/ionut-t/bark/v2/internal/version.version=$VERSION' -X 'github.com/ionut-t/bark/v2/internal/version.commit=$COMMIT' -X 'github.com/ionut-t/bark/v2/internal/version.date=$BUILD_DATE'"
+          # Leaves out the grammars under the GPL and MPL.
+          TAGS=$(scripts/release-tags.sh)
           # -trimpath keeps the build machine's paths out of the binary.
-          go build -trimpath -ldflags="$LDFLAGS" -o "dist/$BIN"
+          go build -trimpath -tags "$TAGS" -ldflags="$LDFLAGS" -o "dist/$BIN"
 
       - name: Upload ${{ matrix.bin }}
         uses: actions/upload-artifact@v7
@@ -92,8 +94,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  notices:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Collect third-party notices
+        run: scripts/third-party-notices.sh > THIRD_PARTY_NOTICES.txt
+
+      - name: Upload the notices
+        uses: actions/upload-artifact@v7
+        with:
+          name: third-party-notices
+          path: THIRD_PARTY_NOTICES.txt
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
-    needs: [release-please, build]
+    needs: [release-please, build, notices]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -114,12 +145,18 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Download the notices
+        uses: actions/download-artifact@v8
+        with:
+          name: third-party-notices
+          path: dist
+
       - name: Checksums
         run: |
           # Artifacts don't keep file modes.
-          chmod +x dist/*
-          if [ "$(ls dist | wc -l)" -ne 6 ]; then
-            echo "::error::expected 6 binaries in dist, got: $(ls dist)"
+          chmod +x dist/bark-*
+          if [ "$(ls dist | wc -l)" -ne 7 ]; then
+            echo "::error::expected 6 binaries and the notices in dist, got: $(ls dist)"
             exit 1
           fi
           cd dist
@@ -205,6 +242,8 @@ jobs:
           ```bash
           gh attestation verify bark-linux-amd64 --repo ${{ github.repository }}
           ```
+
+          The licenses of the software in the binaries are in `THIRD_PARTY_NOTICES.txt`.
           EOF
 
           sed -i "s/\$VERSION/$VERSION/g" instructions.md
