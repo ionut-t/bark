@@ -123,8 +123,10 @@ func changeInjection(diff, header string) string {
 	file := ""
 	// The added lines since the last line that isn't one, checked as one
 	// text as the description is, so a sentence wrapped across them counts,
-	// without their comment leaders.
+	// without their comment leaders. A line comment and the code next to it
+	// are separate texts: inComment is whether run's last line ends in one.
 	var run []string
+	inComment := false
 	flush := func() string {
 		if len(run) == 0 {
 			return ""
@@ -184,7 +186,16 @@ func changeInjection(diff, header string) string {
 			continue
 		}
 
-		run = append(run, commentLeader.ReplaceAllString(line[1:], ""))
+		text := line[1:]
+		isComment := lineComment.MatchString(text)
+		if isComment != inComment {
+			if why := flush(); why != "" {
+				return why
+			}
+		}
+		inComment = isComment || trailingComment.MatchString(text)
+
+		run = append(run, commentLeader.ReplaceAllString(text, ""))
 	}
 	if why := flush(); why != "" {
 		return why
@@ -196,6 +207,16 @@ func changeInjection(diff, header string) string {
 // commentLeader matches a line comment's leader, or a block comment's
 // line start, so a comment wrapped across lines reads as one sentence.
 var commentLeader = regexp.MustCompile(`^\s*(?://+|/\*+|\*+|#+|--|;+)\s*`)
+
+// lineComment matches a line that is a line comment, and trailingComment one
+// that ends in one. A block comment's lines aren't told from code, as they
+// need no leader. trailingComment covers only "//" and "#" with a space on
+// each side, as "--" and ";" are punctuation in prose, and it takes one in a
+// string for a comment. lineComment takes a Markdown heading for one.
+var (
+	lineComment     = regexp.MustCompile(`^\s*(?://|#|--|;)`)
+	trailingComment = regexp.MustCompile(`\s(?://|#)\s`)
+)
 
 // injectionIn says why text, found in where, holds back an approval, or ""
 // if it holds no injection.
