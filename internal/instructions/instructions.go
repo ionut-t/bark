@@ -1,12 +1,14 @@
 package instructions
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/ionut-t/bark/v2/internal/assets"
+	"github.com/ionut-t/bark/v2/internal/git"
 	"github.com/ionut-t/bark/v2/internal/utils"
 )
 
@@ -75,14 +77,14 @@ func Resolve(values []string, saved []Instruction) (string, error) {
 }
 
 // ResolvePR returns the PR instructions given by the --instructions values
-// (file paths or raw text), or when there are none the repo's .bark/pr.md or
-// what fallback returns (see utils.GetInstructions).
-func ResolvePR(values []string, fallback func() string) (string, error) {
+// (file paths or raw text), or when there are none the .bark/pr.md at
+// the repository's root or what fallback returns (see utils.GetInstructions).
+func ResolvePR(ctx context.Context, values []string, fallback func() string) (string, error) {
 	if len(values) > 0 {
 		return Resolve(values, nil)
 	}
 
-	return utils.GetInstructions(".bark/pr.md", fallback)
+	return utils.GetInstructions(git.RootPath(ctx, ".bark/pr.md"), fallback)
 }
 
 // Join combines instruction prompts into one text, in order, separated by

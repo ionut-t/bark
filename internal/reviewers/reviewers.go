@@ -111,11 +111,7 @@ const RepoFile = ".bark/reviewer.md"
 // error matching os.ErrNotExist means there is none. Anything other than a
 // regular file there is an error.
 func FromRepo(ctx context.Context) (*Reviewer, error) {
-	root, err := git.RepoRoot(ctx)
-	if err != nil {
-		root = "" // Outside a repository: the working directory.
-	}
-	path := filepath.Join(root, RepoFile)
+	path := git.RootPath(ctx, RepoFile)
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("error reading reviewer file: %w", err)

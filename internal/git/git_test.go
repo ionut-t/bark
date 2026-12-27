@@ -242,6 +242,30 @@ func TestGetWorkingTreeDiff_UntrackedFromSubdirectory(t *testing.T) {
 	assert.Contains(t, diff, "diff --git a/new.txt b/new.txt", "new files outside the current directory should be included")
 }
 
+func TestRootPath(t *testing.T) {
+	gittest.IsolateConfig(t)
+	path := filepath.Join(".bark", "review.md")
+
+	outside := t.TempDir()
+	t.Chdir(outside)
+	assert.Equal(t, path, RootPath(t.Context(), path), "outside a repository")
+
+	root := t.TempDir()
+	runGit(t, root, "init", "-q")
+	sub := filepath.Join(root, "internal", "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	// git reports the root with symlinks resolved (macOS temp directories
+	// are behind one).
+	resolved, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	for _, dir := range []string{root, sub} {
+		t.Chdir(dir)
+		assert.Equal(t, filepath.Join(resolved, path), RootPath(t.Context(), path), "from %s", dir)
+	}
+}
+
 func TestWithUntrackedIndex_NoIndexYet(t *testing.T) {
 	newDivergedRepo(t)
 	require.NoError(t, os.Remove(filepath.Join(".git", "index")))

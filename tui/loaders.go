@@ -79,7 +79,10 @@ func loadReviewInstructionsCmd(storage string, repoFiles bool) tea.Cmd {
 		var override string
 		var overrideErr error
 		if repoFiles {
-			override, overrideErr = utils.ReadLocalOverride(".bark/review.md")
+			ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+			defer cancel()
+
+			override, overrideErr = utils.ReadLocalOverride(git.RootPath(ctx, ".bark/review.md"))
 		}
 		return reviewInstructionsLoadedMsg{
 			instructions:    list,
@@ -232,13 +235,13 @@ type commitDataLoadedMsg struct {
 
 func loadCommitDataCmd(fallbackInstructions func() string, commitAll bool) tea.Cmd {
 	return func() tea.Msg {
-		instr, err := utils.GetInstructions(".bark/commit.md", fallbackInstructions)
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+
+		instr, err := utils.GetInstructions(git.RootPath(ctx, ".bark/commit.md"), fallbackInstructions)
 		if err != nil {
 			return commitDataLoadedMsg{commitAll: commitAll, err: err}
 		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
 
 		diff, err := git.GetWorkingTreeDiff(ctx, commitAll)
 		var ignored []string
@@ -278,13 +281,13 @@ type prDataCmdParams struct {
 
 func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 	return func() tea.Msg {
-		instr, err := instructions.ResolvePR(params.instructions, params.fallbackInstructions)
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
+
+		instr, err := instructions.ResolvePR(ctx, params.instructions, params.fallbackInstructions)
 		if err != nil {
 			return prDataLoadedMsg{err: err}
 		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
 
 		var change git.ReviewDiff
 		if params.prNumber != "" {

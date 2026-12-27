@@ -137,18 +137,18 @@ func TestResolvePR(t *testing.T) {
 	calls := 0
 	fallback := func() string { calls++; return "fallback" }
 
-	got, err := ResolvePR(nil, fallback)
+	got, err := ResolvePR(t.Context(), nil, fallback)
 	require.NoError(t, err)
 	assert.Equal(t, "fallback", got, "no values and no .bark/pr.md")
 
 	require.NoError(t, os.Mkdir(".bark", 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(".bark", "pr.md"), []byte("Repo PR rules."), 0o644))
-	got, err = ResolvePR(nil, fallback)
+	got, err = ResolvePR(t.Context(), nil, fallback)
 	require.NoError(t, err)
 	assert.Equal(t, "Repo PR rules.", got)
 
 	require.NoError(t, os.WriteFile("extra.md", []byte("From a file.\n"), 0o644))
-	got, err = ResolvePR([]string{"extra.md", "Be brief."}, fallback)
+	got, err = ResolvePR(t.Context(), []string{"extra.md", "Be brief."}, fallback)
 	require.NoError(t, err)
 	assert.Equal(t, "From a file.\n\nBe brief.", got, "values win over the repo file")
 

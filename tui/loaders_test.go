@@ -43,9 +43,9 @@ func TestLoaders(t *testing.T) {
 		assert.Nil(t, msg.fileReviewer)
 	})
 
-	// From a subdirectory of a repository, the reviewer file at its root
-	// is found.
-	t.Run("reviewer file from a subdirectory", func(t *testing.T) {
+	// From a subdirectory of a repository, the .bark files at its root are
+	// found.
+	t.Run(".bark files from a subdirectory", func(t *testing.T) {
 		gittest.IsolateConfig(t)
 
 		root := t.TempDir()
@@ -53,12 +53,21 @@ func TestLoaders(t *testing.T) {
 		gitRun(t, root, "init", "-q")
 		require.NoError(t, os.MkdirAll(".bark", 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(".bark", "reviewer.md"), []byte("Repo persona."), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(".bark", "review.md"), []byte("Repo rules."), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(".bark", "commit.md"), []byte("Repo commit rules."), 0o644))
 		require.NoError(t, os.MkdirAll(filepath.Join("internal", "pkg"), 0o755))
 		t.Chdir(filepath.Join(root, "internal", "pkg"))
 
 		msg := loadReviewersCmd(storage, true)().(reviewersLoadedMsg)
 		require.NoError(t, msg.fileErr)
 		assert.Equal(t, "Repo persona.", msg.fileReviewer.Prompt)
+
+		review := loadReviewInstructionsCmd(storage, true)().(reviewInstructionsLoadedMsg)
+		require.NoError(t, review.overrideErr)
+		assert.Equal(t, "Repo rules.", review.override)
+
+		commit := loadCommitDataCmd(func() string { return "fallback" }, true)().(commitDataLoadedMsg)
+		assert.Equal(t, "Repo commit rules.", commit.instructions)
 	})
 
 	t.Run("instructions", func(t *testing.T) {

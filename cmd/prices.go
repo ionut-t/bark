@@ -60,9 +60,9 @@ prices on its own. Commit .bark/prices.json (bark prices
 }
 
 // repoWarning says why prices saved to the current directory's .bark may
-// not be read: Bark looks for .bark/ in the directory it runs from, which is
-// usually the repo's top level. It is empty when the current directory is
-// the top level.
+// not be read: Bark reads .bark/prices.json from the directory it runs in,
+// which is usually the repo's top level. It is empty when the current
+// directory is the top level.
 func repoWarning(ctx context.Context) string {
 	cwd, err := os.Getwd()
 	if err != nil {
