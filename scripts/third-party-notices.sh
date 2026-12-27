@@ -22,12 +22,14 @@ tags=$(scripts/release-tags.sh)
 main=$(go list -m)
 
 # One line per package: module, version, module directory, package directory.
+# A module replaced in go.mod is listed as its replacement.
 packages=$(
 	for target in $targets; do
 		CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go list -deps -tags "$tags" \
-			-f '{{if .Module}}{{.Module.Path}}{{"\t"}}{{.Module.Version}}{{"\t"}}{{.Module.Dir}}{{"\t"}}{{.Dir}}{{end}}' . || exit 1
+			-f '{{with $m := .Module}}{{with .Replace}}{{$m = .}}{{end}}{{$m.Path}}{{"\t"}}{{$m.Version}}{{"\t"}}{{$m.Dir}}{{"\t"}}{{$.Dir}}{{end}}' . || exit 1
 	done | sort -u
 )
+modules=$(cut -f 1-3 <<<"$packages" | sort -u)
 
 # files DIR prints the license and notice files in DIR itself.
 files() {
@@ -69,6 +71,12 @@ while IFS=$'\t' read -r path version dir; do
 		continue
 	fi
 
+	# read skips the empty version, leaving no directory.
+	if [ -z "$dir" ]; then
+		echo "$path has no version: is it replaced with a local directory?" >&2
+		exit 1
+	fi
+
 	# A package can carry a license of its own, below the module's root.
 	found=$(
 		awk -F '\t' -v path="$path" '$1 == path { print $4 }' <<<"$packages" |
@@ -81,7 +89,8 @@ while IFS=$'\t' read -r path version dir; do
 			done | sort -u | while read -r package; do files "$package" || exit 1; done
 	)
 
-	if [ -z "$found" ]; then
+	# A notice or patent grant alone isn't a license.
+	if ! grep -qiE '/(licen[sc]e|copying)[^/]*$' <<<"$found"; then
 		echo "no license file in $path $version" >&2
 		exit 1
 	fi
@@ -91,4 +100,4 @@ while IFS=$'\t' read -r path version dir; do
 		printf '\n--- %s ---\n\n' "${file#"$dir"/}"
 		cat "$file"
 	done <<<"$found"
-done < <(cut -f 1-3 <<<"$packages" | sort -u)
+done <<<"$modules"

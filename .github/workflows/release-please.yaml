@@ -100,6 +100,8 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
+    # It only downloads modules and reads their licenses.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:

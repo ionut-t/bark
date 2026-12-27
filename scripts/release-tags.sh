@@ -2,7 +2,7 @@
 # Print the build tags for a release binary, comma-separated.
 #
 # Usage:
-#   GOWORK=off go build -tags "$(scripts/release-tags.sh)"
+#   tags=$(scripts/release-tags.sh) && GOWORK=off go build -tags "$tags"
 #
 # By default gotreesitter embeds every grammar it has, some of them under
 # the GPL or MPL. Its gotreesitter_no_copyleft tag leaves their parse tables

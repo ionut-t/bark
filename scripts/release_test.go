@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// setup skips a test when jq, which the scripts need, is missing. It also
-// reads the files the scripts depend on: Go reuses a cached test result
-// unless a file the test itself opened has changed, and it doesn't see what
-// the scripts open.
+// setup skips a test when a tool the scripts need is missing. It also reads
+// the files the scripts depend on: Go reuses a cached test result unless a
+// file the test itself opened has changed, and it doesn't see what the
+// scripts open.
 func setup(t *testing.T) {
 	t.Helper()
 
@@ -24,10 +24,12 @@ func setup(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	if _, err := exec.LookPath("jq"); err != nil {
-		// A skip in CI would pass, and be cached, without checking anything.
-		require.Empty(t, os.Getenv("CI"), "jq is not installed")
-		t.Skip("jq is not installed")
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			// A skip in CI would pass, and be cached, without checking anything.
+			require.Empty(t, os.Getenv("CI"), "%s is not installed", tool)
+			t.Skipf("%s is not installed", tool)
+		}
 	}
 }
 
