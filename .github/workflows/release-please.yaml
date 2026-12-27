@@ -82,8 +82,8 @@ jobs:
           GOWORK: "off"
         run: |
           COMMIT=$(git rev-parse --short HEAD)
-          # -s -w leave out the symbol table and debug info, which only
-          # debuggers use; stack traces keep their names and lines.
+          # -s -w leave out the symbol table and DWARF debug info. Go's stack
+          # traces still show function names and line numbers.
           LDFLAGS="-s -w -X 'github.com/ionut-t/bark/v2/internal/version.version=$VERSION' -X 'github.com/ionut-t/bark/v2/internal/version.commit=$COMMIT' -X 'github.com/ionut-t/bark/v2/internal/version.date=$BUILD_DATE'"
           # Leaves out the grammars under the GPL and MPL.
           TAGS=$(scripts/release-tags.sh)
