@@ -82,7 +82,9 @@ jobs:
           GOWORK: "off"
         run: |
           COMMIT=$(git rev-parse --short HEAD)
-          LDFLAGS="-X 'github.com/ionut-t/bark/v2/internal/version.version=$VERSION' -X 'github.com/ionut-t/bark/v2/internal/version.commit=$COMMIT' -X 'github.com/ionut-t/bark/v2/internal/version.date=$BUILD_DATE'"
+          # -s -w leave out the symbol table and debug info, which only
+          # debuggers use; stack traces keep their names and lines.
+          LDFLAGS="-s -w -X 'github.com/ionut-t/bark/v2/internal/version.version=$VERSION' -X 'github.com/ionut-t/bark/v2/internal/version.commit=$COMMIT' -X 'github.com/ionut-t/bark/v2/internal/version.date=$BUILD_DATE'"
           # Leaves out the grammars under the GPL and MPL.
           TAGS=$(scripts/release-tags.sh)
           # -trimpath keeps the build machine's paths out of the binary.
