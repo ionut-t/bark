@@ -52,6 +52,8 @@ func TestNew_Host(t *testing.T) {
 		{"path", "example.com:1234/ollama", "http://example.com:1234/ollama"},
 		{"spaces and quotes", ` "1.2.3.4" `, "http://1.2.3.4:11434"},
 		{"ollama.com", "ollama.com", "https://ollama.com:443"},
+		{"ollama.com with a path", "ollama.com/api/", "https://ollama.com:443/api"},
+		{"escaped path", "example.com/ollama%20proxy", "http://example.com:11434/ollama%20proxy"},
 
 		{"IPv6", "[::1]", "http://[::1]:11434"},
 		{"IPv6 without brackets", "::1", "http://[::1]:11434"},

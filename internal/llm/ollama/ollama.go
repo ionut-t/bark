@@ -86,11 +86,11 @@ func serverURL(value string) string {
 // addScheme completes a value without a scheme by the rules of Ollama's
 // envconfig.Host: http, and port 11434 if there is none or it's invalid.
 func addScheme(value string) string {
-	if value == "ollama.com" {
-		return "https://ollama.com:443"
+	hostport, path, _ := strings.Cut(value, "/")
+	if hostport == "ollama.com" {
+		return "https://ollama.com:443/" + path
 	}
 
-	hostport, path, _ := strings.Cut(value, "/")
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		host, port = strings.Trim(hostport, "[]"), defaultPort
@@ -107,10 +107,9 @@ func addScheme(value string) string {
 	u := url.URL{
 		Scheme: "http",
 		Host:   net.JoinHostPort(host, port),
-		Path:   path,
 	}
 
-	return u.String()
+	return u.String() + "/" + path
 }
 
 // Sizing the context: tokens are estimated from the prompt's length (see
