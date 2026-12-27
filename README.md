@@ -202,7 +202,7 @@ In a posted review those sections are collapsed and get no inline comments.
 What the check costs:
 
 - one call per review that has findings, or [open threads to check for fixes](#resolving-fixed-threads), with the diff and the files it reads as input;
-- when the review isn't streamed (plain output, `--comment`) and the check doubted something, one more small call (no code, a few hundred tokens) to rewrite the intro and verdict so they stop asking you to fix things that aren't broken.
+- when the review isn't streamed (plain output, `--comment`) and the check doubted or dismissed a finding, one more small call (no code, a few hundred tokens) to rewrite the intro and verdict so they stop asking you to fix things that aren't broken.
 
 Don't want it?
 
@@ -653,7 +653,7 @@ Bark can tell you what each run cost. It needs a prices file, which `bark prices
 bark prices
 ```
 
-With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, as in CI) print the cost on stderr. A checked review breaks it down: the review, the check and, when the check doubted findings (without `--stream`), the verdict rewrite:
+With it, `review`, `commit` and `pr` in plain mode (`--plain`, or piped output, as in CI) print the cost on stderr. A checked review breaks it down: the review, the check and, when the check doubted or dismissed findings (without `--stream`), the verdict rewrite:
 
 ```text
 bark: cost $0.0234: review $0.0123, check $0.0101, verdict rewrite $0.0010 (prices from 2026-11-09)
@@ -709,7 +709,7 @@ bark review --timeout 20m    # this run (also bark commit and bark pr)
 bark config --timeout 20m    # for good, every command
 ```
 
-Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubted findings (without `--stream`), the verdict rewrite another 20. A repo can set `timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
+Durations look like `90s`, `10m` or `1h30m`, and apply to each call separately: `--timeout 20m` gives the review 20 minutes, the check another 20 and, when the check doubted or dismissed findings (without `--stream`), the verdict rewrite another 20. A repo can set `timeout` in `.bark/config.toml`. In GitHub Actions, set the `timeout` input of the `bark-review` and `bark-pr-description` actions (the workflows `bark actions` writes read it from the `BARK_TIMEOUT` variable).
 
 ---
 

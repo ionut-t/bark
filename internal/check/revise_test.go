@@ -34,6 +34,11 @@ func TestNeedsRevision(t *testing.T) {
 	assert.False(t, NeedsRevision([]findings.Event{doubted}, ""), "no intro or verdict to rewrite")
 	assert.True(t, NeedsRevision([]findings.Event{doubted, {Verdict: "v"}}, ""))
 
+	// Someone already declined a dismissed point, so a verdict asking to fix
+	// it no longer holds.
+	dismissed := findings.Event{Finding: &findings.Finding{Severity: findings.High, Title: "x", Dismissed: "Nil map (`a.go:4`)"}}
+	assert.True(t, NeedsRevision([]findings.Event{{Intro: "i"}, dismissed, {Verdict: "v"}}, ""), "only dismissed")
+
 	// The original verdict asks for repeats to be fixed, which is still
 	// right: they're still in the code. No call needed.
 	repeat := findings.Event{Finding: &findings.Finding{Severity: findings.High, Title: "r", RaisedBefore: "Nil map (`a.go:4`)"}}

@@ -1162,10 +1162,9 @@ func checkFindings(r check.Review, events []findings.Event, minSeverity findings
 		threadSummary(os.Stderr, r.Threads, res)
 	}
 
-	// The intro and verdict were written before the check; rewrite them so
-	// they don't demand fixes for findings the check doubted or lowered
-	// below minSeverity. The rewrite is a call of its own, with a timeout
-	// of its own.
+	// The intro and verdict were written before the check; rewrite them if
+	// they may no longer hold (check.NeedsRevision). The rewrite is a call
+	// of its own, with a timeout of its own.
 	if r.Revises(res.Events, minSeverity) {
 		fmt.Fprintln(os.Stderr, "bark: rewriting the intro and verdict to match the checked findings...")
 	}
