@@ -15,7 +15,7 @@ type PackageJSON struct {
 	// ExportsOrdered is Exports decoded with objects in order. The reader
 	// of the package.json sets it; Unmarshal leaves it nil.
 	ExportsOrdered any `json:"-"`
-	// Invalid is set when the file can't be parsed.
+	// Invalid is set when the file can't be read or parsed.
 	Invalid bool `json:"-"`
 }
 

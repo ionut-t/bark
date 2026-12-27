@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -408,7 +409,8 @@ func wsMain(source string) string {
 }
 
 // A bare import reaches a workspace package only if the nearest
-// package.json that declares it links it there; anything else may be a
+// package.json that declares it links it there, or none declares it and
+// one member of the workspace has its name; anything else may be a
 // published version, so it stays unknown.
 func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 	devkit := []string{"packages/devkit/src/project.ts:1-4 definition of Project"}
@@ -445,11 +447,90 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 		},
 		{
 			name: "undeclared",
-			repo: func() fakeRepo {
-				r := wsRepo("")
-				r["packages/app/package.json"] = `{ "name": "@org/app" }`
-				return r
-			}(),
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`),
+			want: devkit,
+		},
+		{
+			name: "undeclared, two members of that name",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"packages/devkit-old/package.json", `{ "name": "@org/devkit" }`,
+				"packages/devkit-old/index.ts", projectTS),
+		},
+		{
+			name: "undeclared, another package of that name outside the workspace",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"examples/devkit/package.json", `{ "name": "@org/devkit" }`,
+				"examples/devkit/index.ts", projectTS),
+			want: devkit,
+		},
+		{
+			name: "undeclared, no workspace",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"pnpm-workspace.yaml", ""),
+		},
+		{
+			name: "undeclared, an importer outside the workspace",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"pnpm-workspace.yaml", "packages:\n  - packages/devkit\n"),
+		},
+		{
+			name: "undeclared, a marker package.json inside the importer",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"packages/app/src/package.json", `{ "type": "module" }`),
+			want: devkit,
+		},
+		{
+			name: "undeclared, a bare package.json at the workspace's root",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"package.json", `{ "private": true }`,
+				"main.ts", wsMain("@org/devkit")),
+			file: "main.ts",
+			want: devkit,
+		},
+		{
+			name: "undeclared, a marker inside an importer outside the workspace",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"examples/demo/package.json", `{ "name": "demo" }`,
+				"examples/demo/src/package.json", `{ "type": "module" }`,
+				"examples/demo/src/main.ts", wsMain("@org/devkit")),
+			file: "examples/demo/src/main.ts",
+		},
+		{
+			name: "undeclared, a nameless importer outside the workspace",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"examples/demo/package.json", `{ "dependencies": { "chalk": "^4.1.0" } }`,
+				"examples/demo/main.ts", wsMain("@org/devkit")),
+			file: "examples/demo/main.ts",
+		},
+		{
+			name: "undeclared, a package.json Bark can't read",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"package.json", `{ "name": `),
+		},
+		{
+			name: "undeclared, a package importing its own name",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/devkit" }`,
+				"packages/app/index.ts", "export * from '../devkit/src/project';\n",
+				"packages/devkit/package.json", ""),
+		},
+		{
+			// Node's own module wins over an installed package.
+			name: "undeclared, a member named like a Node builtin",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"packages/devkit/package.json", `{ "name": "events" }`,
+				"packages/app/src/main.ts", wsMain("events")),
 		},
 		{
 			name: "a subpath in exports",
@@ -724,6 +805,119 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
+}
+
+// A file that exists but can't be read or parsed may change what an import means, so
+// Bark doesn't resolve the import, or take it for a registry package, as if
+// the file were missing.
+func TestRelated_TypeScriptUnreadableWorkspaceFiles(t *testing.T) {
+	const app = `{ "name": "@org/app" }`
+
+	// packages/emails calls paint from chalk, which lib/paint.ts declares
+	// too. Unless chalk is known to be the registry's, the call is a caller.
+	chalk := func(emails, web string) fakeRepo {
+		return fakeRepo{
+			"package.json":                 `{ "private": true, "workspaces": ["packages/*"] }`,
+			"packages/emails/package.json": emails,
+			"packages/web/package.json":    web,
+			"packages/api/package.json":    `{ "name": "api", "dependencies": { "chalk": "^5.0.0" } }`,
+			"lib/paint.ts":                 "export const paint = (x: number) => {\n  return x;\n};\n",
+			"packages/emails/mail.ts":      "import { paint } from 'chalk';\n\nexport function mail() {\n  return paint(1);\n}\n",
+		}
+	}
+
+	tests := []struct {
+		name string
+		repo fakeRepo
+		fail string // the file whose read fails, if any
+		file string
+		want []string
+	}{
+		{
+			name: "the importer's package.json",
+			repo: wsRepo("^20.0.0"),
+			fail: "packages/app/package.json",
+			file: "packages/app/src/main.ts",
+		},
+		{
+			name: "another member of that name",
+			repo: wsWith("",
+				"packages/app/package.json", app,
+				"packages/devkit-old/package.json", `{ "name": "@org/devkit" }`),
+			fail: "packages/devkit-old/package.json",
+			file: "packages/app/src/main.ts",
+		},
+		{
+			name: "a nearer workspace's config",
+			repo: wsWith("",
+				"pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n  - 'sub/packages/*'\n",
+				"sub/pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n",
+				"sub/packages/app/package.json", app,
+				"sub/packages/app/src/main.ts", wsMain("@org/devkit")),
+			fail: "sub/pnpm-workspace.yaml",
+			file: "sub/packages/app/src/main.ts",
+		},
+		{
+			name: "the importer's package.json, which doesn't parse",
+			repo: chalk(`{ "name": `, `{ "name": "web" }`),
+			file: "lib/paint.ts",
+			want: []string{"packages/emails/mail.ts:3-5 mail calls paint"},
+		},
+		{
+			name: "another member's package.json, declaring a directory",
+			repo: chalk(`{ "name": "emails" }`, `{ "name": "web", "dependencies": { "chalk": "file:../../vendor/chalk" } }`),
+			fail: "packages/web/package.json",
+			file: "lib/paint.ts",
+			want: []string{"packages/emails/mail.ts:3-5 mail calls paint"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := errOnPathRepo{
+				fakeRepo: tt.repo,
+				failPath: tt.fail,
+				failErr:  errors.New("HTTP 403: rate limit exceeded"),
+			}
+
+			line := lineOf(t, tt.repo[tt.file], "return")
+			got := Related(t.Context(), addDiff(tt.repo, tt.file, line, line), repo, RelatedOptions{MaxLines: 1000})
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
+// The workspace's setup is read once for a directory's imports, and not at
+// all for a package the repository doesn't have.
+func TestUndeclaredMember_WorkspaceReads(t *testing.T) {
+	repo := &countingRepo{fakeRepo: wsWith("",
+		"packages/app/package.json", `{ "name": "@org/app" }`,
+		"packages/other/package.json", `{ "name": "@org/other" }`)}
+	r := newRelated(t.Context(), "", repo)
+
+	assert.Empty(t, r.undeclaredMember("packages/app/src", "chalk"))
+	assert.Zero(t, repo.reads["pnpm-workspace.yaml"])
+
+	assert.Equal(t, "packages/devkit", r.undeclaredMember("packages/app/src", "@org/devkit"))
+	assert.Equal(t, "packages/other", r.undeclaredMember("packages/app/src", "@org/other"))
+	assert.Equal(t, 1, repo.reads["pnpm-workspace.yaml"])
+}
+
+// An import of a member no package.json declares shows that member's type,
+// not another package's copy of it.
+func TestRelated_TypeScriptUndeclaredMemberCopy(t *testing.T) {
+	hours := "export type WorkingHours = {\n  days: number[];\n  startTime: number;\n};\n"
+	repo := fakeRepo{
+		"package.json":                   `{ "private": true, "workspaces": ["apps/*", "packages/*"] }`,
+		"packages/types/package.json":    `{ "name": "@acme/types" }`,
+		"packages/types/schedule.d.ts":   hours,
+		"apps/web/package.json":          `{ "name": "@acme/web" }`,
+		"apps/web/lib/types/schedule.ts": hours,
+		"packages/api/package.json":      `{ "name": "@acme/api" }`,
+		"packages/api/slots.ts":          "import type { WorkingHours } from '@acme/types/schedule';\n\nexport function slots(h: WorkingHours) {\n  return h.days;\n}\n",
+	}
+
+	got := findRelated(t, repo, addDiff(repo, "packages/api/slots.ts", 4, 4), RelatedOptions{})
+	assert.Equal(t, []string{"packages/types/schedule.d.ts:1-4 definition of WorkingHours"}, labels(got))
 }
 
 // An ES module (.mts) and a CommonJS one (.cts) in the same directory

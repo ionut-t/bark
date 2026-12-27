@@ -2,6 +2,8 @@ package enclosing
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"path"
 	"slices"
@@ -307,24 +309,36 @@ func (r *related) tsPackageImport(from, source string) bool {
 		return true
 	}
 
-	if _, spec, ok := r.nearestDependency(path.Dir(from), name); ok {
+	switch _, spec, found := r.nearestDependency(path.Dir(from), name); found {
+	case depDeclared:
 		return registrySpec(spec)
+	case depUnknown:
+		return false
 	}
 
-	// Hoisted: a monorepo's other member declares it.
-	return r.registryDeps[name]
+	// Hoisted: a monorepo's other member declares it. One that couldn't be
+	// read may get it from a directory.
+	return r.registryDeps[name] && len(r.unreadPackages) == 0
 }
 
-// packageJSON reads dir's package.json, or returns nil without one.
+// packageJSON reads dir's package.json, or returns nil without one. One
+// that exists but can't be read is Invalid.
 func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 	if pj, ok := r.packageJSONs[dir]; ok {
 		return pj
 	}
+
 	var pj *manifest.PackageJSON
-	if src, err := r.read(path.Join(dir, "package.json")); err == nil {
+	src, err := r.read(path.Join(dir, "package.json"))
+	if !errors.Is(err, fs.ErrNotExist) {
 		pj = &manifest.PackageJSON{}
-		var err error
-		if err = json.Unmarshal(src, pj); err == nil {
+		if err != nil {
+			r.unreadPackages = append(r.unreadPackages, dir)
+		} else {
+			err = json.Unmarshal(src, pj)
+		}
+
+		if err == nil {
 			pj.ExportsOrdered, err = imports.DecodeOrdered(pj.Exports)
 		}
 
@@ -394,24 +408,27 @@ func registrySpec(spec string) bool {
 }
 
 // workspaceModule resolves a bare import of source from the file from to
-// a file of a workspace package, or "": see linkedPackage and
-// packageEntry.
+// a file of a workspace package, or "": see linkedPackage, undeclaredMember
+// and packageEntry.
 func (r *related) workspaceModule(from, source string) string {
 	name, sub := imports.SplitPackage(source)
 	if name == "" {
 		return ""
 	}
 
-	d, spec, ok := r.nearestDependency(path.Dir(from), name)
-	if !ok {
+	dir := ""
+	switch d, spec, found := r.nearestDependency(path.Dir(from), name); found {
+	case depDeclared:
+		dir = r.linkedPackage(d, name, spec)
+	case depUndeclared:
+		dir = r.undeclaredMember(path.Dir(from), name)
+	}
+
+	if dir == "" {
 		return ""
 	}
 
-	if dir := r.linkedPackage(d, name, spec); dir != "" {
-		return r.packageEntry(dir, sub, moduleKind(from))
-	}
-
-	return ""
+	return r.packageEntry(dir, sub, moduleKind(from))
 }
 
 // moduleKind is "import" for a file that is an ES module whatever the
@@ -428,25 +445,36 @@ func moduleKind(p string) string {
 	return ""
 }
 
+// depLookup is what the package.json files above an import say about the
+// package it names.
+type depLookup int
+
+const (
+	depUnknown    depLookup = iota // one can't be read, or is the package itself
+	depUndeclared                  // none declares it
+	depDeclared
+)
+
 // nearestDependency finds the nearest package.json at or above dir that
-// declares the package name: its directory and the version spec.
-func (r *related) nearestDependency(dir, name string) (string, string, bool) {
+// declares the package name: its directory and the version spec, both ""
+// unless it reports depDeclared.
+func (r *related) nearestDependency(dir, name string) (string, string, depLookup) {
 	for d := dir; ; d = path.Dir(d) {
 		pj := r.packageJSON(d)
 		switch {
 		case pj == nil:
 		case pj.Invalid:
-			return "", "", false // can't tell what it declares
+			return "", "", depUnknown // can't tell what it declares
 		case pj.Name == name:
-			return "", "", false // the package importing itself
+			return "", "", depUnknown // the package importing itself
 		default:
 			if spec, ok := pj.Dependency(name); ok {
-				return d, spec, true
+				return d, spec, depDeclared
 			}
 		}
 
 		if d == "." || d == "/" {
-			return "", "", false
+			return "", "", depUndeclared
 		}
 	}
 }
@@ -488,16 +516,7 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 		return ""
 	}
 
-	found := ""
-	for _, p := range r.workspacePackages()[name] {
-		if workspaceMember(root, globs, p) {
-			if found != "" {
-				return "" // two members of that name
-			}
-			found = p
-		}
-	}
-
+	found := r.memberNamed(root, globs, name)
 	if found == "" || isWorkspace || spec == "*" {
 		return found
 	}
@@ -507,6 +526,74 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 	}
 
 	return ""
+}
+
+// undeclaredMember returns the directory of the workspace member name that
+// a file in dir imports although no package.json above it declares the
+// package, or "". npm, and Yarn with node_modules, link every member at the
+// workspace's root. pnpm doesn't by default, so there the import fails
+// unless packages are hoisted. The member is still what it most likely
+// means, and left unresolved it would match any declaration of the imported
+// name. Not covered: a published package of the member's name, hoisted in
+// its place.
+//
+// The package dir is in must be a member too: the nearest one whose
+// package.json isn't only a marker, or the workspace's root. A Node
+// builtin's name is never a member's: Node's module wins.
+func (r *related) undeclaredMember(dir, name string) string {
+	if imports.NodeBuiltins[name] || len(r.workspacePackages()[name]) == 0 {
+		return ""
+	}
+
+	root, globs, ok := r.workspaceRoot(dir)
+	if !ok {
+		return ""
+	}
+
+	// The root's own package.json can be as bare as a marker.
+	for dir != root {
+		if pj := r.packageJSON(dir); pj != nil && !markerPackageJSON(pj) {
+			break
+		}
+		dir = path.Dir(dir)
+	}
+
+	if !workspaceMember(root, globs, dir) {
+		return ""
+	}
+
+	return r.memberNamed(root, globs, name)
+}
+
+// markerPackageJSON reports whether pj only configures the files under it,
+// as {"type": "module"} does: it has no name and no dependencies.
+func markerPackageJSON(pj *manifest.PackageJSON) bool {
+	return pj.Name == "" && len(pj.Dependencies)+len(pj.DevDependencies)+
+		len(pj.PeerDependencies)+len(pj.OptionalDependencies) == 0
+}
+
+// memberNamed returns the directory of the only member called name of the
+// workspace at root with globs, or "" if there is none or more than one, or
+// a member's package.json couldn't be read: it may have that name too.
+func (r *related) memberNamed(root string, globs []string, name string) string {
+	packages := r.workspacePackages()[name]
+	if slices.ContainsFunc(r.unreadPackages, func(dir string) bool { return workspaceMember(root, globs, dir) }) {
+		return ""
+	}
+
+	found := ""
+	for _, p := range packages {
+		if !workspaceMember(root, globs, p) {
+			continue
+		}
+
+		if found != "" {
+			return ""
+		}
+		found = p
+	}
+
+	return found
 }
 
 // packageDir returns the directory target, relative to dir, if it is in
@@ -524,15 +611,38 @@ func (r *related) packageDir(dir, target string) string {
 	return p
 }
 
+// workspaceSetup is a cached workspaceRoot result.
+type workspaceSetup struct {
+	root  string
+	globs []string
+	ok    bool
+}
+
 // workspaceRoot finds the nearest directory at or above dir that sets up
 // a workspace, and its package globs: pnpm-workspace.yaml's packages, or
 // package.json's workspaces (npm, yarn). It reports false if there is none
 // or Bark can't read it.
 func (r *related) workspaceRoot(dir string) (string, []string, bool) {
+	ws, seen := r.workspaceRoots[dir]
+	if !seen {
+		ws.root, ws.globs, ws.ok = r.findWorkspaceRoot(dir)
+		r.workspaceRoots[dir] = ws
+	}
+
+	return ws.root, ws.globs, ws.ok
+}
+
+// findWorkspaceRoot is workspaceRoot without its cache.
+func (r *related) findWorkspaceRoot(dir string) (string, []string, bool) {
 	for d := dir; ; d = path.Dir(d) {
-		if src, err := r.read(path.Join(d, "pnpm-workspace.yaml")); err == nil {
+		src, err := r.read(path.Join(d, "pnpm-workspace.yaml"))
+		if err == nil {
 			globs, ok := pnpmWorkspacePackages(src)
 			return d, globs, ok
+		}
+
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, false
 		}
 
 		if pj := r.packageJSON(d); pj != nil && (pj.Invalid || len(pj.Workspaces) > 0) {
