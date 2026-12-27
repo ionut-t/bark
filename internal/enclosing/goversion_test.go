@@ -20,11 +20,20 @@ type countingRepo struct {
 }
 
 func (c *countingRepo) NewSideFile(ctx context.Context, p string) ([]byte, error) {
+	c.count(p)
+	return c.fakeRepo.NewSideFile(ctx, p)
+}
+
+func (c *countingRepo) RepoFile(ctx context.Context, p string) ([]byte, error) {
+	c.count(p)
+	return c.fakeRepo.RepoFile(ctx, p)
+}
+
+func (c *countingRepo) count(p string) {
 	if c.reads == nil {
 		c.reads = map[string]int{}
 	}
 	c.reads[p]++
-	return c.fakeRepo.NewSideFile(ctx, p)
 }
 
 func (c *countingRepo) totalReads() int {

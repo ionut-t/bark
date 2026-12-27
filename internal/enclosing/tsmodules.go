@@ -309,12 +309,16 @@ func (r *related) tsPackageImport(from, source string) bool {
 		return true
 	}
 
-	if _, spec, found := r.nearestDependency(path.Dir(from), name); found == depDeclared {
+	switch _, spec, found := r.nearestDependency(path.Dir(from), name); found {
+	case depDeclared:
 		return registrySpec(spec)
+	case depUnknown:
+		return false
 	}
 
-	// Hoisted: a monorepo's other member declares it.
-	return r.registryDeps[name]
+	// Hoisted: a monorepo's other member declares it. One that couldn't be
+	// read may get it from a directory.
+	return r.registryDeps[name] && len(r.unreadPackages) == 0
 }
 
 // packageJSON reads dir's package.json, or returns nil without one. One
@@ -328,7 +332,9 @@ func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 	src, err := r.read(path.Join(dir, "package.json"))
 	if !errors.Is(err, fs.ErrNotExist) {
 		pj = &manifest.PackageJSON{}
-		if err == nil {
+		if err != nil {
+			r.unreadPackages = append(r.unreadPackages, dir)
+		} else {
 			err = json.Unmarshal(src, pj)
 		}
 
@@ -535,7 +541,7 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 // package.json isn't only a marker, or the workspace's root. A Node
 // builtin's name is never a member's: Node's module wins.
 func (r *related) undeclaredMember(dir, name string) string {
-	if imports.NodeBuiltins[name] {
+	if imports.NodeBuiltins[name] || len(r.workspacePackages()[name]) == 0 {
 		return ""
 	}
 
@@ -567,10 +573,16 @@ func markerPackageJSON(pj *manifest.PackageJSON) bool {
 }
 
 // memberNamed returns the directory of the only member called name of the
-// workspace at root with globs, or "" if there is none or more than one.
+// workspace at root with globs, or "" if there is none or more than one, or
+// a member's package.json couldn't be read: it may have that name too.
 func (r *related) memberNamed(root string, globs []string, name string) string {
+	packages := r.workspacePackages()[name]
+	if slices.ContainsFunc(r.unreadPackages, func(dir string) bool { return workspaceMember(root, globs, dir) }) {
+		return ""
+	}
+
 	found := ""
-	for _, p := range r.workspacePackages()[name] {
+	for _, p := range packages {
 		if !workspaceMember(root, globs, p) {
 			continue
 		}
@@ -599,15 +611,38 @@ func (r *related) packageDir(dir, target string) string {
 	return p
 }
 
+// workspaceSetup is a cached workspaceRoot result.
+type workspaceSetup struct {
+	root  string
+	globs []string
+	ok    bool
+}
+
 // workspaceRoot finds the nearest directory at or above dir that sets up
 // a workspace, and its package globs: pnpm-workspace.yaml's packages, or
 // package.json's workspaces (npm, yarn). It reports false if there is none
 // or Bark can't read it.
 func (r *related) workspaceRoot(dir string) (string, []string, bool) {
+	ws, seen := r.workspaceRoots[dir]
+	if !seen {
+		ws.root, ws.globs, ws.ok = r.findWorkspaceRoot(dir)
+		r.workspaceRoots[dir] = ws
+	}
+
+	return ws.root, ws.globs, ws.ok
+}
+
+// findWorkspaceRoot is workspaceRoot without its cache.
+func (r *related) findWorkspaceRoot(dir string) (string, []string, bool) {
 	for d := dir; ; d = path.Dir(d) {
-		if src, err := r.read(path.Join(d, "pnpm-workspace.yaml")); err == nil {
+		src, err := r.read(path.Join(d, "pnpm-workspace.yaml"))
+		if err == nil {
 			globs, ok := pnpmWorkspacePackages(src)
 			return d, globs, ok
+		}
+
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, false
 		}
 
 		if pj := r.packageJSON(d); pj != nil && (pj.Invalid || len(pj.Workspaces) > 0) {

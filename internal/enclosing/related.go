@@ -734,9 +734,14 @@ type related struct {
 	// workspace maps the repository's package names to their directories
 	// (see workspacePackages); registryDeps its dependencies by whether
 	// every package.json declaring one gets it from a registry.
-	packageJSONs map[string]*manifest.PackageJSON
-	workspace    map[string][]string
-	registryDeps map[string]bool
+	// unreadPackages are the directories whose package.json exists but
+	// couldn't be read, so neither map has what it says. workspaceRoots
+	// caches workspaceRoot by directory.
+	packageJSONs   map[string]*manifest.PackageJSON
+	workspace      map[string][]string
+	registryDeps   map[string]bool
+	unreadPackages []string
+	workspaceRoots map[string]workspaceSetup
 	// cargo is the Cargo lookups, made on first use by cargoLookup.
 	cargo *manifest.Cargo
 	// rsModules caches the modules Rust files are (see rustFileModules).
@@ -752,17 +757,18 @@ type related struct {
 // ignored: a caller that honours .barkignore sets ignored itself.
 func newRelated(ctx context.Context, diff string, repo piece.Repo) *related {
 	return &related{
-		ctx:          ctx,
-		repo:         repo,
-		diffFiles:    diffs.ChangedFiles(diff),
-		files:        map[string]*parsedFile{},
-		greps:        map[string][]string{},
-		respelled:    map[string][]string{},
-		imported:     map[string][]decl{},
-		modulePaths:  map[string]string{},
-		tsconfigs:    map[string]tsPaths{},
-		packageJSONs: map[string]*manifest.PackageJSON{},
-		ignored:      func(string) bool { return false },
+		ctx:            ctx,
+		repo:           repo,
+		diffFiles:      diffs.ChangedFiles(diff),
+		files:          map[string]*parsedFile{},
+		greps:          map[string][]string{},
+		respelled:      map[string][]string{},
+		imported:       map[string][]decl{},
+		modulePaths:    map[string]string{},
+		tsconfigs:      map[string]tsPaths{},
+		packageJSONs:   map[string]*manifest.PackageJSON{},
+		workspaceRoots: map[string]workspaceSetup{},
+		ignored:        func(string) bool { return false },
 	}
 }
 
