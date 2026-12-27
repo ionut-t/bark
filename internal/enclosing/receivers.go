@@ -438,8 +438,9 @@ func dynamicImport(v *node, lang *gotreesitter.Language, src []byte) (string, bo
 		return "", false
 	}
 
+	// The path, then optional import options: { with: { type: 'json' } }.
 	args := namedChildren(v.ChildByFieldName("arguments", lang))
-	if len(args) != 1 || args[0].Type(lang) != "string" {
+	if len(args) == 0 || len(args) > 2 || args[0].Type(lang) != "string" {
 		return "", false // import(name): a module that can't be told
 	}
 

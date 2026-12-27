@@ -444,6 +444,12 @@ func TestRelated_TSMemberCallsOnLoadedModules(t *testing.T) {
 			want: []string{format},
 		},
 		{
+			name: "an awaited import with options",
+			path: "src/app.ts",
+			app:  "export async function run() {\n  const u = await import('./utils', { with: { type: 'json' } });\n  u.format('a');\n}\n",
+			want: []string{format},
+		},
+		{
 			name: "an import's then",
 			path: "src/app.ts",
 			app:  "export function run() {\n  return import('./utils').then((u) => u.format('a'));\n}\n",
