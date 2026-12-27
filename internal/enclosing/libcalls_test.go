@@ -83,6 +83,17 @@ func TestLibraryCalls_TypeScript(t *testing.T) {
 			want: []string{`src/run.ts:4 ts express.static "express" method=true`},
 		},
 		{
+			name: "a package spelled with an escape",
+			code: "import { createEvent } from \"\\u0069cs\";\n\nexport function run() {\n  return createEvent({});\n}\n",
+			line: "createEvent({})",
+			want: []string{`src/run.ts:4 ts createEvent "ics" method=false`},
+		},
+		{
+			name: "a type from a module path that doesn't decode",
+			code: "import { Cal } from \"\\1\";\n\nexport function run(c: Cal) {\n  return c.add({});\n}\n",
+			line: "c.add",
+		},
+		{
 			name: "a repository module's function",
 			code: "import { format } from \"./util\";\n\nexport function run() {\n  return format(\"a\");\n}\n",
 			line: "format(\"a\")",

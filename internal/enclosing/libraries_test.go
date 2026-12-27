@@ -6445,6 +6445,24 @@ func TestLibraryPieces_TypeScriptDefaultExports(t *testing.T) {
 			code:  valueCall, line: "redis.get",
 		},
 		{
+			name: "a default re-exported from an escaped path",
+			files: map[string]string{
+				"index.d.ts": "export { default } from \"./\\u0072edis\";\n" + decoy,
+				"redis.d.ts": redisClass + "export default Redis;\n",
+			},
+			code: methodCall, line: "r.get",
+			want: getIn("redis.d.ts"),
+		},
+		{
+			name: "export = of an import = require() with an escaped path",
+			files: map[string]string{
+				"index.d.ts": "import Redis = require(\"./\\u0072edis\");\n\nexport = Redis;\n",
+				"redis.d.ts": "declare const client: {\n  /** Gets a key; null when it's missing. */\n  get(key: string): Promise<string | null>;\n};\nexport = client;\n",
+			},
+			code: valueCall, line: "redis.get",
+			want: getIn("redis.d.ts"),
+		},
+		{
 			name:  "a default re-exported from a file that isn't there",
 			files: map[string]string{"index.d.ts": "export { default } from \"./missing\";\n" + decoy},
 			code:  valueCall, line: "redis.get",

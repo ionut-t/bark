@@ -1222,6 +1222,97 @@ func TestRelated_TypeScriptEscapedNames(t *testing.T) {
 	}
 }
 
+// A module path is its literal's value: only the literal's own quotes are
+// cut, and its escapes are decoded. One that doesn't decode names no module,
+// even with a tsconfig wildcard.
+func TestRelated_TypeScriptModulePaths(t *testing.T) {
+	const (
+		helper   = "export function helper() {\n  return 1;\n}\n"
+		def      = "src/util.ts:1-3 definition of helper"
+		call     = "\n\nexport function run() {\n  return helper();\n}\n"
+		loadCall = "\n\nexport function run() {\n  return u.helper();\n}\n"
+		decoy    = "export function helper() {\n  return 2;\n}\n"
+	)
+
+	tests := []struct {
+		name  string
+		app   string
+		files fakeRepo
+		want  []string
+	}{
+		{
+			name: "an escape in an import",
+			app:  `import { helper } from './\u0075til';` + call,
+			want: []string{def},
+		},
+		{
+			name:  "an escape in a re-export",
+			app:   `import { helper } from './barrel';` + call,
+			files: fakeRepo{"src/barrel.ts": `export { helper } from './\x75til';` + "\n"},
+			want:  []string{def},
+		},
+		{
+			name:  "an escape in export *",
+			app:   `import { helper } from './barrel';` + call,
+			files: fakeRepo{"src/barrel.ts": `export * from './\u{75}til';` + "\n"},
+			want:  []string{def},
+		},
+		{
+			name: "an escape in require",
+			app:  `const u = require('./\u0075til');` + loadCall,
+			want: []string{def},
+		},
+		{
+			name: "an escape in import = require",
+			app:  `import u = require('./\u0075til');` + loadCall,
+			want: []string{def},
+		},
+		{
+			name: "an escape in import()",
+			app:  "export async function run() {\n  const u = await import('./\\u0075til');\n  return u.helper();\n}\n",
+			want: []string{def},
+		},
+		{
+			name:  "another kind of quote that ends the path",
+			app:   `import { helper } from "./it'";` + call,
+			files: fakeRepo{"src/it'.ts": helper, "src/it.ts": decoy},
+			want:  []string{"src/it'.ts:1-3 definition of helper"},
+		},
+		{
+			name:  "an escaped quote that ends the path",
+			app:   `import { helper } from './it\'';` + call,
+			files: fakeRepo{"src/it'.ts": helper, "src/it.ts": decoy},
+			want:  []string{"src/it'.ts:1-3 definition of helper"},
+		},
+		{
+			// Looked up by name, as an import of a missing file is, not taken
+			// for the file the wildcard names.
+			name:  "an import that doesn't decode, with a wildcard path",
+			app:   `import * as u from '\1';` + loadCall,
+			files: fakeRepo{"tsconfig.json": `{"compilerOptions": {"paths": {"*": ["src/util.ts"]}}}`},
+			want:  []string{"src/decoy.ts:1-3 definition of helper", def},
+		},
+		{
+			name: "a require that doesn't decode",
+			app:  `const u = require('./\1');` + loadCall,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The decoy: a path that isn't followed can't pass for one that
+			// is by the lookup by name finding the only helper.
+			repo := fakeRepo{"src/util.ts": helper, "src/decoy.ts": decoy, "src/app.ts": tt.app}
+			maps.Copy(repo, tt.files)
+			line := lineOf(t, tt.app, "helper()")
+
+			got := findRelated(t, repo, addDiff(repo, "src/app.ts", line, line), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestDecodeTSNames(t *testing.T) {
 	tests := []struct {
 		name, src, want string

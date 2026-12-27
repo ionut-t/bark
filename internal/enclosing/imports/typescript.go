@@ -35,7 +35,8 @@ func IsNodeBuiltin(source string) bool {
 }
 
 // TSImport is a name a file imports: the module and the name it exports
-// ("default", or "*" for import * as ns).
+// ("default", or "*" for import * as ns). Source is "" for a module whose
+// path can't be read (see TSSource).
 type TSImport struct{ Source, Name string }
 
 // TSReexport is export { name as as } from 'source', or, if namespace,
@@ -69,10 +70,8 @@ type TSModule struct {
 // ReadTSModule records n, a top-level import or export statement, in m.
 func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte) {
 	t := n.Type(lang)
-	source := ""
-	if s := n.ChildByFieldName("source", lang); s != nil {
-		source = strings.Trim(s.Text(src), "'\"`")
-	}
+	from := n.ChildByFieldName("source", lang)
+	source := TSSource(from, src)
 	// text returns the local name n spells: decoded, or as written; see
 	// TSModule.Decoded.
 	text := func(n *node) string {
@@ -86,7 +85,7 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 	}
 	switch t {
 	case "import_statement":
-		if source == "" {
+		if from == nil {
 			return
 		}
 		for _, c := range syntax.Descendants(n, lang, "import_clause") {
@@ -141,7 +140,7 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 				nameNode := s.ChildByFieldName("name", lang)
 				exportName, ok := TSExportName(nameNode, lang, src)
 				name := exportName
-				if source == "" {
+				if from == nil {
 					name = text(nameNode)
 					ok = ok && nameNode.Type(lang) != "string"
 				}
@@ -161,13 +160,13 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 					m.HasDefault = true
 				}
 
-				if source != "" {
+				if from != nil {
 					m.Reexports = append(m.Reexports, TSReexport{Source: source, Name: name, As: as})
 				} else {
 					m.LocalExports[as] = name
 				}
 			}
-		case source == "":
+		case from == nil:
 		case syntax.HasChild(n, lang, "namespace_export"):
 			as, ok := TSExportName(syntax.FirstCode(syntax.FirstNamed(n, lang, "namespace_export"), lang), lang, src)
 
@@ -182,6 +181,19 @@ func ReadTSModule(m *TSModule, n *node, lang *gotreesitter.Language, src []byte)
 			m.ExportAll = append(m.ExportAll, source)
 		}
 	}
+}
+
+// TSSource returns the module path the string literal n spells, its quotes
+// cut and its escapes decoded. It returns "", which names no module, without
+// a literal or for one that doesn't decode.
+func TSSource(n *node, src []byte) string {
+	if n == nil {
+		return ""
+	}
+
+	source, _ := unquote(n.Text(src))
+
+	return source
 }
 
 // TSExportName returns the module export name n spells, its escapes
@@ -202,10 +214,16 @@ func TSExportName(n *node, lang *gotreesitter.Language, src []byte) (string, boo
 		return JSUnescape(text)
 	}
 
-	text := n.Text(src)
+	return unquote(n.Text(src))
+}
+
+// unquote returns the value of the JavaScript string literal text, or false
+// for one that doesn't decode.
+func unquote(text string) (string, bool) {
 	if len(text) < 2 {
 		return "", false
 	}
+
 	return JSUnescape(text[1 : len(text)-1])
 }
 

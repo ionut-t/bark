@@ -256,12 +256,13 @@ func (r *related) findLocal(p string, f *parsedFile, name string, k refKind, see
 }
 
 // resolveModule returns the repository file an import of source from the
-// file from refers to, or "". A Node builtin is never one, whatever
-// tsconfig's paths or baseUrl, or a workspace member's name, say: Node's
-// module wins, as it does for tsc with Node's types. Not covered: a browser
-// project that maps a builtin to a shim of its own.
+// file from refers to, or "". A source of "", a path that can't be read, is
+// none, though a tsconfig wildcard would match it. A Node builtin is never
+// one, whatever tsconfig's paths or baseUrl, or a workspace member's name,
+// say: Node's module wins, as it does for tsc with Node's types. Not
+// covered: a browser project that maps a builtin to a shim of its own.
 func (r *related) resolveModule(from, source string) string {
-	if imports.IsNodeBuiltin(source) {
+	if source == "" || imports.IsNodeBuiltin(source) {
 		return ""
 	}
 
