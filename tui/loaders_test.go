@@ -174,3 +174,31 @@ func TestLoadPRDataMaxPromptTokens(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, msg.cut)
 }
+
+// From a subdirectory of a repository, the PR instructions at its root are
+// found and the branch still loads.
+func TestLoadPRDataFromSubdirectory(t *testing.T) {
+	gittest.IsolateConfig(t)
+
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q", "-b", "main")
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".bark"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".bark", "pr.md"), []byte("Repo PR rules."), 0o644))
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-q", "-m", "init")
+
+	sub := filepath.Join(root, "sub")
+	gitRun(t, root, "checkout", "-q", "-b", "feature")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "a.go"), []byte("package a\n"), 0o644))
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-q", "-m", "feature")
+	t.Chdir(sub)
+
+	m := &Model{config: config.New("", config.Data{}), branch: "main"}
+	msg, ok := loadPRDataCmd(m.prDataParams())().(prDataLoadedMsg)
+	require.True(t, ok)
+	require.NoError(t, msg.err)
+	assert.Equal(t, "Repo PR rules.", msg.instructions)
+	assert.Contains(t, msg.content, "+package a")
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +269,10 @@ func TestRootPath(t *testing.T) {
 
 // A directory name can end in a space, so only git's newline is cut off.
 func TestRepoRoot_TrailingSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops a trailing space from a directory name")
+	}
+
 	gittest.IsolateConfig(t)
 
 	root := filepath.Join(t.TempDir(), "project ")
