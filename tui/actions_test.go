@@ -265,6 +265,45 @@ func TestActionsModelSaveError(t *testing.T) {
 	assert.Equal(t, actionsConfirmDirectoryView, m.view)
 }
 
+func TestActionsModelStoresNormalModeEdits(t *testing.T) {
+	keyD := tea.KeyPressMsg{Code: 'd', Text: "d"}
+	keyG := tea.KeyPressMsg{Code: 'g', Text: "g"}
+	keyU := tea.KeyPressMsg{Code: 'u', Text: "u"}
+	original := templates.GetDefaultReviewActionTemplate()
+	_, withoutFirstLine, _ := strings.Cut(original, "\n")
+
+	tests := []struct {
+		name string
+		keys []tea.Msg
+		want string
+	}{
+		{"the last edit before enter", []tea.Msg{keyD, keyD}, withoutFirstLine},
+		{"an undone edit", []tea.Msg{keyD, keyD, keyU}, original},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := sendActions(newTestActionsModel("vi"), keySpace, keyEnter)
+			// The enter that opens the editor also moves its cursor down.
+			m, _ = sendActions(m, keyG, keyG)
+			m, _ = sendActions(m, tt.keys...)
+			m, _ = sendActions(m, keyEnter)
+
+			require.Equal(t, actionsConfirmDirectoryView, m.view)
+			assert.Equal(t, tt.want, m.summary.workflows["bark-review.yaml"])
+		})
+	}
+
+	t.Run("an edit before switching to the list", func(t *testing.T) {
+		m, _ := sendActions(newTestActionsModel("vi"), keySpace, keyDown, keySpace, keyEnter, keyDown, keyEnter)
+		m, _ = sendActions(m, keyTab, keyD, keyD, keyTab)
+
+		require.False(t, m.summary.editorFocused)
+		assert.Equal(t, withoutFirstLine, m.summary.workflows["bark-review.yaml"])
+		assert.Equal(t, strings.TrimSuffix(withoutFirstLine, "\n"), m.summary.editor.GetCurrentContent())
+	})
+}
+
 func TestActionsSummaryExternalEditor(t *testing.T) {
 	// openInEditor writes the workflow to a temporary file first.
 	t.Setenv("TMPDIR", t.TempDir())
