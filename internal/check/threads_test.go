@@ -173,6 +173,51 @@ func TestApplyThreadsFixedElsewhere(t *testing.T) {
 	assert.Equal(t, map[int]string{1: notAdded, 2: notAdded, 3: notAdded, 4: notAdded}, open)
 }
 
+// A diff that adds no new code can't get a thread whose lines didn't change
+// resolved, whichever of its lines the check quotes, so it isn't worth a call.
+func TestAddsNewCode(t *testing.T) {
+	t.Parallel()
+
+	const header = "diff --git a/c.go b/c.go\n--- a/c.go\n+++ b/c.go\n@@ -1,3 +1,3 @@\n"
+	tests := []struct {
+		name, lines string
+		want        bool
+	}{
+		{name: "adds a line", lines: "     1  package a\n     2 +const limit = 10\n", want: true},
+		{name: "only removes", lines: "     1  package a\n       -const limit = 10\n"},
+		{name: "moves a line", lines: "       -const limit = 10\n     1  package a\n     2 +const limit = 10\n"},
+		{name: "indents a line", lines: "       -const limit = 10\n     1 +\tconst limit = 10\n"},
+		{name: "changes a line", lines: "       -const limit = 10\n     1 +const limit = 20\n", want: true},
+		{name: "removes a line's end", lines: "       -const limit = 10 // TODO\n     1 +const limit = 10\n", want: true},
+		{name: "adds a brace and a blank line", lines: "     1 +}\n     2 +\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			diff := header + tt.lines
+			assert.Equal(t, tt.want, AddsNewCode(diff))
+
+			accepted := false
+			for l := range strings.SplitSeq(tt.lines, "\n") {
+				if len(l) < len(removedPrefix) {
+					continue
+				}
+				in := Input{Diff: diff, Threads: []Thread{elsewhereThread()}}
+				fixed, _, _ := applyThreads(in, nil, map[int]Verdict{1: {
+					Thread:   1,
+					Verdict:  "fixed",
+					Evidence: l[len(removedPrefix):],
+					Reason:   "Quoted.",
+				}}, "")
+				accepted = accepted || len(fixed) > 0
+			}
+			assert.Equal(t, tt.want, accepted, "applyThreads agrees")
+		})
+	}
+}
+
 // A numbered blank line quotes no code, even when its number is part of
 // an added line.
 func TestApplyThreadsFixedElsewhereNumberedBlank(t *testing.T) {

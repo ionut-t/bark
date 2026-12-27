@@ -179,10 +179,7 @@ func applyThreads(in Input, fs []findings.Finding, verdicts map[int]Verdict, noV
 			now = now.with(added[p])
 		}
 	}
-	var allAdded corpus
-	for _, c := range added {
-		allAdded.lines = append(allAdded.lines, c.lines...)
-	}
+	allAdded := joined(added)
 
 	// inFile is the code the check was shown of the file at path now.
 	inFile := func(path string) corpus {
@@ -361,6 +358,30 @@ func changedLines(diff string) (added map[string]corpus, removed corpus) {
 	}
 
 	return added, removed
+}
+
+// joined returns the lines diff adds to every file, from those changedLines
+// returned for each.
+func joined(added map[string]corpus) corpus {
+	var all corpus
+	for _, c := range added {
+		all.lines = append(all.lines, c.lines...)
+	}
+
+	return all
+}
+
+// AddsNewCode reports whether diff, numbered by NumberDiffLines, adds a line
+// that could show a thread whose lines didn't change (Thread.Elsewhere) is
+// fixed. When it's false, applyThreads accepts no evidence for one, so
+// checking it is a wasted call: the diff only removes or moves code, or adds
+// lines too short to count (see newInDiff).
+func AddsNewCode(diff string) bool {
+	added, removed := changedLines(diff)
+
+	return slices.ContainsFunc(joined(added).lines, func(l string) bool {
+		return newInDiff(l, corpus{lines: []string{l}}, removed)
+	})
 }
 
 // orNil returns m, or nil when it's empty.
