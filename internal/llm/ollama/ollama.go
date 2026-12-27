@@ -15,8 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +27,8 @@ import (
 	"github.com/ionut-t/bark/v2/internal/llm"
 	"github.com/ionut-t/bark/v2/internal/tokens"
 )
+
+const defaultPort = "11434"
 
 type Ollama struct {
 	model  string
@@ -35,11 +40,77 @@ type Ollama struct {
 }
 
 func New(model string) *Ollama {
-	host := os.Getenv("OLLAMA_HOST")
-	if host == "" {
-		host = "http://localhost:11434"
+	return &Ollama{
+		model:  model,
+		host:   serverURL(os.Getenv("OLLAMA_HOST")),
+		client: http.DefaultClient,
 	}
-	return &Ollama{model: model, host: strings.TrimRight(host, "/"), client: http.DefaultClient}
+}
+
+// serverURL turns the value of OLLAMA_HOST into the URL requests go to.
+// Ollama's server reads the same variable, so it's often an address to
+// listen on, without a scheme or a port, such as 0.0.0.0. A value that
+// can't be parsed is returned as it is, and the request reports the error.
+func serverURL(value string) string {
+	value = strings.TrimSpace(strings.Trim(strings.TrimSpace(value), `"'`))
+	if value == "" {
+		return "http://localhost:" + defaultPort
+	}
+
+	if !strings.Contains(value, "://") {
+		value = addScheme(value)
+	}
+
+	u, err := url.Parse(value)
+	if err != nil {
+		return strings.TrimRight(value, "/")
+	}
+
+	// A server can listen on 0.0.0.0 or ::, but connecting to them fails on
+	// Windows.
+	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
+		loopback := "127.0.0.1"
+		if ip.To4() == nil {
+			loopback = "[::1]"
+		}
+
+		if port := u.Port(); port != "" {
+			loopback += ":" + port
+		}
+		u.Host = loopback
+	}
+
+	return strings.TrimRight(u.String(), "/")
+}
+
+// addScheme completes a value without a scheme by the rules of Ollama's
+// envconfig.Host: http, and port 11434 if there is none or it's invalid.
+func addScheme(value string) string {
+	if value == "ollama.com" {
+		return "https://ollama.com:443"
+	}
+
+	hostport, path, _ := strings.Cut(value, "/")
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.Trim(hostport, "[]"), defaultPort
+	}
+
+	if host == "" {
+		host = "127.0.0.1"
+	}
+
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		port = defaultPort
+	}
+
+	u := url.URL{
+		Scheme: "http",
+		Host:   net.JoinHostPort(host, port),
+		Path:   path,
+	}
+
+	return u.String()
 }
 
 // Sizing the context: tokens are estimated from the prompt's length (see
