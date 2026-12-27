@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -804,6 +805,22 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
+}
+
+// A package.json that exists but can't be read may declare the package, so
+// the import isn't taken for an undeclared one.
+func TestRelated_TypeScriptUnreadablePackageJSON(t *testing.T) {
+	base := wsRepo("^20.0.0")
+	repo := errOnPathRepo{
+		fakeRepo: base,
+		failPath: "packages/app/package.json",
+		failErr:  errors.New("HTTP 403: rate limit exceeded"),
+	}
+
+	file := "packages/app/src/main.ts"
+	line := lineOf(t, base[file], "return")
+	got := Related(t.Context(), addDiff(base, file, line, line), repo, RelatedOptions{MaxLines: 1000})
+	assert.Empty(t, labels(got))
 }
 
 // An import of a member no package.json declares shows that member's type,

@@ -2,6 +2,8 @@ package enclosing
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"path"
 	"slices"
@@ -315,16 +317,22 @@ func (r *related) tsPackageImport(from, source string) bool {
 	return r.registryDeps[name]
 }
 
-// packageJSON reads dir's package.json, or returns nil without one.
+// packageJSON reads dir's package.json, or returns nil without one. One
+// that exists but can't be read is Invalid.
 func (r *related) packageJSON(dir string) *manifest.PackageJSON {
 	if pj, ok := r.packageJSONs[dir]; ok {
 		return pj
 	}
+
 	var pj *manifest.PackageJSON
-	if src, err := r.read(path.Join(dir, "package.json")); err == nil {
+	src, err := r.read(path.Join(dir, "package.json"))
+	if !errors.Is(err, fs.ErrNotExist) {
 		pj = &manifest.PackageJSON{}
-		var err error
-		if err = json.Unmarshal(src, pj); err == nil {
+		if err == nil {
+			err = json.Unmarshal(src, pj)
+		}
+
+		if err == nil {
 			pj.ExportsOrdered, err = imports.DecodeOrdered(pj.Exports)
 		}
 
