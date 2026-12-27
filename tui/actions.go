@@ -589,12 +589,14 @@ func (m actionsWorkflowSummaryModel) Update(msg tea.Msg) (actionsWorkflowSummary
 	var cmds []tea.Cmd
 
 	if m.editorFocused {
-		if m.editor.HasChanges() {
-			m.storeEditorContent()
-		}
+		before := m.editor.GetCurrentContent()
 
 		editor, cmd := m.editor.Update(msg)
 		m.editor = editor
+
+		if m.editor.GetCurrentContent() != before {
+			m.storeEditorContent()
+		}
 
 		cmds = append(cmds, cmd)
 	} else {
