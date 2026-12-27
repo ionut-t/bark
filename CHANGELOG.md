@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.48.2](https://github.com/ionut-t/bark/compare/v2.48.1...v2.48.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **git:** resolve .bark files from repository root when in a subdirectory ([#446](https://github.com/ionut-t/bark/issues/446)) ([192f2fa](https://github.com/ionut-t/bark/commit/192f2fa0db63f456d80760d29e26d4fdb99adcc9))
+* **ollama:** parse OLLAMA_HOST values without a scheme ([#447](https://github.com/ionut-t/bark/issues/447)) ([a461582](https://github.com/ionut-t/bark/commit/a461582b7a2b51a2f8cef4c9ffd42c52b722a098))
+* **release:** leave out copyleft grammars, add notices ([#444](https://github.com/ionut-t/bark/issues/444)) ([d8461e2](https://github.com/ionut-t/bark/commit/d8461e2491e0097c48094b43be2ea0d4ae724daf))
+
 ## [2.48.1](https://github.com/ionut-t/bark/compare/v2.48.0...v2.48.1) (2026-12-26)
 
 
