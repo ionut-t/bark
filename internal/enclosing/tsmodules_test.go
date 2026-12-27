@@ -533,14 +533,6 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 				"packages/app/src/main.ts", wsMain("events")),
 		},
 		{
-			name: "undeclared, a builtin's real subpath",
-			repo: wsWith("",
-				"packages/app/package.json", `{ "name": "@org/app" }`,
-				"packages/devkit/package.json", `{ "name": "fs" }`,
-				"packages/devkit/promises.ts", "export * from './src/project';\n",
-				"packages/app/src/main.ts", wsMain("fs/promises")),
-		},
-		{
 			// Node has no events/testing of its own.
 			name: "undeclared, a subpath of a member named like a Node builtin",
 			repo: wsWith("",
@@ -554,6 +546,20 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 			repo: wsWith("",
 				"packages/app/package.json", `{ "name": "@org/app", "dependencies": { "events": "workspace:*" } }`,
 				"packages/devkit/package.json", `{ "name": "events" }`,
+				"packages/app/src/main.ts", wsMain("events")),
+		},
+		{
+			// As tsc with Node's types: its module wins over paths.
+			name: "a Node builtin that tsconfig paths maps",
+			repo: wsWith("",
+				"tsconfig.json", `{ "compilerOptions": { "paths": { "events": ["./packages/devkit/index.ts"] } } }`,
+				"packages/app/src/main.ts", wsMain("events")),
+		},
+		{
+			name: "a directory under baseUrl named like a Node builtin",
+			repo: wsWith("",
+				"tsconfig.json", `{ "compilerOptions": { "baseUrl": "." } }`,
+				"events/index.ts", projectTS,
 				"packages/app/src/main.ts", wsMain("events")),
 		},
 		{

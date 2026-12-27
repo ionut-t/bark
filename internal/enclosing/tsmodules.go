@@ -256,8 +256,15 @@ func (r *related) findLocal(p string, f *parsedFile, name string, k refKind, see
 }
 
 // resolveModule returns the repository file an import of source from the
-// file from refers to, or "".
+// file from refers to, or "". A Node builtin is never one, whatever
+// tsconfig's paths or baseUrl, or a workspace member's name, say: Node's
+// module wins, as it does for tsc with Node's types. Not covered: a browser
+// project that maps a builtin to a shim of its own.
 func (r *related) resolveModule(from, source string) string {
+	if imports.IsNodeBuiltin(source) {
+		return ""
+	}
+
 	key := path.Dir(from) + "\x00" + source + "\x00" + moduleKind(from) // exports can differ by kind
 	if p, ok := r.modulePaths[key]; ok {
 		return p
@@ -407,11 +414,10 @@ func registrySpec(spec string) bool {
 
 // workspaceModule resolves a bare import of source from the file from to
 // a file of a workspace package, or "": see linkedPackage, undeclaredMember
-// and packageEntry. A Node builtin is never a member's, declared or not:
-// Node's module wins.
+// and packageEntry.
 func (r *related) workspaceModule(from, source string) string {
 	name, sub := imports.SplitPackage(source)
-	if name == "" || imports.IsNodeBuiltin(source) {
+	if name == "" {
 		return ""
 	}
 

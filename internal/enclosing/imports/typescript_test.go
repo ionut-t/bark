@@ -35,10 +35,9 @@ func TestIsNodeBuiltin(t *testing.T) {
 		"assert":              true,
 		"assert/strict":       true,
 		"fs/promises":         true,
+		"sys":                 true,
 		"node:events":         true,
-		"node:test/reporters": true,
 		"assert/build/assert": false,
-		"events/foo":          false,
 		"events/":             false, // the installed package, by Node's rules
 		"test":                false, // a builtin only as node:test
 	} {

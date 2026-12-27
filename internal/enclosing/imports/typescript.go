@@ -24,11 +24,12 @@ var nodeBuiltins = sets.Of("assert", "assert/strict", "async_hooks", "buffer", "
 	"inspector", "inspector/promises", "module", "net",
 	"os", "path", "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring",
 	"readline", "readline/promises", "repl", "stream", "stream/consumers", "stream/promises", "stream/web", "string_decoder",
-	"timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib")
+	"sys", "timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib")
 
-// IsNodeBuiltin reports whether an import of source loads one of Node's own
-// modules. Node compares the whole specifier: assert/strict is its own, and
-// assert/build/assert a file of the installed package assert.
+// IsNodeBuiltin reports whether an import of source is Node's to resolve,
+// never a package's. Node compares the whole specifier: assert/strict is its
+// own, and assert/build/assert a file of the installed package assert. Any
+// node: name counts, even one Node doesn't have: it can't be a package.
 func IsNodeBuiltin(source string) bool {
 	return strings.HasPrefix(source, "node:") || nodeBuiltins[source]
 }
