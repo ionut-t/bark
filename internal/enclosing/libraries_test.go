@@ -5901,6 +5901,48 @@ func TestLibraryPieces_TypeScriptNothingToShow(t *testing.T) {
 	}
 }
 
+// Node has no assert/build/assert of its own: it is a file of the npm
+// package assert, in the change's file and in a declaration file alike.
+// assert itself is still Node's.
+func TestLibraryPieces_TypeScriptBuiltinNamedPackage(t *testing.T) {
+	const okTypes = "/** Throws when value is falsy. */\nexport declare function ok(value: unknown): void;\n"
+	shown := []string{
+		"assert@2.1.0/build/assert.d.ts (declaration of ok in assert 2.1.0)",
+		"/** Throws when value is falsy. */",
+		"export declare function ok(value: unknown): void;",
+	}
+	tests := []struct {
+		name, source string
+		want         []string
+	}{
+		{name: "a file of the package", source: "assert/build/assert", want: shown},
+		{name: "a re-export of a file of the package", source: "checks", want: shown},
+		{name: "Node's module", source: "assert"},
+		{name: "a re-export of Node's module", source: "checks/node"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFiles(t, root, map[string]string{
+				"node_modules/assert/package.json":      `{"name": "assert", "version": "2.1.0", "types": "index.d.ts"}`,
+				"node_modules/assert/index.d.ts":        okTypes,
+				"node_modules/assert/build/assert.d.ts": okTypes,
+				"node_modules/checks/package.json":      `{"name": "checks", "version": "1.0.0", "types": "index.d.ts"}`,
+				"node_modules/checks/index.d.ts":        "export { ok } from \"assert/build/assert\";\n",
+				"node_modules/checks/node.d.ts":         "export { ok } from \"assert\";\n",
+			})
+			repo := fakeRepo{
+				"package.json":      `{"dependencies": {"assert": "^2.0.0", "checks": "^1.0.0"}}`,
+				"package-lock.json": `{"packages": {"node_modules/assert": {"version": "2.1.0"}, "node_modules/checks": {"version": "1.0.0"}}}`,
+			}
+
+			got := tsLibraryPieces(t, root, repo, "import { ok } from \""+tt.source+"\";\n\nok(1);\n", "ok(1)", "")
+
+			assert.Equal(t, tt.want, pieceText(got))
+		})
+	}
+}
+
 // pnpm links each package from its store under node_modules/.pnpm: a
 // link inside the working tree's node_modules is followed.
 func TestLibraryPieces_TypeScriptPnpmLink(t *testing.T) {

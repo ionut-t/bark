@@ -17,12 +17,21 @@ import (
 
 type node = gotreesitter.Node
 
-// NodeBuiltins are Node's built-in modules that may be imported without
-// the node: prefix.
-var NodeBuiltins = sets.Of("assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
-	"dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
-	"os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
-	"timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib")
+// nodeBuiltins are Node's built-in modules that may be imported without
+// the node: prefix, their subpaths included.
+var nodeBuiltins = sets.Of("assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
+	"dgram", "diagnostics_channel", "dns", "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2", "https",
+	"inspector", "inspector/promises", "module", "net",
+	"os", "path", "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring",
+	"readline", "readline/promises", "repl", "stream", "stream/consumers", "stream/promises", "stream/web", "string_decoder",
+	"timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib")
+
+// IsNodeBuiltin reports whether an import of source loads one of Node's own
+// modules. Node compares the whole specifier: assert/strict is its own, and
+// assert/build/assert a file of the installed package assert.
+func IsNodeBuiltin(source string) bool {
+	return strings.HasPrefix(source, "node:") || nodeBuiltins[source]
+}
 
 // TSImport is a name a file imports: the module and the name it exports
 // ("default", or "*" for import * as ns).

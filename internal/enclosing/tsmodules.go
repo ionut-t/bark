@@ -296,17 +296,15 @@ func (r *related) tsPackageImport(from, source string) bool {
 		return false
 	}
 
-	if strings.HasPrefix(source, "node:") {
+	// Before the repository's packages: Node's module wins over a member of
+	// its name.
+	if imports.IsNodeBuiltin(source) {
 		return true
 	}
 
 	name, _ := imports.SplitPackage(source)
 	if name == "" || len(r.workspacePackages()[name]) > 0 {
 		return false
-	}
-
-	if imports.NodeBuiltins[name] {
-		return true
 	}
 
 	switch _, spec, found := r.nearestDependency(path.Dir(from), name); found {
@@ -409,10 +407,11 @@ func registrySpec(spec string) bool {
 
 // workspaceModule resolves a bare import of source from the file from to
 // a file of a workspace package, or "": see linkedPackage, undeclaredMember
-// and packageEntry.
+// and packageEntry. A Node builtin is never a member's, declared or not:
+// Node's module wins.
 func (r *related) workspaceModule(from, source string) string {
 	name, sub := imports.SplitPackage(source)
-	if name == "" {
+	if name == "" || imports.IsNodeBuiltin(source) {
 		return ""
 	}
 
@@ -538,10 +537,9 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 // its place.
 //
 // The package dir is in must be a member too: the nearest one whose
-// package.json isn't only a marker, or the workspace's root. A Node
-// builtin's name is never a member's: Node's module wins.
+// package.json isn't only a marker, or the workspace's root.
 func (r *related) undeclaredMember(dir, name string) string {
-	if imports.NodeBuiltins[name] || len(r.workspacePackages()[name]) == 0 {
+	if len(r.workspacePackages()[name]) == 0 {
 		return ""
 	}
 
