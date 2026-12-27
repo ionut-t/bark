@@ -53,6 +53,7 @@ func TestDecodeOrdered_TrailingInput(t *testing.T) {
 		`{"a": 1}}`,
 		`{"a": 1},`,
 		`"./a.js" "./b.js"`,
+		"{\"a\": 1}\u00a0", // not JSON whitespace
 	} {
 		v, err := DecodeOrdered([]byte(src))
 		require.Error(t, err, src)

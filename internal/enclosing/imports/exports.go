@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"slices"
 	"strings"
 )
@@ -150,10 +149,8 @@ func DecodeOrdered(src []byte) (any, error) {
 		return nil, err
 	}
 
-	if _, err := dec.Token(); err == nil {
+	if len(bytes.Trim(src[dec.InputOffset():], " \t\r\n")) > 0 {
 		return nil, errors.New("unexpected input after the JSON value")
-	} else if !errors.Is(err, io.EOF) {
-		return nil, err
 	}
 
 	return v, nil
