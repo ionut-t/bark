@@ -89,7 +89,7 @@ type dtsTarget struct {
 // types.
 func (l *libraryLookup) tsPiece(c Call) (piece.Piece, bool, bool) {
 	name, sub := imports.SplitPackage(c.Package)
-	if name == "" || strings.HasPrefix(c.Package, "node:") || imports.NodeBuiltins[name] {
+	if name == "" || imports.IsNodeBuiltin(c.Package) {
 		return piece.Piece{}, false, false
 	}
 
@@ -780,7 +780,7 @@ func (l *libraryLookup) dtsModule(f *dtsFile, source string) *dtsFile {
 
 	name, sub := imports.SplitPackage(source)
 	switch {
-	case name == "" || strings.HasPrefix(source, "node:") || imports.NodeBuiltins[name]:
+	case name == "" || imports.IsNodeBuiltin(source):
 		return nil
 	case name == f.pkg.name:
 		return l.packageTypes(f.pkg, sub)

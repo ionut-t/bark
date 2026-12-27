@@ -30,6 +30,21 @@ func TestJSUnescape(t *testing.T) {
 	}
 }
 
+func TestIsNodeBuiltin(t *testing.T) {
+	for source, want := range map[string]bool{
+		"assert":              true,
+		"assert/strict":       true,
+		"fs/promises":         true,
+		"sys":                 true,
+		"node:events":         true,
+		"assert/build/assert": false,
+		"events/":             false, // the installed package, by Node's rules
+		"test":                false, // a builtin only as node:test
+	} {
+		assert.Equal(t, want, IsNodeBuiltin(source), source)
+	}
+}
+
 func TestSplitPackage(t *testing.T) {
 	for source, want := range map[string][2]string{
 		"@org/devkit":         {"@org/devkit", "."},

@@ -533,6 +533,36 @@ func TestRelated_TypeScriptWorkspacePackages(t *testing.T) {
 				"packages/app/src/main.ts", wsMain("events")),
 		},
 		{
+			// Node has no events/testing of its own.
+			name: "undeclared, a subpath of a member named like a Node builtin",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app" }`,
+				"packages/devkit/package.json", `{ "name": "events" }`,
+				"packages/app/src/main.ts", wsMain("events/testing")),
+			want: devkit,
+		},
+		{
+			name: "declared, a member named like a Node builtin",
+			repo: wsWith("",
+				"packages/app/package.json", `{ "name": "@org/app", "dependencies": { "events": "workspace:*" } }`,
+				"packages/devkit/package.json", `{ "name": "events" }`,
+				"packages/app/src/main.ts", wsMain("events")),
+		},
+		{
+			// As tsc with Node's types: its module wins over paths.
+			name: "a Node builtin that tsconfig paths maps",
+			repo: wsWith("",
+				"tsconfig.json", `{ "compilerOptions": { "paths": { "events": ["./packages/devkit/index.ts"] } } }`,
+				"packages/app/src/main.ts", wsMain("events")),
+		},
+		{
+			name: "a directory under baseUrl named like a Node builtin",
+			repo: wsWith("",
+				"tsconfig.json", `{ "compilerOptions": { "baseUrl": "." } }`,
+				"events/index.ts", projectTS,
+				"packages/app/src/main.ts", wsMain("events")),
+		},
+		{
 			name: "a subpath in exports",
 			repo: func() fakeRepo {
 				r := wsRepo("workspace:*")
@@ -900,6 +930,26 @@ func TestUndeclaredMember_WorkspaceReads(t *testing.T) {
 	assert.Equal(t, "packages/devkit", r.undeclaredMember("packages/app/src", "@org/devkit"))
 	assert.Equal(t, "packages/other", r.undeclaredMember("packages/app/src", "@org/other"))
 	assert.Equal(t, 1, repo.reads["pnpm-workspace.yaml"])
+}
+
+// A builtin is a package from outside the repository even when a workspace
+// member has its name; a subpath Node doesn't have is that member's.
+func TestTsPackageImport_NodeBuiltins(t *testing.T) {
+	repo := fakeRepo{
+		"package.json":                 `{ "private": true, "workspaces": ["packages/*"], "dependencies": { "assert": "^2.0.0" } }`,
+		"packages/events/package.json": `{ "name": "events" }`,
+		"packages/events/index.ts":     projectTS,
+	}
+	r := newRelated(t.Context(), "", repo)
+
+	for source, want := range map[string]bool{
+		"events":              true,
+		"events/missing":      false, // the member's, a file Bark can't find
+		"assert/build/assert": true,  // from the registry
+		"util/other":          false, // no package.json declares util
+	} {
+		assert.Equal(t, want, r.tsPackageImport("main.ts", source), source)
+	}
 }
 
 // An import of a member no package.json declares shows that member's type,
