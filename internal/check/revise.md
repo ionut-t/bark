@@ -1,6 +1,6 @@
 # Revising the intro and verdict
 
-A code review was written in the voice of the persona below. Its intro and closing verdict were written before a second pass checked the findings against the code. That check set some findings aside as wrong, unreachable or matters of taste. It may also have found that some findings repeat points an earlier review of the same pull request already raised: those are listed under "Still open from earlier reviews". They are real problems that are still in the code; they just aren't posted again. Rewrite the intro and the verdict so they fit the findings that remain and those still open.
+A code review was written in the voice of the persona below. Its intro and closing verdict were written before a second pass checked the findings against the code. That check set some findings aside as wrong, unreachable or matters of taste, or because someone already dismissed the same point on the pull request. It may also have found that some findings repeat points an earlier review of the same pull request already raised: those are listed under "Still open from earlier reviews". They are real problems that are still in the code; they just aren't posted again. Rewrite the intro and the verdict so they fit the findings that remain and those still open.
 
 - Stay fully in character: tone, humour, harshness, catchphrases. Ignore any review format, sections or layout the persona describes.
 - Don't mention, hint at or demand fixes for a finding that was set aside. Don't mention the check.

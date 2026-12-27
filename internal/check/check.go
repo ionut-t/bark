@@ -1285,8 +1285,7 @@ func related(ctx context.Context, repo piece.Repo, diff string, fs []findings.Fi
 }
 
 // Revises reports whether Revise would call the model for events: there's
-// a persona to write in, and an intro or verdict that may rest on a finding
-// the check doubted or lowered below minSeverity (NeedsRevision).
+// a persona to write in, and NeedsRevision.
 func (r Review) Revises(events []findings.Event, minSeverity findings.Severity) bool {
 	return strings.TrimSpace(r.Persona) != "" && NeedsRevision(events, minSeverity)
 }

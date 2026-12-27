@@ -21,23 +21,24 @@ func ReviseSystem(persona string) string {
 }
 
 // NeedsRevision reports whether events, after the check, have an intro or
-// verdict that may rest on findings the check doubted or lowered below
-// minSeverity. Repeats of points raised before on the pull request don't
-// need one unless lowered below minSeverity: otherwise they're still in
-// the code, so a verdict asking for them to be fixed still holds.
+// verdict that may rest on findings the check doubted, matched to a point
+// dismissed on the pull request, or lowered below minSeverity. Repeats of
+// points raised before on the pull request don't need one unless lowered
+// below minSeverity: otherwise they're still in the code, so a verdict
+// asking for them to be fixed still holds.
 func NeedsRevision(events []findings.Event, minSeverity findings.Severity) bool {
 	kept, lowered := findings.DropBelow(events, minSeverity)
 	return needsRevision(kept, lowered > 0)
 }
 
 func needsRevision(events []findings.Event, dropped bool) bool {
-	doubted, prose := false, false
+	rejected, prose := false, false
 	for _, e := range events {
-		doubted = doubted || (e.Finding != nil && e.Finding.Doubt != "")
+		rejected = rejected || (e.Finding != nil && (e.Finding.Doubt != "" || e.Finding.Dismissed != ""))
 		prose = prose || e.Intro != "" || e.Verdict != ""
 	}
 
-	return prose && (doubted || dropped)
+	return prose && (rejected || dropped)
 }
 
 // RevisePrompt builds the user prompt for Revise: the review's intro and
@@ -106,10 +107,10 @@ func where(f findings.Finding) string {
 	return f.Title + " (" + f.File + ")"
 }
 
-// Revise rewrites the intro and verdict in events in the persona's voice so
-// they don't rest on findings the check doubted or lowered below
-// minSeverity. It makes one small call (the persona, the intro and verdict,
-// and the remaining findings' titles; no code) and only when NeedsRevision.
+// Revise rewrites the intro and verdict in events in the persona's voice
+// when they may no longer hold (NeedsRevision). Only then does it make one
+// small call (the persona, the intro and verdict, and the remaining
+// findings' titles; no code).
 // Findings below minSeverity are omitted from the prompt but left intact in
 // the returned events so callers can still report on and filter them. extra
 // holds findings Bark produced itself (such as hard-coded secrets) that
