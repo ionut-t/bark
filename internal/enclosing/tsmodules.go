@@ -307,7 +307,7 @@ func (r *related) tsPackageImport(from, source string) bool {
 		return true
 	}
 
-	if _, spec, ok := r.nearestDependency(path.Dir(from), name); ok {
+	if _, spec, found := r.nearestDependency(path.Dir(from), name); found == depDeclared {
 		return registrySpec(spec)
 	}
 
@@ -394,24 +394,27 @@ func registrySpec(spec string) bool {
 }
 
 // workspaceModule resolves a bare import of source from the file from to
-// a file of a workspace package, or "": see linkedPackage and
-// packageEntry.
+// a file of a workspace package, or "": see linkedPackage, undeclaredMember
+// and packageEntry.
 func (r *related) workspaceModule(from, source string) string {
 	name, sub := imports.SplitPackage(source)
 	if name == "" {
 		return ""
 	}
 
-	d, spec, ok := r.nearestDependency(path.Dir(from), name)
-	if !ok {
+	dir := ""
+	switch d, spec, found := r.nearestDependency(path.Dir(from), name); found {
+	case depDeclared:
+		dir = r.linkedPackage(d, name, spec)
+	case depUndeclared:
+		dir = r.undeclaredMember(path.Dir(from), name)
+	}
+
+	if dir == "" {
 		return ""
 	}
 
-	if dir := r.linkedPackage(d, name, spec); dir != "" {
-		return r.packageEntry(dir, sub, moduleKind(from))
-	}
-
-	return ""
+	return r.packageEntry(dir, sub, moduleKind(from))
 }
 
 // moduleKind is "import" for a file that is an ES module whatever the
@@ -428,25 +431,36 @@ func moduleKind(p string) string {
 	return ""
 }
 
+// depLookup is what the package.json files above an import say about the
+// package it names.
+type depLookup int
+
+const (
+	depUnknown    depLookup = iota // one can't be read, or is the package itself
+	depUndeclared                  // none declares it
+	depDeclared
+)
+
 // nearestDependency finds the nearest package.json at or above dir that
-// declares the package name: its directory and the version spec.
-func (r *related) nearestDependency(dir, name string) (string, string, bool) {
+// declares the package name: its directory and the version spec, both ""
+// unless it reports depDeclared.
+func (r *related) nearestDependency(dir, name string) (string, string, depLookup) {
 	for d := dir; ; d = path.Dir(d) {
 		pj := r.packageJSON(d)
 		switch {
 		case pj == nil:
 		case pj.Invalid:
-			return "", "", false // can't tell what it declares
+			return "", "", depUnknown // can't tell what it declares
 		case pj.Name == name:
-			return "", "", false // the package importing itself
+			return "", "", depUnknown // the package importing itself
 		default:
 			if spec, ok := pj.Dependency(name); ok {
-				return d, spec, true
+				return d, spec, depDeclared
 			}
 		}
 
 		if d == "." || d == "/" {
-			return "", "", false
+			return "", "", depUndeclared
 		}
 	}
 }
@@ -488,16 +502,7 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 		return ""
 	}
 
-	found := ""
-	for _, p := range r.workspacePackages()[name] {
-		if workspaceMember(root, globs, p) {
-			if found != "" {
-				return "" // two members of that name
-			}
-			found = p
-		}
-	}
-
+	found := r.memberNamed(root, globs, name)
 	if found == "" || isWorkspace || spec == "*" {
 		return found
 	}
@@ -507,6 +512,68 @@ func (r *related) linkedPackage(dir, name, spec string) string {
 	}
 
 	return ""
+}
+
+// undeclaredMember returns the directory of the workspace member name that
+// a file in dir imports although no package.json above it declares the
+// package, or "". npm, and Yarn with node_modules, link every member at the
+// workspace's root. pnpm doesn't by default, so there the import fails
+// unless packages are hoisted. The member is still what it most likely
+// means, and left unresolved it would match any declaration of the imported
+// name. Not covered: a published package of the member's name, hoisted in
+// its place.
+//
+// The package dir is in must be a member too: the nearest one whose
+// package.json isn't only a marker, or the workspace's root. A Node
+// builtin's name is never a member's: Node's module wins.
+func (r *related) undeclaredMember(dir, name string) string {
+	if imports.NodeBuiltins[name] {
+		return ""
+	}
+
+	root, globs, ok := r.workspaceRoot(dir)
+	if !ok {
+		return ""
+	}
+
+	// The root's own package.json can be as bare as a marker.
+	for dir != root {
+		if pj := r.packageJSON(dir); pj != nil && !markerPackageJSON(pj) {
+			break
+		}
+		dir = path.Dir(dir)
+	}
+
+	if !workspaceMember(root, globs, dir) {
+		return ""
+	}
+
+	return r.memberNamed(root, globs, name)
+}
+
+// markerPackageJSON reports whether pj only configures the files under it,
+// as {"type": "module"} does: it has no name and no dependencies.
+func markerPackageJSON(pj *manifest.PackageJSON) bool {
+	return pj.Name == "" && len(pj.Dependencies)+len(pj.DevDependencies)+
+		len(pj.PeerDependencies)+len(pj.OptionalDependencies) == 0
+}
+
+// memberNamed returns the directory of the only member called name of the
+// workspace at root with globs, or "" if there is none or more than one.
+func (r *related) memberNamed(root string, globs []string, name string) string {
+	found := ""
+	for _, p := range r.workspacePackages()[name] {
+		if !workspaceMember(root, globs, p) {
+			continue
+		}
+
+		if found != "" {
+			return ""
+		}
+		found = p
+	}
+
+	return found
 }
 
 // packageDir returns the directory target, relative to dir, if it is in
