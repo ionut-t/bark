@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -204,6 +205,12 @@ type approvePR struct {
 	// findings are the findings the model reports, as JSON lines.
 	findings    string
 	commentOnly bool
+	// check is the answer of Bark's check, and checks counts its calls.
+	check  string
+	checks int
+	// threads turns Bark's check on and makes the fake gh serve the inline
+	// comments a review posted, each with an open thread, to the next one.
+	threads bool
 }
 
 func newApprovePR(t *testing.T) *approvePR {
@@ -233,7 +240,9 @@ func newApprovePR(t *testing.T) *approvePR {
 	pr.base, pr.commits = runGitCmd(t, dir, "rev-parse", "HEAD"), nil
 	runGitCmd(t, dir, "checkout", "-b", "feature")
 
-	pr.write("reviews", "")
+	for _, name := range []string{"reviews", "comments", "threads", "resolved"} {
+		pr.write(name, "")
+	}
 	pr.write("gh", `#!/bin/bash
 case "$*" in
 "pr view"*) echo "$(<"`+pr.bin+`/view")" ;;
@@ -242,6 +251,9 @@ case "$*" in
 *collaborators/boss/permission*) echo write ;;
 *collaborators/unknown/permission*) echo "HTTP 502" >&2; exit 1 ;;
 *collaborators/*/permission*) echo read ;;
+*"{ resolveReviewThread"*) id="${*: -1}"; echo "${id#id=}" >>"`+pr.bin+`/resolved" ;;
+*reviewThreads*) printf '%s' "$(<"`+pr.bin+`/threads")" ;;
+*"--paginate"*pulls/7/comments*) printf '%s' "$(<"`+pr.bin+`/comments")" ;;
 *viewer*) echo 'github-actions[bot]' ;;
 *pulls/7/reviews*) printf '%s' "$(<"`+pr.bin+`/reviews")" ;;
 esac
@@ -254,8 +266,16 @@ esac
 			_, _ = w.Write([]byte("{}"))
 			return
 		}
+
+		request, _ := io.ReadAll(r.Body)
+		answer := pr.findings + `{"type":"verdict","text":"Fine."}` + "\n"
+		if strings.Contains(string(request), "# Checking review findings") {
+			pr.checks++
+			answer = pr.check
+		}
+
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"message":     map[string]string{"content": pr.findings + `{"type":"verdict","text":"Fine."}` + "\n"},
+			"message":     map[string]string{"content": answer},
 			"done":        true,
 			"done_reason": "stop",
 		})
@@ -306,7 +326,7 @@ func (pr *approvePR) review() (event, body, stderr string) {
 				Approve:         !pr.commentOnly,
 				SkipInstruction: true,
 				ReviewerName:    filepath.Join(pr.bin, "reviewer.md"),
-				Config:          config.New("", config.Data{LLMProvider: "ollama", LLMModel: "fake"}),
+				Config:          config.New("", config.Data{LLMProvider: "ollama", LLMModel: "fake", CheckFindings: pr.threads}),
 			})
 		})
 	})
@@ -314,7 +334,13 @@ func (pr *approvePR) review() (event, body, stderr string) {
 
 	content, err := os.ReadFile(filepath.Join(pr.bin, "posted"))
 	require.NoError(pr.t, err)
-	var posted struct{ Event, Body string }
+	var posted struct {
+		Event, Body string
+		Comments    []struct {
+			Path, Body string
+			Line       int
+		}
+	}
 	require.NoError(pr.t, json.Unmarshal(content, &posted), stderr)
 
 	earlier, err := json.Marshal(map[string]any{
@@ -329,7 +355,85 @@ func (pr *approvePR) review() (event, body, stderr string) {
 	require.NoError(pr.t, err)
 	pr.write("reviews", string(earlier)+"\n")
 
+	if pr.threads {
+		var comments, threads strings.Builder
+		for i, c := range posted.Comments {
+			require.NoError(pr.t, json.NewEncoder(&comments).Encode(map[string]any{
+				"id":        101 + i,
+				"review_id": 1,
+				"path":      c.Path,
+				"line":      c.Line,
+				"end_line":  c.Line,
+				"commit":    head,
+				"body":      c.Body,
+				"user":      "boss",
+				"user_type": "User",
+			}))
+			fmt.Fprintf(&threads, `{"id":"T%d","comment":%d}`+"\n", 101+i, 101+i)
+		}
+		pr.write("comments", comments.String())
+		pr.write("threads", threads.String())
+	}
+
 	return posted.Event, posted.Body, stderr
+}
+
+// A clean review of a push that fixes earlier points outside their lines
+// resolves them and approves; a point that stays open, or a check that
+// fails, still holds the approval back, but not the review.
+func TestApproveCleanReviewOnceThreadsAreFixed(t *testing.T) {
+	const (
+		fixed = `{"thread":%d,"verdict":"fixed","evidence":"check the path first","reason":"The path is checked."}` + "\n"
+		open  = `{"thread":%d,"verdict":"open","reason":"Nothing changed for it."}` + "\n"
+	)
+
+	for _, tc := range []struct {
+		name, check string
+		event       string
+		resolved    string
+	}{
+		{
+			name:     "both fixed",
+			check:    fmt.Sprintf(fixed+fixed, 1, 2),
+			event:    "APPROVE",
+			resolved: "T102\nT101\n",
+		},
+		{
+			name:     "one fixed",
+			check:    fmt.Sprintf(open+fixed, 1, 2),
+			event:    "COMMENT",
+			resolved: "T101\n",
+		},
+		{
+			name:  "the check fails",
+			check: "Can't tell.",
+			event: "COMMENT",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := newApprovePR(t)
+			pr.threads = true
+			pr.findings = `{"file":"a.txt","line":1,"severity":"high","category":"bug","title":"Empty path","body":"It breaks."}` + "\n" +
+				`{"file":"a.txt","line":2,"severity":"high","category":"bug","title":"Lost error","body":"It breaks."}` + "\n"
+			pr.check = `{"id":1,"verdict":"keep","severity":"high","evidence":"load the path","reason":"It breaks."}` + "\n" +
+				`{"id":2,"verdict":"keep","severity":"high","evidence":"save the path","reason":"It breaks."}` + "\n"
+			writeFile(t, filepath.Join(pr.dir, "b.txt"), "helper\n")
+			pr.commit("a.txt", "load the path\nsave the path\n", "feat: a")
+			event, _, stderr := pr.review()
+			require.Equal(t, "COMMENT", event, stderr)
+
+			pr.findings, pr.check, pr.checks = "", tc.check, 0
+			pr.commit("b.txt", "helper\ncheck the path first\n", "fix: a")
+			event, body, stderr := pr.review()
+
+			assert.Contains(t, body, "changes since")
+			assert.Equal(t, tc.event, event, stderr)
+			assert.Equal(t, 1, pr.checks, "calls of the check")
+			resolved, err := os.ReadFile(filepath.Join(pr.bin, "resolved"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.resolved, string(resolved), stderr)
+		})
+	}
 }
 
 // An approval doesn't build on a review only made to look like Bark's: the

@@ -971,17 +971,139 @@ func (noCallLLM) Generate(context.Context, string, string) (llm.Response, error)
 	panic("no model call was expected")
 }
 
-// Threads whose code didn't change ride along with a check that runs for
-// findings or changed threads; alone they don't cost a model call.
-func TestCheckFindingsNoCallForThreadsFixedElsewhereAlone(t *testing.T) {
-	t.Parallel()
+// elsewhereReview is a review whose diff adds a check to c.go, with two open
+// threads on code in a.go that didn't change.
+func elsewhereReview(client llm.LLM) check.Review {
+	thread := func(title string, line int) check.Thread {
+		return check.Thread{
+			Point: findings.Finding{
+				File:   "a.go",
+				Line:   line,
+				Title:  title,
+				Commit: postedOn,
+			},
+			Line:      line,
+			EndLine:   line,
+			Before:    "package a\n\nvar x = load(\"\")\nvar y = save(\"\")\n",
+			Elsewhere: true,
+			DiffIsNew: true,
+		}
+	}
 
+	return check.Review{
+		Client: client,
+		Diff: `diff --git a/c.go b/c.go
+--- a/c.go
++++ b/c.go
+@@ -3,1 +3,2 @@
+     3  func load(path string) []byte {
+     4 +	if path == "" { return nil }
+`,
+		Threads: []check.Thread{thread("Empty path", 3), thread("Lost error", 4)},
+	}
+}
+
+// A push that fixes a point outside its lines usually gets a clean review:
+// the check still runs, once, for the threads whose code didn't change, as
+// the next review's diff won't hold the fix.
+func TestCheckFindingsChecksThreadsFixedElsewhereAlone(t *testing.T) {
 	events := []findings.Event{{Intro: "Hi."}, {Verdict: "Fine."}}
-	r := check.Review{Client: noCallLLM{}, Threads: []check.Thread{{Point: findings.Finding{File: "a.go", Line: 1}, Elsewhere: true}}}
-	got, checked, verdicts := checkFindings(r, events, "", nil, time.Minute)
-	assert.Equal(t, events, got)
-	assert.Zero(t, checked)
-	assert.Equal(t, threadVerdicts{}, verdicts)
+	calls := 0
+	r := elsewhereReview(slowLLM{
+		calls:  &calls,
+		delays: []time.Duration{0},
+		outputs: []string{
+			`{"thread":1,"verdict":"fixed","evidence":"if path == \"\" { return nil }","reason":"load returns early."}` + "\n" +
+				`{"thread":2,"verdict":"open","reason":"Nothing handles the error."}`,
+		},
+	})
+
+	stderr := captureStderr(t, func() {
+		got, checked, verdicts := checkFindings(r, events, "", nil, time.Minute)
+		assert.Equal(t, events, got)
+		assert.Zero(t, checked)
+		assert.Equal(t, threadVerdicts{fixed: map[int]string{0: "load returns early."}}, verdicts)
+	})
+
+	assert.Equal(t, 1, calls)
+	assert.Contains(t, stderr, "bark: the check found 1 of 2 open thread(s) fixed\n"+
+		"bark: left open: \"Lost error\": Nothing handles the error.\n")
+}
+
+// A clean review costs no check when there is nothing to check, or when no
+// fix could be accepted: a thread whose code didn't change needs evidence
+// from code the diff adds.
+func TestCheckFindingsNoCallWithoutThreadsToFix(t *testing.T) {
+	events := []findings.Event{{Intro: "Hi."}, {Verdict: "Fine."}}
+
+	noThreads := elsewhereReview(noCallLLM{})
+	noThreads.Threads = nil
+
+	onlyRemoves := elsewhereReview(noCallLLM{})
+	onlyRemoves.Diff = `diff --git a/c.go b/c.go
+--- a/c.go
++++ b/c.go
+@@ -3,2 +3,1 @@
+     3  func load(path string) []byte {
+       -	panic(path)
+`
+
+	for _, tt := range []struct {
+		name   string
+		review check.Review
+		stderr string
+	}{
+		{name: "no open threads", review: noThreads},
+		{
+			name:   "the diff adds no code",
+			review: onlyRemoves,
+			stderr: "bark: left 2 open thread(s) unchecked: their code didn't change, and this run's diff adds no new code that could fix them\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stderr := captureStderr(t, func() {
+				got, checked, verdicts := checkFindings(tt.review, events, "", nil, time.Minute)
+				assert.Equal(t, events, got)
+				assert.Zero(t, checked)
+				assert.Equal(t, threadVerdicts{}, verdicts)
+			})
+			assert.Equal(t, tt.stderr, stderr)
+		})
+	}
+}
+
+// A check for the threads alone that fails or times out resolves none of
+// them and leaves the review as it was.
+func TestCheckFindingsFailedLeavesThreadsOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		delay time.Duration
+		why   string
+	}{
+		{name: "no verdict", why: "the check gave no verdict on any of the 2 open thread(s)"},
+		{name: "timeout", delay: time.Hour, why: "context deadline exceeded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stderr := captureStderr(t, func() {
+				synctest.Test(t, func(t *testing.T) {
+					events := []findings.Event{{Intro: "Hi."}, {Verdict: "Fine."}}
+					calls := 0
+					r := elsewhereReview(slowLLM{
+						calls:   &calls,
+						delays:  []time.Duration{tt.delay},
+						outputs: []string{"Can't tell."},
+					})
+
+					got, checked, verdicts := checkFindings(r, events, "", nil, time.Minute)
+					assert.Equal(t, events, got)
+					assert.Zero(t, checked)
+					assert.Equal(t, threadVerdicts{}, verdicts)
+					assert.Equal(t, 1, calls)
+				})
+			})
+			assert.Contains(t, stderr, tt.why+"; no thread is resolved\n")
+		})
+	}
 }
 
 // slowLLM answers each call with the next of outputs after the matching

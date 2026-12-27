@@ -1113,19 +1113,26 @@ func fullResponse(ctx context.Context, client llm.LLM, system, promptText string
 
 // checkFindings runs Bark's check on the findings in events, and on the open
 // threads of r, and returns the events with the doubted findings marked,
-// how many findings were checked, and what it found of the threads. The check may take up to timeout. Progress and errors
-// go to stderr; if the check fails, events are returned with every finding
-// marked unchecked.
+// how many findings were checked, and what it found of the threads. The
+// check may take up to timeout. Progress and errors go to stderr; if the
+// check fails, events are returned with every finding marked unchecked.
+//
+// Without findings, the check still runs for the threads, as the next
+// review's diff starts after a fix in this one. It doesn't run with neither
+// findings nor threads, or when all it has are threads whose code didn't
+// change and the diff has no code that could show a fix (check.AddsNewCode).
 func checkFindings(r check.Review, events []findings.Event, minSeverity findings.Severity, meter *prices.Meter, timeout time.Duration) ([]findings.Event, int, threadVerdicts) {
 	n := check.Count(events)
-	if n == 0 && !slices.ContainsFunc(r.Threads, func(t check.Thread) bool { return !t.Elsewhere }) {
-		// Threads whose code didn't change ride along with a check that
-		// runs anyway; alone they aren't worth a model call.
-		if len(r.Threads) > 0 {
-			fmt.Fprintf(os.Stderr, "bark: left %d open thread(s) whose code didn't change unchecked: with no findings and no changed thread, the check doesn't run for them alone\n", len(r.Threads))
-		}
+	if n == 0 && len(r.Threads) == 0 {
 		return events, 0, threadVerdicts{}
 	}
+
+	onlyElsewhere := n == 0 && !slices.ContainsFunc(r.Threads, func(t check.Thread) bool { return !t.Elsewhere })
+	if onlyElsewhere && !check.AddsNewCode(r.Diff) {
+		fmt.Fprintf(os.Stderr, "bark: left %d open thread(s) unchecked: their code didn't change, and this run's diff adds no new code that could fix them\n", len(r.Threads))
+		return events, 0, threadVerdicts{}
+	}
+
 	what := fmt.Sprintf("%d finding(s)", n)
 	if len(r.Threads) > 0 {
 		what += fmt.Sprintf(" and %d open thread(s)", len(r.Threads))

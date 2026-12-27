@@ -32,7 +32,8 @@ type threadCode struct {
 }
 
 // maxElsewhereThreads caps the threads whose code didn't change that a run
-// checks: each adds to the check's prompt.
+// checks: each adds to the prompt of the check, which runs for them even
+// when the review has no findings.
 const maxElsewhereThreads = 10
 
 // changedThreads returns the open threads Bark's check should look at, and
