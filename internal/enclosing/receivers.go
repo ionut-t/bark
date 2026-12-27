@@ -438,12 +438,13 @@ func dynamicImport(v *node, lang *gotreesitter.Language, src []byte) (string, bo
 		return "", false
 	}
 
+	// The path, then optional import options: { with: { type: 'json' } }.
 	args := namedChildren(v.ChildByFieldName("arguments", lang))
-	if len(args) != 1 || args[0].Type(lang) != "string" {
+	if len(args) == 0 || len(args) > 2 || args[0].Type(lang) != "string" {
 		return "", false // import(name): a module that can't be told
 	}
 
-	return strings.Trim(args[0].Text(src), "'\""), true
+	return imports.TSSource(args[0], src), true
 }
 
 // importedNames maps the locals an object pattern's top-level properties
@@ -1269,7 +1270,7 @@ func (r *related) outside(t ref) bool {
 			name = t.c.qualifier
 		}
 		if imp, ok := t.from.ts.Imports[name]; ok {
-			return !strings.HasPrefix(imp.Source, ".") && r.resolveModule(t.from.path, imp.Source) == "" &&
+			return imp.Source != "" && !strings.HasPrefix(imp.Source, ".") && r.resolveModule(t.from.path, imp.Source) == "" &&
 				len(r.definitions(call{name: t.c.name, kind: t.c.kind}, t.from)) == 0
 		}
 		return t.c.qualifier == "" && t.from.spec.builtins[t.c.name] && !t.from.declaresType(t.c.name)

@@ -493,7 +493,7 @@ func (l *libraryLookup) loadDTS(pkg *npmPackage, rel string) *dtsFile {
 			if req := syntax.FirstNamed(n, lang, "import_require_clause"); req != nil {
 				id, source := syntax.FirstNamed(req, lang, "identifier"), req.ChildByFieldName("source", lang)
 				if id != nil && source != nil {
-					f.requires[imports.TSIdent(id.Text(src))] = strings.Trim(source.Text(src), "'\"`")
+					f.requires[imports.TSIdent(id.Text(src))] = imports.TSSource(source, src)
 				}
 			}
 			if n.Type(lang) == "export_statement" && syntax.HasToken(n, "=", lang) {

@@ -125,7 +125,7 @@ func readTSVars(f *parsedFile, n *node, t string, lang *gotreesitter.Language, s
 	case "import_require_clause": // import utils = require('./utils')
 		cs := namedChildren(n)
 		if len(cs) == 2 && cs[0].Type(lang) == "identifier" && cs[1].Type(lang) == "string" {
-			v := tsVar{module: strings.Trim(cs[1].Text(src), "'\""), at: startPos(n)}
+			v := tsVar{module: imports.TSSource(cs[1], src), at: startPos(n)}
 			f.tsVars = appendTo(f.tsVars, cs[0].Text(src), v)
 		}
 
@@ -366,7 +366,7 @@ func loadedModule(v *node, lang *gotreesitter.Language, src []byte) (string, boo
 	case "call_expression":
 		fn, args := v.ChildByFieldName("function", lang), namedChildren(v.ChildByFieldName("arguments", lang))
 		if fn != nil && fn.Text(src) == "require" && len(args) == 1 && args[0].Type(lang) == "string" {
-			return strings.Trim(args[0].Text(src), "'\""), false
+			return imports.TSSource(args[0], src), false
 		}
 	}
 
