@@ -204,10 +204,10 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/invopop/jsonschema v0.14.0 h1:MHQqLhvpNUZfw+hM3AZDYK7jxO8FZoQeQM77g8iyZjg=
 github.com/invopop/jsonschema v0.14.0/go.mod h1:ygm6C2EaVNMBDPpaPlnOA2pFAxBnxGjFlMZABxm9n2I=
-github.com/ionut-t/coffee/help v0.0.0-20261112230337-edee214a608a h1:BBdfg4MYs2bt5c16BXQ0Jh+diVJes+0IQGjzkNCtBHQ=
-github.com/ionut-t/coffee/help v0.0.0-20261112230337-edee214a608a/go.mod h1:8G25rBkPLZeCbloVUaCuykdblAwKUk2rL6nl3WuoreM=
-github.com/ionut-t/coffee/styles v0.0.0-20261112230337-edee214a608a h1:gROfTvsPoMHTovvcyzJ94fYqWqJGmPJr/WRNGyTwKvo=
-github.com/ionut-t/coffee/styles v0.0.0-20261112230337-edee214a608a/go.mod h1:bLrZosfb/DcUrpPasoO7QVD2TSzenGuC//qby+7Wg+g=
+github.com/ionut-t/coffee/help v0.0.0-20261226234220-7db3f3aafe73 h1:Gxu5xR+PT2l2rzn7G7c7C6XVETxmk/IJRX08+miKPec=
+github.com/ionut-t/coffee/help v0.0.0-20261226234220-7db3f3aafe73/go.mod h1:8G25rBkPLZeCbloVUaCuykdblAwKUk2rL6nl3WuoreM=
+github.com/ionut-t/coffee/styles v0.0.0-20261226234220-7db3f3aafe73 h1:1SpjEq9yEGUzC/AfRIXnMFn3IZD6SK500URYLL8YI2k=
+github.com/ionut-t/coffee/styles v0.0.0-20261226234220-7db3f3aafe73/go.mod h1:bLrZosfb/DcUrpPasoO7QVD2TSzenGuC//qby+7Wg+g=
 github.com/ionut-t/goeditor v0.26.1 h1:4Mk3QvZCLYI0LNeXKIm7Inu02W/DxCOZVw8guTdvUHI=
 github.com/ionut-t/goeditor v0.26.1/go.mod h1:yQt3Uy6RbbKY+8G/ilu/c6BCXwZttn1yQraVzkIbhws=
 github.com/ionut-t/gotable v1.0.1 h1:wkF+BN7AWdnysy4fZ7nwdTlG8NOKMQypg1OtzlnR6Ic=
