@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -240,6 +241,51 @@ func TestGetWorkingTreeDiff_UntrackedFromSubdirectory(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, diff, "diff --git a/new.txt b/new.txt", "new files outside the current directory should be included")
+}
+
+func TestRootPath(t *testing.T) {
+	gittest.IsolateConfig(t)
+	path := filepath.Join(".bark", "review.md")
+
+	outside := t.TempDir()
+	t.Chdir(outside)
+	assert.Equal(t, path, RootPath(t.Context(), path), "outside a repository")
+
+	root := t.TempDir()
+	runGit(t, root, "init", "-q")
+	sub := filepath.Join(root, "internal", "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	// git reports the root with symlinks resolved (macOS temp directories
+	// are behind one).
+	resolved, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	for _, dir := range []string{root, sub} {
+		t.Chdir(dir)
+		assert.Equal(t, filepath.Join(resolved, path), RootPath(t.Context(), path), "from %s", dir)
+	}
+}
+
+// A directory name can end in a space, so only git's newline is cut off.
+func TestRepoRoot_TrailingSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops a trailing space from a directory name")
+	}
+
+	gittest.IsolateConfig(t)
+
+	root := filepath.Join(t.TempDir(), "project ")
+	require.NoError(t, os.Mkdir(root, 0o755))
+	runGit(t, root, "init", "-q")
+	t.Chdir(root)
+
+	resolved, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	got, err := RepoRoot(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, resolved, got)
 }
 
 func TestWithUntrackedIndex_NoIndexYet(t *testing.T) {

@@ -1380,15 +1380,7 @@ func TestResolveReviewer(t *testing.T) {
 	// Run from a subdirectory, the repository's reviewer is still found
 	// at its root.
 	t.Run("repo reviewer file from a subdirectory", func(t *testing.T) {
-		gittest.IsolateConfig(t)
-
-		root := t.TempDir()
-		t.Chdir(root)
-		require.NoError(t, exec.Command("git", "init", "-q").Run())
-		writeFile(t, filepath.Join(root, ".bark", "reviewer.md"), "Repo persona.")
-		sub := filepath.Join(root, "internal", "pkg")
-		require.NoError(t, os.MkdirAll(sub, 0o755))
-		t.Chdir(sub)
+		chdirBelowBarkFile(t, "reviewer.md", "Repo persona.")
 
 		r, err := resolveReviewer("", storage, false, true)
 		require.NoError(t, err)
@@ -1429,6 +1421,32 @@ func TestResolveInstructions(t *testing.T) {
 	got, err = resolveInstructions([]string{"security"}, storage, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Look for injections.", got, "saved instructions are looked up by name")
+}
+
+// chdirBelowBarkFile makes a repository with .bark/name at its root and
+// moves to a subdirectory of it.
+func chdirBelowBarkFile(t *testing.T, name, content string) {
+	t.Helper()
+	gittest.IsolateConfig(t)
+
+	root := t.TempDir()
+	t.Chdir(root)
+	require.NoError(t, exec.Command("git", "init", "-q").Run())
+	writeFile(t, filepath.Join(root, ".bark", name), content)
+
+	sub := filepath.Join(root, "internal", "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	t.Chdir(sub)
+}
+
+// Run from a subdirectory, the repository's review instructions are still
+// found at its root.
+func TestResolveInstructions_FromSubdirectory(t *testing.T) {
+	chdirBelowBarkFile(t, "review.md", "Repo review rules.")
+
+	got, err := resolveInstructions(nil, t.TempDir(), true)
+	require.NoError(t, err)
+	assert.Equal(t, "Repo review rules.", got)
 }
 
 type nopLLM struct{}
@@ -1755,22 +1773,24 @@ func TestNewMeteredClient(t *testing.T) {
 	})
 }
 
+// commitAndPRRuns are the runs that send one text prompt for a given diff.
+var commitAndPRRuns = []struct {
+	name string
+	run  func(cfg config.Config, diff *string) error
+}{
+	{name: "commit", run: func(cfg config.Config, diff *string) error {
+		return RunCommit(CommitOptions{Diff: diff, Config: cfg})
+	}},
+	{name: "pr", run: func(cfg config.Config, diff *string) error {
+		return RunPR(PROptions{Diff: diff, Config: cfg})
+	}},
+}
+
 // The timeout limits a commit message or PR description call: a model that
 // never answers fails the run once the timeout passes, not after the
 // 3-minute default.
 func TestRunCommitAndPR_LLMTimeout(t *testing.T) {
-	tests := []struct {
-		name string
-		run  func(cfg config.Config, diff *string) error
-	}{
-		{name: "commit", run: func(cfg config.Config, diff *string) error {
-			return RunCommit(CommitOptions{Diff: diff, Config: cfg})
-		}},
-		{name: "pr", run: func(cfg config.Config, diff *string) error {
-			return RunPR(PROptions{Diff: diff, Config: cfg})
-		}},
-	}
-	for _, tt := range tests {
+	for _, tt := range commitAndPRRuns {
 		t.Run(tt.name, func(t *testing.T) {
 			isolateProvider(t)
 			// An Ollama server that never answers.
@@ -1790,6 +1810,38 @@ func TestRunCommitAndPR_LLMTimeout(t *testing.T) {
 			require.Error(t, err)
 			assert.ErrorIs(t, err, context.DeadlineExceeded)
 			assert.Less(t, time.Since(start), 30*time.Second)
+		})
+	}
+}
+
+// Run from a subdirectory, commit and pr send the instructions in the .bark
+// directory at the repository's root.
+func TestRunCommitAndPR_InstructionsFromSubdirectory(t *testing.T) {
+	for _, tt := range commitAndPRRuns {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateProvider(t)
+
+			// An Ollama server that notes the chat request and refuses it.
+			bodies := make(chan string, 10)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if r.URL.Path != "/api/chat" {
+					_, _ = io.WriteString(w, "{}")
+					return
+				}
+
+				bodies <- string(body)
+				http.Error(w, `{"error":"refused"}`, http.StatusBadRequest)
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("OLLAMA_HOST", srv.URL)
+
+			chdirBelowBarkFile(t, tt.name+".md", "Repo rules for this.")
+
+			cfg := config.New("", config.Data{LLMProvider: "ollama", LLMModel: "llama3"})
+			diff := "diff --git a/a.go b/a.go\n+x\n"
+			require.ErrorContains(t, tt.run(cfg, &diff), "refused")
+			assert.Contains(t, <-bodies, "Repo rules for this.")
 		})
 	}
 }

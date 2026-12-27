@@ -902,7 +902,10 @@ func RunCommit(opts CommitOptions) error {
 		return fmt.Errorf("no changes to generate a commit message for")
 	}
 
-	commitInstructions, err := utils.GetInstructions(".bark/commit.md", opts.Config.GetCommitInstructions)
+	rootCtx, rootCancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer rootCancel()
+
+	commitInstructions, err := utils.GetInstructions(git.RootPath(rootCtx, ".bark/commit.md"), opts.Config.GetCommitInstructions)
 	if err != nil {
 		return err
 	}
@@ -933,7 +936,10 @@ func RunCommit(opts CommitOptions) error {
 
 // RunPR generates a PR description and writes it to stdout.
 func RunPR(opts PROptions) error {
-	prInstructions, err := instructions.ResolvePR(opts.Instructions, opts.Config.GetPRInstructions)
+	rootCtx, rootCancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer rootCancel()
+
+	prInstructions, err := instructions.ResolvePR(rootCtx, opts.Instructions, opts.Config.GetPRInstructions)
 	if err != nil {
 		return err
 	}
@@ -1546,8 +1552,8 @@ func resolveReviewer(name, storage string, byName, repoFiles bool) (*reviewers.R
 }
 
 // resolveInstructions returns the review instructions given by the
-// --instructions values (see instructions.Resolve), or the repo's
-// .bark/review.md when there are none and repoFiles.
+// --instructions values (see instructions.Resolve), or the
+// .bark/review.md at the repository's root when there are none and repoFiles.
 func resolveInstructions(values []string, storage string, repoFiles bool) (string, error) {
 	if len(values) > 0 {
 		saved, _ := instructions.Get(storage)
@@ -1557,7 +1563,10 @@ func resolveInstructions(values []string, storage string, repoFiles bool) (strin
 		return "", nil
 	}
 
-	return utils.ReadLocalOverride(".bark/review.md")
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+
+	return utils.ReadLocalOverride(git.RootPath(ctx, ".bark/review.md"))
 }
 
 // newMeteredClient creates the configured model's client, counting what its

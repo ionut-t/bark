@@ -43,9 +43,9 @@ func TestLoaders(t *testing.T) {
 		assert.Nil(t, msg.fileReviewer)
 	})
 
-	// From a subdirectory of a repository, the reviewer file at its root
-	// is found.
-	t.Run("reviewer file from a subdirectory", func(t *testing.T) {
+	// From a subdirectory of a repository, the .bark files at its root are
+	// found.
+	t.Run(".bark files from a subdirectory", func(t *testing.T) {
 		gittest.IsolateConfig(t)
 
 		root := t.TempDir()
@@ -53,12 +53,22 @@ func TestLoaders(t *testing.T) {
 		gitRun(t, root, "init", "-q")
 		require.NoError(t, os.MkdirAll(".bark", 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(".bark", "reviewer.md"), []byte("Repo persona."), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(".bark", "review.md"), []byte("Repo rules."), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(".bark", "commit.md"), []byte("Repo commit rules."), 0o644))
 		require.NoError(t, os.MkdirAll(filepath.Join("internal", "pkg"), 0o755))
 		t.Chdir(filepath.Join(root, "internal", "pkg"))
 
 		msg := loadReviewersCmd(storage, true)().(reviewersLoadedMsg)
 		require.NoError(t, msg.fileErr)
 		assert.Equal(t, "Repo persona.", msg.fileReviewer.Prompt)
+
+		review := loadReviewInstructionsCmd(storage, true)().(reviewInstructionsLoadedMsg)
+		require.NoError(t, review.overrideErr)
+		assert.Equal(t, "Repo rules.", review.override)
+
+		commit := loadCommitDataCmd(func() string { return "fallback" }, true)().(commitDataLoadedMsg)
+		require.NoError(t, commit.err)
+		assert.Equal(t, "Repo commit rules.", commit.instructions)
 	})
 
 	t.Run("instructions", func(t *testing.T) {
@@ -163,4 +173,32 @@ func TestLoadPRDataMaxPromptTokens(t *testing.T) {
 	msg, ok = loadPRDataCmd(m.prDataParams())().(prDataLoadedMsg)
 	require.True(t, ok)
 	assert.Nil(t, msg.cut)
+}
+
+// From a subdirectory of a repository, the PR instructions at its root are
+// found and the branch still loads.
+func TestLoadPRDataFromSubdirectory(t *testing.T) {
+	gittest.IsolateConfig(t)
+
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q", "-b", "main")
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".bark"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".bark", "pr.md"), []byte("Repo PR rules."), 0o644))
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-q", "-m", "init")
+
+	sub := filepath.Join(root, "sub")
+	gitRun(t, root, "checkout", "-q", "-b", "feature")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "a.go"), []byte("package a\n"), 0o644))
+	gitRun(t, root, "add", ".")
+	gitRun(t, root, "commit", "-q", "-m", "feature")
+	t.Chdir(sub)
+
+	m := &Model{config: config.New("", config.Data{}), branch: "main"}
+	msg, ok := loadPRDataCmd(m.prDataParams())().(prDataLoadedMsg)
+	require.True(t, ok)
+	require.NoError(t, msg.err)
+	assert.Equal(t, "Repo PR rules.", msg.instructions)
+	assert.Contains(t, msg.content, "+package a")
 }

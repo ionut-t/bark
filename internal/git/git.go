@@ -2384,9 +2384,21 @@ func RepoRoot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not resolve repository root: %w", err)
 	}
-	root := strings.TrimSpace(string(output))
+	root := strings.TrimSuffix(string(output), "\n")
 	repoRoots[cwd] = root
 	return root, nil
+}
+
+// RootPath returns where path, relative to the repository's top level, is on
+// disk. Outside a repository the working directory counts as the top level,
+// so path is returned as it is.
+func RootPath(ctx context.Context, path string) string {
+	root, err := RepoRoot(ctx)
+	if err != nil {
+		return path
+	}
+
+	return filepath.Join(root, path)
 }
 
 // GetFileContent returns the content of a file at a specific git ref or index.
