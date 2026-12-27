@@ -2384,7 +2384,7 @@ func RepoRoot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not resolve repository root: %w", err)
 	}
-	root := strings.TrimSpace(string(output))
+	root := strings.TrimSuffix(string(output), "\n")
 	repoRoots[cwd] = root
 	return root, nil
 }

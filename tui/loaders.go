@@ -235,13 +235,16 @@ type commitDataLoadedMsg struct {
 
 func loadCommitDataCmd(fallbackInstructions func() string, commitAll bool) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
+		rootCtx, rootCancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer rootCancel()
 
-		instr, err := utils.GetInstructions(git.RootPath(ctx, ".bark/commit.md"), fallbackInstructions)
+		instr, err := utils.GetInstructions(git.RootPath(rootCtx, ".bark/commit.md"), fallbackInstructions)
 		if err != nil {
 			return commitDataLoadedMsg{commitAll: commitAll, err: err}
 		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
 
 		diff, err := git.GetWorkingTreeDiff(ctx, commitAll)
 		var ignored []string
@@ -281,13 +284,16 @@ type prDataCmdParams struct {
 
 func loadPRDataCmd(params prDataCmdParams) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
-		defer cancel()
+		rootCtx, rootCancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer rootCancel()
 
-		instr, err := instructions.ResolvePR(ctx, params.instructions, params.fallbackInstructions)
+		instr, err := instructions.ResolvePR(rootCtx, params.instructions, params.fallbackInstructions)
 		if err != nil {
 			return prDataLoadedMsg{err: err}
 		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+		defer cancel()
 
 		var change git.ReviewDiff
 		if params.prNumber != "" {

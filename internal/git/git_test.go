@@ -266,6 +266,23 @@ func TestRootPath(t *testing.T) {
 	}
 }
 
+// A directory name can end in a space, so only git's newline is cut off.
+func TestRepoRoot_TrailingSpace(t *testing.T) {
+	gittest.IsolateConfig(t)
+
+	root := filepath.Join(t.TempDir(), "project ")
+	require.NoError(t, os.Mkdir(root, 0o755))
+	runGit(t, root, "init", "-q")
+	t.Chdir(root)
+
+	resolved, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	got, err := RepoRoot(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, resolved, got)
+}
+
 func TestWithUntrackedIndex_NoIndexYet(t *testing.T) {
 	newDivergedRepo(t)
 	require.NoError(t, os.Remove(filepath.Join(".git", "index")))

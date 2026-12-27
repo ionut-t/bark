@@ -67,6 +67,7 @@ func TestLoaders(t *testing.T) {
 		assert.Equal(t, "Repo rules.", review.override)
 
 		commit := loadCommitDataCmd(func() string { return "fallback" }, true)().(commitDataLoadedMsg)
+		require.NoError(t, commit.err)
 		assert.Equal(t, "Repo commit rules.", commit.instructions)
 	})
 

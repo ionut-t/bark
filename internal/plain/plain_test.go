@@ -1380,15 +1380,7 @@ func TestResolveReviewer(t *testing.T) {
 	// Run from a subdirectory, the repository's reviewer is still found
 	// at its root.
 	t.Run("repo reviewer file from a subdirectory", func(t *testing.T) {
-		gittest.IsolateConfig(t)
-
-		root := t.TempDir()
-		t.Chdir(root)
-		require.NoError(t, exec.Command("git", "init", "-q").Run())
-		writeFile(t, filepath.Join(root, ".bark", "reviewer.md"), "Repo persona.")
-		sub := filepath.Join(root, "internal", "pkg")
-		require.NoError(t, os.MkdirAll(sub, 0o755))
-		t.Chdir(sub)
+		chdirBelowBarkFile(t, "reviewer.md", "Repo persona.")
 
 		r, err := resolveReviewer("", storage, false, true)
 		require.NoError(t, err)
@@ -1431,18 +1423,26 @@ func TestResolveInstructions(t *testing.T) {
 	assert.Equal(t, "Look for injections.", got, "saved instructions are looked up by name")
 }
 
-// Run from a subdirectory, the repository's review instructions are still
-// found at its root.
-func TestResolveInstructions_FromSubdirectory(t *testing.T) {
+// chdirBelowBarkFile makes a repository with .bark/name at its root and
+// moves to a subdirectory of it.
+func chdirBelowBarkFile(t *testing.T, name, content string) {
+	t.Helper()
 	gittest.IsolateConfig(t)
 
 	root := t.TempDir()
 	t.Chdir(root)
 	require.NoError(t, exec.Command("git", "init", "-q").Run())
-	writeFile(t, filepath.Join(root, ".bark", "review.md"), "Repo review rules.")
+	writeFile(t, filepath.Join(root, ".bark", name), content)
+
 	sub := filepath.Join(root, "internal", "pkg")
 	require.NoError(t, os.MkdirAll(sub, 0o755))
 	t.Chdir(sub)
+}
+
+// Run from a subdirectory, the repository's review instructions are still
+// found at its root.
+func TestResolveInstructions_FromSubdirectory(t *testing.T) {
+	chdirBelowBarkFile(t, "review.md", "Repo review rules.")
 
 	got, err := resolveInstructions(nil, t.TempDir(), true)
 	require.NoError(t, err)
@@ -1820,7 +1820,6 @@ func TestRunCommitAndPR_InstructionsFromSubdirectory(t *testing.T) {
 	for _, tt := range commitAndPRRuns {
 		t.Run(tt.name, func(t *testing.T) {
 			isolateProvider(t)
-			gittest.IsolateConfig(t)
 
 			// An Ollama server that notes the chat request and refuses it.
 			bodies := make(chan string, 10)
@@ -1837,13 +1836,7 @@ func TestRunCommitAndPR_InstructionsFromSubdirectory(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv("OLLAMA_HOST", srv.URL)
 
-			root := t.TempDir()
-			t.Chdir(root)
-			require.NoError(t, exec.Command("git", "init", "-q").Run())
-			writeFile(t, filepath.Join(root, ".bark", tt.name+".md"), "Repo rules for this.")
-			sub := filepath.Join(root, "sub")
-			require.NoError(t, os.Mkdir(sub, 0o755))
-			t.Chdir(sub)
+			chdirBelowBarkFile(t, tt.name+".md", "Repo rules for this.")
 
 			cfg := config.New("", config.Data{LLMProvider: "ollama", LLMModel: "llama3"})
 			diff := "diff --git a/a.go b/a.go\n+x\n"
