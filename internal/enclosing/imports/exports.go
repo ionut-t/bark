@@ -3,6 +3,7 @@ package imports
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -143,7 +144,16 @@ func DecodeOrdered(src []byte) (any, error) {
 		return tok, nil
 	}
 
-	return value()
+	v, err := value()
+	if err != nil {
+		return nil, err
+	}
+
+	if len(bytes.Trim(src[dec.InputOffset():], " \t\r\n")) > 0 {
+		return nil, errors.New("unexpected input after the JSON value")
+	}
+
+	return v, nil
 }
 
 // JSONObject is a JSON object with its members in order.

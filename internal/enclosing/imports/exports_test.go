@@ -45,3 +45,29 @@ func TestExportsEntry(t *testing.T) {
 	_, _, ok = ExportsEntry(nil, ".")
 	assert.False(t, ok)
 }
+
+func TestDecodeOrdered_TrailingInput(t *testing.T) {
+	for _, src := range []string{
+		`{"a": 1} {}`,
+		`{"a": 1} x`,
+		`{"a": 1}}`,
+		`{"a": 1},`,
+		`"./a.js" "./b.js"`,
+		"{\"a\": 1}\u00a0", // not JSON whitespace
+	} {
+		v, err := DecodeOrdered([]byte(src))
+		require.Error(t, err, src)
+		assert.Nil(t, v, src)
+	}
+
+	for src, want := range map[string]any{
+		" \n":                  nil,
+		"\"./a.js\"\n":         "./a.js",
+		"[\"a\"] \t\r\n":       []any{"a"},
+		" {\"a\": \"b\"}\r\n ": JSONObject{{"a", "b"}},
+	} {
+		v, err := DecodeOrdered([]byte(src))
+		require.NoError(t, err, src)
+		assert.Equal(t, want, v, src)
+	}
+}
