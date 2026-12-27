@@ -746,9 +746,9 @@ func (m *reviewModel) awaitsCheck(msg checkDoneMsg) bool {
 }
 
 // runCheckCmd runs Bark's check on the findings of review number run,
-// giving up after timeout. When the check doubts findings or lowers them
-// below minSeverity, it also rewrites the intro and verdict with a timeout
-// of its own; if the rewrite fails, the original intro and verdict stay.
+// giving up after timeout. If the intro and verdict may no longer hold
+// (check.NeedsRevision), it also rewrites them with a timeout of its own;
+// if the rewrite fails, the original intro and verdict stay.
 func runCheckCmd(r check.Review, timeout time.Duration, run int, events []findings.Event, minSeverity findings.Severity) tea.Cmd {
 	return func() tea.Msg {
 		checkStart := time.Now()
