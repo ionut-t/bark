@@ -830,8 +830,8 @@ func bunInstallPath(key string, workspaces []bunWorkspace, ambiguous map[string]
 // tables, each with a name, a version and its files' hashes (uv's sdist
 // and wheels, poetry's and pdm's files). Older poetry and pdm versions list
 // the files under [metadata.files] instead, by name or by "name version";
-// those of a name with several versions pinned are left out. A lockfile
-// that doesn't decode pins nothing.
+// one listed by name alone is left out if several versions of that package
+// are pinned. A lockfile that doesn't decode pins nothing.
 func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 	type file struct {
 		Hash string `toml:"hash"`

@@ -331,6 +331,13 @@ func TestChangedPackages_PythonLockDecodeAndCompare(t *testing.T) {
 			want: []string{"gamma", "delta"}, notWant: []string{"alpha", "beta"},
 		},
 		{
+			name: "one of a package's two versions drops a dependency the other keeps", file: "uv.lock",
+			src: "[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\ndependencies = []\n\n" +
+				"[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\ndependencies = [{ name = \"gamma\" }, { name = \"delta\" }]\n",
+			line: `dependencies = []`, old: `dependencies = [{ name = "gamma" }]`,
+			want: []string{"beta", "gamma"}, notWant: []string{"delta"},
+		},
+		{
 			name: "a version bump leaves its dependencies", file: "uv.lock",
 			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.2.4\"\ndependencies = [{ name = \"beta\" }]\n",
 			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
@@ -453,6 +460,38 @@ func TestChangedPackages_BinaryDependencyFile(t *testing.T) {
 	}
 }
 
+// A binary lockfile copied aside stays in place, with its pins.
+func TestChangedPackages_BinaryLockfileCopiedAside(t *testing.T) {
+	repo := fakeRepo{"uv.lock.bak": ""}
+	diff := "diff --git a/uv.lock b/uv.lock.bak\nsimilarity index 90%\ncopy from uv.lock\ncopy to uv.lock.bak\nindex 1..2 100644\nBinary files a/uv.lock and b/uv.lock.bak differ\n"
+	l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
+
+	_, ok := l.changedPackages(diff)
+
+	assert.True(t, ok)
+}
+
+// A plain diff (diff -u, piped in) has no section to rebuild the old side
+// of a decoded file from: any package may be re-pinned.
+func TestChangedPackages_PlainDiffOfADecodedFile(t *testing.T) {
+	for _, file := range []string{"uv.lock", "Cargo.lock"} {
+		for name, hunk := range map[string]string{
+			"added":   "@@ -3,0 +3 @@\n+version = \"1.0.0\"\n",
+			"deleted": "@@ -4 +3,0 @@\n-version = \"0.9.0\"\n",
+		} {
+			t.Run(file+", "+name, func(t *testing.T) {
+				repo := fakeRepo{file: "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n"}
+				diff := "--- " + file + "\t2026-01-01 00:00:00\n+++ " + file + "\t2026-01-02 00:00:00\n" + hunk
+				l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
+
+				_, ok := l.changedPackages(diff)
+
+				assert.False(t, ok)
+			})
+		}
+	}
+}
+
 // A Python lockfile whose sides can't both be rebuilt and decoded may
 // re-pin anything.
 func TestChangedPackages_PythonLockUnknown(t *testing.T) {
@@ -473,6 +512,11 @@ func TestChangedPackages_PythonLockUnknown(t *testing.T) {
 		{
 			name: "the diff doesn't fit the file",
 			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n",
+			hunk: "@@ -3,1 +3,1 @@\n-version = \"1.0.0\"\n+version = \"2.0.0\"\n",
+		},
+		{
+			name: "a package whose name isn't a string",
+			src:  "[[package]]\nname = []\nversion = \"2.0.0\"\n",
 			hunk: "@@ -3,1 +3,1 @@\n-version = \"1.0.0\"\n+version = \"2.0.0\"\n",
 		},
 		{

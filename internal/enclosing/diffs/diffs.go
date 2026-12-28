@@ -13,6 +13,9 @@
 //     certain: equal a/ and b/ halves, both quoted or neither. Otherwise
 //     the path has to come from a `+++` or `rename to` / `copy to` header,
 //     and a file with none of them is left out;
+//   - a plain diff's "Binary files x and y differ" is left out: diff prints
+//     it only for content with NUL bytes, UTF-16 included, and Bark can't
+//     read a dependency file like that;
 //   - a plain diff made with -N can't tell a deleted file from an emptied
 //     one, so the file's path stays;
 //   - a plain diff's `+++` path loses a trailing timestamp, and a leading b/
@@ -135,7 +138,7 @@ func MovedFiles(diff string) []Move {
 
 // BinaryFiles returns the files whose change the diff gives without its
 // lines, as git does for a binary file or one marked -diff in
-// .gitattributes; both paths of a renamed or copied one.
+// .gitattributes; both paths of a renamed one, and a copy's new one.
 func BinaryFiles(diff string) []string {
 	var out []string
 	for _, s := range sections(diff) {
@@ -143,7 +146,10 @@ func BinaryFiles(diff string) []string {
 		case !s.binary:
 		case len(s.moves) > 0:
 			for _, mv := range s.moves {
-				out = append(out, mv.From, mv.To)
+				if !mv.Copy {
+					out = append(out, mv.From)
+				}
+				out = append(out, mv.To)
 			}
 		case s.gitPath != "":
 			out = append(out, s.gitPath)

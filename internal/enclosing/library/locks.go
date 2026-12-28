@@ -406,8 +406,20 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		known = false
 	}
 
+	// A plain diff (diff -u) has the lines of a decoded file, but no section
+	// to rebuild its old side from.
+	decoded := map[string]bool{}
+	sections := decodedDiffSections(diff)
+	for _, sec := range sections {
+		decoded[sec.oldPath], decoded[sec.newPath] = true, true
+	}
+
 	for p, lines := range diffs.AddedLines(diff) {
-		if !isDependencyFile(p) || isDecodedDependencyFile(p) {
+		if isDecodedDependencyFile(p) {
+			known = known && decoded[p]
+			continue
+		}
+		if !isDependencyFile(p) {
 			continue
 		}
 
@@ -433,7 +445,11 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 	}
 
 	for p, lines := range deletedLines(diff) {
-		if !isDependencyFile(p) || isDecodedDependencyFile(p) {
+		if isDecodedDependencyFile(p) {
+			known = known && decoded[p]
+			continue
+		}
+		if !isDependencyFile(p) {
 			continue
 		}
 
@@ -442,7 +458,7 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 	}
 
-	for _, sec := range decodedDiffSections(diff) {
+	for _, sec := range sections {
 		var oldSrc, newSrc []byte
 		var ok bool
 		filePath := sec.newPath
@@ -1044,11 +1060,12 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 		sets[name][string(b)] = true
 		return true
 	}
-	addDeps := func(owner string, m map[string]any) bool {
+	addDeps := func(owner string, variant any, m map[string]any) bool {
 		if deps[owner] == nil {
 			deps[owner] = map[string]map[string]bool{}
 		}
 		for _, dep := range pyLockDependencies(m) {
+			dep.Variant = variant
 			if !add(deps[owner], dep.name, dep) {
 				return false
 			}
@@ -1056,13 +1073,26 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 		return true
 	}
 
-	if !addDeps("", doc.Manifest) || !addDeps("", map[string]any{"extras": doc.Extras}) {
+	if !addDeps("", nil, doc.Manifest) || !addDeps("", nil, map[string]any{"extras": doc.Extras}) {
 		return nil, nil, false
+	}
+
+	entries := map[string]int{}
+	for _, m := range doc.Package {
+		name, _ := m["name"].(string)
+		entries[name]++
 	}
 
 	for _, m := range doc.Package {
 		name, _ := m["name"].(string)
-		if name == "" || !add(pkgs, name, m) || !addDeps(name, m) {
+
+		// Which of a package's entries lists a dependency matters only when
+		// it has several: a version bump alone changes no dependency.
+		var variant any
+		if entries[name] > 1 {
+			variant = []any{m["version"], m["source"], m["extras"]}
+		}
+		if name == "" || !add(pkgs, name, m) || !addDeps(name, variant, m) {
 			return nil, nil, false
 		}
 	}
@@ -1077,13 +1107,15 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 	return pkgs, deps, true
 }
 
-// pyLockDep is a dependency a lockfile's table lists: the key it is under,
-// the extra or group if that key has them, and what is said of it.
+// pyLockDep is a dependency a lockfile's table lists: which of its
+// package's entries the table is, if there are several, the key it is
+// under, the extra or group if that key has them, and what is said of it.
 type pyLockDep struct {
-	name  string
-	Key   string
-	Group string
-	Spec  any
+	name    string
+	Variant any
+	Key     string
+	Group   string
+	Spec    any
 }
 
 // pyLockDepLists and pyLockDepGroups are the keys of a package's entry, or
