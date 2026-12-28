@@ -1,6 +1,7 @@
 package library
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -229,6 +230,190 @@ func TestChangedPackages(t *testing.T) {
 			for _, w := range tt.notWant {
 				assert.False(t, got[w], "%s changed", w)
 			}
+		})
+	}
+}
+
+// A Python TOML lockfile's change is read by decoding both sides: what its
+// lines look like, or which one is last, doesn't say whose they are.
+func TestChangedPackages_PythonLockDecodeAndCompare(t *testing.T) {
+	const alphaBeta = "[[package]]\nname = \"alpha\"\nversion = \"1.2.4\"\n\n[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n"
+	hash := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+
+	tests := []struct {
+		name, file, src string
+		// The line of src the change writes, and what it replaces.
+		line, old     string
+		want, notWant []string
+	}{
+		{
+			name: "a comment after the header", file: "uv.lock",
+			src:  strings.Replace(alphaBeta, "[[package]]", "[[package]] # note", 1),
+			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+		{
+			name: "a quoted header", file: "pdm.lock",
+			src:  strings.Replace(alphaBeta, "[[package]]", `[["package"]]`, 1),
+			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+		{
+			name: "a comment after the name", file: "poetry.lock",
+			src:  strings.Replace(alphaBeta, `"alpha"`, `"alpha" # note`, 1),
+			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+		{
+			name: "the metadata after the last package", file: "poetry.lock",
+			src:  alphaBeta + "\n[metadata]\nlock-version = \"2.1\"\ncontent-hash = \"bbb\"\n",
+			line: `content-hash = "bbb"`, old: `content-hash = "aaa"`,
+			notWant: []string{"alpha", "beta"},
+		},
+		{
+			name: "a file's hash in the metadata", file: "poetry.lock",
+			src:  alphaBeta + "\n[metadata.files]\nalpha = [\n    { file = \"a.whl\", hash = \"" + hash("b") + "\" },\n]\nbeta = []\n",
+			line: `    { file = "a.whl", hash = "` + hash("b") + `" },`, old: `    { file = "a.whl", hash = "` + hash("a") + `" },`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+		{
+			name: "a file's hash in the metadata, by name and version", file: "pdm.lock",
+			src:  alphaBeta + "\n[metadata.files]\n\"alpha 1.2.4\" = [\n    { file = \"a.whl\", hash = \"" + hash("b") + "\" },\n]\n",
+			line: `    { file = "a.whl", hash = "` + hash("b") + `" },`, old: `    { file = "a.whl", hash = "` + hash("a") + `" },`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+		{
+			name: "another of two locked versions depended on, uv", file: "uv.lock",
+			src:  alphaBeta + "dependencies = [\n    { name = \"gamma\", version = \"2.0\" },\n    { name = \"delta\" },\n]\n",
+			line: `    { name = "gamma", version = "2.0" },`, old: `    { name = "gamma", version = "1.0" },`,
+			want: []string{"beta", "gamma"}, notWant: []string{"alpha", "delta"},
+		},
+		{
+			name: "another of two locked versions depended on, poetry", file: "poetry.lock",
+			src:  alphaBeta + "\n[package.dependencies]\ngamma = \">=2\"\ndelta = \"*\"\n",
+			line: `gamma = ">=2"`, old: `gamma = ">=1"`,
+			want: []string{"beta", "gamma"}, notWant: []string{"alpha", "delta"},
+		},
+		{
+			name: "another of two locked versions depended on, pdm", file: "pdm.lock",
+			src:  alphaBeta + "dependencies = [\n    \"gamma>=2\",\n    \"delta\",\n]\n",
+			line: `    "gamma>=2",`, old: `    "gamma>=1",`,
+			want: []string{"beta", "gamma"}, notWant: []string{"alpha", "delta"},
+		},
+		{
+			name: "an extra's dependency, uv", file: "uv.lock",
+			src:  alphaBeta + "\n[package.optional-dependencies]\nfast = [\n    { name = \"gamma\", version = \"2.0\" },\n]\n",
+			line: `    { name = "gamma", version = "2.0" },`, old: `    { name = "gamma", version = "1.0" },`,
+			want: []string{"beta", "gamma"}, notWant: []string{"alpha", "fast"},
+		},
+		{
+			name: "a version bump leaves its dependencies", file: "uv.lock",
+			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.2.4\"\ndependencies = [{ name = \"beta\" }]\n",
+			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
+			want: []string{"alpha"}, notWant: []string{"beta"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{tt.file: tt.src}
+			n := lineOf(t, tt.src, tt.line)
+			diff := fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -%[2]d,1 +%[2]d,1 @@\n-%[3]s\n+%[4]s\n", tt.file, n, tt.old, tt.line)
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
+
+			got, ok := l.changedPackages(diff)
+
+			assert.True(t, ok)
+			for _, w := range tt.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
+			for _, w := range tt.notWant {
+				assert.False(t, got[w], "%s changed", w)
+			}
+		})
+	}
+}
+
+// A Python lockfile the change adds or deletes re-pins all it pins; one it
+// moves and edits, also what only its old side pinned.
+func TestChangedPackages_PythonLockWholeFile(t *testing.T) {
+	const lock = "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n"
+	tests := []struct {
+		name string
+		repo fakeRepo
+		diff string
+		want []string
+	}{
+		{
+			name: "added", repo: fakeRepo{"uv.lock": lock},
+			diff: "diff --git a/uv.lock b/uv.lock\nnew file mode 100644\n--- /dev/null\n+++ b/uv.lock\n@@ -0,0 +1,3 @@\n+[[package]]\n+name = \"alpha\"\n+version = \"1.0.0\"\n",
+			want: []string{"alpha"},
+		},
+		{
+			name: "deleted", repo: fakeRepo{},
+			diff: "diff --git a/uv.lock b/uv.lock\ndeleted file mode 100644\n--- a/uv.lock\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-[[package]]\n-name = \"alpha\"\n-version = \"1.0.0\"\n",
+			want: []string{"alpha"},
+		},
+		{
+			name: "moved and edited", repo: fakeRepo{"app/uv.lock": lock},
+			diff: "diff --git a/uv.lock b/app/uv.lock\nsimilarity index 60%\nrename from uv.lock\nrename to app/uv.lock\n--- a/uv.lock\n+++ b/app/uv.lock\n@@ -4,3 +3,0 @@\n-[[package]]\n-name = \"beta\"\n-version = \"2.0.0\"\n",
+			want: []string{"alpha", "beta"},
+		},
+		{
+			name: "moved aside and edited", repo: fakeRepo{"uv.lock.bak": lock},
+			diff: "diff --git a/uv.lock b/uv.lock.bak\nsimilarity index 60%\nrename from uv.lock\nrename to uv.lock.bak\n--- a/uv.lock\n+++ b/uv.lock.bak\n@@ -4,3 +3,0 @@\n-[[package]]\n-name = \"beta\"\n-version = \"2.0.0\"\n",
+			want: []string{"alpha", "beta"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := &libraryLookup{r: newTestCore(t.Context(), tt.diff, tt.repo), ctx: t.Context(), repo: tt.repo}
+
+			got, ok := l.changedPackages(tt.diff)
+
+			assert.True(t, ok)
+			for _, w := range tt.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
+		})
+	}
+}
+
+// A Python lockfile whose sides can't both be rebuilt and decoded may
+// re-pin anything.
+func TestChangedPackages_PythonLockUnknown(t *testing.T) {
+	const header = "diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n"
+	tests := []struct {
+		name, src, hunk string
+	}{
+		{
+			name: "the new side isn't TOML",
+			src:  "[[package]]\nname = \"alpha\"\nversion = \n",
+			hunk: "@@ -3,1 +3,1 @@\n-version = \"1.0.0\"\n+version = \n",
+		},
+		{
+			name: "the old side isn't TOML",
+			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n",
+			hunk: "@@ -3,1 +3,1 @@\n-version = \n+version = \"1.0.0\"\n",
+		},
+		{
+			name: "the diff doesn't fit the file",
+			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n",
+			hunk: "@@ -3,1 +3,1 @@\n-version = \"1.0.0\"\n+version = \"2.0.0\"\n",
+		},
+		{
+			name: "a package without a name",
+			src:  "[[package]]\nversion = \"2.0.0\"\n",
+			hunk: "@@ -2,1 +2,1 @@\n-version = \"1.0.0\"\n+version = \"2.0.0\"\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{"uv.lock": tt.src}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
+
+			_, ok := l.changedPackages(header + tt.hunk)
+
+			assert.False(t, ok)
 		})
 	}
 }
@@ -1526,7 +1711,7 @@ func TestCargoLock_StandaloneDoesNotBorrowAncestorLock(t *testing.T) {
 	})
 }
 
-func TestCargoDiffSections_HunkHeaders(t *testing.T) {
+func TestDecodedDiffSections_HunkHeaders(t *testing.T) {
 	unknown := diffHunk{oldCount: -1, newCount: -1}
 	tests := []struct {
 		name   string
@@ -1543,7 +1728,7 @@ func TestCargoDiffSections_HunkHeaders(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			secs := cargoDiffSections("diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n" + tt.header + "\n")
+			secs := decodedDiffSections("diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n" + tt.header + "\n")
 			require.Len(t, secs, 1)
 			assert.Equal(t, []diffHunk{tt.want}, secs[0].hunks)
 		})

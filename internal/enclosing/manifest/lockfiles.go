@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -24,9 +25,6 @@ var (
 	// pySeparators is a run of the separators PEP 503 treats as one when it
 	// normalizes a distribution's name.
 	pySeparators = regexp.MustCompile(`[-_.]+`)
-
-	// tomlHash is a file's hash in a TOML lockfile.
-	tomlHash = regexp.MustCompile(`\bhash\s*=\s*"(sha256:[0-9a-f]{64})"`)
 
 	// requirement is a requirements line pinned with == or ===: name, any
 	// extras, the version, and an optional environment marker.
@@ -830,46 +828,38 @@ func bunInstallPath(key string, workspaces []bunWorkspace, ambiguous map[string]
 
 // TOMLLockPins reads uv.lock, poetry.lock and pdm.lock: [[package]]
 // tables, each with a name, a version and its files' hashes (uv's sdist
-// and wheels, poetry's and pdm's files).
+// and wheels, poetry's and pdm's files). One that doesn't decode pins
+// nothing.
 func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
-	in := false
-	name, version := "", ""
-	var fileHashes []string
-	flush := func() {
-		if name != "" {
-			ps.Add(PinName(name, true), version)
-			for _, h := range fileHashes {
-				hs.Add(PinName(name, true)+"=="+version, h)
-			}
-		}
-		name, version, fileHashes = "", "", nil
+	type file struct {
+		Hash string `toml:"hash"`
 	}
-	for line := range strings.SplitSeq(string(src), "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "[[package]]":
-			flush()
-			in = true
-		case strings.HasPrefix(line, "["):
-			flush()
-			in = false
-		case in:
-			for _, m := range tomlHash.FindAllStringSubmatch(line, -1) {
-				fileHashes = append(fileHashes, m[1])
-			}
-			k, v, ok := strings.Cut(line, "=")
-			if !ok {
-				continue
-			}
-			switch strings.TrimSpace(k) {
-			case "name":
-				name = strings.Trim(strings.TrimSpace(v), "\"'")
-			case "version":
-				version = strings.Trim(strings.TrimSpace(v), "\"'")
+	var lock struct {
+		Package []struct {
+			Name    string `toml:"name"`
+			Version string `toml:"version"`
+			Sdist   file   `toml:"sdist"`
+			Wheels  []file `toml:"wheels"`
+			Files   []file `toml:"files"`
+		} `toml:"package"`
+	}
+	if toml.Unmarshal(src, &lock) != nil {
+		return
+	}
+
+	for _, p := range lock.Package {
+		if p.Name == "" || p.Version == "" {
+			continue
+		}
+
+		name := PinName(p.Name, true)
+		ps.Add(name, p.Version)
+		for _, f := range slices.Concat([]file{p.Sdist}, p.Wheels, p.Files) {
+			if PyHash.MatchString(f.Hash) {
+				hs.Add(name+"=="+p.Version, f.Hash)
 			}
 		}
 	}
-	flush()
 }
 
 // PipfileLockPins reads Pipfile.lock: "default" and "develop", each
