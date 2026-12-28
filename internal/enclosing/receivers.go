@@ -713,8 +713,9 @@ func namedChildren(n *node) []*node {
 }
 
 // receiverRe matches a receiver expression worth typing: a name, or a
-// chain of field reads on one (m.list.items, this._store, this.items$).
-var receiverRe = regexp.MustCompile(`^` + syntax.IdentPat + `(\.` + syntax.IdentPat + `)*$`)
+// chain of field reads on one (m.list.items, this._store, this.items$,
+// this.#client).
+var receiverRe = regexp.MustCompile(`^` + syntax.IdentPat + `(\.#?` + syntax.IdentPat + `)*$`)
 
 // pyImportedName returns the name c calls as its module declares it:
 // StreamProcessor for SP() after from m import StreamProcessor as SP.
@@ -949,7 +950,7 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 	var held heldValue
 	if !ok {
 		if _, isImport := f.importedQualifier(call{qualifier: q, line: line, col: col}); isImport && receiverRe.MatchString(q) {
-			held, imported = r.importedValue(f, q), true
+			held, imported = r.importedValue(f, line, q), true
 		} else if _, ds, loaded := r.loadedValue(f, q, pos{line, col}); loaded {
 			// const store = require('./store'): what it exports.
 			held, imported = r.holderValue(ds), true
@@ -1094,13 +1095,27 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 		return nil, false
 	}
 
-	return r.fieldsTypes(cur, parts[1:])
+	return r.fieldsTypes(cur, parts[1:], f, line)
+}
+
+// declaredAround reports whether line of f is inside the declaration of
+// each of the types ts.
+func (r *related) declaredAround(f *parsedFile, line int, ts []ref) bool {
+	return !slices.ContainsFunc(ts, func(t ref) bool {
+		ds := r.typeDecls(t)
+		return len(ds) != 1 || ds[0].path != f.path || line < ds[0].start || line > ds[0].end
+	})
 }
 
 // fieldsTypes returns the types read through a chain of fields, in order,
-// from a value of the types ts.
-func (r *related) fieldsTypes(ts []ref, fields []string) ([]ref, bool) {
+// from a value of the types ts, on line of f. A private field (#client) is
+// the one of the class around that line: a subclass's is another field.
+func (r *related) fieldsTypes(ts []ref, fields []string, f *parsedFile, line int) ([]ref, bool) {
 	for _, field := range fields {
+		if strings.HasPrefix(field, "#") && !r.declaredAround(f, line, ts) {
+			return nil, false
+		}
+
 		var ok bool
 		if ts, ok = r.fieldTypes(ts, field); !ok {
 			return nil, false

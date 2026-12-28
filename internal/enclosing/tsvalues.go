@@ -839,7 +839,9 @@ func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 				return
 			}
 
-			dotted = dotted && syntax.IsIdent(member)
+			// this.#client, but not this['#client'], which is another member.
+			private := n.Type(lang) == "member_expression" && strings.HasPrefix(member, "#")
+			dotted = dotted && (private || syntax.IsIdent(member))
 			called = false
 			names = append(names, member)
 			n = obj
@@ -1046,9 +1048,10 @@ type heldValue struct {
 }
 
 // importedValue returns what the value that q, a name or a chain of field
-// reads on one, reads from f's imports is. It has no types when that can't
-// be told, or for an object literal, whose members resolveImport finds.
-func (r *related) importedValue(f *parsedFile, q string) heldValue {
+// reads on one, reads from f's imports on line is. It has no types when
+// that can't be told, or for an object literal, whose members resolveImport
+// finds.
+func (r *related) importedValue(f *parsedFile, line int, q string) heldValue {
 	parts := strings.Split(q, ".")
 	var ds []decl
 
@@ -1064,7 +1067,7 @@ func (r *related) importedValue(f *parsedFile, q string) heldValue {
 		return v
 	}
 
-	types, _ := r.fieldsTypes(v.types, parts[read:])
+	types, _ := r.fieldsTypes(v.types, parts[read:], f, line)
 
 	return heldValue{types: types, replaced: r.overwritten(v.holders, parts[read])}
 }
