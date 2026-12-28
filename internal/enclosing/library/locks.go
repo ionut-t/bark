@@ -1013,7 +1013,9 @@ func pyLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 // pyLockDepsChanged returns the dependencies that a package's entries list
 // differently on the two sides. An entry is compared with the same one on
 // the other side, and those left on both, such as a bumped version's, with
-// each other. An entry only added or only removed changes none.
+// each other. An entry only added or only removed changes none. Several
+// bumped at once are compared together: which replaces which isn't known,
+// so dependencies that swap between them go unnoticed.
 func pyLockDepsChanged(oldEntries, newEntries map[string]pyLockDeps) []string {
 	var names []string
 	oldRest, newRest := pyLockDeps{}, pyLockDeps{}
@@ -1072,7 +1074,7 @@ func changedKeys[K comparable](a, b map[K]map[string]bool) []K {
 // pyLockPackages decodes a Python TOML lockfile: each package's entries,
 // as JSON, by its name, and the dependencies each entry lists, by the
 // package's name and then what tells its entries apart (version, source and
-// extras); "" is the project itself, for uv's [manifest] and Poetry's
+// PDM's extras); "" is the project itself, for uv's [manifest] and Poetry's
 // [extras]. The files older Poetry and PDM lockfiles list by package under
 // [metadata.files] count as entries. The rest of the metadata, such as
 // Poetry's content-hash, is no package's.
@@ -1123,7 +1125,10 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 
 	for _, m := range doc.Package {
 		name, _ := m["name"].(string)
-		entry, err := json.Marshal([]any{m["version"], m["source"], m["extras"]})
+		// PDM locks a package once more for the extras asked of it, a list.
+		// Poetry's extras are a table of what the package offers.
+		extras, _ := m["extras"].([]any)
+		entry, err := json.Marshal([]any{m["version"], m["source"], extras})
 		if err != nil || name == "" || !add(pkgs, name, m) || !addDeps(name, string(entry), m) {
 			return nil, nil, false
 		}

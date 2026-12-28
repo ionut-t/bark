@@ -487,6 +487,12 @@ func TestChangedPackages_PythonLockVersionsAddedAndRemoved(t *testing.T) {
 			src:  entry("1.0.0", beta) + entry("2.1.0", gamma),
 			want: []string{"alpha", "gamma"}, notWant: []string{"beta"},
 		},
+		{
+			name: "one to two, and an extra of the one that stays edited (poetry)",
+			old:  one + "\n[package.extras]\nfast = [\"delta\"]\n\n",
+			src:  one + "\n[package.extras]\nfast = [\"delta (>=2)\"]\n\n" + entry("2.0.0", gamma),
+			want: []string{"alpha", "delta"}, notWant: []string{"beta", "gamma"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
