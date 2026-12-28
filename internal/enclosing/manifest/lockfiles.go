@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -832,7 +833,11 @@ func bunInstallPath(key string, workspaces []bunWorkspace, ambiguous map[string]
 // the files under [metadata.files] instead, by name or by "name version";
 // one listed by name alone is left out if several versions of that package
 // are pinned. A lockfile that doesn't decode pins nothing.
-func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
+//
+// It returns the pins, as "name==version", that an entry takes from
+// elsewhere than a package index, such as a git repository, a URL or a path:
+// a package an index has by that name and version may be another one.
+func TOMLLockPins(src []byte, ps Pins, hs Hashes) (offIndex map[string]bool) {
 	type file struct {
 		Hash string `toml:"hash"`
 	}
@@ -843,15 +848,25 @@ func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 			Sdist   file   `toml:"sdist"`
 			Wheels  []file `toml:"wheels"`
 			Files   []file `toml:"files"`
+
+			// Source is uv's and poetry's; PDM has the others instead.
+			Source any `toml:"source"`
+			Path   any `toml:"path"`
+			URL    any `toml:"url"`
+			Git    any `toml:"git"`
+			Hg     any `toml:"hg"`
+			Svn    any `toml:"svn"`
+			Bzr    any `toml:"bzr"`
 		} `toml:"package"`
 		Metadata struct {
 			Files map[string][]file `toml:"files"`
 		} `toml:"metadata"`
 	}
 	if toml.Unmarshal(src, &lock) != nil {
-		return
+		return nil
 	}
 
+	offIndex = map[string]bool{}
 	addHashes := func(name, version string, files []file) {
 		for _, f := range files {
 			if PyHash.MatchString(f.Hash) {
@@ -868,6 +883,11 @@ func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 		name := PinName(p.Name, true)
 		ps.Add(name, p.Version)
 		addHashes(name, p.Version, slices.Concat([]file{p.Sdist}, p.Wheels, p.Files))
+
+		pdmSource := cmp.Or(p.Path, p.URL, p.Git, p.Hg, p.Svn, p.Bzr)
+		if pdmSource != nil || !isIndexSource(p.Source) {
+			offIndex[name+"=="+p.Version] = true
+		}
 	}
 
 	for key, files := range lock.Metadata.Files {
@@ -880,6 +900,20 @@ func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 			addHashes(name, version, files)
 		}
 	}
+	return offIndex
+}
+
+// isIndexSource reports whether source, of a uv.lock or poetry.lock entry,
+// is a package index: none (poetry's PyPI), uv's { registry = "…" } or
+// poetry's type "legacy". One of any other form isn't known to be.
+func isIndexSource(source any) bool {
+	if source == nil {
+		return true
+	}
+
+	m, _ := source.(map[string]any)
+	_, registry := m["registry"]
+	return registry || m["type"] == "legacy"
 }
 
 // PipfileLockPins reads Pipfile.lock: "default" and "develop", each

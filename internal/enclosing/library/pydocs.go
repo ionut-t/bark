@@ -389,8 +389,8 @@ func validPyModule(module string) ([]string, bool) {
 // -stubs suffix. A guess, as the name a module is installed by isn't
 // known before it is: one that installs another module costs an install,
 // and its files aren't read for module. A distribution pinned at more
-// than one version is left out; one without a sha256 hash is listed
-// without one.
+// than one version is left out, and so is one the lockfile doesn't take
+// from a package index; one without a sha256 hash is listed without one.
 func (l *libraryLookup) pyDistributions(from, module string) []string {
 	parts := strings.Split(module, ".")
 	for _, p := range parts {
@@ -435,11 +435,17 @@ func (l *libraryLookup) pyDistributions(from, module string) []string {
 		}) {
 			continue
 		}
+
 		var all []string
+		offIndex := false
 		l.nearestPins(from, true, names, func(p string, _ manifest.Pins) bool {
 			all = append(all, l.lockHashes[p][k+"=="+vs[0]]...)
+			offIndex = offIndex || l.lockOffIndex[p][k+"=="+vs[0]]
 			return false
 		})
+		if offIndex {
+			continue
+		}
 		out = append(out, strings.Join(append([]string{k + "==" + vs[0]}, strongHashes(slices.Compact(slices.Sorted(slices.Values(all))), manifest.PyHash)...), " "))
 	}
 	return out

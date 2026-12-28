@@ -331,7 +331,10 @@ func (l *libraryLookup) lockPins(p string) (manifest.Pins, bool) {
 	case base == "bun.lock":
 		manifest.BunLockPins(src, ps, hs, &lp)
 	case isPyTOMLLock(p):
-		manifest.TOMLLockPins(src, ps, hs)
+		if l.lockOffIndex == nil {
+			l.lockOffIndex = map[string]map[string]bool{}
+		}
+		l.lockOffIndex[p] = manifest.TOMLLockPins(src, ps, hs)
 	case base == "Pipfile.lock":
 		manifest.PipfileLockPins(src, ps, hs)
 	}

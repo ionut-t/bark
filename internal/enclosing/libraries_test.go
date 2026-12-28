@@ -797,6 +797,61 @@ func TestLibraryPackages(t *testing.T) {
 	}
 }
 
+// Only what a Python lockfile takes from a package index is listed: PyPI's
+// package of the same name and version isn't the one from a git repository, a
+// URL or a path. The entries are as uv, Poetry and PDM write them.
+func TestLibraryPackages_PythonSources(t *testing.T) {
+	const pkg = "[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n"
+	files := "files = [{ file = \"dep-1.0.0-py3-none-any.whl\", hash = \"" + testSHA256 + "\" }]\n"
+	wheels := "wheels = [{ url = \"https://example.com/dep-1.0.0-py3-none-any.whl\", hash = \"" + testSHA256 + "\" }]\n"
+	listed := []string{"pypi dep==1.0.0 " + testSHA256}
+
+	tests := []struct {
+		name, file, src string
+		want            []string
+	}{
+		{name: "uv registry", file: "uv.lock", src: pkg + "source = { registry = \"https://pypi.org/simple\" }\n" + wheels, want: listed},
+		{name: "uv git", file: "uv.lock", src: pkg + "source = { git = \"https://example.com/dep.git#0a1b2c\" }\n"},
+		{name: "uv url", file: "uv.lock", src: pkg + "source = { url = \"https://example.com/dep-1.0.0-py3-none-any.whl\" }\n" + wheels},
+		{name: "uv path", file: "uv.lock", src: pkg + "source = { path = \"dist/dep-1.0.0-py3-none-any.whl\" }\n" + wheels},
+		{name: "uv directory", file: "uv.lock", src: pkg + "source = { directory = \"libs/dep\" }\n"},
+		{name: "uv editable", file: "uv.lock", src: pkg + "source = { editable = \"libs/dep\" }\n"},
+		{name: "uv virtual", file: "uv.lock", src: pkg + "source = { virtual = \"libs/dep\" }\n"},
+		{name: "a source of an unknown form", file: "uv.lock", src: pkg + "source = \"git+https://example.com/dep.git\"\n"},
+		{
+			name: "uv registry and git at one version", file: "uv.lock",
+			src: pkg + "source = { registry = \"https://pypi.org/simple\" }\n" + wheels + "\n" + pkg + "source = { git = \"https://example.com/dep.git#0a1b2c\" }\n",
+		},
+		{name: "Poetry PyPI", file: "poetry.lock", src: pkg + files, want: listed},
+		{name: "Poetry private index", file: "poetry.lock", src: pkg + files + "\n[package.source]\ntype = \"legacy\"\nurl = \"https://example.com/simple\"\nreference = \"example\"\n", want: listed},
+		{name: "Poetry git", file: "poetry.lock", src: pkg + "files = []\n\n[package.source]\ntype = \"git\"\nurl = \"https://example.com/dep.git\"\nreference = \"HEAD\"\nresolved_reference = \"0a1b2c\"\n"},
+		{name: "Poetry url", file: "poetry.lock", src: pkg + files + "\n[package.source]\ntype = \"url\"\nurl = \"https://example.com/dep-1.0.0-py3-none-any.whl\"\n"},
+		{name: "Poetry file", file: "poetry.lock", src: pkg + files + "\n[package.source]\ntype = \"file\"\nurl = \"dist/dep-1.0.0-py3-none-any.whl\"\n"},
+		{name: "Poetry directory", file: "poetry.lock", src: pkg + "files = []\n\n[package.source]\ntype = \"directory\"\nurl = \"libs/dep\"\n"},
+		{name: "PDM PyPI", file: "pdm.lock", src: pkg + files, want: listed},
+		{name: "PDM git", file: "pdm.lock", src: pkg + "git = \"https://example.com/dep.git\"\nrevision = \"0a1b2c\"\n"},
+		{name: "PDM hg", file: "pdm.lock", src: pkg + "hg = \"https://example.com/dep\"\nrevision = \"0a1b2c\"\n"},
+		{name: "PDM svn", file: "pdm.lock", src: pkg + "svn = \"https://example.com/dep\"\nrevision = \"12\"\n"},
+		{name: "PDM bzr", file: "pdm.lock", src: pkg + "bzr = \"https://example.com/dep\"\nrevision = \"12\"\n"},
+		{name: "PDM url", file: "pdm.lock", src: pkg + "url = \"https://example.com/dep-1.0.0-py3-none-any.whl\"\n" + files},
+		{name: "PDM path", file: "pdm.lock", src: pkg + "path = \"./libs/dep\"\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("VIRTUAL_ENV", "")
+			t.Setenv("CONDA_PREFIX", "")
+			code := "import dep\n\n\ndef run():\n    dep.run()\n"
+			repo := fakeRepo{"app/__init__.py": "", "app/run.py": code, tt.file: tt.src}
+			n := lineOf(t, code, "dep.run")
+
+			got := LibraryPackages(t.Context(), addDiff(repo, "app/run.py", n, n), installedRepo{repo, t.TempDir()})
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 // A package another reaches (vitest re-exports @vitest/runner's describe)
 // is listed once that one is installed.
 func TestLibraryPackages_ReachedThroughAnInstalledOne(t *testing.T) {
@@ -1235,6 +1290,18 @@ func TestLibraryPieces_Python(t *testing.T) {
 			assert.Equal(t, tt.want, pieceText(got))
 		})
 	}
+}
+
+// A distribution locked from a git repository isn't fetched (see
+// TestLibraryPackages_PythonSources), but one installed is still read.
+func TestLibraryPieces_PythonFromGit(t *testing.T) {
+	root, _, repo := pyLibrary(t)
+	repo["uv.lock"] = "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsource = { git = \"https://example.com/requests.git#0a1b2c\" }\n"
+
+	got := pyLibraryPieces(t, root, repo, "import requests\n\nrequests.get(\"u\")\n", "requests.get", "")
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "declaration of get in requests 2.31.0", got[0].Label)
 }
 
 // A stub package's .pyi comes before the module's own source.

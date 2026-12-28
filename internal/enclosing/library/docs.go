@@ -161,7 +161,8 @@ func Pieces(ctx context.Context, diff string, repo piece.Repo, newCore NewCore) 
 // hashes, of the entry the nearest lockfile's install path or dependency
 // edge resolves it to (see npmInstallDir; without either, the one version
 // it pins, none when several); a Python distribution at the one version
-// the nearest lockfile pins, with the hashes it records for it; a
+// the nearest lockfile pins, with the hashes it records for it, unless the
+// lockfile takes it from a git repository, a URL or a path; a
 // crates.io crate at the version the nearest Cargo.lock pins with its
 // dependency edges, always with its sha256 checksum (none without). The
 // package fetched should match one of the hashes, or a public package by
@@ -525,6 +526,9 @@ type libraryLookup struct {
 	locks map[string]manifest.Pins
 	// lockHashes are the lockfiles' integrity hashes, by path.
 	lockHashes map[string]manifest.Hashes
+	// lockOffIndex are the pins ("name==version") Python lockfiles take from
+	// elsewhere than a package index, by path (see manifest.TOMLLockPins).
+	lockOffIndex map[string]map[string]bool
 	// lockPaths are the npm lockfiles' install-path pins, by path.
 	lockPaths map[string]manifest.LockPathPins
 	// npmPkgs caches installed npm packages by directory, and dtsFiles
