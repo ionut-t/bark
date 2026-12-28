@@ -1194,6 +1194,76 @@ export function start(store: ChartStore) {
 	}
 }
 
+func TestRelated_JSFieldFunctions(t *testing.T) {
+	// Functions in a JavaScript class's fields are declarations, as a
+	// TypeScript class's are.
+	const menuJS = `export class Menu {
+  close = () => {
+    return 1;
+  };
+
+  static open = function () {
+    return new Menu();
+  };
+
+  toggle() {
+    this.close();
+  }
+}
+`
+	const pageJS = `import { Menu } from './menu';
+
+export function show() {
+  Menu.open();
+}
+
+export function hide() {
+  const menu = new Menu();
+  menu.close();
+}
+`
+	repo := fakeRepo{
+		"app/menu.js":  menuJS,
+		"app/page.js":  pageJS,
+		"app/decoy.js": "export class Door {\n  close = () => 2;\n\n  static open = () => 3;\n}\n",
+	}
+
+	tests := []struct {
+		name, path, line string
+		has              []string
+	}{
+		{
+			name: "a field's definition", path: "app/page.js", line: "menu.close()",
+			has: []string{"app/menu.js:2-4 definition of close"},
+		},
+		{
+			name: "a static field's definition", path: "app/page.js", line: "Menu.open()",
+			has: []string{"app/menu.js:6-8 definition of open"},
+		},
+		{
+			name: "a field's callers", path: "app/menu.js", line: "return 1",
+			has: []string{"app/menu.js:10-12 toggle calls close", "app/page.js:7-10 hide calls close"},
+		},
+		{
+			name: "a static field's callers", path: "app/menu.js", line: "return new Menu()",
+			has: []string{"app/page.js:3-5 show calls open"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := lineOf(t, repo[tt.path], tt.line)
+
+			got := labels(findRelated(t, repo, addDiff(repo, tt.path, line, line), RelatedOptions{}))
+
+			assert.Subset(t, got, tt.has)
+			for _, l := range got {
+				assert.NotContains(t, l, "app/decoy.js")
+			}
+		})
+	}
+}
+
 func TestRelated_Callers(t *testing.T) {
 	storeLoad := lineOf(t, storeGo, "return s.data[key]")
 	storeTest := "package store\n\nfunc TestLoad(t *testing.T) {\n\t(&Store{}).Load(\"k\")\n}\n"

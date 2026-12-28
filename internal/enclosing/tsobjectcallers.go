@@ -263,9 +263,8 @@ func readTSNames(f *parsedFile, n *node, t string, lang *gotreesitter.Language, 
 	switch t {
 	case "assignment_expression", "augmented_assignment_expression":
 		right := n.ChildByFieldName("right", lang)
-		cleared := right != nil && (right.Text(src) == "null" || right.Text(src) == "undefined")
 		if root := readTSRoot(n.ChildByFieldName("left", lang), lang, src); len(root.path) > 0 {
-			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n), cleared: cleared})
+			f.tsSets = append(f.tsSets, tsSet{root: root, at: startPos(n), cleared: clears(right, src)})
 		}
 		return
 
@@ -442,6 +441,11 @@ func tsMember(n *node, lang *gotreesitter.Language, src []byte) (*node, string, 
 	return obj, member, ok
 }
 
+// clears reports whether v, a value assigned, is null or undefined.
+func clears(v *node, src []byte) bool {
+	return v != nil && (v.Text(src) == "null" || v.Text(src) == "undefined")
+}
+
 // isTSMember reports whether t is the type of a class member's node: a
 // method's, or a field's in TypeScript's grammar or JavaScript's.
 func isTSMember(t string) bool {
@@ -450,6 +454,16 @@ func isTSMember(t string) bool {
 
 func isTSField(t string) bool {
 	return t == "public_field_definition" || t == "field_definition"
+}
+
+// fieldName returns the name of the class member n: a field has it in
+// property in JavaScript's grammar.
+func fieldName(n *node, lang *gotreesitter.Language) *node {
+	if n.Type(lang) == "field_definition" {
+		return n.ChildByFieldName("property", lang)
+	}
+
+	return n.ChildByFieldName("name", lang)
 }
 
 // tsUnwrap returns the expression n awaits, casts or puts in parentheses,
@@ -866,11 +880,7 @@ func (f *parsedFile) followResult(o *tsLibraryObject, n *node, lang *gotreesitte
 			return
 
 		case isTSField(t):
-			name := p.ChildByFieldName("name", lang)
-			if name == nil {
-				name = p.ChildByFieldName("property", lang) // JavaScript's grammar
-			}
-			if name != nil {
+			if name := fieldName(p, lang); name != nil {
 				o.fields = append(o.fields, tsField{name: strings.Trim(name.Text(src), "'\""), static: syntax.HasToken(p, "static", lang), place: place})
 			}
 			return

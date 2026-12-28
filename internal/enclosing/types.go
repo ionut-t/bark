@@ -578,14 +578,15 @@ func members(fam string, n *node, lang *gotreesitter.Language, src []byte) map[s
 		if body == nil {
 			return out
 		}
+		class := fieldClasses(body, lang, src)
 		for i := 0; i < body.NamedChildCount(); i++ {
 			m := body.NamedChild(i)
-			name := m.ChildByFieldName("name", lang)
+			name := fieldName(m, lang)
 			switch m.Type(lang) {
-			case "public_field_definition", "property_signature":
+			case "public_field_definition", "field_definition", "property_signature":
 				v := m.ChildByFieldName("value", lang)
 				add(text(name), m, append(typeRefs(fam, m, lang, src), injected(v, lang, src)...))
-				setExact(out, text(name), fieldClass(m, lang, src))
+				setExact(out, text(name), class(m))
 				if ms := out[text(name)]; len(ms) > 0 && derivedValue(v, lang) {
 					ms[len(ms)-1].derived = true
 				}
@@ -769,7 +770,7 @@ func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byt
 		if refs := typeRefs(fam, p.ChildByFieldName("type", lang), lang, src); len(refs) > 0 {
 			return refs[0].name
 		}
-	case fam == famJS && (t == "method_definition" || t == "public_field_definition" || t == "pair"):
+	case fam == famJS && (t == "method_definition" || isTSField(t) || t == "pair"):
 		for p := n.Parent(); p != nil; p = p.Parent() {
 			switch p.Type(lang) {
 			case "class_declaration", "abstract_class_declaration", "class":
@@ -867,6 +868,80 @@ func setExact(ms map[string][]member, name string, exact []call) {
 	if l := len(ms[name]); l > 0 && len(exact) > 0 {
 		ms[name][l-1].exact = exact
 	}
+}
+
+// fieldClasses returns a function telling the class of a field of the
+// TypeScript or JavaScript class body, as fieldClass. JavaScript declares no
+// types, so a field the class sets to anything but another value of its
+// class, null or undefined may hold anything.
+//
+// Not seen: a public field set from outside the class or through another
+// name of this, one set by a computed name or Object.assign(this, options),
+// and code nobody writes (++ on an object, (this).x, a parameter named
+// undefined or like the class). Which this a set is on isn't read either: a
+// static or nested one also makes the field unknown, as does a read in a
+// destructuring's default.
+func fieldClasses(body *node, lang *gotreesitter.Language, src []byte) func(m *node) []call {
+	var sets map[string][]*node // read for the first JavaScript field with a class
+
+	return func(m *node) []call {
+		class := fieldClass(m, lang, src)
+		name := fieldName(m, lang)
+		if m.Type(lang) != "field_definition" || len(class) == 0 || name == nil {
+			return class
+		}
+
+		if sets == nil {
+			sets = thisSets(body, lang, src)
+		}
+
+		for _, v := range sets[name.Text(src)] {
+			if clears(v, src) {
+				continue
+			}
+
+			if to := tsValueClass(v, lang, src); len(to) != 1 || to[0].name != class[0].name {
+				return nil
+			}
+		}
+
+		return class
+	}
+}
+
+// thisSets returns the values the code in n sets the members of this to, or
+// the private members of any value (other.#client), by name: nil for one
+// that can't be told (destructuring, a loop's variable).
+func thisSets(n *node, lang *gotreesitter.Language, src []byte) map[string][]*node {
+	sets := map[string][]*node{}
+	add := func(target, value *node) bool {
+		obj, name, ok := memberOf(target, lang, src)
+		private := strings.HasPrefix(name, "#") && target.Type(lang) == "member_expression"
+		if !ok || obj.Type(lang) != "this" && !private {
+			return false
+		}
+
+		sets[name] = append(sets[name], value)
+		return true
+	}
+
+	for _, a := range syntax.Descendants(n, lang, "assignment_expression", "augmented_assignment_expression", "for_in_statement") {
+		left, value := unparen(a.ChildByFieldName("left", lang), lang), a.ChildByFieldName("right", lang)
+		if a.Type(lang) == "for_in_statement" {
+			value = nil // right is what it loops over
+		}
+		if left == nil || add(left, value) {
+			continue
+		}
+
+		if t := left.Type(lang); t == "object_pattern" || t == "array_pattern" {
+			for _, m := range syntax.Descendants(left, lang, "member_expression", "subscript_expression") {
+				add(m, nil)
+			}
+		}
+	}
+
+	return sets
 }
 
 // fieldClass returns a TypeScript field's class: from its type annotation,
