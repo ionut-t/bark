@@ -798,27 +798,74 @@ func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 	return r.findExport(mod, c.name, c.kind, map[string]bool{}), true
 }
 
-// firstName returns the name the TypeScript expression q starts with: lib in
-// lib.client, lib?.client, lib[0] and lib(). It doesn't look inside
-// parentheses or after new: (lib as Lib).client has none, and new Lib()
-// gives new, which no import binds.
-func firstName(q string) string {
-	if i := strings.IndexFunc(q, func(r rune) bool { return !identRune(r) }); i >= 0 {
-		return q[:i]
+// readReceiver reads n, the receiver of the TypeScript method call c, into
+// c.root, and spells c.qualifier as dotted names (lib.client for
+// lib?.client, (lib.client)! and lib['client']) when it is only that. Any
+// other qualifier stays as written: a call's result, a computed member, an
+// awaited value. A receiver cast to a type, or made by new, has no root:
+// that type is what tells its methods.
+func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
+	var names []string // from the end
+	dotted, called := true, false
+
+	for n != nil {
+		switch n.Type(lang) {
+		case "identifier", "this":
+			c.root, c.rootCalled = n.Text(src), called
+			if dotted {
+				names = append(names, c.root)
+				slices.Reverse(names)
+				c.qualifier = strings.Join(names, ".")
+			}
+			return
+
+		case "parenthesized_expression", "non_null_expression", "await_expression":
+			dotted = dotted && n.Type(lang) != "await_expression"
+
+			cs := namedChildren(n)
+			if len(cs) != 1 {
+				return
+			}
+			n = cs[0]
+
+		case "call_expression":
+			dotted, called = false, true
+			n = n.ChildByFieldName("function", lang)
+
+		default:
+			obj, member, ok := memberOf(n, lang, src)
+			if !ok {
+				return
+			}
+
+			dotted = dotted && syntax.IsIdent(strings.TrimPrefix(member, "#"))
+			called = false
+			names = append(names, member)
+			n = obj
+		}
+	}
+}
+
+// firstName returns the name c's qualifier starts with: its root, or, for a
+// call without one, what is before the first dot.
+func (c call) firstName() string {
+	if c.root != "" {
+		return c.root
 	}
 
-	return q
+	first, _, _ := strings.Cut(c.qualifier, ".")
+	return first
 }
 
 // importedQualifier returns the import that binds the first name of c's
-// qualifier (see firstName) in the TypeScript file f, when no parameter or
+// qualifier in the TypeScript file f, when no parameter or
 // local of that name hides it.
 func (f *parsedFile) importedQualifier(c call) (imports.TSImport, bool) {
 	if f.ts == nil || c.qualifier == "" {
 		return imports.TSImport{}, false
 	}
 
-	first := firstName(c.qualifier)
+	first := c.firstName()
 	imp, ok := f.ts.Imports[first]
 	if !ok || (c.line > 0 && f.shadows(first, c.line, c.col)) {
 		return imports.TSImport{}, false

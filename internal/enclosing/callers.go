@@ -755,12 +755,11 @@ func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
 
 	name := c.name
 	if c.qualifier != "" {
-		name = firstName(c.qualifier)
+		name = c.firstName()
+	}
 
-		rest := strings.TrimLeft(c.qualifier[len(name):], " \t\r\n!?.")
-		if strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "<") {
-			return false // what the package's function returns
-		}
+	if c.rootCalled {
+		return false // what the package's function returns
 	}
 
 	if c.line > 0 && f.shadows(name, c.line, c.col) {

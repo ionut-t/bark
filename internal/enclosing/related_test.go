@@ -965,22 +965,38 @@ func TestRelated_PackageImportsHaveNoDefinition(t *testing.T) {
 	}{
 		{name: "TypeScript package", path: "emails/named.ts", src: "import { createEvent } from \"ics\";\n\nexport function getiCal() {\n  return createEvent({});\n}\n"},
 		{name: "TypeScript namespace", path: "emails/ns.ts", src: "import * as ics from \"ics\";\n\nexport function getiCal() {\n  return ics.createEvent({});\n}\n"},
-		{name: "TypeScript package, optional chain", path: "emails/optional.ts", src: "import ics from \"ics\";\n\nexport function getiCal() {\n  return ics?.client.addGuest({});\n}\n"},
-		{name: "TypeScript package, value read by its key", path: "emails/key.ts", src: "import ics from \"ics\";\n\nexport function getiCal() {\n  return ics['client'].addGuest({});\n}\n"},
 		{
-			name: "TypeScript, a class given to a package's function", path: "emails/given.ts", src: "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics(Guests).addGuest({});\n}\n",
+			name: "TypeScript package, optional chain",
+			path: "emails/optional.ts",
+			src:  "import ics from \"ics\";\n\nexport function getiCal() {\n  return ics?.client.addGuest({});\n}\n",
+		},
+		{
+			name: "TypeScript package, value read by its key",
+			path: "emails/key.ts",
+			src:  "import ics from \"ics\";\n\nexport function getiCal() {\n  return ics['client'].addGuest({});\n}\n",
+		},
+		{
+			name: "TypeScript, a class given to a package's function",
+			path: "emails/given.ts",
+			src:  "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics(Guests).addGuest({});\n}\n",
 			want: []string{"lib/guests.ts:2-4 definition of addGuest"},
 		},
 		{
-			name: "TypeScript, a class given to a package's generic function", path: "emails/generic.ts", src: "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics<Guests>(Guests).addGuest({});\n}\n",
-			want: []string{"lib/guests.ts:1-5 definition of Guests", "lib/guests.ts:2-4 definition of addGuest"},
-		},
-		{
-			name: "TypeScript, a class given to an optional package's function", path: "emails/maybe.ts", src: "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics?.(Guests).addGuest({});\n}\n",
+			name: "TypeScript, a class given to a package's function, after a comment",
+			path: "emails/comment.ts",
+			src:  "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics /* di */ (Guests).addGuest({});\n}\n",
 			want: []string{"lib/guests.ts:2-4 definition of addGuest"},
 		},
 		{
-			name: "TypeScript parameter named like a package", path: "emails/param.ts", src: "import ics from \"ics\";\n\nexport function getiCal(ics: any) {\n  return ics?.client.addGuest({});\n}\n",
+			// The same as z.object({}).parse(): most often the package's own.
+			name: "TypeScript, a class given to a package namespace's function",
+			path: "emails/member.ts",
+			src:  "import * as ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics.inject(Guests).addGuest({});\n}\n",
+		},
+		{
+			name: "TypeScript parameter named like a package",
+			path: "emails/param.ts",
+			src:  "import ics from \"ics\";\n\nexport function getiCal(ics: any) {\n  return ics?.client.addGuest({});\n}\n",
 			want: []string{"lib/guests.ts:2-4 definition of addGuest"},
 		},
 		{

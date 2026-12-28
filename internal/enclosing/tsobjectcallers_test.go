@@ -60,6 +60,14 @@ func TestRelated_CallersOfLibraryObjectMethods(t *testing.T) {
 			want: []string{"viaDefault"},
 		},
 		{
+			name: "passed to a package's function on a line of its own",
+			files: fakeRepo{
+				"lib/store.ts": "import kit from 'kit';\n\nexport const store = kit\n  .helpers\n  .define({\n    " + method + ",\n  });\n",
+				"app/use.ts":   "import { store } from '../lib/store';\n\nexport function viaChain() {\n  return store.add(1);\n}\n",
+			},
+			want: []string{"viaChain"},
+		},
+		{
 			name: "returned by a function",
 			files: fakeRepo{
 				"lib/store.ts": "import { reactive } from 'kit';\n\nexport function makeStore() {\n  return reactive({\n    " + method + ",\n  });\n}\n",

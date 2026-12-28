@@ -626,6 +626,8 @@ climb:
 	}
 
 	c, _ := readCall(fn, lang, src) // false for a name IsIdent rejects, such as _
+	c.readReceiver(fn.ChildByFieldName("object", lang), lang, src)
+
 	if copyingFuncs[c.name] {
 		return nil
 	}
