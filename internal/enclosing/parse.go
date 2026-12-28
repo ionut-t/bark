@@ -241,6 +241,8 @@ type call struct {
 	// inject(Store).load(). See readReceiver.
 	root       string
 	rootCalled bool
+	// awaited reports that qualifier is awaited: (await lib.client).run().
+	awaited bool
 	// path reports a Rust path's call (Self::render, self::render), not
 	// a method call on a value (self.render).
 	path bool

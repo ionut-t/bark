@@ -982,6 +982,18 @@ func TestRelated_PackageImportsHaveNoDefinition(t *testing.T) {
 			want: []string{"lib/guests.ts:2-4 definition of addGuest"},
 		},
 		{
+			name: "TypeScript, a class given to a package's generic function",
+			path: "emails/generic.ts",
+			src:  "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics<Guests>(Guests).addGuest({});\n}\n",
+			want: []string{"lib/guests.ts:1-5 definition of Guests", "lib/guests.ts:2-4 definition of addGuest"},
+		},
+		{
+			name: "TypeScript, a class given to an optional package's function",
+			path: "emails/maybe.ts",
+			src:  "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics?.(Guests).addGuest({});\n}\n",
+			want: []string{"lib/guests.ts:2-4 definition of addGuest"},
+		},
+		{
 			name: "TypeScript, a class given to a package's function, after a comment",
 			path: "emails/comment.ts",
 			src:  "import ics from \"ics\";\nimport { Guests } from \"../lib/guests\";\n\nexport function getiCal() {\n  return ics /* di */ (Guests).addGuest({});\n}\n",

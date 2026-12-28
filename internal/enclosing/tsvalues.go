@@ -801,12 +801,14 @@ func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 // readReceiver reads n, the receiver of the TypeScript method call c, into
 // c.root, and spells c.qualifier as dotted names (lib.client for
 // lib?.client, (lib.client)! and lib['client']) when it is only that. Any
-// other qualifier stays as written: a call's result, a computed member, an
-// awaited value. A receiver cast to a type, or made by new, has no root:
-// that type is what tells its methods.
+// other qualifier stays as written: a call's result, a computed member, a
+// member of an awaited value. A receiver awaited as a whole is spelled
+// without its await, and sets c.awaited. One cast to a type, or made by new,
+// has no root: that type is what tells its methods. satisfies only checks a
+// value's type, so what it checks is read.
 func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 	var names []string // from the end
-	dotted, called := true, false
+	dotted, called, awaited := true, false, false
 
 	for n != nil {
 		switch n.Type(lang) {
@@ -816,14 +818,18 @@ func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 				names = append(names, c.root)
 				slices.Reverse(names)
 				c.qualifier = strings.Join(names, ".")
+				c.awaited = awaited
 			}
 			return
 
-		case "parenthesized_expression", "non_null_expression", "await_expression":
-			dotted = dotted && n.Type(lang) != "await_expression"
+		case "parenthesized_expression", "non_null_expression", "satisfies_expression", "await_expression":
+			if n.Type(lang) == "await_expression" {
+				awaited = true
+				dotted = dotted && len(names) == 0
+			}
 
 			cs := namedChildren(n)
-			if len(cs) != 1 {
+			if len(cs) == 0 {
 				return
 			}
 			n = cs[0]
@@ -838,7 +844,7 @@ func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 				return
 			}
 
-			dotted = dotted && syntax.IsIdent(strings.TrimPrefix(member, "#"))
+			dotted = dotted && syntax.IsIdent(member)
 			called = false
 			names = append(names, member)
 			n = obj

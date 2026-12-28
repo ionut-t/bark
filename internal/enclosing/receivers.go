@@ -940,9 +940,35 @@ func (f *parsedFile) shadowsQualifier(c call) bool {
 	return f.shadows(first, c.at, c.col)
 }
 
-// receiverOf types the receiver q of a method call on line, column col of
-// f.
-func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
+// receiverOf types the receiver of c, a method call in f. An awaited one
+// has the type of what is awaited, unless that may be a promise: then it is
+// unknown.
+func (r *related) receiverOf(f *parsedFile, c call) receiver {
+	rc := r.valueOf(f, c.line, c.col, c.qualifier)
+	if c.awaited && r.mayBePromise(rc) {
+		return receiver{}
+	}
+
+	return rc
+}
+
+// mayBePromise reports whether awaiting rc may give another value: one of
+// its types comes from outside the repository, is an interface or alias
+// (what it extends isn't recorded), declares then, or has a supertype that
+// does or can't be told. A then an object literal has isn't seen.
+func (r *related) mayBePromise(rc receiver) bool {
+	return rc.outside || slices.ContainsFunc(rc.chains, func(ch chain) bool {
+		return ch.partial || slices.ContainsFunc(ch.decls(), func(d decl) bool {
+			return d.open || len(d.members["then"]) > 0 || slices.ContainsFunc(d.supers, func(s call) bool {
+				return r.outside(ref{s, r.files[d.path]})
+			})
+		})
+	})
+}
+
+// valueOf types the expression q, a method call's receiver, on line, column
+// col of f.
+func (r *related) valueOf(f *parsedFile, line, col int, q string) receiver {
 	types, ok := r.receiverTypes(f, line, col, q)
 
 	imported := false
@@ -1341,7 +1367,7 @@ func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 			return false
 		}
 
-		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
+		rc := r.receiverOf(f, c)
 		if !rc.known {
 			first, _, _ := strings.Cut(c.qualifier, ".")
 			if f.ts != nil && f.shadows(first, c.line, c.col) {

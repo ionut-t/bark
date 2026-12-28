@@ -607,7 +607,7 @@ func (r *related) methodReaches(f *parsedFile, n int, d decl) bool {
 			continue
 		}
 
-		rc := r.receiverOf(f, c.line, c.col, c.qualifier)
+		rc := r.receiverOf(f, c)
 		if rc.known && !rc.open && !rc.outside && len(rc.chains) > 0 && !slices.ContainsFunc(rc.chains, func(ch chain) bool { return !ch.findsFirst(d) }) {
 			return true
 		}
