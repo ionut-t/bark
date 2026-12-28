@@ -238,3 +238,58 @@ func TestPnpmLockPins_QuotedKeys(t *testing.T) {
 		"node_modules/<<":   "2.0.0",
 	}, lp.Paths)
 }
+
+func TestTOMLLockPins(t *testing.T) {
+	hash := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+
+	for name, tt := range map[string]struct {
+		src    string
+		pins   Pins
+		hashes Hashes
+	}{
+		"comments after a header, a name and a version": {
+			src:    "[[package]] # note\nname = \"Alpha\" # note\nversion = \"1.0.0\" # note\nfiles = [{ file = \"a.whl\", hash = \"" + hash("a") + "\" }]\n",
+			pins:   Pins{"alpha": {"1.0.0"}},
+			hashes: Hashes{"alpha==1.0.0": {hash("a")}},
+		},
+		"a hash commented out": {
+			src:    "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nfiles = [\n    { file = \"a.whl\", hash = \"" + hash("a") + "\" },\n    # { file = \"b.whl\", hash = \"" + hash("b") + "\" },\n]\n",
+			pins:   Pins{"alpha": {"1.0.0"}},
+			hashes: Hashes{"alpha==1.0.0": {hash("a")}},
+		},
+		"wheels as tables, and no version": {
+			src:    "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n\n[[package.wheels]]\nurl = \"x\"\nhash = \"" + hash("a") + "\"\n\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\n",
+			pins:   Pins{"alpha": {"1.0.0"}},
+			hashes: Hashes{"alpha==1.0.0": {hash("a")}},
+		},
+		"another algorithm's hash": {
+			src:    "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\nsdist = { url = \"x\", hash = \"md5:abc\" }\n",
+			pins:   Pins{"alpha": {"1.0.0"}},
+			hashes: Hashes{},
+		},
+		"hashes in poetry's metadata, unless two versions share a name": {
+			src:    "[[package]]\nname = \"Alpha\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\n\n[metadata.files]\nalpha = [{ file = \"a.whl\", hash = \"" + hash("a") + "\" }]\nbeta = [{ file = \"b.whl\", hash = \"" + hash("b") + "\" }]\n",
+			pins:   Pins{"alpha": {"1.0.0"}, "beta": {"1.0.0", "2.0.0"}},
+			hashes: Hashes{"alpha==1.0.0": {hash("a")}},
+		},
+		"hashes in pdm's metadata, by version": {
+			src:    "[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\n\n[metadata.files]\n\"beta 1.0.0\" = [{ url = \"a.whl\", hash = \"" + hash("a") + "\" }]\n\"beta 2.0.0\" = [{ url = \"b.whl\", hash = \"" + hash("b") + "\" }]\n\"gone 1.0.0\" = [{ url = \"c.whl\", hash = \"" + hash("c") + "\" }]\n",
+			pins:   Pins{"beta": {"1.0.0", "2.0.0"}},
+			hashes: Hashes{"beta==1.0.0": {hash("a")}, "beta==2.0.0": {hash("b")}},
+		},
+		"not TOML": {
+			src:    "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n<<<<<<< HEAD\n",
+			pins:   Pins{},
+			hashes: Hashes{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ps, hs := Pins{}, Hashes{}
+
+			TOMLLockPins([]byte(tt.src), ps, hs)
+
+			assert.Equal(t, tt.pins, ps)
+			assert.Equal(t, tt.hashes, hs)
+		})
+	}
+}

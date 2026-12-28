@@ -1,9 +1,9 @@
 // Package diffs reads a unified diff's headers: the files it changes and
 // moves, its added lines, and which paths are tests.
 //
-// The package reads diffs by hand. ChangedFiles, AddedLines and MovedFiles all
-// walk them through sections, so they agree on where a file and a hunk start
-// and end. What the walker does not cover:
+// The package reads diffs by hand. ChangedFiles, AddedLines, MovedFiles and
+// BinaryFiles all walk them through sections, so they agree on where a file
+// and a hunk start and end. What the walker does not cover:
 //   - combined diffs (`diff --cc`, `@@@ ... @@@` hunks): their lines are not
 //     credited to any file, and a file whose hunk header does not parse
 //     gets no more added lines. In a plain diff without `diff` lines
@@ -13,6 +13,9 @@
 //     certain: equal a/ and b/ halves, both quoted or neither. Otherwise
 //     the path has to come from a `+++` or `rename to` / `copy to` header,
 //     and a file with none of them is left out;
+//   - a plain diff's "Binary files x and y differ" is left out: diff prints
+//     it only when a side has NUL bytes, as UTF-16 does, which is rare in
+//     a dependency file;
 //   - a plain diff made with -N can't tell a deleted file from an emptied
 //     one, so the file's path stays;
 //   - a plain diff's `+++` path loses a trailing timestamp, and a leading b/
@@ -133,6 +136,29 @@ func MovedFiles(diff string) []Move {
 	return out
 }
 
+// BinaryFiles returns the files whose change the diff gives without its
+// lines, as git does for a binary file or one marked -diff in
+// .gitattributes; both paths of a renamed one, and a copy's new one.
+func BinaryFiles(diff string) []string {
+	var out []string
+	for _, s := range sections(diff) {
+		switch {
+		case !s.binary:
+		case len(s.moves) > 0:
+			for _, mv := range s.moves {
+				if !mv.Copy {
+					out = append(out, mv.From)
+				}
+				out = append(out, mv.To)
+			}
+		case s.gitPath != "":
+			out = append(out, s.gitPath)
+		}
+	}
+
+	return out
+}
+
 // parseHunk reads a hunk header as hunkheader.Parse does, but refuses one
 // with a number out of range or text right after its closing @@: the lines
 // of such a hunk are credited to no line number.
@@ -160,6 +186,9 @@ type section struct {
 	deleted bool
 	sawHunk bool
 	sawPlus bool
+
+	// binary is a section that says the file differs, not how.
+	binary bool
 
 	// combined is a `diff --cc` or `diff --combined` section, whose lines
 	// are not credited.
@@ -323,6 +352,8 @@ func sections(diff string) []*section {
 				continue
 			}
 			newLine, oldLeft, newLeft = h.NewStart, h.OldCount, h.NewCount
+		case strings.HasPrefix(l, "Binary files "), strings.HasPrefix(l, "GIT binary patch"):
+			cur.binary = true
 		case strings.HasPrefix(l, "deleted file mode"):
 			cur.deleted = true
 		case strings.HasPrefix(l, "rename from "):

@@ -330,7 +330,7 @@ func (l *libraryLookup) lockPins(p string) (manifest.Pins, bool) {
 		manifest.YarnLockPins(src, ps, hs)
 	case base == "bun.lock":
 		manifest.BunLockPins(src, ps, hs, &lp)
-	case base == "uv.lock", base == "poetry.lock", base == "pdm.lock":
+	case isPyTOMLLock(p):
 		manifest.TOMLLockPins(src, ps, hs)
 	case base == "Pipfile.lock":
 		manifest.PipfileLockPins(src, ps, hs)
@@ -355,6 +355,9 @@ func (l *libraryLookup) lockPins(p string) (manifest.Pins, bool) {
 // package: zod, @scope/name, node_modules/zod, zod@^3.22.0, confluent-kafka.
 var dependencyWord = regexp.MustCompile(`@?[A-Za-z0-9][A-Za-z0-9@/._~-]*`)
 
+// requirementName is the package name a Python requirement starts with.
+var requirementName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*`)
+
 // pkgChanged reports whether the change may add or re-pin the package
 // name (as changedPackages normalizes it).
 func (l *libraryLookup) pkgChanged(name string) bool {
@@ -367,11 +370,13 @@ func (l *libraryLookup) pkgChanged(name string) bool {
 // names of the entries the line is in (a lockfile's version or hash line
 // names no package); every word on a line it deletes from one (a deleted
 // lockfile's packages fall back to another's pins); and every word of one
-// it moves or copies (the pins now govern other files). It errs towards
-// more: a package wrongly in it only loses its doc comments. known is
-// false when a dependency file the diff changes can't be read on its new
-// side, or doesn't hold the lines the diff adds: any package may be
-// re-pinned then.
+// it moves or copies (the pins now govern other files), or only the packages
+// a Python TOML lockfile pins. It errs towards more: a package wrongly in it
+// only loses its doc comments. The files isDecodedDependencyFile names are
+// decoded on both sides instead, and the entries that differ marked. known
+// is false when a dependency file the diff changes can't be read on its new
+// side (or, for a decoded one, its old side), doesn't hold the lines the
+// diff adds, or is binary to git: any package may be re-pinned then.
 func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, known bool) {
 	out := map[string]bool{}
 	known = true
@@ -397,8 +402,24 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 	}
 
+	if slices.ContainsFunc(diffs.BinaryFiles(diff), isDependencyFile) {
+		known = false
+	}
+
+	// A plain diff (diff -u) has the lines of a decoded file, but no section
+	// to rebuild its old side from.
+	decoded := map[string]bool{}
+	sections := decodedDiffSections(diff)
+	for _, sec := range sections {
+		decoded[sec.oldPath], decoded[sec.newPath] = true, true
+	}
+
 	for p, lines := range diffs.AddedLines(diff) {
-		if !isDependencyFile(p) || isCargoDependencyFile(p) {
+		if isDecodedDependencyFile(p) {
+			known = known && decoded[p]
+			continue
+		}
+		if !isDependencyFile(p) {
 			continue
 		}
 
@@ -424,7 +445,11 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 	}
 
 	for p, lines := range deletedLines(diff) {
-		if !isDependencyFile(p) || isCargoDependencyFile(p) {
+		if isDecodedDependencyFile(p) {
+			known = known && decoded[p]
+			continue
+		}
+		if !isDependencyFile(p) {
 			continue
 		}
 
@@ -433,16 +458,18 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 	}
 
-	for _, sec := range cargoDiffSections(diff) {
-		if sec.isCopy || sec.isRename {
-			continue
-		}
-
+	for _, sec := range sections {
 		var oldSrc, newSrc []byte
 		var ok bool
 		filePath := sec.newPath
-		if filePath == "" {
+		if !isDecodedDependencyFile(filePath) {
 			filePath = sec.oldPath
+		}
+
+		// The new side of a copy or a move is read whole below. What only
+		// the old side of a moved Python lockfile pinned is compared here.
+		if sec.isCopy || sec.isRename && isCargoDependencyFile(filePath) {
+			continue
 		}
 
 		switch {
@@ -475,9 +502,12 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		}
 
 		var names []string
-		if path.Base(filePath) == "Cargo.lock" {
+		switch {
+		case isPyTOMLLock(filePath):
+			names, ok = pyLockChanged(oldSrc, newSrc)
+		case path.Base(filePath) == "Cargo.lock":
 			names, ok = cargoLockChanged(oldSrc, newSrc)
-		} else {
+		default:
 			names, ok = cargoTomlChanged(oldSrc, newSrc)
 		}
 		if !ok {
@@ -499,6 +529,19 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			known = false
 			continue
 		}
+
+		if isPyTOMLLock(mv.To) || isPyTOMLLock(mv.From) {
+			pkgs, _, ok := pyLockPackages(src)
+			if !ok {
+				known = false
+				continue
+			}
+			for name := range pkgs {
+				mark(name)
+			}
+			continue
+		}
+
 		for line := range strings.SplitSeq(string(src), "\n") {
 			markWords(line)
 		}
@@ -560,19 +603,17 @@ type entry struct {
 }
 
 // entryChains returns, for each of lines (of the dependency file p), the
-// innermost lockfile entry it is in, nil for none, in one pass: a TOML
-// lockfile's [[package]] by its name; a requirements file's requirement a
-// continued line is part of; a JSON file's enclosing keys, by its
-// brackets (a Pipfile.lock hash is in "hashes", in its package's key);
-// else the lines a line is nested in by indentation, each above and
-// indented less than the one before. Cargo.toml and Cargo.lock are
-// handled by decode-and-compare in changedPackages.
+// innermost lockfile entry it is in, nil for none, in one pass: a
+// requirements file's requirement a continued line is part of; a JSON
+// file's enclosing keys, by its brackets (a Pipfile.lock hash is in
+// "hashes", in its package's key); else the lines a line is nested in by
+// indentation, each above and indented less than the one before. The files
+// isDecodedDependencyFile names are handled by decode-and-compare in
+// changedPackages.
 func entryChains(p string, lines []string) []*entry {
 	switch base := path.Base(p); {
 	case isRequirements(p):
 		return requirementChains(lines)
-	case base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock":
-		return pyLockChains(lines)
 	case jsonDependencyFiles[base]:
 		return jsonChains(lines)
 	default:
@@ -585,7 +626,19 @@ func isCargoDependencyFile(p string) bool {
 	return base == "Cargo.toml" || base == "Cargo.lock"
 }
 
-type cargoDiffSection struct {
+// isPyTOMLLock reports whether p is a Python lockfile written in TOML.
+func isPyTOMLLock(p string) bool {
+	base := path.Base(p)
+	return base == "uv.lock" || base == "poetry.lock" || base == "pdm.lock"
+}
+
+// isDecodedDependencyFile reports whether changedPackages decodes both
+// sides of p and compares them, rather than reading the lines changed.
+func isDecodedDependencyFile(p string) bool {
+	return isCargoDependencyFile(p) || isPyTOMLLock(p)
+}
+
+type decodedDiffSection struct {
 	oldPath   string
 	newPath   string
 	isNew     bool
@@ -625,9 +678,9 @@ func newDiffHunk(l string) *diffHunk {
 	}
 }
 
-func cargoDiffSections(diff string) []cargoDiffSection {
-	var sections []cargoDiffSection
-	var cur *cargoDiffSection
+func decodedDiffSections(diff string) []decodedDiffSection {
+	var sections []decodedDiffSection
+	var cur *decodedDiffSection
 	var curHunk *diffHunk
 	inHunk := false
 
@@ -639,7 +692,7 @@ func cargoDiffSections(diff string) []cargoDiffSection {
 	}
 	flushSection := func() {
 		flushHunk()
-		if cur != nil && (isCargoDependencyFile(cur.newPath) || isCargoDependencyFile(cur.oldPath)) {
+		if cur != nil && (isDecodedDependencyFile(cur.newPath) || isDecodedDependencyFile(cur.oldPath)) {
 			sections = append(sections, *cur)
 		}
 		cur = nil
@@ -649,7 +702,7 @@ func cargoDiffSections(diff string) []cargoDiffSection {
 	for l := range strings.SplitSeq(diff, "\n") {
 		if strings.HasPrefix(l, "diff --git ") {
 			flushSection()
-			cur = &cargoDiffSection{}
+			cur = &decodedDiffSection{}
 			continue
 		}
 		if cur == nil {
@@ -810,25 +863,12 @@ func cargoLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 		}
 	}
 
-	for name, newSet := range newPkgs {
-		if !maps.Equal(oldPkgs[name], newSet) {
-			add(name)
-		}
+	for _, name := range changedKeys(oldPkgs, newPkgs) {
+		add(name)
 	}
-	for name := range oldPkgs {
-		if _, exists := newPkgs[name]; !exists {
-			add(name)
-		}
-	}
-	for owner := range newEdges {
-		if !maps.Equal(oldEdges[owner], newEdges[owner]) {
-			markEdgeDiff(owner)
-		}
-	}
-	for owner := range oldEdges {
-		if _, exists := newEdges[owner]; !exists {
-			markEdgeDiff(owner)
-		}
+
+	for _, owner := range changedKeys(oldEdges, newEdges) {
+		markEdgeDiff(owner)
 	}
 	return out, true
 }
@@ -947,6 +987,219 @@ func cargoLockEntrySig(m map[string]any) (sig, ver, src string, deps []string, o
 		return "", "", "", nil, false
 	}
 	return string(b), ver, src, deps, true
+}
+
+// pyLockChanged returns the names of the packages whose entries differ
+// between the two sides of a uv.lock, poetry.lock or pdm.lock, and of the
+// dependencies its entries list differently (see pyLockDepsChanged): it may
+// now take another of the versions locked. false if a side can't be read.
+func pyLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
+	oldPkgs, oldDeps, ok := pyLockPackages(oldSrc)
+	if !ok {
+		return nil, false
+	}
+	newPkgs, newDeps, ok := pyLockPackages(newSrc)
+	if !ok {
+		return nil, false
+	}
+
+	names := changedKeys(oldPkgs, newPkgs)
+	for owner, entries := range newDeps {
+		names = append(names, pyLockDepsChanged(oldDeps[owner], entries)...)
+	}
+	return names, true
+}
+
+// pyLockDepsChanged returns the dependencies that a package's entries list
+// differently on the two sides. An entry is compared with the same one on
+// the other side, and those left on both, such as a bumped version's, with
+// each other. An entry only added or only removed changes none. Several
+// bumped at once are compared together: which replaces which isn't known,
+// so dependencies that swap between them go unnoticed.
+func pyLockDepsChanged(oldEntries, newEntries map[string]pyLockDeps) []string {
+	var names []string
+	oldRest, newRest := pyLockDeps{}, pyLockDeps{}
+	bumpedFrom, bumpedTo := false, false
+
+	for entry, deps := range newEntries {
+		if old, exists := oldEntries[entry]; exists {
+			names = append(names, changedKeys(old, deps)...)
+			continue
+		}
+		bumpedTo = true
+		newRest.merge(deps)
+	}
+	for entry, deps := range oldEntries {
+		if _, exists := newEntries[entry]; !exists {
+			bumpedFrom = true
+			oldRest.merge(deps)
+		}
+	}
+
+	if bumpedFrom && bumpedTo {
+		names = append(names, changedKeys(oldRest, newRest)...)
+	}
+	return names
+}
+
+// pyLockDeps is what a lockfile's entry says of its dependencies, as JSON,
+// by their names.
+type pyLockDeps map[string]map[string]bool
+
+func (d pyLockDeps) merge(other pyLockDeps) {
+	for name, set := range other {
+		if d[name] == nil {
+			d[name] = map[string]bool{}
+		}
+		maps.Copy(d[name], set)
+	}
+}
+
+// changedKeys returns the keys whose sets differ between a and b.
+func changedKeys[K comparable](a, b map[K]map[string]bool) []K {
+	var out []K
+	for k, set := range b {
+		if !maps.Equal(a[k], set) {
+			out = append(out, k)
+		}
+	}
+	for k := range a {
+		if _, exists := b[k]; !exists {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// pyLockPackages decodes a Python TOML lockfile: each package's entries,
+// as JSON, by its name, and the dependencies each entry lists, by the
+// package's name and then what tells its entries apart (version, source and
+// PDM's extras); "" is the project itself, for uv's [manifest] and Poetry's
+// [extras]. The files older Poetry and PDM lockfiles list by package under
+// [metadata.files] count as entries. The rest of the metadata, such as
+// Poetry's content-hash, is no package's.
+func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[string]map[string]pyLockDeps, ok bool) {
+	var doc struct {
+		Package  []map[string]any `toml:"package"`
+		Manifest map[string]any   `toml:"manifest"`
+		Extras   map[string]any   `toml:"extras"`
+		Metadata struct {
+			Files map[string]any `toml:"files"`
+		} `toml:"metadata"`
+	}
+	if err := toml.Unmarshal(src, &doc); err != nil {
+		return nil, nil, false
+	}
+
+	pkgs = map[string]map[string]bool{}
+	deps = map[string]map[string]pyLockDeps{}
+	add := func(sets map[string]map[string]bool, name string, v any) bool {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		if sets[name] == nil {
+			sets[name] = map[string]bool{}
+		}
+		sets[name][string(b)] = true
+		return true
+	}
+	addDeps := func(owner, entry string, m map[string]any) bool {
+		if deps[owner] == nil {
+			deps[owner] = map[string]pyLockDeps{}
+		}
+		if deps[owner][entry] == nil {
+			deps[owner][entry] = pyLockDeps{}
+		}
+		for _, dep := range pyLockDependencies(m) {
+			if !add(deps[owner][entry], dep.name, dep) {
+				return false
+			}
+		}
+		return true
+	}
+
+	if !addDeps("", "", doc.Manifest) || !addDeps("", "", map[string]any{"extras": doc.Extras}) {
+		return nil, nil, false
+	}
+
+	for _, m := range doc.Package {
+		name, _ := m["name"].(string)
+		// PDM locks a package once more for the extras asked of it, a list.
+		// Poetry's extras are a table of what the package offers.
+		extras, _ := m["extras"].([]any)
+		entry, err := json.Marshal([]any{m["version"], m["source"], extras})
+		if err != nil || name == "" || !add(pkgs, name, m) || !addDeps(name, string(entry), m) {
+			return nil, nil, false
+		}
+	}
+
+	for key, files := range doc.Metadata.Files {
+		// PDM's keys are "name version".
+		name, _, _ := strings.Cut(key, " ")
+		if !add(pkgs, name, files) {
+			return nil, nil, false
+		}
+	}
+	return pkgs, deps, true
+}
+
+// pyLockDep is a dependency a lockfile's table lists: the key it is under,
+// the extra or group if that key has them, and what is said of it.
+type pyLockDep struct {
+	name  string
+	Key   string
+	Group string
+	Spec  any
+}
+
+// pyLockDepLists and pyLockDepGroups are the keys of a package's entry, or
+// of uv's [manifest], that list dependencies, and that list them by extra
+// or group.
+var (
+	pyLockDepLists  = []string{"dependencies", "requirements", "constraints", "overrides", "build-constraints", "dependency-metadata"}
+	pyLockDepGroups = []string{"optional-dependencies", "dev-dependencies", "dependency-groups", "extras"}
+)
+
+// pyLockDependencies returns the dependencies the table m of a lockfile
+// lists.
+func pyLockDependencies(m map[string]any) []pyLockDep {
+	var out []pyLockDep
+	addList := func(key, group string, raw any) {
+		list, _ := raw.([]any)
+		for _, item := range list {
+			name := ""
+			switch dep := item.(type) {
+			case string:
+				// "idna>=2.5" (PDM), "PySocks (>=1.5.6)" (Poetry's extras).
+				name = requirementName.FindString(dep)
+			case map[string]any:
+				name, _ = dep["name"].(string)
+			}
+			if name != "" {
+				out = append(out, pyLockDep{name: name, Key: key, Group: group, Spec: item})
+			}
+		}
+	}
+
+	for _, key := range pyLockDepLists {
+		// Poetry's dependencies are a table, by name.
+		if byName, ok := m[key].(map[string]any); ok {
+			for name, spec := range byName {
+				out = append(out, pyLockDep{name: name, Key: key, Spec: spec})
+			}
+			continue
+		}
+		addList(key, "", m[key])
+	}
+
+	for _, key := range pyLockDepGroups {
+		groups, _ := m[key].(map[string]any)
+		for group, list := range groups {
+			addList(key, group, list)
+		}
+	}
+	return out
 }
 
 type cargoDepEntry struct {
@@ -1108,28 +1361,6 @@ func requirementChains(lines []string) []*entry {
 			continue
 		}
 		cur = &entry{names: dependencyWord.FindAllString(line, -1)}
-	}
-	return out
-}
-
-// pyLockChains gives each line from a [[package]] table to the next the
-// table's name.
-func pyLockChains(lines []string) []*entry {
-	out := make([]*entry, len(lines))
-	var cur *entry
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "[[package]]" {
-			cur = &entry{}
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok && cur.names == nil && strings.TrimSpace(k) == "name" {
-			cur.names = []string{strings.Trim(strings.TrimSpace(v), "\"'")}
-		}
-		out[i] = cur
 	}
 	return out
 }

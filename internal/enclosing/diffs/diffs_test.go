@@ -499,3 +499,14 @@ func TestChangedFiles_RenameQuoting(t *testing.T) {
 		})
 	}
 }
+
+func TestBinaryFiles(t *testing.T) {
+	diff := "diff --git a/uv.lock b/uv.lock\nindex 1..2 100644\nBinary files a/uv.lock and b/uv.lock differ\n" +
+		"diff --git a/gone.lock b/gone.lock\ndeleted file mode 100644\nindex 1..0\nBinary files a/gone.lock and /dev/null differ\n" +
+		"diff --git a/old.lock b/new.lock\nsimilarity index 90%\nrename from old.lock\nrename to new.lock\nindex 1..2 100644\nBinary files a/old.lock and b/new.lock differ\n" +
+		"diff --git a/kept.lock b/copy.lock\nsimilarity index 90%\ncopy from kept.lock\ncopy to copy.lock\nindex 1..2 100644\nBinary files a/kept.lock and b/copy.lock differ\n" +
+		"diff --git a/patch.lock b/patch.lock\nindex 1..2 100644\nGIT binary patch\nliteral 1\nIcmZ\n" +
+		"diff --git a/text.lock b/text.lock\n--- a/text.lock\n+++ b/text.lock\n@@ -1,1 +1,1 @@\n Binary files a/x and b/x differ\n"
+
+	assert.Equal(t, []string{"uv.lock", "gone.lock", "old.lock", "new.lock", "copy.lock", "patch.lock"}, BinaryFiles(diff))
+}
