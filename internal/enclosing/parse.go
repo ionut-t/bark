@@ -73,6 +73,7 @@ var jsSpec = spec{
 		// as class fields (NgRx updaters and effects, arrow functions).
 		"pair":                       {callable: true},
 		"public_field_definition":    {callable: true},
+		"field_definition":           {callable: true}, // JavaScript's grammar
 		"class_declaration":          {isType: true},
 		"abstract_class_declaration": {isType: true},
 		"interface_declaration":      {isType: true},
@@ -778,7 +779,8 @@ func readDecl(n *gotreesitter.Node, k declKind, t string, lang *gotreesitter.Lan
 		if objectOwner(n.Parent(), lang, src) == "" || !isFunctionValue(n.ChildByFieldName("value", lang), lang, src) {
 			return decl{}, false
 		}
-	case "public_field_definition":
+	case "public_field_definition", "field_definition":
+		name = fieldName(n, lang)
 		if !isFunctionValue(n.ChildByFieldName("value", lang), lang, src) {
 			return decl{}, false // a field; members records it
 		}

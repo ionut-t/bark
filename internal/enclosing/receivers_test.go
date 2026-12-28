@@ -3,6 +3,7 @@ package enclosing
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2175,7 +2176,7 @@ func TestRelated_TSPrivateFields(t *testing.T) {
 
 		got := findRelated(t, repo, addDiff(repo, "app/job.js", changed, changed), RelatedOptions{})
 
-		assert.Equal(t, []string{"app/session.js:2-4 definition of run"}, labels(got))
+		assert.Equal(t, []string{"app/session.js:1-5 definition of Session", "app/session.js:2-4 definition of run"}, labels(got))
 	})
 
 	t.Run("callers", func(t *testing.T) {
@@ -2187,6 +2188,110 @@ func TestRelated_TSPrivateFields(t *testing.T) {
 		got := findRelated(t, repo, addDiff(repo, "app/session.ts", 3, 3), RelatedOptions{})
 
 		assert.Equal(t, []string{"app/job.ts:7-9 start calls run"}, labels(got))
+	})
+}
+
+func TestRelated_JSPublicFields(t *testing.T) {
+	// A JavaScript class field has no declared type: it is an instance of
+	// the class its value makes, unless the class sets it to anything else.
+	job := func(body string) string {
+		return "import { Client } from 'lib';\nimport { Other } from './other';\nimport { Session } from './session';\n\nexport class Job {\n" + body + "\n  start() {\n    this.client.run();\n  }\n}\n"
+	}
+	const (
+		session = "app/session.js:2-4 definition of run"
+		other   = "app/other.js:2-4 definition of run"
+	)
+
+	tests := []struct {
+		name, src string
+		want      []string
+	}{
+		{
+			name: "a value made by new",
+			src:  job("  client = new Session();\n"),
+			want: []string{session},
+		},
+		{
+			name: "a package's class",
+			src:  job("  client = new Client();\n"),
+		},
+		{
+			name: "set again to the same class, or cleared",
+			src:  job("  client = new Session();\n\n  reset() {\n    this.client = null;\n    this.client = new Session();\n  }\n"),
+			want: []string{session},
+		},
+		{
+			name: "a field of the field set",
+			src:  job("  client = new Session();\n\n  reset() {\n    this.client.id = make();\n  }\n"),
+			want: []string{session},
+		},
+		{
+			name: "set to another class",
+			src:  job("  client = new Session();\n\n  reset() {\n    this.client = new Other();\n  }\n"),
+			want: []string{other, session},
+		},
+		{
+			name: "set if empty",
+			src:  job("  client = new Session();\n\n  reset(c) {\n    this.client ??= c;\n  }\n"),
+			want: []string{other, session},
+		},
+		{
+			name: "cleared with undefined",
+			src:  job("  client = new Session();\n\n  reset() {\n    this.client = undefined;\n  }\n"),
+			want: []string{session},
+		},
+		{
+			name: "set by destructuring",
+			src:  job("  client = new Session();\n\n  reset(o) {\n    ({ client: this.client } = o);\n  }\n"),
+			want: []string{other, session},
+		},
+		{
+			name: "set by a loop",
+			src:  job("  client = new Session();\n\n  reset(cs) {\n    for (this.client of cs) {\n      break;\n    }\n  }\n"),
+			want: []string{other, session},
+		},
+		{
+			name: "a private field set to another class",
+			src:  strings.ReplaceAll(job("  client = new Session();\n\n  reset() {\n    this.client = new Other();\n  }\n"), "client", "#client"),
+			want: []string{other, session},
+		},
+		{
+			name: "without a value",
+			src:  job("  client;\n"),
+			want: []string{other, session},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"package.json":   `{"name": "app", "dependencies": {"lib": "^1.0.0"}}`,
+				"app/session.js": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+				"app/other.js":   "export class Other {\n  run() {\n    return 2;\n  }\n}\n",
+				"app/job.js":     tt.src,
+			}
+			changed := lineOf(t, tt.src, ".run()")
+
+			got := labels(findRelated(t, repo, addDiff(repo, "app/job.js", changed, changed), RelatedOptions{}))
+
+			// The field's class is shown too, as in TypeScript.
+			got = slices.DeleteFunc(got, func(l string) bool { return !strings.HasSuffix(l, "definition of run") })
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+
+	t.Run("callers", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/session.js": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+			"app/other.js":   "export class Other {\n  run() {\n    return 2;\n  }\n}\n",
+			"app/job.js":     job("  client = new Session();\n"),
+		}
+
+		got := findRelated(t, repo, addDiff(repo, "app/session.js", 3, 3), RelatedOptions{})
+		assert.Equal(t, []string{"app/job.js:8-10 start calls run"}, labels(got))
+
+		got = findRelated(t, repo, addDiff(repo, "app/other.js", 3, 3), RelatedOptions{})
+		assert.Empty(t, labels(got))
 	})
 }
 

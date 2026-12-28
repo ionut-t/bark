@@ -270,11 +270,9 @@ type privateMember struct {
 // readPrivates records the private members the TypeScript class body
 // declares.
 func (f *parsedFile) readPrivates(body *node, lang *gotreesitter.Language, src []byte) {
+	class := fieldClasses(body, lang, src)
 	for _, m := range namedChildren(body) {
-		name := m.ChildByFieldName("name", lang)
-		if name == nil {
-			name = m.ChildByFieldName("property", lang) // a JavaScript field's
-		}
+		name := fieldName(m, lang)
 		if name == nil || name.Type(lang) != "private_property_identifier" {
 			continue
 		}
@@ -286,7 +284,7 @@ func (f *parsedFile) readPrivates(body *node, lang *gotreesitter.Language, src [
 		// A method or accessor has no class: it only hides an outer field.
 		f.privates[name.Text(src)] = append(f.privates[name.Text(src)], privateMember{
 			scope: scopeOf(body),
-			exact: fieldClass(m, lang, src),
+			exact: class(m),
 		})
 	}
 }
