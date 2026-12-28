@@ -235,6 +235,12 @@ type call struct {
 	// keys it to its name's line, which a chain's continuation may put
 	// lower (this._store\n  .select()).
 	line, col int
+	// root is the name a TypeScript method call's receiver starts with (lib
+	// in lib.client.run() and lib[0].run()), read from the syntax tree, and
+	// rootCalled reports that what calling root returns is read:
+	// inject(Store).load(). See readReceiver.
+	root       string
+	rootCalled bool
 	// path reports a Rust path's call (Self::render, self::render), not
 	// a method call on a value (self.render).
 	path bool
@@ -648,6 +654,7 @@ func parse(p string, src []byte) *parsedFile {
 				c.line, c.col = row, int(n.StartPoint().Column)+1
 				at := row
 				if f.ts != nil && c.qualifier != "" {
+					c.readReceiver(fn.ChildByFieldName("object", lang), lang, src)
 					f.readLoad(fn, c.qualifier, lang, src)
 				}
 

@@ -3,8 +3,6 @@ package enclosing
 import (
 	"path"
 	"slices"
-
-	"github.com/ionut-t/bark/v2/internal/enclosing/syntax"
 )
 
 // definitions finds the declarations c may refer to, types only for a
@@ -138,13 +136,13 @@ func (r *related) valueMayHold(c call, from *parsedFile, d decl) bool {
 }
 
 // unknownImport reports whether the TypeScript member call c in from is on
-// a name imported from a module of the repository: resolveImport didn't
-// find the member in what that module exports, so the call is unknown. A
-// field's value (x.items.list()) is looked up by name, as any other value.
+// a name imported from a module of the repository, or on what is read from
+// one (lib.client.list()): neither its imports nor its receiver's type led
+// to the member, so the call is unknown, not any method of the name.
 func (r *related) unknownImport(c call, from *parsedFile) bool {
 	imp, ok := from.importedQualifier(c)
 
-	return ok && c.kind == refCall && imp.Name != "*" && syntax.IsIdent(c.qualifier) && r.resolveModule(from.path, imp.Source) != ""
+	return ok && c.kind == refCall && r.resolveModule(from.path, imp.Source) != ""
 }
 
 // candidates returns the repository's declarations of c's name, of the

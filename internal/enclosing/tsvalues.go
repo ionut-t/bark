@@ -798,15 +798,75 @@ func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 	return r.findExport(mod, c.name, c.kind, map[string]bool{}), true
 }
 
+// readReceiver reads n, the receiver of the TypeScript method call c, into
+// c.root, and spells c.qualifier as dotted names (lib.client for
+// lib?.client, (lib.client)! and lib['client']) when it is only that. Any
+// other qualifier stays as written: a call's result, a computed member, an
+// awaited value, which may be another one than what is awaited. A receiver
+// cast to a type, or made by new, has no root: that type is what tells its
+// methods. satisfies only checks a value's type, so what it checks is read.
+func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
+	var names []string // from the end
+	dotted, called := true, false
+
+	for n != nil {
+		switch n.Type(lang) {
+		case "identifier", "this":
+			c.root, c.rootCalled = n.Text(src), called
+			if dotted {
+				names = append(names, c.root)
+				slices.Reverse(names)
+				c.qualifier = strings.Join(names, ".")
+			}
+			return
+
+		case "parenthesized_expression", "non_null_expression", "satisfies_expression", "await_expression":
+			dotted = dotted && n.Type(lang) != "await_expression"
+
+			cs := namedChildren(n)
+			if len(cs) == 0 {
+				return
+			}
+			n = cs[0]
+
+		case "call_expression":
+			dotted, called = false, true
+			n = n.ChildByFieldName("function", lang)
+
+		default:
+			obj, member, ok := memberOf(n, lang, src)
+			if !ok {
+				return
+			}
+
+			dotted = dotted && syntax.IsIdent(member)
+			called = false
+			names = append(names, member)
+			n = obj
+		}
+	}
+}
+
+// firstName returns the name c's qualifier starts with: its root, or, for a
+// call without one, what is before the first dot.
+func (c call) firstName() string {
+	if c.root != "" {
+		return c.root
+	}
+
+	first, _, _ := strings.Cut(c.qualifier, ".")
+	return first
+}
+
 // importedQualifier returns the import that binds the first name of c's
-// qualifier in the TypeScript file f, when no parameter or local of that
-// name hides it.
+// qualifier in the TypeScript file f, when no parameter or
+// local of that name hides it.
 func (f *parsedFile) importedQualifier(c call) (imports.TSImport, bool) {
 	if f.ts == nil || c.qualifier == "" {
 		return imports.TSImport{}, false
 	}
 
-	first, _, _ := strings.Cut(c.qualifier, ".")
+	first := c.firstName()
 	imp, ok := f.ts.Imports[first]
 	if !ok || (c.line > 0 && f.shadows(first, c.line, c.col)) {
 		return imports.TSImport{}, false
