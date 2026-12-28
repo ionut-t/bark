@@ -740,7 +740,9 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) 
 // d because an import from outside the repository binds c's name, or its
 // qualifier's first name, there: a TypeScript import of a package (see
 // tsPackageImport), or a Python one of a module not found in the
-// repository (see pyOutsideModule) that d's path isn't under.
+// repository (see pyOutsideModule) that d's path isn't under. A TypeScript
+// call on what the package's own function returns can: the function may have
+// been given a value of the repository's, as in inject(Store).load().
 func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
 	if f.py != nil {
 		module, ok := r.pyOutsideModule(c, f)
@@ -753,7 +755,12 @@ func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
 
 	name := c.name
 	if c.qualifier != "" {
-		name, _, _ = strings.Cut(c.qualifier, ".")
+		name = firstName(c.qualifier)
+
+		rest := strings.TrimLeft(c.qualifier[len(name):], " \t\r\n!?.")
+		if strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "<") {
+			return false // what the package's function returns
+		}
 	}
 
 	if c.line > 0 && f.shadows(name, c.line, c.col) {

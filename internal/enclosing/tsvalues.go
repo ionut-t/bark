@@ -798,15 +798,27 @@ func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 	return r.findExport(mod, c.name, c.kind, map[string]bool{}), true
 }
 
+// firstName returns the name the TypeScript expression q starts with: lib in
+// lib.client, lib?.client, lib[0] and lib(). It doesn't look inside
+// parentheses or after new: (lib as Lib).client has none, and new Lib()
+// gives new, which no import binds.
+func firstName(q string) string {
+	if i := strings.IndexFunc(q, func(r rune) bool { return !identRune(r) }); i >= 0 {
+		return q[:i]
+	}
+
+	return q
+}
+
 // importedQualifier returns the import that binds the first name of c's
-// qualifier in the TypeScript file f, when no parameter or local of that
-// name hides it.
+// qualifier (see firstName) in the TypeScript file f, when no parameter or
+// local of that name hides it.
 func (f *parsedFile) importedQualifier(c call) (imports.TSImport, bool) {
 	if f.ts == nil || c.qualifier == "" {
 		return imports.TSImport{}, false
 	}
 
-	first, _, _ := strings.Cut(c.qualifier, ".")
+	first := firstName(c.qualifier)
 	imp, ok := f.ts.Imports[first]
 	if !ok || (c.line > 0 && f.shadows(first, c.line, c.col)) {
 		return imports.TSImport{}, false
