@@ -839,7 +839,9 @@ func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 				return
 			}
 
-			dotted = dotted && syntax.IsIdent(member)
+			// this.#client, but not this['#client'], which is another member.
+			private := n.Type(lang) == "member_expression" && strings.HasPrefix(member, "#")
+			dotted = dotted && (private || syntax.IsIdent(member))
 			called = false
 			names = append(names, member)
 			n = obj

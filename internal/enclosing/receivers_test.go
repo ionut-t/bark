@@ -2072,6 +2072,124 @@ func TestRelated_TSCallersOutsideMethods(t *testing.T) {
 	}
 }
 
+func TestRelated_TSPrivateFields(t *testing.T) {
+	// A private field (#client) is the one of the innermost class around
+	// the call that declares it, whatever the receiver's type: a subclass's
+	// #client is another field, as is one named by the string '#client'.
+	job := func(body string) string {
+		return "import { Client } from 'lib';\nimport { Session } from './session';\n\nexport class Job {\n" + body + "}\n"
+	}
+	const (
+		session = "app/session.ts:2-4 definition of run"
+		other   = "app/other.ts:2-4 definition of run"
+	)
+
+	tests := []struct {
+		name, src   string
+		has, hasNot []string
+	}{
+		{
+			name: "a typed field",
+			src:  job("  #client: Session;\n\n  start() {\n    this.#client.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "in parentheses, asserted non-null",
+			src:  job("  #client: Session;\n\n  start() {\n    (this.#client)!.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name:   "a package's type",
+			src:    job("  #client: Client;\n\n  start() {\n    this.#client.run();\n  }\n"),
+			hasNot: []string{session, other},
+		},
+		{
+			name: "a private field of a private field",
+			src:  job("  #next: Job;\n  #client: Session;\n\n  start() {\n    this.#next.#client.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a public field of the same name",
+			src:  job("  client: Client;\n  #client: Session;\n\n  start() {\n    this.#client.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a string key is another property",
+			src:  job("  #client: Session;\n\n  start() {\n    this['#client'].run();\n  }\n"),
+			has:  []string{session, other},
+		},
+		{
+			name: "a subclass's value",
+			src:  job("  #client: Session;\n\n  start(s: Sub) {\n    s.#client.run();\n  }\n") + "\nclass Sub extends Job {\n  #client: Client;\n}\n",
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a value of unknown type",
+			src:  job("  #client: Session;\n\n  start(s) {\n    s.#client.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class's field hides the outer one",
+			src:  job("  #client: Client;\n\n  inner = class {\n    #client = new Session();\n\n    start() {\n      this.#client.run();\n    }\n  };\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class without the field",
+			src:  job("  #client: Session;\n\n  inner = class {\n    start(j: Job) {\n      j.#client.run();\n    }\n  };\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class's getter hides the outer field",
+			src:  job("  #client: Session;\n\n  inner = class {\n    get #client() {\n      return make();\n    }\n\n    start() {\n      this.#client.run();\n    }\n  };\n"),
+			has:  []string{session, other},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"package.json":   `{"name": "app", "dependencies": {"lib": "^1.0.0"}}`,
+				"app/session.ts": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+				"app/other.ts":   "export class Other {\n  run() {\n    return 2;\n  }\n}\n",
+				"app/job.ts":     tt.src,
+			}
+			changed := lineOf(t, tt.src, ".run()")
+
+			got := labels(findRelated(t, repo, addDiff(repo, "app/job.ts", changed, changed), RelatedOptions{}))
+
+			assert.Subset(t, got, tt.has)
+			for _, l := range tt.hasNot {
+				assert.NotContains(t, got, l)
+			}
+		})
+	}
+
+	t.Run("a JavaScript field", func(t *testing.T) {
+		src := job("  #client = new Session();\n\n  start() {\n    this.#client.run();\n  }\n")
+		repo := fakeRepo{
+			"app/session.js": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+			"app/other.js":   "export class Other {\n  run() {\n    return 2;\n  }\n}\n",
+			"app/job.js":     src,
+		}
+		changed := lineOf(t, src, ".run()")
+
+		got := findRelated(t, repo, addDiff(repo, "app/job.js", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"app/session.js:2-4 definition of run"}, labels(got))
+	})
+
+	t.Run("callers", func(t *testing.T) {
+		repo := fakeRepo{
+			"app/session.ts": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+			"app/job.ts":     job("  #client: Session;\n\n  start() {\n    this.#client.run();\n  }\n"),
+		}
+
+		got := findRelated(t, repo, addDiff(repo, "app/session.ts", 3, 3), RelatedOptions{})
+
+		assert.Equal(t, []string{"app/job.ts:7-9 start calls run"}, labels(got))
+	})
+}
+
 func TestRelated_ParameterNamedLikeAPackage(t *testing.T) {
 	// The parameter store, named like the package it comes from, is a
 	// value: store.Load() calls the method.
