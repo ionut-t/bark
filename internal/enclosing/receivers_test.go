@@ -2251,8 +2251,8 @@ func TestRelated_JSPublicFields(t *testing.T) {
 			want: []string{other, session},
 		},
 		{
-			name: "a private field set to another class",
-			src:  strings.ReplaceAll(job("  client = new Session();\n\n  reset() {\n    this.client = new Other();\n  }\n"), "client", "#client"),
+			name: "a private field set through another instance",
+			src:  strings.ReplaceAll(job("  client = new Session();\n\n  copy(job) {\n    job.client = new Other();\n  }\n"), "client", "#client"),
 			want: []string{other, session},
 		},
 		{

@@ -873,8 +873,14 @@ func setExact(ms map[string][]member, name string, exact []call) {
 // fieldClasses returns a function telling the class of a field of the
 // TypeScript or JavaScript class body, as fieldClass. JavaScript declares no
 // types, so a field the class sets to anything but another value of its
-// class, null or undefined may hold anything. Setting it from outside the
-// class, by a computed name or through another name of this isn't seen.
+// class, null or undefined may hold anything.
+//
+// Not seen: a public field set from outside the class or through another
+// name of this, one set by a computed name or Object.assign(this, options),
+// and code nobody writes (++ on an object, (this).x, a parameter named
+// undefined or like the class). Which this a set is on isn't read either: a
+// static or nested one also makes the field unknown, as does a read in a
+// destructuring's default.
 func fieldClasses(body *node, lang *gotreesitter.Language, src []byte) func(m *node) []call {
 	var sets map[string][]*node // read for the first JavaScript field with a class
 
@@ -903,13 +909,15 @@ func fieldClasses(body *node, lang *gotreesitter.Language, src []byte) func(m *n
 	}
 }
 
-// thisSets returns the values the code in n sets the members of this to, by
-// name: nil for one that can't be told (destructuring, a loop's variable).
+// thisSets returns the values the code in n sets the members of this to, or
+// the private members of any value (other.#client), by name: nil for one
+// that can't be told (destructuring, a loop's variable).
 func thisSets(n *node, lang *gotreesitter.Language, src []byte) map[string][]*node {
 	sets := map[string][]*node{}
 	add := func(target, value *node) bool {
 		obj, name, ok := memberOf(target, lang, src)
-		if !ok || obj.Type(lang) != "this" {
+		private := strings.HasPrefix(name, "#") && target.Type(lang) == "member_expression"
+		if !ok || obj.Type(lang) != "this" && !private {
 			return false
 		}
 
