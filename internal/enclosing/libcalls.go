@@ -120,7 +120,7 @@ func (r *related) libraryCall(f *parsedFile, c call) (library.Call, bool) {
 		return library.Call{}, false
 	}
 
-	if c.qualifier == "" || c.line == 0 || c.awaited || !r.methodCall(f, c, c.line) {
+	if c.qualifier == "" || c.line == 0 || !r.methodCall(f, c, c.line) {
 		return library.Call{}, false
 	}
 

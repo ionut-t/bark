@@ -801,14 +801,13 @@ func (r *related) loadedMembers(c call, from *parsedFile) ([]decl, bool) {
 // readReceiver reads n, the receiver of the TypeScript method call c, into
 // c.root, and spells c.qualifier as dotted names (lib.client for
 // lib?.client, (lib.client)! and lib['client']) when it is only that. Any
-// other qualifier stays as written: a call's result, a computed member, a
-// member of an awaited value. A receiver awaited as a whole is spelled
-// without its await, and sets c.awaited. One cast to a type, or made by new,
-// has no root: that type is what tells its methods. satisfies only checks a
-// value's type, so what it checks is read.
+// other qualifier stays as written: a call's result, a computed member, an
+// awaited value, which may be another one than what is awaited. A receiver
+// cast to a type, or made by new, has no root: that type is what tells its
+// methods. satisfies only checks a value's type, so what it checks is read.
 func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 	var names []string // from the end
-	dotted, called, awaited := true, false, false
+	dotted, called := true, false
 
 	for n != nil {
 		switch n.Type(lang) {
@@ -818,15 +817,11 @@ func (c *call) readReceiver(n *node, lang *gotreesitter.Language, src []byte) {
 				names = append(names, c.root)
 				slices.Reverse(names)
 				c.qualifier = strings.Join(names, ".")
-				c.awaited = awaited
 			}
 			return
 
 		case "parenthesized_expression", "non_null_expression", "satisfies_expression", "await_expression":
-			if n.Type(lang) == "await_expression" {
-				awaited = true
-				dotted = dotted && len(names) == 0
-			}
+			dotted = dotted && n.Type(lang) != "await_expression"
 
 			cs := namedChildren(n)
 			if len(cs) == 0 {

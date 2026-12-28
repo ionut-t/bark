@@ -655,7 +655,7 @@ func (r *related) lookupAll(refs []ref, changed []decl) [][]decl {
 		// After the search above, so typing a receiver mostly finds its
 		// types in the cache.
 		if rf.c.at > 0 {
-			rc := r.receiverOf(rf.from, rf.c)
+			rc := r.receiverOf(rf.from, rf.c.at, rf.c.col, rf.c.qualifier)
 			if rc.onlyOutside() {
 				continue // no method of the repository
 			}

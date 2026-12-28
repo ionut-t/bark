@@ -95,8 +95,8 @@ func TestLibraryCalls_TypeScript(t *testing.T) {
 		},
 		{
 			name: "a method of what awaiting a package's value gives",
-			code: "import { Cal } from \"ics\";\n\nexport async function run(c: Cal) {\n  return (await c).add({});\n}\n",
-			line: "(await c).add",
+			code: "import client from \"ics\";\n\nexport async function run() {\n  return (await client).add({});\n}\n",
+			line: "(await client).add",
 		},
 		{
 			name: "a repository module's function",
