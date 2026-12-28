@@ -2073,9 +2073,9 @@ func TestRelated_TSCallersOutsideMethods(t *testing.T) {
 }
 
 func TestRelated_TSPrivateFields(t *testing.T) {
-	// A private field (#client) is typed by its declaration, like any
-	// other, but only in the class that declares it: a subclass's #client
-	// is another field, as is one named by the string '#client'.
+	// A private field (#client) is the one of the innermost class around
+	// the call that declares it, whatever the receiver's type: a subclass's
+	// #client is another field, as is one named by the string '#client'.
 	job := func(body string) string {
 		return "import { Client } from 'lib';\nimport { Session } from './session';\n\nexport class Job {\n" + body + "}\n"
 	}
@@ -2119,8 +2119,28 @@ func TestRelated_TSPrivateFields(t *testing.T) {
 			has:  []string{session, other},
 		},
 		{
-			name: "a subclass's field of the name stays unknown",
-			src:  job("  #client;\n\n  start(s: Sub) {\n    s.#client.run();\n  }\n") + "\nclass Sub extends Job {\n  #client: Session;\n}\n",
+			name: "a subclass's value",
+			src:  job("  #client: Session;\n\n  start(s: Sub) {\n    s.#client.run();\n  }\n") + "\nclass Sub extends Job {\n  #client: Client;\n}\n",
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a value of unknown type",
+			src:  job("  #client: Session;\n\n  start(s) {\n    s.#client.run();\n  }\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class's field hides the outer one",
+			src:  job("  #client: Client;\n\n  inner = class {\n    #client = new Session();\n\n    start(j: Job) {\n      j.#client.run();\n    }\n  };\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class without the field",
+			src:  job("  #client: Session;\n\n  inner = class {\n    start(j: Job) {\n      j.#client.run();\n    }\n  };\n"),
+			has:  []string{session}, hasNot: []string{other},
+		},
+		{
+			name: "a nested class's getter hides the outer field",
+			src:  job("  #client: Session;\n\n  inner = class {\n    get #client() {\n      return make();\n    }\n\n    start() {\n      this.#client.run();\n    }\n  };\n"),
 			has:  []string{session, other},
 		},
 	}

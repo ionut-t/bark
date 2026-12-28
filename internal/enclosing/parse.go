@@ -329,6 +329,9 @@ type parsedFile struct {
 	resolved   map[string][]binding
 	assigns    map[string][]pos
 	thisScopes []thisScope
+	// privates are the private members TypeScript classes declare, by
+	// name (#client).
+	privates map[string][]privateMember
 	// objects are the properties of the TypeScript object literals with
 	// methods, by where they start.
 	objects map[pos]map[string]tsProp

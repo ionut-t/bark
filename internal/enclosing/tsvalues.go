@@ -1048,10 +1048,9 @@ type heldValue struct {
 }
 
 // importedValue returns what the value that q, a name or a chain of field
-// reads on one, reads from f's imports on line is. It has no types when
-// that can't be told, or for an object literal, whose members resolveImport
-// finds.
-func (r *related) importedValue(f *parsedFile, line int, q string) heldValue {
+// reads on one, reads from f's imports is. It has no types when that can't
+// be told, or for an object literal, whose members resolveImport finds.
+func (r *related) importedValue(f *parsedFile, q string) heldValue {
 	parts := strings.Split(q, ".")
 	var ds []decl
 
@@ -1067,7 +1066,7 @@ func (r *related) importedValue(f *parsedFile, line int, q string) heldValue {
 		return v
 	}
 
-	types, _ := r.fieldsTypes(v.types, parts[read:], f, line)
+	types, _ := r.fieldsTypes(v.types, parts[read:])
 
 	return heldValue{types: types, replaced: r.overwritten(v.holders, parts[read])}
 }

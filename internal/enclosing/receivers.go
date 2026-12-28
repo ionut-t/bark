@@ -259,6 +259,50 @@ type thisScope struct {
 	library *tsLibraryObject
 }
 
+// privateMember is a private member a TypeScript class declares: the body
+// of the class, where its name can be used, and its classes as far as they
+// can be told, as member.exact.
+type privateMember struct {
+	scope
+	exact []call
+}
+
+// readPrivates records the private members the TypeScript class body
+// declares.
+func (f *parsedFile) readPrivates(body *node, lang *gotreesitter.Language, src []byte) {
+	for _, m := range namedChildren(body) {
+		name := m.ChildByFieldName("name", lang)
+		if name == nil || name.Type(lang) != "private_property_identifier" {
+			continue
+		}
+
+		if f.privates == nil {
+			f.privates = map[string][]privateMember{}
+		}
+
+		// A method or accessor has no class: it only hides an outer field.
+		f.privates[name.Text(src)] = append(f.privates[name.Text(src)], privateMember{
+			scope: scopeOf(body),
+			exact: fieldClass(m, lang, src),
+		})
+	}
+}
+
+// privateTypes returns the classes of the private member name used at p:
+// the one the innermost class around p that has the name declares, as
+// JavaScript resolves it.
+func (f *parsedFile) privateTypes(name string, p pos) []call {
+	var best privateMember
+	found := false
+	for _, m := range f.privates[name] {
+		if m.contains(p) && (!found || m.inside(best.scope)) {
+			best, found = m, true
+		}
+	}
+
+	return best.exact
+}
+
 // thisClass returns the class this is a value of at p: in a class's body,
 // unless a function other than an arrow function, or an object's method,
 // is between.
@@ -406,6 +450,7 @@ func readTSBindings(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 				cls = name.Text(src)
 			}
 			f.thisScopes = append(f.thisScopes, thisScope{scope: scopeOf(body), class: cls})
+			f.readPrivates(body, lang, src)
 		}
 	case "function_declaration", "function_expression", "function", "generator_function_declaration", "generator_function":
 		s := thisScope{scope: scopeOf(n)}
@@ -713,9 +758,8 @@ func namedChildren(n *node) []*node {
 }
 
 // receiverRe matches a receiver expression worth typing: a name, or a
-// chain of field reads on one (m.list.items, this._store, this.items$,
-// this.#client).
-var receiverRe = regexp.MustCompile(`^` + syntax.IdentPat + `(\.#?` + syntax.IdentPat + `)*$`)
+// chain of field reads on one (m.list.items, this._store, this.items$).
+var receiverRe = regexp.MustCompile(`^` + syntax.IdentPat + `(\.` + syntax.IdentPat + `)*$`)
 
 // pyImportedName returns the name c calls as its module declares it:
 // StreamProcessor for SP() after from m import StreamProcessor as SP.
@@ -950,7 +994,7 @@ func (r *related) receiverOf(f *parsedFile, line, col int, q string) receiver {
 	var held heldValue
 	if !ok {
 		if _, isImport := f.importedQualifier(call{qualifier: q, line: line, col: col}); isImport && receiverRe.MatchString(q) {
-			held, imported = r.importedValue(f, line, q), true
+			held, imported = r.importedValue(f, q), true
 		} else if _, ds, loaded := r.loadedValue(f, q, pos{line, col}); loaded {
 			// const store = require('./store'): what it exports.
 			held, imported = r.holderValue(ds), true
@@ -1074,14 +1118,24 @@ func (ch chain) decls() []decl {
 // receiverTypes returns the types the expression q (x, x.f, x.f.g), used
 // on line, column col of f, may have: from the parameter or local it names,
 // or TypeScript's this, then the fields read through it. It reports false
-// when it can't tell.
+// when it can't tell. A TypeScript private field (x.#f) tells its type
+// whatever it is read from, so what is before the last one isn't typed.
 func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, bool) {
+	private := false
+	if i := strings.LastIndex(q, ".#"); i >= 0 && f.spec.family == famJS {
+		q, private = q[i+len(".#"):], true
+	}
+
 	if (f.spec.family != famJS && f.spec.family != famPython) || !receiverRe.MatchString(q) {
 		return nil, false
 	}
 	parts := strings.Split(q, ".")
 	var cur []ref
-	if f.spec.family == famJS && parts[0] == "this" {
+	if private {
+		for _, c := range f.privateTypes("#"+parts[0], pos{line, col}) {
+			cur = append(cur, ref{c, f})
+		}
+	} else if f.spec.family == famJS && parts[0] == "this" {
 		// In a method, or in a field's initialiser (an NgRx effect).
 		if cls, ok := f.thisClass(pos{line, col}); ok {
 			cur = []ref{{call{name: cls, kind: refType}, f}}
@@ -1095,27 +1149,13 @@ func (r *related) receiverTypes(f *parsedFile, line, col int, q string) ([]ref, 
 		return nil, false
 	}
 
-	return r.fieldsTypes(cur, parts[1:], f, line)
-}
-
-// declaredAround reports whether line of f is inside the declaration of
-// each of the types ts.
-func (r *related) declaredAround(f *parsedFile, line int, ts []ref) bool {
-	return !slices.ContainsFunc(ts, func(t ref) bool {
-		ds := r.typeDecls(t)
-		return len(ds) != 1 || ds[0].path != f.path || line < ds[0].start || line > ds[0].end
-	})
+	return r.fieldsTypes(cur, parts[1:])
 }
 
 // fieldsTypes returns the types read through a chain of fields, in order,
-// from a value of the types ts, on line of f. A private field (#client) is
-// the one of the class around that line: a subclass's is another field.
-func (r *related) fieldsTypes(ts []ref, fields []string, f *parsedFile, line int) ([]ref, bool) {
+// from a value of the types ts.
+func (r *related) fieldsTypes(ts []ref, fields []string) ([]ref, bool) {
 	for _, field := range fields {
-		if strings.HasPrefix(field, "#") && !r.declaredAround(f, line, ts) {
-			return nil, false
-		}
-
 		var ok bool
 		if ts, ok = r.fieldTypes(ts, field); !ok {
 			return nil, false
