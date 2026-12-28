@@ -272,6 +272,9 @@ type privateMember struct {
 func (f *parsedFile) readPrivates(body *node, lang *gotreesitter.Language, src []byte) {
 	for _, m := range namedChildren(body) {
 		name := m.ChildByFieldName("name", lang)
+		if name == nil {
+			name = m.ChildByFieldName("property", lang) // a JavaScript field's
+		}
 		if name == nil || name.Type(lang) != "private_property_identifier" {
 			continue
 		}

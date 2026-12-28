@@ -2130,7 +2130,7 @@ func TestRelated_TSPrivateFields(t *testing.T) {
 		},
 		{
 			name: "a nested class's field hides the outer one",
-			src:  job("  #client: Client;\n\n  inner = class {\n    #client = new Session();\n\n    start(j: Job) {\n      j.#client.run();\n    }\n  };\n"),
+			src:  job("  #client: Client;\n\n  inner = class {\n    #client = new Session();\n\n    start() {\n      this.#client.run();\n    }\n  };\n"),
 			has:  []string{session}, hasNot: []string{other},
 		},
 		{
@@ -2163,6 +2163,20 @@ func TestRelated_TSPrivateFields(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a JavaScript field", func(t *testing.T) {
+		src := job("  #client = new Session();\n\n  start() {\n    this.#client.run();\n  }\n")
+		repo := fakeRepo{
+			"app/session.js": "export class Session {\n  run() {\n    return 1;\n  }\n}\n",
+			"app/other.js":   "export class Other {\n  run() {\n    return 2;\n  }\n}\n",
+			"app/job.js":     src,
+		}
+		changed := lineOf(t, src, ".run()")
+
+		got := findRelated(t, repo, addDiff(repo, "app/job.js", changed, changed), RelatedOptions{})
+
+		assert.Equal(t, []string{"app/session.js:2-4 definition of run"}, labels(got))
+	})
 
 	t.Run("callers", func(t *testing.T) {
 		repo := fakeRepo{
