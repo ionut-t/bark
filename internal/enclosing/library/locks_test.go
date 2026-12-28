@@ -331,6 +331,12 @@ func TestChangedPackages_PythonLockDecodeAndCompare(t *testing.T) {
 			want: []string{"gamma", "delta"}, notWant: []string{"alpha", "beta"},
 		},
 		{
+			name: "the project's first extra, poetry", file: "poetry.lock",
+			src:  "extras.fast = [\"gamma\"]\n\n" + alphaBeta,
+			line: `extras.fast = ["gamma"]`, old: "",
+			want: []string{"gamma"}, notWant: []string{"alpha", "beta"},
+		},
+		{
 			name: "one of a package's two versions drops a dependency the other keeps", file: "uv.lock",
 			src: "[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\ndependencies = []\n\n" +
 				"[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\ndependencies = [{ name = \"gamma\" }, { name = \"delta\" }]\n",
@@ -456,6 +462,49 @@ func TestChangedPackages_BinaryDependencyFile(t *testing.T) {
 			_, ok := l.changedPackages(diff)
 
 			assert.Equal(t, want, ok)
+		})
+	}
+}
+
+// Locking another version of a package, or one fewer, leaves the
+// dependencies of the version that stays; bumping one of two compares only
+// that one's.
+func TestChangedPackages_PythonLockVersionsAddedAndRemoved(t *testing.T) {
+	entry := func(version, deps string) string {
+		return "[[package]]\nname = \"alpha\"\nversion = \"" + version + "\"\ndependencies = [" + deps + "]\n"
+	}
+	const beta, gamma = `{ name = "beta" }`, `{ name = "gamma" }`
+	one, two := entry("1.0.0", beta), entry("1.0.0", beta)+entry("2.0.0", gamma)
+	tests := []struct {
+		name, old, src string
+		want, notWant  []string
+	}{
+		{name: "one to two", old: one, src: two, want: []string{"alpha"}, notWant: []string{"beta", "gamma"}},
+		{name: "two to one", old: two, src: one, want: []string{"alpha"}, notWant: []string{"beta", "gamma"}},
+		{
+			name: "one of two bumped, with another dependency",
+			old:  entry("1.0.0", beta) + entry("2.0.0", ""),
+			src:  entry("1.0.0", beta) + entry("2.1.0", gamma),
+			want: []string{"alpha", "gamma"}, notWant: []string{"beta"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldLines, newLines := strings.Split(strings.TrimSuffix(tt.old, "\n"), "\n"), strings.Split(strings.TrimSuffix(tt.src, "\n"), "\n")
+			diff := fmt.Sprintf("diff --git a/uv.lock b/uv.lock\n--- a/uv.lock\n+++ b/uv.lock\n@@ -1,%d +1,%d @@\n-%s\n+%s\n",
+				len(oldLines), len(newLines), strings.Join(oldLines, "\n-"), strings.Join(newLines, "\n+"))
+			repo := fakeRepo{"uv.lock": tt.src}
+			l := &libraryLookup{r: newTestCore(t.Context(), "", repo), ctx: t.Context(), repo: repo}
+
+			got, ok := l.changedPackages(diff)
+
+			assert.True(t, ok)
+			for _, w := range tt.want {
+				assert.True(t, got[w], "%s not changed: %v", w, got)
+			}
+			for _, w := range tt.notWant {
+				assert.False(t, got[w], "%s changed", w)
+			}
 		})
 	}
 }

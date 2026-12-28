@@ -991,8 +991,8 @@ func cargoLockEntrySig(m map[string]any) (sig, ver, src string, deps []string, o
 
 // pyLockChanged returns the names of the packages whose entries differ
 // between the two sides of a uv.lock, poetry.lock or pdm.lock, and of the
-// dependencies an entry on both sides lists differently: it may now take
-// another of the versions locked. false if a side can't be read.
+// dependencies its entries list differently (see pyLockDepsChanged): it may
+// now take another of the versions locked. false if a side can't be read.
 func pyLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 	oldPkgs, oldDeps, ok := pyLockPackages(oldSrc)
 	if !ok {
@@ -1004,12 +1004,53 @@ func pyLockChanged(oldSrc, newSrc []byte) ([]string, bool) {
 	}
 
 	names := changedKeys(oldPkgs, newPkgs)
-	for owner, deps := range newDeps {
-		if old, exists := oldDeps[owner]; exists {
-			names = append(names, changedKeys(old, deps)...)
-		}
+	for owner, entries := range newDeps {
+		names = append(names, pyLockDepsChanged(oldDeps[owner], entries)...)
 	}
 	return names, true
+}
+
+// pyLockDepsChanged returns the dependencies that a package's entries list
+// differently on the two sides. An entry is compared with the same one on
+// the other side, and those left on both, such as a bumped version's, with
+// each other. An entry only added or only removed changes none.
+func pyLockDepsChanged(oldEntries, newEntries map[string]pyLockDeps) []string {
+	var names []string
+	oldRest, newRest := pyLockDeps{}, pyLockDeps{}
+	bumpedFrom, bumpedTo := false, false
+
+	for entry, deps := range newEntries {
+		if old, exists := oldEntries[entry]; exists {
+			names = append(names, changedKeys(old, deps)...)
+			continue
+		}
+		bumpedTo = true
+		newRest.merge(deps)
+	}
+	for entry, deps := range oldEntries {
+		if _, exists := newEntries[entry]; !exists {
+			bumpedFrom = true
+			oldRest.merge(deps)
+		}
+	}
+
+	if bumpedFrom && bumpedTo {
+		names = append(names, changedKeys(oldRest, newRest)...)
+	}
+	return names
+}
+
+// pyLockDeps is what a lockfile's entry says of its dependencies, as JSON,
+// by their names.
+type pyLockDeps map[string]map[string]bool
+
+func (d pyLockDeps) merge(other pyLockDeps) {
+	for name, set := range other {
+		if d[name] == nil {
+			d[name] = map[string]bool{}
+		}
+		maps.Copy(d[name], set)
+	}
 }
 
 // changedKeys returns the keys whose sets differ between a and b.
@@ -1029,12 +1070,13 @@ func changedKeys[K comparable](a, b map[K]map[string]bool) []K {
 }
 
 // pyLockPackages decodes a Python TOML lockfile: each package's entries,
-// as JSON, by its name, and the dependencies its entries list, by the
-// package's name and then the dependency's; "" is the project itself, for
-// uv's [manifest] and Poetry's [extras]. The files older Poetry and PDM
-// lockfiles list by package under [metadata.files] count as entries. The
-// rest of the metadata, such as Poetry's content-hash, is no package's.
-func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[string]map[string]map[string]bool, ok bool) {
+// as JSON, by its name, and the dependencies each entry lists, by the
+// package's name and then what tells its entries apart (version, source and
+// extras); "" is the project itself, for uv's [manifest] and Poetry's
+// [extras]. The files older Poetry and PDM lockfiles list by package under
+// [metadata.files] count as entries. The rest of the metadata, such as
+// Poetry's content-hash, is no package's.
+func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[string]map[string]pyLockDeps, ok bool) {
 	var doc struct {
 		Package  []map[string]any `toml:"package"`
 		Manifest map[string]any   `toml:"manifest"`
@@ -1048,7 +1090,7 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 	}
 
 	pkgs = map[string]map[string]bool{}
-	deps = map[string]map[string]map[string]bool{}
+	deps = map[string]map[string]pyLockDeps{}
 	add := func(sets map[string]map[string]bool, name string, v any) bool {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -1060,39 +1102,29 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 		sets[name][string(b)] = true
 		return true
 	}
-	addDeps := func(owner string, variant any, m map[string]any) bool {
+	addDeps := func(owner, entry string, m map[string]any) bool {
 		if deps[owner] == nil {
-			deps[owner] = map[string]map[string]bool{}
+			deps[owner] = map[string]pyLockDeps{}
+		}
+		if deps[owner][entry] == nil {
+			deps[owner][entry] = pyLockDeps{}
 		}
 		for _, dep := range pyLockDependencies(m) {
-			dep.Variant = variant
-			if !add(deps[owner], dep.name, dep) {
+			if !add(deps[owner][entry], dep.name, dep) {
 				return false
 			}
 		}
 		return true
 	}
 
-	if !addDeps("", nil, doc.Manifest) || !addDeps("", nil, map[string]any{"extras": doc.Extras}) {
+	if !addDeps("", "", doc.Manifest) || !addDeps("", "", map[string]any{"extras": doc.Extras}) {
 		return nil, nil, false
 	}
 
-	entries := map[string]int{}
 	for _, m := range doc.Package {
 		name, _ := m["name"].(string)
-		entries[name]++
-	}
-
-	for _, m := range doc.Package {
-		name, _ := m["name"].(string)
-
-		// Which of a package's entries lists a dependency matters only when
-		// it has several: a version bump alone changes no dependency.
-		var variant any
-		if entries[name] > 1 {
-			variant = []any{m["version"], m["source"], m["extras"]}
-		}
-		if name == "" || !add(pkgs, name, m) || !addDeps(name, variant, m) {
+		entry, err := json.Marshal([]any{m["version"], m["source"], m["extras"]})
+		if err != nil || name == "" || !add(pkgs, name, m) || !addDeps(name, string(entry), m) {
 			return nil, nil, false
 		}
 	}
@@ -1107,15 +1139,13 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 	return pkgs, deps, true
 }
 
-// pyLockDep is a dependency a lockfile's table lists: which of its
-// package's entries the table is, if there are several, the key it is
-// under, the extra or group if that key has them, and what is said of it.
+// pyLockDep is a dependency a lockfile's table lists: the key it is under,
+// the extra or group if that key has them, and what is said of it.
 type pyLockDep struct {
-	name    string
-	Variant any
-	Key     string
-	Group   string
-	Spec    any
+	name  string
+	Key   string
+	Group string
+	Spec  any
 }
 
 // pyLockDepLists and pyLockDepGroups are the keys of a package's entry, or

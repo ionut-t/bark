@@ -14,8 +14,8 @@
 //     the path has to come from a `+++` or `rename to` / `copy to` header,
 //     and a file with none of them is left out;
 //   - a plain diff's "Binary files x and y differ" is left out: diff prints
-//     it only for content with NUL bytes, UTF-16 included, and Bark can't
-//     read a dependency file like that;
+//     it only when a side has NUL bytes, as UTF-16 does, which is rare in
+//     a dependency file;
 //   - a plain diff made with -N can't tell a deleted file from an emptied
 //     one, so the file's path stays;
 //   - a plain diff's `+++` path loses a trailing timestamp, and a leading b/
