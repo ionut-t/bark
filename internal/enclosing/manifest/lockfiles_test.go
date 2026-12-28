@@ -267,6 +267,16 @@ func TestTOMLLockPins(t *testing.T) {
 			pins:   Pins{"alpha": {"1.0.0"}},
 			hashes: Hashes{},
 		},
+		"hashes in poetry's metadata, unless two versions share a name": {
+			src:    "[[package]]\nname = \"Alpha\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\n\n[metadata.files]\nalpha = [{ file = \"a.whl\", hash = \"" + hash("a") + "\" }]\nbeta = [{ file = \"b.whl\", hash = \"" + hash("b") + "\" }]\n",
+			pins:   Pins{"alpha": {"1.0.0"}, "beta": {"1.0.0", "2.0.0"}},
+			hashes: Hashes{"alpha==1.0.0": {hash("a")}},
+		},
+		"hashes in pdm's metadata, by version": {
+			src:    "[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"2.0.0\"\n\n[metadata.files]\n\"beta 1.0.0\" = [{ url = \"a.whl\", hash = \"" + hash("a") + "\" }]\n\"beta 2.0.0\" = [{ url = \"b.whl\", hash = \"" + hash("b") + "\" }]\n\"gone 1.0.0\" = [{ url = \"c.whl\", hash = \"" + hash("c") + "\" }]\n",
+			pins:   Pins{"beta": {"1.0.0", "2.0.0"}},
+			hashes: Hashes{"beta==1.0.0": {hash("a")}, "beta==2.0.0": {hash("b")}},
+		},
 		"not TOML": {
 			src:    "[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n<<<<<<< HEAD\n",
 			pins:   Pins{},

@@ -828,8 +828,10 @@ func bunInstallPath(key string, workspaces []bunWorkspace, ambiguous map[string]
 
 // TOMLLockPins reads uv.lock, poetry.lock and pdm.lock: [[package]]
 // tables, each with a name, a version and its files' hashes (uv's sdist
-// and wheels, poetry's and pdm's files). One that doesn't decode pins
-// nothing.
+// and wheels, poetry's and pdm's files). Older poetry and pdm versions list
+// the files under [metadata.files] instead, by name or by "name version";
+// those of a name with several versions pinned are left out. A lockfile
+// that doesn't decode pins nothing.
 func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 	type file struct {
 		Hash string `toml:"hash"`
@@ -842,9 +844,20 @@ func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 			Wheels  []file `toml:"wheels"`
 			Files   []file `toml:"files"`
 		} `toml:"package"`
+		Metadata struct {
+			Files map[string][]file `toml:"files"`
+		} `toml:"metadata"`
 	}
 	if toml.Unmarshal(src, &lock) != nil {
 		return
+	}
+
+	addHashes := func(name, version string, files []file) {
+		for _, f := range files {
+			if PyHash.MatchString(f.Hash) {
+				hs.Add(name+"=="+version, f.Hash)
+			}
+		}
 	}
 
 	for _, p := range lock.Package {
@@ -854,10 +867,17 @@ func TOMLLockPins(src []byte, ps Pins, hs Hashes) {
 
 		name := PinName(p.Name, true)
 		ps.Add(name, p.Version)
-		for _, f := range slices.Concat([]file{p.Sdist}, p.Wheels, p.Files) {
-			if PyHash.MatchString(f.Hash) {
-				hs.Add(name+"=="+p.Version, f.Hash)
-			}
+		addHashes(name, p.Version, slices.Concat([]file{p.Sdist}, p.Wheels, p.Files))
+	}
+
+	for key, files := range lock.Metadata.Files {
+		name, version, versioned := strings.Cut(key, " ")
+		name = PinName(name, true)
+		if !versioned && len(ps[name]) == 1 {
+			version = ps[name][0]
+		}
+		if slices.Contains(ps[name], version) {
+			addHashes(name, version, files)
 		}
 	}
 }

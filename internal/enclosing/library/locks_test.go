@@ -307,6 +307,30 @@ func TestChangedPackages_PythonLockDecodeAndCompare(t *testing.T) {
 			want: []string{"beta", "gamma"}, notWant: []string{"alpha", "fast"},
 		},
 		{
+			name: "a dependency moved to another extra, uv", file: "uv.lock",
+			src:  alphaBeta + "\n[package.optional-dependencies]\nslow = [{ name = \"gamma\" }]\n",
+			line: `slow = [{ name = "gamma" }]`, old: `fast = [{ name = "gamma" }]`,
+			want: []string{"beta", "gamma"}, notWant: []string{"alpha"},
+		},
+		{
+			name: "a workspace's dependency group, uv", file: "uv.lock",
+			src:  "[manifest]\nmembers = [\"app\"]\n\n[manifest.dependency-groups]\ndev = [\n    { name = \"gamma\", specifier = \">=2\" },\n    { name = \"delta\" },\n]\n\n" + alphaBeta,
+			line: `    { name = "gamma", specifier = ">=2" },`, old: `    { name = "gamma", specifier = ">=1" },`,
+			want: []string{"gamma"}, notWant: []string{"alpha", "beta", "delta", "app"},
+		},
+		{
+			name: "a workspace's override, uv", file: "uv.lock",
+			src:  "[manifest]\noverrides = [{ name = \"gamma\", specifier = \">=2\" }]\n\n" + alphaBeta,
+			line: `overrides = [{ name = "gamma", specifier = ">=2" }]`, old: "",
+			want: []string{"gamma"}, notWant: []string{"alpha", "beta"},
+		},
+		{
+			name: "the project's extras, poetry", file: "poetry.lock",
+			src:  alphaBeta + "\n[extras]\nfast = [\"gamma\"]\n",
+			line: `fast = ["gamma"]`, old: `fast = ["delta"]`,
+			want: []string{"gamma", "delta"}, notWant: []string{"alpha", "beta"},
+		},
+		{
 			name: "a version bump leaves its dependencies", file: "uv.lock",
 			src:  "[[package]]\nname = \"alpha\"\nversion = \"1.2.4\"\ndependencies = [{ name = \"beta\" }]\n",
 			line: `version = "1.2.4"`, old: `version = "1.2.3"`,
@@ -374,6 +398,57 @@ func TestChangedPackages_PythonLockWholeFile(t *testing.T) {
 			for _, w := range tt.want {
 				assert.True(t, got[w], "%s not changed: %v", w, got)
 			}
+		})
+	}
+}
+
+// A Python lockfile moved or copied into place re-pins what it pins, and
+// no word of its comments; one that can't be decoded may pin anything.
+func TestChangedPackages_PythonLockMovedOrCopied(t *testing.T) {
+	const lock = "# beta is gone\n[[package]]\nname = \"\\u0061lpha\"\nversion = \"1.0.0\"\n"
+
+	for _, how := range []string{"rename", "copy"} {
+		diff := "diff --git a/old/uv.lock b/uv.lock\nsimilarity index 100%\n" + how + " from old/uv.lock\n" + how + " to uv.lock\n"
+
+		t.Run(how, func(t *testing.T) {
+			repo := fakeRepo{"uv.lock": lock}
+			l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
+
+			got, ok := l.changedPackages(diff)
+
+			assert.True(t, ok)
+			assert.True(t, got["alpha"], "alpha not changed: %v", got)
+			assert.False(t, got["beta"], "beta changed")
+		})
+
+		t.Run(how+", not TOML", func(t *testing.T) {
+			repo := fakeRepo{"uv.lock": lock + "<<<<<<< HEAD\n"}
+			l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
+
+			_, ok := l.changedPackages(diff)
+
+			assert.False(t, ok)
+		})
+	}
+}
+
+// A dependency file git calls binary (-diff in .gitattributes) comes
+// without its lines: any package may be re-pinned.
+func TestChangedPackages_BinaryDependencyFile(t *testing.T) {
+	for file, want := range map[string]bool{
+		"uv.lock":           false,
+		"Cargo.lock":        false,
+		"package-lock.json": false,
+		"logo.png":          true,
+	} {
+		t.Run(file, func(t *testing.T) {
+			repo := fakeRepo{file: ""}
+			diff := fmt.Sprintf("diff --git a/%[1]s b/%[1]s\nindex 1..2 100644\nBinary files a/%[1]s and b/%[1]s differ\n", file)
+			l := &libraryLookup{r: newTestCore(t.Context(), diff, repo), ctx: t.Context(), repo: repo}
+
+			_, ok := l.changedPackages(diff)
+
+			assert.Equal(t, want, ok)
 		})
 	}
 }

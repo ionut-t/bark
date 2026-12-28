@@ -370,13 +370,13 @@ func (l *libraryLookup) pkgChanged(name string) bool {
 // names of the entries the line is in (a lockfile's version or hash line
 // names no package); every word on a line it deletes from one (a deleted
 // lockfile's packages fall back to another's pins); and every word of one
-// it moves or copies (the pins now govern other files). It errs towards
-// more: a package wrongly in it only loses its doc comments. The files
-// isDecodedDependencyFile names are decoded on both sides instead, and the
-// entries that differ marked. known is false when a dependency file the
-// diff changes can't be read on its new side (or, for a decoded one, its
-// old side), or doesn't hold the lines the diff adds: any package may be
-// re-pinned then.
+// it moves or copies (the pins now govern other files), or only the packages
+// a Python TOML lockfile pins. It errs towards more: a package wrongly in it
+// only loses its doc comments. The files isDecodedDependencyFile names are
+// decoded on both sides instead, and the entries that differ marked. known
+// is false when a dependency file the diff changes can't be read on its new
+// side (or, for a decoded one, its old side), doesn't hold the lines the
+// diff adds, or is binary to git: any package may be re-pinned then.
 func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, known bool) {
 	out := map[string]bool{}
 	known = true
@@ -400,6 +400,10 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 		for _, w := range dependencyWord.FindAllString(line, -1) {
 			mark(w)
 		}
+	}
+
+	if slices.ContainsFunc(diffs.BinaryFiles(diff), isDependencyFile) {
+		known = false
 	}
 
 	for p, lines := range diffs.AddedLines(diff) {
@@ -509,6 +513,19 @@ func (l *libraryLookup) changedPackages(diff string) (changed map[string]bool, k
 			known = false
 			continue
 		}
+
+		if isPyTOMLLock(mv.To) || isPyTOMLLock(mv.From) {
+			pkgs, _, ok := pyLockPackages(src)
+			if !ok {
+				known = false
+				continue
+			}
+			for name := range pkgs {
+				mark(name)
+			}
+			continue
+		}
+
 		for line := range strings.SplitSeq(string(src), "\n") {
 			markWords(line)
 		}
@@ -997,12 +1014,15 @@ func changedKeys[K comparable](a, b map[K]map[string]bool) []K {
 
 // pyLockPackages decodes a Python TOML lockfile: each package's entries,
 // as JSON, by its name, and the dependencies its entries list, by the
-// package's name and then the dependency's. The files older Poetry and PDM
+// package's name and then the dependency's; "" is the project itself, for
+// uv's [manifest] and Poetry's [extras]. The files older Poetry and PDM
 // lockfiles list by package under [metadata.files] count as entries. The
 // rest of the metadata, such as Poetry's content-hash, is no package's.
 func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[string]map[string]map[string]bool, ok bool) {
 	var doc struct {
 		Package  []map[string]any `toml:"package"`
+		Manifest map[string]any   `toml:"manifest"`
+		Extras   map[string]any   `toml:"extras"`
 		Metadata struct {
 			Files map[string]any `toml:"files"`
 		} `toml:"metadata"`
@@ -1024,20 +1044,26 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 		sets[name][string(b)] = true
 		return true
 	}
+	addDeps := func(owner string, m map[string]any) bool {
+		if deps[owner] == nil {
+			deps[owner] = map[string]map[string]bool{}
+		}
+		for _, dep := range pyLockDependencies(m) {
+			if !add(deps[owner], dep.name, dep) {
+				return false
+			}
+		}
+		return true
+	}
+
+	if !addDeps("", doc.Manifest) || !addDeps("", map[string]any{"extras": doc.Extras}) {
+		return nil, nil, false
+	}
 
 	for _, m := range doc.Package {
 		name, _ := m["name"].(string)
-		if name == "" || !add(pkgs, name, m) {
+		if name == "" || !add(pkgs, name, m) || !addDeps(name, m) {
 			return nil, nil, false
-		}
-
-		if deps[name] == nil {
-			deps[name] = map[string]map[string]bool{}
-		}
-		for dep, specs := range pyLockDependencies(m) {
-			if !add(deps[name], dep, specs) {
-				return nil, nil, false
-			}
 		}
 	}
 
@@ -1051,12 +1077,28 @@ func pyLockPackages(src []byte) (pkgs map[string]map[string]bool, deps map[strin
 	return pkgs, deps, true
 }
 
-// pyLockDependencies returns what a lockfile's package entry says of each
-// of its dependencies, by name: those in dependencies, and in the groups of
-// optional-dependencies and dev-dependencies (uv) and extras (Poetry).
-func pyLockDependencies(m map[string]any) map[string][]any {
-	out := map[string][]any{}
-	addList := func(raw any) {
+// pyLockDep is a dependency a lockfile's table lists: the key it is under,
+// the extra or group if that key has them, and what is said of it.
+type pyLockDep struct {
+	name  string
+	Key   string
+	Group string
+	Spec  any
+}
+
+// pyLockDepLists and pyLockDepGroups are the keys of a package's entry, or
+// of uv's [manifest], that list dependencies, and that list them by extra
+// or group.
+var (
+	pyLockDepLists  = []string{"dependencies", "requirements", "constraints", "overrides", "build-constraints", "dependency-metadata"}
+	pyLockDepGroups = []string{"optional-dependencies", "dev-dependencies", "dependency-groups", "extras"}
+)
+
+// pyLockDependencies returns the dependencies the table m of a lockfile
+// lists.
+func pyLockDependencies(m map[string]any) []pyLockDep {
+	var out []pyLockDep
+	addList := func(key, group string, raw any) {
 		list, _ := raw.([]any)
 		for _, item := range list {
 			name := ""
@@ -1068,23 +1110,26 @@ func pyLockDependencies(m map[string]any) map[string][]any {
 				name, _ = dep["name"].(string)
 			}
 			if name != "" {
-				out[name] = append(out[name], item)
+				out = append(out, pyLockDep{name: name, Key: key, Group: group, Spec: item})
 			}
 		}
 	}
 
-	if byName, ok := m["dependencies"].(map[string]any); ok {
-		for name, spec := range byName {
-			out[name] = append(out[name], spec)
+	for _, key := range pyLockDepLists {
+		// Poetry's dependencies are a table, by name.
+		if byName, ok := m[key].(map[string]any); ok {
+			for name, spec := range byName {
+				out = append(out, pyLockDep{name: name, Key: key, Spec: spec})
+			}
+			continue
 		}
-	} else {
-		addList(m["dependencies"])
+		addList(key, "", m[key])
 	}
 
-	for _, key := range []string{"optional-dependencies", "dev-dependencies", "extras"} {
+	for _, key := range pyLockDepGroups {
 		groups, _ := m[key].(map[string]any)
-		for _, group := range slices.Sorted(maps.Keys(groups)) {
-			addList(groups[group])
+		for group, list := range groups {
+			addList(key, group, list)
 		}
 	}
 	return out
