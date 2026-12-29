@@ -8,15 +8,11 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// fakeFiles is a repotest.Repo with the reads and searches NewCargo takes.
+// fakeFiles is a repotest.Repo with the read NewCargo takes.
 type fakeFiles map[string]string
 
 func (f fakeFiles) read(p string) ([]byte, error) {
 	return repotest.Repo(f).RepoFile(context.Background(), p)
-}
-
-func (f fakeFiles) Grep(word string, globs ...string) ([]string, error) {
-	return repotest.Repo(f).Grep(context.Background(), word, globs...)
 }
 
 func TestCargoCrates(t *testing.T) {
@@ -337,6 +333,8 @@ direct = "1.0"
 				"alpha":      "alpha",
 				"beta_alias": "beta-real",
 				"my_beta":    "beta-real",
+				"local":      "local",
+				"root_app":   "root-app",
 			},
 		},
 		{
@@ -697,42 +695,93 @@ direct = "1.0"
 			},
 		},
 		{
-			name: "character class and double star members exclude local crates from deps",
+			name: "a crates.io crate named like a workspace member",
 			repo: fakeFiles{
 				"Cargo.toml": `[workspace]
-members = ["crates/pkg[0-9]", "crates/**/app"]
+members = ["crates/*"]
 
 [workspace.dependencies]
-alpha = "1.0"
-
-[package]
-name = "root"
+shared = "1.0"
+local-shared = { package = "shared", path = "crates/shared", version = "1.0" }
+`,
+				"crates/util/Cargo.toml":   "[package]\nname = \"util\"\nedition = \"2021\"\n",
+				"crates/shared/Cargo.toml": "[package]\nname = \"shared\"\nedition = \"2021\"\n",
+				"crates/app/Cargo.toml": `[package]
+name = "app"
 edition = "2021"
 
 [dependencies]
-alpha = { workspace = true }
-pkg1 = "0.1"
-nested-app = "0.1"
+util = "1"
+registry_util = { package = "util", version = "1" }
+local_util = { package = "util", path = "../util", version = "1" }
+shared = { workspace = true }
+local-shared = { workspace = true }
+old_app = { package = "app", version = "0.9" }
 `,
-				"crates/pkg1/Cargo.toml": `[package]
-name = "pkg1"
-edition = "2021"
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
+				"util":          "util",
+				"registry_util": "util",
+				"shared":        "shared",
+				"old_app":       "app",
+			},
+		},
+		{
+			name: "a member patched over crates.io, by name or index URL",
+			repo: fakeFiles{
+				"Cargo.toml": `[workspace]
+members = ["crates/*"]
+
+[patch.crates-io]
+util = { path = "crates/util" }
+
+[patch."https://github.com/rust-lang/crates.io-index"]
+shared = { path = "crates/shared" }
+
+[patch."https://example.com/fork.git"]
+other = { path = "crates/other" }
 `,
 				"crates/app/Cargo.toml": `[package]
-name = "nested-app"
+name = "app"
 edition = "2021"
+
+[dependencies]
+util = "1"
+shared = "1"
+other = "1"
 `,
 			},
-			from: "src/lib.rs",
+			from: "crates/app/src/lib.rs",
 			want: map[string]string{
-				"alpha": "alpha",
+				"other": "other",
 			},
+		},
+		{
+			name: "package workspace in a directory starting with two dots",
+			repo: fakeFiles{
+				"..workspace/Cargo.toml": "[workspace]\nmembers = [\"../app\"]\n\n[workspace.dependencies]\nutil = \"1\"\n",
+				"app/Cargo.toml":         "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"../..workspace\"\n\n[dependencies]\nutil = { workspace = true }\n",
+			},
+			from: "app/src/lib.rs",
+			want: map[string]string{
+				"util": "util",
+			},
+		},
+		{
+			name: "absolute package workspace is not read as relative",
+			repo: fakeFiles{
+				"app/ws/Cargo.toml": "[workspace]\n\n[workspace.dependencies]\nutil = \"1\"\n",
+				"app/Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\nworkspace = \"/ws\"\n\n[dependencies]\nutil = { workspace = true }\n",
+			},
+			from: "app/src/lib.rs",
+			want: map[string]string{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := NewCargo(tt.repo.read, tt.repo.Grep, map[string]bool{})
+			c := NewCargo(tt.repo.read, nil)
 
 			got := c.crates(tt.from)
 

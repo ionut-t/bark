@@ -37,10 +37,8 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		roots = append(roots, lib)
 	}
 
-	if build, ok := m.Package.Build.(string); ok {
-		roots = append(roots, join(build))
-	} else if b, ok := m.Package.Build.(bool); !ok || b {
-		roots = append(roots, join("build.rs"))
+	if script := cargoBuildScript(pkgDir, m); script != "" {
+		roots = append(roots, script)
 	}
 
 	kinds := []struct {
@@ -95,17 +93,23 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 // from's own package's (its tests, examples, benches and binaries use it
 // by that name), or a path dependency's that from's package binds to
 // ident, directly or through workspace = true, in the tables from sees
-// (a build script its build-dependencies, other files the rest). ok is
-// false for any other crate (one from a registry or git), and when the
-// entries for ident disagree.
+// (a build script and its modules its build-dependencies, other files the
+// rest). ok is false for any other crate (one from a registry or git),
+// when the entries for ident disagree, and when from may be the build
+// script's module or another target's.
 func (c *Cargo) LibraryRoot(from, ident string) (string, bool) {
 	pkgDir, pkg := c.NearestPackage(from)
 	if pkg == nil {
 		return "", false
 	}
 
+	owner := c.ownerOf(pkgDir, pkg, from)
+	if owner == OwnerUnknown {
+		return "", false
+	}
+
 	var found []string
-	buildScript := isCargoBuildScript(pkgDir, pkg, from)
+	buildScript := owner == OwnerBuildScript
 	if !buildScript && libIdent(pkg) == ident {
 		switch _, has := c.libraryRoot(pkgDir, pkg); has {
 		case libUnknown:

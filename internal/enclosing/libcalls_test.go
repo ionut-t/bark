@@ -278,7 +278,7 @@ b = "1.0"
 local-dep = { path = "crates/member" }
 git-dep = { git = "https://example.com/repo.git" }
 reg-dep = { version = "1.0", registry = "corp" }
-member = "0.1"
+member = { path = "crates/member", version = "0.1" }
 `
 	const memberCargo = `[package]
 name = "member"
@@ -953,7 +953,7 @@ ws-util = { workspace = true }
 			line: "reg_dep::run",
 		},
 		{
-			name: "workspace member dependency excluded",
+			name: "path dependency with a version excluded",
 			code: "fn run() {\n    member::run();\n}\n",
 			line: "member::run",
 		},
@@ -995,6 +995,108 @@ ws-util = { workspace = true }
 			got := libraryCalls(t, repo, p, tt.line)
 
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A module of the build script sees the build-dependencies, as the script
+// does; one that may be the build script's or another target's is unknown.
+func TestLibraryCalls_RustBuildScriptModules(t *testing.T) {
+	const (
+		cargo = "[package]\nname = \"app\"\nedition = \"2021\"\n\n" +
+			"[dependencies]\ngen = { package = \"app-gen\", version = \"1\" }\n\n" +
+			"[build-dependencies]\ngen = { package = \"build-gen\", version = \"1\" }\n"
+		app   = "app-gen"
+		build = "build-gen"
+	)
+
+	tests := []struct {
+		name  string
+		path  string
+		files fakeRepo
+		want  string // the crate gen names, "" when unknown
+	}{
+		{
+			name:  "a module of the build script",
+			path:  "helper.rs",
+			files: fakeRepo{"build.rs": "mod helper;\n\nfn main() {}\n"},
+			want:  build,
+		},
+		{
+			name: "a nested module of a build script elsewhere",
+			path: "build/helper/deep.rs",
+			files: fakeRepo{
+				"Cargo.toml":          strings.Replace(cargo, "edition", "build = \"build/main.rs\"\nedition", 1),
+				"build/main.rs":       "mod helper;\n\nfn main() {}\n",
+				"build/helper/mod.rs": "pub mod deep;\n",
+			},
+			want: build,
+		},
+		{
+			name:  "a module of the library",
+			path:  "src/helper.rs",
+			files: fakeRepo{"build.rs": "mod other;\n\nfn main() {}\n", "other.rs": "", "src/lib.rs": "mod helper;\n"},
+			want:  app,
+		},
+		{
+			name:  "a test's shared module, with a build script whose modules are read",
+			path:  "tests/common/mod.rs",
+			files: fakeRepo{"build.rs": "mod other;\n\nfn main() {}\n", "other.rs": "", "tests/it.rs": "mod common;\n"},
+			want:  app,
+		},
+		{
+			name:  "no build script",
+			path:  "helper.rs",
+			files: fakeRepo{},
+			want:  app,
+		},
+		{
+			name: "a module of the build script and of the library",
+			path: "src/helper.rs",
+			files: fakeRepo{
+				"Cargo.toml":   strings.Replace(cargo, "edition", "build = \"src/build.rs\"\nedition", 1),
+				"src/build.rs": "mod helper;\n\nfn main() {}\n",
+				"src/lib.rs":   "mod helper;\n",
+			},
+		},
+		{
+			name:  "no target found, and a build script module at a path Bark doesn't follow",
+			path:  "tools/helper.rs",
+			files: fakeRepo{"build.rs": "#[path = \"tools/helper.rs\"]\nmod helper;\n\nfn main() {}\n"},
+		},
+		{
+			name:  "a module of the library, beside a build script module Bark doesn't follow",
+			path:  "src/helper.rs",
+			files: fakeRepo{"build.rs": "#[path = \"tools/gen.rs\"]\nmod gen_tool;\n\nfn main() {}\n", "src/lib.rs": "mod helper;\n"},
+			want:  app,
+		},
+		{
+			name:  "no target found, and a build script Bark can't read",
+			path:  "helper.rs",
+			files: fakeRepo{"build.rs": "mod helper;\x00\n"},
+		},
+		{
+			name:  "a file named like the build script in a module of it",
+			path:  "helper/build.rs",
+			files: fakeRepo{"build.rs": "mod helper;\n", "helper.rs": "mod build;\n"},
+			want:  build,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml": cargo,
+				tt.path:      "fn run() {\n    gen::run();\n}\n",
+			}
+			maps.Copy(repo, tt.files)
+
+			var want []string
+			if tt.want != "" {
+				want = []string{fmt.Sprintf("%s:2 rust gen::run %q method=false", tt.path, tt.want)}
+			}
+
+			assert.Equal(t, want, libraryCalls(t, repo, tt.path, "gen::run"))
 		})
 	}
 }

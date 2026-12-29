@@ -746,6 +746,9 @@ type related struct {
 	cargo *manifest.Cargo
 	// rsModules caches the modules Rust files are (see rustFileModules).
 	rsModules map[string][]rustModPath
+	// rsScripts caches build scripts' module trees by the script's path
+	// (see rustScriptModules).
+	rsScripts map[string]rustScript
 	// ignored reports whether .barkignore leaves a file out; see
 	// ignoreChecker.
 	ignored func(path string) bool
@@ -848,15 +851,11 @@ func minified(src []byte) bool {
 	return len(src)-newlines > maxAverageLineChars*lines
 }
 
-// cargoLookup returns the Cargo lookups, sharing r's file reads and diff
-// files.
+// cargoLookup returns the Cargo lookups, sharing r's file reads and module
+// trees.
 func (r *related) cargoLookup() *manifest.Cargo {
 	if r.cargo == nil {
-		r.cargo = manifest.NewCargo(
-			r.read,
-			func(w string, g ...string) ([]string, error) { return r.repo.Grep(r.ctx, w, g...) },
-			r.diffFiles,
-		)
+		r.cargo = manifest.NewCargo(r.read, r.rustOwner)
 	}
 
 	return r.cargo

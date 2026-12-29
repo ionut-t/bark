@@ -1,11 +1,14 @@
 package enclosing
 
 import (
+	"errors"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
@@ -526,6 +529,97 @@ func (r *related) rustFileModules(p string) []rustModPath {
 	r.rsModules[p] = out
 
 	return out
+}
+
+// rustScript is a build script's module tree: the files its mod items
+// lead to, and whether one of them may lead to a file that isn't known.
+type rustScript struct {
+	files  map[string]bool
+	opaque bool
+}
+
+// rustOwner tells whether the Rust file p, not itself the build script
+// script, is a module of the script or of another target of its package
+// (see manifest.NewCargo). It is unknown when it is both's, or when no
+// target's mod items reach it and the script has one Bark can't follow.
+// Not covered: a file the script's include! or a macro's mod item brings
+// in, taken for another target's; and a module of the script that another
+// target also mounts in a way Bark can't follow (#[path]), taken for the
+// script's.
+func (r *related) rustOwner(p, script string) manifest.CargoOwner {
+	tree := r.rustScriptModules(script)
+	inScript := tree.files[p]
+	if !inScript && !tree.opaque {
+		return manifest.OwnerTarget
+	}
+
+	inOther := slices.ContainsFunc(r.rustFileModules(p), func(m rustModPath) bool { return m.root != script })
+	switch {
+	case inScript && !inOther:
+		return manifest.OwnerBuildScript
+	case inOther && !inScript:
+		return manifest.OwnerTarget
+	}
+
+	return manifest.OwnerUnknown
+}
+
+// rustScriptModules returns the module tree of the build script at root,
+// empty when there is no such file.
+func (r *related) rustScriptModules(root string) rustScript {
+	if t, ok := r.rsScripts[root]; ok {
+		return t
+	}
+
+	t := rustScript{files: map[string]bool{}}
+	todo := []string{root}
+	for len(todo) > 0 {
+		p := todo[0]
+		todo = todo[1:]
+		if t.files[p] {
+			continue
+		}
+
+		f := r.file(p, false)
+		if f == nil || f.rs == nil {
+			// Missing: no script, or a module generated or left out by a
+			// #[cfg]. Otherwise its mod items can't be read.
+			if _, err := r.read(p); !errors.Is(err, fs.ErrNotExist) {
+				t.files[p] = true
+				t.opaque = true
+			}
+			continue
+		}
+
+		t.files[p] = true
+		dir := rustChildDir(p, p == root)
+		for ms, mods := range f.rs.mods {
+			for name, md := range mods {
+				if !md.file && !md.dup {
+					continue // an inline mod's own file mods are under its scope
+				}
+
+				if md.dup || md.pathAttr || ms != (scope{}) {
+					t.opaque = true
+					continue
+				}
+
+				a, b := path.Join(dir, name+".rs"), path.Join(dir, name, "mod.rs")
+				if r.file(a, false) != nil && r.file(b, false) != nil {
+					t.opaque = true // which one it is isn't known
+					continue
+				}
+				todo = append(todo, a, b)
+			}
+		}
+	}
+
+	if r.rsScripts == nil {
+		r.rsScripts = map[string]rustScript{}
+	}
+	r.rsScripts[root] = t
+
+	return t
 }
 
 // rustFileSegments returns the module path p has under the crate root

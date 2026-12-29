@@ -72,9 +72,45 @@ func TestCargoLibraryRoot(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := NewCargo(ws.read, ws.Grep, map[string]bool{})
+			c := NewCargo(ws.read, nil)
 
 			root, ok := c.LibraryRoot(tt.from, tt.ident)
+
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, root)
+		})
+	}
+}
+
+// A build script's module binds a name through the build-dependencies, and
+// a file that may be the script's or another target's binds none.
+func TestCargoLibraryRootOwner(t *testing.T) {
+	repo := fakeFiles{
+		"Cargo.toml": "[package]\nname = \"app\"\n\n[dependencies]\ntool = { path = \"runtime\", package = \"runtime\" }\n\n" +
+			"[build-dependencies]\ntool = { path = \"codegen\", package = \"codegen\" }\n",
+		"runtime/Cargo.toml": "[package]\nname = \"runtime\"\n",
+		"runtime/src/lib.rs": "",
+		"codegen/Cargo.toml": "[package]\nname = \"codegen\"\n",
+		"codegen/src/lib.rs": "",
+	}
+	tests := []struct {
+		name  string
+		owner CargoOwner
+		want  string
+	}{
+		{name: "another target's", owner: OwnerTarget, want: "runtime/src/lib.rs"},
+		{name: "the build script's", owner: OwnerBuildScript, want: "codegen/src/lib.rs"},
+		{name: "unknown", owner: OwnerUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewCargo(repo.read, func(p, buildScript string) CargoOwner {
+				assert.Equal(t, "helper.rs", p)
+				assert.Equal(t, "build.rs", buildScript)
+				return tt.owner
+			})
+
+			root, ok := c.LibraryRoot("helper.rs", "tool")
 
 			assert.Equal(t, tt.want != "", ok)
 			assert.Equal(t, tt.want, root)
@@ -145,7 +181,7 @@ func TestCargoCrateRoots(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeFiles{"Cargo.toml": tt.cargo, "src/lib.rs": ""}
-			c := NewCargo(repo.read, repo.Grep, map[string]bool{})
+			c := NewCargo(repo.read, nil)
 
 			pkg, roots := c.CrateRoots(tt.p)
 
@@ -203,7 +239,7 @@ func TestCargoLibraryRootUnreadable(t *testing.T) {
 				}
 				return tt.files.read(p)
 			}
-			c := NewCargo(read, tt.files.Grep, map[string]bool{})
+			c := NewCargo(read, nil)
 
 			_, roots := c.CrateRoots("broken/src/a.rs")
 			assert.NotContains(t, roots, "", "an unread library isn't a crate root")
