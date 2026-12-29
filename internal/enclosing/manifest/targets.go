@@ -23,6 +23,30 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		return "", nil
 	}
 
+	roots = c.targetRoots(pkgDir, m, p)
+	if script := cargoBuildScript(pkgDir, m); script != "" {
+		roots = append(roots, script)
+	}
+
+	slices.Sort(roots)
+	return pkgDir, slices.Compact(roots)
+}
+
+// The directories Cargo discovers targets in, besides src/main.rs and the
+// library.
+const (
+	cargoBinDir     = "src/bin"
+	cargoTestDir    = "tests"
+	cargoExampleDir = "examples"
+	cargoBenchDir   = "benches"
+)
+
+var cargoTargetDirs = []string{cargoBinDir, cargoTestDir, cargoExampleDir, cargoBenchDir}
+
+// targetRoots returns the crate roots of the package m at pkgDir that may
+// hold the file p, the build script's aside (see CrateRoots).
+func (c *Cargo) targetRoots(pkgDir string, m *CargoManifest, p string) []string {
+	var roots []string
 	join := func(rel string) string { return path.Join(pkgDir, cleanCargoGlob(rel)) }
 	_, ws, _ := c.WorkspaceRoot(pkgDir, m)
 	modern := IsModernRustEdition(cargoPackageEdition(m, ws))
@@ -37,19 +61,15 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		roots = append(roots, lib)
 	}
 
-	if script := cargoBuildScript(pkgDir, m); script != "" {
-		roots = append(roots, script)
-	}
-
 	kinds := []struct {
 		dir     string
 		auto    *bool
 		targets []CargoTarget
 	}{
-		{"src/bin", m.Package.Autobins, m.Bin},
-		{"tests", m.Package.Autotests, m.Test},
-		{"examples", m.Package.Autoexamples, m.Example},
-		{"benches", m.Package.Autobenches, m.Bench},
+		{cargoBinDir, m.Package.Autobins, m.Bin},
+		{cargoTestDir, m.Package.Autotests, m.Test},
+		{cargoExampleDir, m.Package.Autoexamples, m.Example},
+		{cargoBenchDir, m.Package.Autobenches, m.Bench},
 	}
 	for _, k := range kinds {
 		for _, t := range k.targets {
@@ -58,7 +78,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 				roots = append(roots, join(t.Path))
 			case t.Name != "":
 				roots = append(roots, path.Join(join(k.dir), t.Name+".rs"), path.Join(join(k.dir), t.Name, "main.rs"))
-				if k.dir == "src/bin" && t.Name == m.Package.Name {
+				if k.dir == cargoBinDir && t.Name == m.Package.Name {
 					roots = append(roots, join("src/main.rs"))
 				}
 			}
@@ -68,7 +88,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 			continue
 		}
 
-		if k.dir == "src/bin" {
+		if k.dir == cargoBinDir {
 			roots = append(roots, join("src/main.rs"))
 		}
 
@@ -84,8 +104,7 @@ func (c *Cargo) CrateRoots(p string) (pkg string, roots []string) {
 		}
 	}
 
-	slices.Sort(roots)
-	return pkgDir, slices.Compact(roots)
+	return roots
 }
 
 // LibraryRoot returns the root file of the library of the repository
@@ -259,9 +278,9 @@ func (c *Cargo) libraryRoot(dir string, m *CargoManifest) (string, libHas) {
 	return p.root, p.has
 }
 
-// repoDir returns the directory a dependency's path rel, relative to
-// base, names in the repository; false for no path, an absolute one, or
-// one outside the repository.
+// repoDir returns the path that rel, a manifest's path relative to base,
+// names in the repository; false for no path, an absolute one, or one
+// outside the repository.
 func repoDir(base, rel string) (string, bool) {
 	if rel == "" || path.IsAbs(rel) {
 		return "", false

@@ -712,7 +712,6 @@ edition = "2021"
 
 [dependencies]
 util = "1"
-registry_util = { package = "util", version = "1" }
 local_util = { package = "util", path = "../util", version = "1" }
 shared = { workspace = true }
 local-shared = { workspace = true }
@@ -721,10 +720,107 @@ old_app = { package = "app", version = "0.9" }
 			},
 			from: "crates/app/src/lib.rs",
 			want: map[string]string{
-				"util":          "util",
+				"util":    "util",
+				"shared":  "shared",
+				"old_app": "app",
+			},
+		},
+		{
+			name: "a renamed crates.io crate named like a workspace member",
+			repo: fakeFiles{
+				"Cargo.toml":             "[workspace]\nmembers = [\"crates/*\"]\n",
+				"crates/util/Cargo.toml": "[package]\nname = \"util\"\nedition = \"2021\"\n",
+				"crates/app/Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+registry_util = { package = "util", version = "1" }
+local_util = { package = "util", path = "../util", version = "1" }
+`,
+			},
+			from: "crates/app/src/lib.rs",
+			want: map[string]string{
 				"registry_util": "util",
-				"shared":        "shared",
-				"old_app":       "app",
+			},
+		},
+		{
+			name: "patches by source URL and package name",
+			repo: fakeFiles{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+
+[dependencies]
+slash = "1"
+git = "1"
+sparse = "1"
+adapter = "1"
+label = "1"
+renamed = "1"
+
+[patch."https://github.com/Rust-Lang/crates.io-index/"]
+slash = { path = "vendor/slash" }
+
+[patch."https://github.com/rust-lang/crates.io-index.git"]
+git = { path = "vendor/git" }
+
+[patch."sparse+https://index.crates.io/"]
+sparse = { path = "vendor/sparse" }
+
+[patch."https://example.org/crates.io-adapter.git"]
+adapter = { path = "vendor/adapter" }
+
+[patch.crates-io]
+label = { package = "renamed", path = "vendor/renamed" }
+`,
+			},
+			from: "src/lib.rs",
+			want: map[string]string{
+				"adapter": "adapter",
+				"label":   "label",
+			},
+		},
+		{
+			name: "a build script that is also a binary",
+			repo: fakeFiles{
+				"Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+build = "shared.rs"
+
+[dependencies]
+serde = "1"
+
+[build-dependencies]
+cc = "1"
+
+[[bin]]
+name = "app"
+path = "shared.rs"
+`,
+			},
+			from: "shared.rs",
+			want: map[string]string{},
+		},
+		{
+			name: "an absolute build script path is not the package's file",
+			repo: fakeFiles{
+				"app/Cargo.toml": `[package]
+name = "app"
+edition = "2021"
+build = "/tools/build.rs"
+
+[dependencies]
+serde = "1"
+
+[build-dependencies]
+cc = "1"
+`,
+			},
+			from: "app/tools/build.rs",
+			want: map[string]string{
+				"serde": "serde",
 			},
 		},
 		{

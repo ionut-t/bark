@@ -495,7 +495,7 @@ func (m *rustModule) inlineName(ms scope) (string, bool) {
 	parent, _ := m.parentInlineMod(ms)
 	for name, md := range m.mods[parent] {
 		if !md.file && md.inline == ms {
-			return name, !md.dup
+			return name, len(md.earlier) == 0
 		}
 	}
 
@@ -540,28 +540,32 @@ type rustScript struct {
 
 // rustOwner tells whether the Rust file p, not itself the build script
 // script, is a module of the script or of another target of its package
-// (see manifest.NewCargo). It is unknown when it is both's, or when no
-// target's mod items reach it and the script has one Bark can't follow.
-// Not covered: a file the script's include! or a macro's mod item brings
-// in, taken for another target's; and a module of the script that another
-// target also mounts in a way Bark can't follow (#[path]), taken for the
-// script's.
+// (see manifest.NewCargo). It is unknown when it is both's, or when the
+// script's mod items don't reach it but one Bark can't follow may. Not
+// covered: a file the script's include! or a macro's mod item brings in,
+// taken for another target's; and a module of the script that another
+// target also mounts by a #[path], taken for the script's.
 func (r *related) rustOwner(p, script string) manifest.CargoOwner {
 	tree := r.rustScriptModules(script)
-	inScript := tree.files[p]
-	if !inScript && !tree.opaque {
-		return manifest.OwnerTarget
-	}
-
-	inOther := slices.ContainsFunc(r.rustFileModules(p), func(m rustModPath) bool { return m.root != script })
 	switch {
-	case inScript && !inOther:
-		return manifest.OwnerBuildScript
-	case inOther && !inScript:
+	case !tree.files[p] && tree.opaque:
+		return manifest.OwnerUnknown
+	case !tree.files[p]:
 		return manifest.OwnerTarget
+	case slices.ContainsFunc(r.rustFileModules(p), func(m rustModPath) bool { return m.root != script }):
+		return manifest.OwnerUnknown
 	}
 
-	return manifest.OwnerUnknown
+	return manifest.OwnerBuildScript
+}
+
+// rustScriptFile is a file of a build script's module tree. owns reports
+// whether its own file modules are beside it, as a crate root's, a
+// mod.rs's and those of a file named by #[path] are, rather than in the
+// directory named like it.
+type rustScriptFile struct {
+	path string
+	owns bool
 }
 
 // rustScriptModules returns the module tree of the build script at root,
@@ -572,46 +576,31 @@ func (r *related) rustScriptModules(root string) rustScript {
 	}
 
 	t := rustScript{files: map[string]bool{}}
-	todo := []string{root}
+	seen := map[rustScriptFile]bool{}
+	todo := []rustScriptFile{{root, true}}
 	for len(todo) > 0 {
-		p := todo[0]
+		at := todo[0]
 		todo = todo[1:]
-		if t.files[p] {
+		if seen[at] {
 			continue
 		}
+		seen[at] = true
 
-		f := r.file(p, false)
+		f := r.file(at.path, false)
 		if f == nil || f.rs == nil {
 			// Missing: no script, or a module generated or left out by a
 			// #[cfg]. Otherwise its mod items can't be read.
-			if _, err := r.read(p); !errors.Is(err, fs.ErrNotExist) {
-				t.files[p] = true
+			if _, err := r.read(at.path); !errors.Is(err, fs.ErrNotExist) {
+				t.files[at.path] = true
 				t.opaque = true
 			}
 			continue
 		}
 
-		t.files[p] = true
-		dir := rustChildDir(p, p == root)
-		for ms, mods := range f.rs.mods {
-			for name, md := range mods {
-				if !md.file && !md.dup {
-					continue // an inline mod's own file mods are under its scope
-				}
-
-				if md.dup || md.pathAttr || ms != (scope{}) {
-					t.opaque = true
-					continue
-				}
-
-				a, b := path.Join(dir, name+".rs"), path.Join(dir, name, "mod.rs")
-				if r.file(a, false) != nil && r.file(b, false) != nil {
-					t.opaque = true // which one it is isn't known
-					continue
-				}
-				todo = append(todo, a, b)
-			}
-		}
+		t.files[at.path] = true
+		next, ok := f.rs.fileMods(scope{}, path.Dir(at.path), rustChildDir(at.path, at.owns))
+		t.opaque = t.opaque || !ok
+		todo = append(todo, next...)
 	}
 
 	if r.rsScripts == nil {
@@ -620,6 +609,46 @@ func (r *related) rustScriptModules(root string) rustScript {
 	r.rsScripts[root] = t
 
 	return t
+}
+
+// fileMods returns the files the mod items of module ms and of the inline
+// ones in it may name, there or not: dir/x.rs and dir/x/mod.rs for mod x;,
+// or the one a #[path] gives, relative to attrDir. ok is false when an
+// attribute that can't be read may name another.
+func (m *rustModule) fileMods(ms scope, attrDir, dir string) (files []rustScriptFile, ok bool) {
+	ok = true
+	for name, last := range m.mods[ms] {
+		name = strings.TrimPrefix(name, "r#")
+		for _, md := range append(slices.Clone(last.earlier), last) {
+			switch {
+			case !md.file && md.pathAttr:
+				// The attribute moves the inline mod's directory.
+				ok = ok && len(m.mods[md.inline]) == 0
+
+			case !md.file:
+				sub := path.Join(dir, name)
+				inner, innerOK := m.fileMods(md.inline, sub, sub)
+				files = append(files, inner...)
+				ok = ok && innerOK
+
+			case md.pathAttr && md.path == "":
+				ok = false
+
+			case md.pathAttr:
+				if !path.IsAbs(md.path) {
+					files = append(files, rustScriptFile{path.Join(attrDir, md.path), true})
+				}
+
+			default:
+				files = append(files,
+					rustScriptFile{path.Join(dir, name+".rs"), false},
+					rustScriptFile{path.Join(dir, name, "mod.rs"), true},
+				)
+			}
+		}
+	}
+
+	return files, ok
 }
 
 // rustFileSegments returns the module path p has under the crate root
@@ -663,7 +692,7 @@ func (r *related) rustModuleAt(root string, segs []string) (rustModPath, bool) {
 	for _, s := range segs {
 		md, ok := r.files[m.loc.path].rs.mods[m.loc.ms][s]
 		switch {
-		case !ok || md.dup:
+		case !ok || len(md.earlier) > 0:
 			return rustModPath{}, false
 		case !md.file:
 			m.loc.ms = md.inline
@@ -701,10 +730,11 @@ func (r *related) rustModFile(dir, name string) (string, bool) {
 }
 
 // rustChildDir returns the directory the file modules declared in the
-// module file p are in: p's own for a crate root or a mod.rs, else the
-// directory named like p beside it.
-func rustChildDir(p string, root bool) string {
-	if root || path.Base(p) == "mod.rs" {
+// module file p are in: p's own when owns is set (a crate root, or a file
+// named by #[path]) or p is a mod.rs, else the directory named like p
+// beside it.
+func rustChildDir(p string, owns bool) string {
+	if owns || path.Base(p) == "mod.rs" {
 		return path.Dir(p)
 	}
 
@@ -712,15 +742,17 @@ func rustChildDir(p string, root bool) string {
 }
 
 // rustModFileAttr reports whether an attribute of the mod item n may name
-// its file: #[path], or a #[cfg_attr] that may hold one.
-func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
+// its file: #[path], or a #[cfg_attr] that may hold one. file is the path
+// a lone #[path = "..."] gives, "" for anything else: a #[cfg_attr], two
+// attributes, or a raw string or one with an escape.
+func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) (file string, named bool) {
 	for s := n.PrevSibling(); s != nil; s = s.PrevSibling() {
 		switch s.Type(lang) {
 		case "attribute_item":
 		case "line_comment", "block_comment":
 			continue
 		default:
-			return false
+			return file, named
 		}
 
 		for _, a := range namedChildren(s) {
@@ -729,11 +761,21 @@ func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
 			}
 
 			name := strings.TrimPrefix(a.NamedChild(0).Text(src), "r#")
-			if name == "path" || name == "cfg_attr" {
-				return true
+			if name != "path" && name != "cfg_attr" {
+				continue
+			}
+
+			if named {
+				return "", true
+			}
+			named = true
+
+			v := a.ChildByFieldName("value", lang)
+			if name == "path" && v != nil && v.Type(lang) == "string_literal" && !strings.Contains(v.Text(src), `\`) {
+				file = strings.Trim(v.Text(src), `"`)
 			}
 		}
 	}
 
-	return false
+	return file, named
 }

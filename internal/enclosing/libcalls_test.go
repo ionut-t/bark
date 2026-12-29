@@ -1060,15 +1060,75 @@ func TestLibraryCalls_RustBuildScriptModules(t *testing.T) {
 			},
 		},
 		{
-			name:  "no target found, and a build script module at a path Bark doesn't follow",
+			name:  "a build script module at a #[path]",
 			path:  "tools/helper.rs",
 			files: fakeRepo{"build.rs": "#[path = \"tools/helper.rs\"]\nmod helper;\n\nfn main() {}\n"},
+			want:  build,
 		},
 		{
-			name:  "a module of the library, beside a build script module Bark doesn't follow",
+			name: "a module beside a file a #[path] names",
+			path: "tools/deep.rs",
+			files: fakeRepo{
+				"build.rs":     "#[path = \"tools/gen.rs\"]\nmod gen_tool;\n\nfn main() {}\n",
+				"tools/gen.rs": "mod deep;\n",
+			},
+			want: build,
+		},
+		{
+			name: "a #[path] in a module file that isn't mod.rs",
+			path: "deep.rs",
+			files: fakeRepo{
+				"build.rs":  "mod helper;\n\nfn main() {}\n",
+				"helper.rs": "#[path = \"deep.rs\"]\nmod other;\n",
+			},
+			want: build,
+		},
+		{
+			name:  "a build script module at a #[path], also the library's",
+			path:  "src/helper.rs",
+			files: fakeRepo{"build.rs": "#[path = \"src/helper.rs\"]\nmod helper;\n\nfn main() {}\n", "src/lib.rs": "mod helper;\n"},
+		},
+		{
+			name:  "a module of the library, beside a build script module at another #[path]",
 			path:  "src/helper.rs",
 			files: fakeRepo{"build.rs": "#[path = \"tools/gen.rs\"]\nmod gen_tool;\n\nfn main() {}\n", "src/lib.rs": "mod helper;\n"},
 			want:  app,
+		},
+		{
+			name:  "a module of the library, beside a build script module Bark can't follow",
+			path:  "src/helper.rs",
+			files: fakeRepo{"build.rs": "#[cfg_attr(unix, path = \"src/helper.rs\")]\nmod helper;\n\nfn main() {}\n", "src/lib.rs": "mod helper;\n"},
+		},
+		{
+			name:  "a module the build script declares per platform",
+			path:  "tools/unix.rs",
+			files: fakeRepo{"build.rs": "#[cfg(unix)]\n#[path = \"tools/unix.rs\"]\nmod imp;\n#[cfg(windows)]\n#[path = \"tools/windows.rs\"]\nmod imp;\n\nfn main() {}\n"},
+			want:  build,
+		},
+		{
+			name:  "a module in an inline module of the build script",
+			path:  "support/helper.rs",
+			files: fakeRepo{"build.rs": "mod support {\n    mod helper;\n}\n\nfn main() {}\n"},
+			want:  build,
+		},
+		{
+			name:  "a #[path] in an inline module of the build script",
+			path:  "support/tools/helper.rs",
+			files: fakeRepo{"build.rs": "mod support {\n    #[path = \"tools/helper.rs\"]\n    mod helper;\n}\n\nfn main() {}\n"},
+			want:  build,
+		},
+		{
+			name:  "a module of the build script and of an integration test",
+			path:  "tests/common/mod.rs",
+			files: fakeRepo{"build.rs": "mod tests;\n\nfn main() {}\n", "tests.rs": "mod common;\n", "tests/it.rs": "mod common;\n"},
+		},
+		{
+			name: "a module of a build script that is also a binary",
+			path: "helper.rs",
+			files: fakeRepo{
+				"Cargo.toml": strings.Replace(cargo, "edition", "build = \"shared.rs\"\nedition", 1) + "\n[[bin]]\nname = \"app\"\npath = \"shared.rs\"\n",
+				"shared.rs":  "mod helper;\n\nfn main() {}\n",
+			},
 		},
 		{
 			name:  "no target found, and a build script Bark can't read",

@@ -342,7 +342,7 @@ func (c *Cargo) AllowsStdRoot(from string) bool {
 
 // cargoBuildScript returns the build script of pkg at pkgDir: build.rs by
 // default, or [package] build when set. "" means it has none (build =
-// false), or a value Bark doesn't read.
+// false), one outside the repository, or a value Bark doesn't read.
 func cargoBuildScript(pkgDir string, pkg *CargoManifest) string {
 	if pkg.Package == nil || pkg.Package.Build == nil {
 		return path.Join(pkgDir, "build.rs")
@@ -354,33 +354,55 @@ func cargoBuildScript(pkgDir string, pkg *CargoManifest) string {
 			return path.Join(pkgDir, "build.rs")
 		}
 	case string:
-		return path.Join(pkgDir, cleanCargoGlob(b))
+		if script, inRepo := repoDir(pkgDir, b); inRepo {
+			return script
+		}
 	}
 
 	return ""
 }
 
 // ownerOf returns which targets of pkg at pkgDir the file from belongs to.
+// The build script and its modules are unknown when another target has the
+// same root, and so is a module in a directory Cargo discovers targets in,
+// as one there (tests/it.rs) may declare it too.
 func (c *Cargo) ownerOf(pkgDir string, pkg *CargoManifest, from string) CargoOwner {
 	script := cargoBuildScript(pkgDir, pkg)
-	switch {
-	case script == "":
-		return OwnerTarget
-	case path.Clean(from) == script:
-		return OwnerBuildScript
-	case c.owner == nil:
+	if script == "" {
 		return OwnerTarget
 	}
 
-	return c.owner(from, script)
+	if from = path.Clean(from); from != script {
+		if c.owner == nil {
+			return OwnerTarget
+		}
+		if owner := c.owner(from, script); owner != OwnerBuildScript {
+			return owner
+		}
+
+		for _, dir := range cargoTargetDirs {
+			if _, in := RelUnder(path.Join(pkgDir, dir), from); in {
+				return OwnerUnknown
+			}
+		}
+	}
+
+	if slices.Contains(c.targetRoots(pkgDir, pkg, script), script) {
+		return OwnerUnknown
+	}
+
+	return OwnerBuildScript
 }
 
 // isCratesIOPatch reports whether a [patch] table's key names crates.io:
-// crates-io, or its index's URL. Any key with crates.io in it is taken for
-// the URL, however it is spelled: a mirror's too, whose patches then leave
-// a crate out needlessly.
+// crates-io, or the URL of its git or sparse index, with the differences
+// Cargo ignores in a GitHub URL: case, a trailing slash and .git.
 func isCratesIOPatch(key string) bool {
-	return key == "crates-io" || strings.Contains(strings.ToLower(key), "crates.io")
+	url := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(key), "/"), ".git")
+
+	return key == "crates-io" ||
+		url == "https://github.com/rust-lang/crates.io-index" ||
+		url == "sparse+https://index.crates.io"
 }
 
 // cargoReplaceCrate returns the Cargo crate name referenced by a [replace]
@@ -453,12 +475,16 @@ func (c *Cargo) crates(from string) map[string]string {
 
 			for key, raw := range entries {
 				d := ParseCargoDep(raw)
-				if !d.OK || d.NonCratesIO {
-					patched[RustCrateIdent(key)] = true
-					if d.Pkg != "" {
-						patched[RustCrateIdent(d.Pkg)] = true
-					}
+				if d.OK && !d.NonCratesIO {
+					continue
 				}
+
+				// With a package, the key is only the entry's label.
+				name := key
+				if d.Pkg != "" {
+					name = d.Pkg
+				}
+				patched[RustCrateIdent(name)] = true
 			}
 		}
 
