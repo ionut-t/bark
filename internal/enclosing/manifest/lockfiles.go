@@ -28,8 +28,10 @@ var (
 	pySeparators = regexp.MustCompile(`[-_.]+`)
 
 	// requirement is a requirements line pinned with == or ===: name, any
-	// extras, the version, and an optional environment marker.
-	requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9.+!_-]+)\s*(;.*)?$`)
+	// extras, the version (PEP 508 allows parentheses around it and its
+	// operator), and an optional environment marker. It doesn't cover
+	// several specifiers (==1.0,!=1.1), a wildcard (==1.*) or a URL.
+	requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:===?\s*([A-Za-z0-9.+!_-]+)|\(\s*===?\s*([A-Za-z0-9.+!_-]+)\s*\))\s*(;.*)?$`)
 
 	// requirementComment is a requirements line's trailing # comment.
 	requirementComment = regexp.MustCompile(`(?:^|\s+)#.*$`)
@@ -961,7 +963,7 @@ func RequirementsPins(src []byte, ps Pins, hs Hashes) {
 			spec = spec[:loc[0]]
 		}
 		if m := requirement.FindStringSubmatch(strings.TrimSpace(spec)); m != nil {
-			name, version, marker := PinName(m[1], true), m[2], m[3]
+			name, version, marker := PinName(m[1], true), m[2]+m[3], m[4]
 			if marker != "" {
 				if !slices.Contains(ps[name], "") {
 					ps[name] = append(ps[name], "")

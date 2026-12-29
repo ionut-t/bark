@@ -294,8 +294,6 @@ func TestTOMLLockPins(t *testing.T) {
 	}
 }
 
-// Which marked line applies depends on the environment, so its version is
-// recorded as unknown (""), next to any that an unmarked line pins.
 func TestRequirementsPins_Markers(t *testing.T) {
 	hash := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 
@@ -322,6 +320,11 @@ func TestRequirementsPins_Markers(t *testing.T) {
 		"an unmarked line too": {
 			src:    "pkg==1.0\npkg==2.0 ; sys_platform == \"win32\"\n",
 			pins:   Pins{"pkg": {"1.0", ""}},
+			hashes: Hashes{},
+		},
+		"parenthesized versions": {
+			src:    "pkg (==2.0) ; sys_platform == \"win32\"\nother[extra] ( == 3.0 )\n",
+			pins:   Pins{"pkg": {""}, "other": {"3.0"}},
 			hashes: Hashes{},
 		},
 		"a marker in a comment": {
