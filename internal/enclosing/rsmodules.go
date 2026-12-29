@@ -86,13 +86,15 @@ type rustModule struct {
 }
 
 // rustMod is a mod item: an inline one's scope, or a file one (mod x;),
-// with whether an attribute may name its file. dup reports a name
-// declared twice, such as under two #[cfg]s.
+// with whether an attribute may name its file, and the path a plain
+// #[path] gives ("" when it can't be read). earlier holds the name's other
+// declarations, when it is declared twice, such as under two #[cfg]s.
 type rustMod struct {
 	inline   scope
 	file     bool
 	pathAttr bool
-	dup      bool
+	path     string
+	earlier  []rustMod
 }
 
 // addMod records that module ms declares the module name.
@@ -104,8 +106,8 @@ func (m *rustModule) addMod(ms scope, name string, md rustMod) {
 		m.mods[ms] = map[string]rustMod{}
 	}
 
-	if _, ok := m.mods[ms][name]; ok {
-		md.dup = true
+	if prev, ok := m.mods[ms][name]; ok {
+		md.earlier = append(prev.earlier, prev)
 	}
 	m.mods[ms][name] = md
 }
@@ -284,7 +286,8 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
 
 				if t == "mod_item" && sc == ms {
-					md := rustMod{file: n.ChildByFieldName("body", lang) == nil, pathAttr: rustModFileAttr(n, lang, src)}
+					md := rustMod{file: n.ChildByFieldName("body", lang) == nil}
+					md.path, md.pathAttr = rustModFileAttr(n, lang, src)
 					if !md.file {
 						md.inline = scopeOf(n)
 					}

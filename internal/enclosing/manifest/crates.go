@@ -16,30 +16,46 @@ var RustStdCrates = sets.Of("std", "core", "alloc", "proc_macro", "test")
 
 // Cargo answers Cargo.toml dependency questions about a repository.
 type Cargo struct {
-	read    func(p string) ([]byte, error)
-	grep    func(word string, globs ...string) ([]string, error)
-	changed map[string]bool
+	read  func(p string) ([]byte, error)
+	owner func(p, buildScript string) CargoOwner
 	// manifests caches parsed Cargo.toml files by directory (nil:
 	// none); deps caches resolved crates.io dependencies (Rust ident
-	// -> Cargo.toml crate name) by package directory; members caches
-	// workspace member crate idents by workspace root directory.
+	// -> Cargo.toml crate name) by package directory and owner.
 	manifests map[string]*CargoManifest
-	deps      map[string]map[string]string
-	members   map[string]map[string]bool
+	deps      map[cargoDepsKey]map[string]string
 	// libs caches whether a package directory has a library (see
 	// libraryRoot).
 	libs map[string]libProbe
 }
 
-// NewCargo returns the Cargo lookups of a repository: read reads a file
-// from the side of the diff its lines match, grep searches the
-// repository, and changed are the diff's files. changed is shared, not
-// copied: the caller may add to it later.
-func NewCargo(read func(p string) ([]byte, error), grep func(word string, globs ...string) ([]string, error), changed map[string]bool) *Cargo {
-	return &Cargo{read: read, grep: grep, changed: changed}
+// CargoOwner is which targets of its package a Rust file belongs to, as
+// far as the dependencies it sees go.
+type CargoOwner int
+
+const (
+	OwnerTarget      CargoOwner = iota // the library, a binary, a test, an example or a bench
+	OwnerBuildScript                   // the build script
+	OwnerUnknown                       // either, or both
+)
+
+// cargoDepsKey is a package's directory and the owner of the files in it
+// that see the same dependencies.
+type cargoDepsKey struct {
+	dir   string
+	owner CargoOwner
 }
 
-// RelUnder returns p relative to base when p is base or inside it.
+// NewCargo returns the Cargo lookups of a repository: read reads a file
+// from the side of the diff its lines match, and owner tells which targets
+// the file p, not itself the build script, belongs to in a package with
+// that build script (which may not exist). A nil owner takes every such
+// file for another target's.
+func NewCargo(read func(p string) ([]byte, error), owner func(p, buildScript string) CargoOwner) *Cargo {
+	return &Cargo{read: read, owner: owner}
+}
+
+// RelUnder returns p relative to base when p is base or inside it. Both
+// must be repository-relative.
 func RelUnder(base, p string) (string, bool) {
 	base, p = path.Clean(base), path.Clean(p)
 	if base == "." {
@@ -60,7 +76,7 @@ func RelUnder(base, p string) (string, bool) {
 // Cargo.toml dependency resolution: which crates.io crates a Rust file's
 // nearest package declares, with hyphen-to-underscore normalization,
 // package renames, workspace inheritance, and exclusion of path, git,
-// alternate-registry, workspace-member and standard crates.
+// alternate-registry and standard crates.
 
 // RustCrateIdent returns the identifier Rust code uses for a Cargo crate
 // name: hyphens become underscores.
@@ -121,10 +137,11 @@ func (c *Cargo) WorkspaceRoot(pkgDir string, pkg *CargoManifest) (string, *Cargo
 	}
 
 	if pkg.Package != nil && pkg.Package.Workspace != "" {
-		wsDir := path.Clean(path.Join(pkgDir, pkg.Package.Workspace))
-		if strings.HasPrefix(wsDir, "..") || strings.HasPrefix(wsDir, "/") {
+		wsDir, inRepo := repoDir(pkgDir, pkg.Package.Workspace)
+		if !inRepo {
 			return "", nil, false
 		}
+
 		ws := c.manifest(wsDir)
 		if ws == nil || ws.Invalid || ws.Workspace == nil {
 			return "", nil, false
@@ -156,79 +173,6 @@ func (c *Cargo) WorkspaceRoot(pkgDir string, pkg *CargoManifest) (string, *Cargo
 	return "", nil, false
 }
 
-// workspaceMembers returns the normalized Rust crate identifiers of
-// every package belonging to the workspace at wsDir.
-func (c *Cargo) workspaceMembers(wsDir string, ws *CargoManifest) map[string]bool {
-	if c.members == nil {
-		c.members = map[string]map[string]bool{}
-	}
-	if cached, ok := c.members[wsDir]; ok {
-		return cached
-	}
-
-	members := map[string]bool{}
-	addNames := func(m *CargoManifest) {
-		if m == nil || m.Invalid {
-			return
-		}
-		if m.Package != nil && m.Package.Name != "" {
-			members[RustCrateIdent(m.Package.Name)] = true
-		}
-		if m.Lib != nil && m.Lib.Name != "" {
-			members[RustCrateIdent(m.Lib.Name)] = true
-		}
-	}
-
-	if ws.Package != nil {
-		addNames(ws)
-	}
-
-	var candidates []string
-	if found, err := c.grep("package", "*Cargo.toml"); err == nil {
-		candidates = append(candidates, found...)
-	}
-	for _, pat := range ws.Workspace.Members {
-		if !strings.ContainsAny(pat, "*?[") {
-			candidates = append(candidates, path.Clean(path.Join(wsDir, pat, "Cargo.toml")))
-		}
-	}
-	for p := range c.changed {
-		if path.Base(p) == "Cargo.toml" {
-			candidates = append(candidates, p)
-		}
-	}
-
-	slices.Sort(candidates)
-	for _, p := range slices.Compact(candidates) {
-		if path.Base(p) != "Cargo.toml" {
-			continue
-		}
-		dir := path.Dir(p)
-		rel, ok := RelUnder(wsDir, dir)
-		if !ok || rel == "." {
-			continue
-		}
-		if !cargoMatchesAny(rel, ws.Workspace.Members) || cargoExcluded(rel, ws.Workspace.Exclude) {
-			continue
-		}
-		addNames(c.manifest(dir))
-	}
-
-	c.members[wsDir] = members
-	return members
-}
-
-// cargoMatchesAny reports whether rel matches any Cargo workspace glob in
-// patterns.
-func cargoMatchesAny(rel string, patterns []string) bool {
-	for _, pat := range patterns {
-		if cargoGlobMatch(pat, rel) {
-			return true
-		}
-	}
-	return false
-}
-
 // cargoExcluded reports whether rel or any of its ancestor directories
 // matches an exclude pattern.
 func cargoExcluded(rel string, patterns []string) bool {
@@ -250,7 +194,7 @@ func cleanCargoGlob(pattern string) string {
 	return path.Clean(p)
 }
 
-// cargoGlobMatch matches a Cargo workspace member/exclude glob pattern
+// cargoGlobMatch matches a Cargo workspace exclude glob pattern
 // against a workspace-relative directory path. A "**" segment matches
 // zero or more path segments, except a trailing "/**", which requires
 // at least one segment (matching Cargo's glob crate). Other segments
@@ -396,25 +340,70 @@ func (c *Cargo) AllowsStdRoot(from string) bool {
 	return IsModernRustEdition(cargoPackageEdition(pkg, ws))
 }
 
-// isCargoBuildScript reports whether from is the build script of pkg at
-// pkgDir (build.rs by default, [package] build when set, or never when
-// build = false).
-func isCargoBuildScript(pkgDir string, pkg *CargoManifest, from string) bool {
-	rel, ok := RelUnder(pkgDir, from)
-	if !ok {
-		return false
-	}
+// cargoBuildScript returns the build script of pkg at pkgDir: build.rs by
+// default, or [package] build when set. "" means it has none (build =
+// false), one outside the repository, or a value Bark doesn't read.
+func cargoBuildScript(pkgDir string, pkg *CargoManifest) string {
 	if pkg.Package == nil || pkg.Package.Build == nil {
-		return rel == "build.rs"
+		return path.Join(pkgDir, "build.rs")
 	}
+
 	switch b := pkg.Package.Build.(type) {
 	case bool:
-		return b && rel == "build.rs"
+		if b {
+			return path.Join(pkgDir, "build.rs")
+		}
 	case string:
-		return rel == cleanCargoGlob(b)
-	default:
-		return false
+		if script, inRepo := repoDir(pkgDir, b); inRepo {
+			return script
+		}
 	}
+
+	return ""
+}
+
+// ownerOf returns which targets of pkg at pkgDir the file from belongs to.
+// The build script and its modules are unknown when another target has the
+// same root, and so is a module in a directory Cargo discovers targets in,
+// as one there (tests/it.rs) may declare it too.
+func (c *Cargo) ownerOf(pkgDir string, pkg *CargoManifest, from string) CargoOwner {
+	script := cargoBuildScript(pkgDir, pkg)
+	if script == "" {
+		return OwnerTarget
+	}
+
+	if from = path.Clean(from); from != script {
+		if c.owner == nil {
+			return OwnerTarget
+		}
+		if owner := c.owner(from, script); owner != OwnerBuildScript {
+			return owner
+		}
+
+		for _, dir := range cargoTargetDirs {
+			if _, in := RelUnder(path.Join(pkgDir, dir), from); in {
+				return OwnerUnknown
+			}
+		}
+	}
+
+	if slices.Contains(c.targetRoots(pkgDir, pkg, script), script) {
+		return OwnerUnknown
+	}
+
+	return OwnerBuildScript
+}
+
+// isCratesIOPatch reports whether a [patch] table's key names crates.io:
+// crates-io, or the URL of its git or sparse index, with or without a
+// trailing slash. The git index is on GitHub, where Cargo also ignores
+// case and .git.
+func isCratesIOPatch(key string) bool {
+	url := strings.TrimSuffix(key, "/")
+
+	return key == "crates-io" ||
+		url == "sparse+https://index.crates.io" ||
+		strings.TrimSuffix(strings.ToLower(url), ".git") == "https://github.com/rust-lang/crates.io-index"
 }
 
 // cargoReplaceCrate returns the Cargo crate name referenced by a [replace]
@@ -432,31 +421,35 @@ func cargoReplaceCrate(spec string) string {
 // crates returns the crates.io dependencies visible to from, mapping
 // the Rust crate identifier (hyphens replaced by underscores) to the
 // Cargo.toml crate name (after package = renames). Path, git, alternate
-// registry, patched, replaced, workspace-member, self and standard crates
-// are excluded, as are edition 2015 packages, invalid unversioned table
-// entries, and any identifier with conflicting declarations.
-// Build scripts see only build-dependencies; other files see only
-// dependencies and dev-dependencies.
+// registry, patched, replaced and standard crates are excluded, as are
+// the package's own name, edition 2015 packages, invalid unversioned table
+// entries, and any identifier with conflicting declarations. A crate named
+// like a workspace member isn't: Cargo uses the member only through a path
+// or a patch. The build script and its modules see only
+// build-dependencies; other files see only dependencies and
+// dev-dependencies; one that may be either's sees none.
 func (c *Cargo) crates(from string) map[string]string {
 	pkgDir, pkg := c.NearestPackage(from)
 	if pkg == nil {
 		return map[string]string{}
 	}
 
-	buildScript := isCargoBuildScript(pkgDir, pkg, from)
-	cacheKey := pkgDir
-	if buildScript {
-		cacheKey += "\x00build"
+	owner := c.ownerOf(pkgDir, pkg, from)
+	if owner == OwnerUnknown {
+		return map[string]string{}
 	}
 
+	buildScript := owner == OwnerBuildScript
+	cacheKey := cargoDepsKey{pkgDir, owner}
+
 	if c.deps == nil {
-		c.deps = map[string]map[string]string{}
+		c.deps = map[cargoDepsKey]map[string]string{}
 	}
 	if cached, ok := c.deps[cacheKey]; ok {
 		return cached
 	}
 
-	wsDir, ws, hasWS := c.WorkspaceRoot(pkgDir, pkg)
+	_, ws, hasWS := c.WorkspaceRoot(pkgDir, pkg)
 	if !IsModernRustEdition(cargoPackageEdition(pkg, ws)) {
 		empty := map[string]string{}
 		c.deps[cacheKey] = empty
@@ -464,21 +457,11 @@ func (c *Cargo) crates(from string) map[string]string {
 	}
 
 	ownNames := map[string]bool{}
-	excluded := map[string]bool{}
 	if pkg.Package != nil && pkg.Package.Name != "" {
-		n := RustCrateIdent(pkg.Package.Name)
-		ownNames[n] = true
-		excluded[n] = true
+		ownNames[RustCrateIdent(pkg.Package.Name)] = true
 	}
 	if pkg.Lib != nil && pkg.Lib.Name != "" {
-		n := RustCrateIdent(pkg.Lib.Name)
-		ownNames[n] = true
-		excluded[n] = true
-	}
-	if hasWS {
-		for m := range c.workspaceMembers(wsDir, ws) {
-			excluded[m] = true
-		}
+		ownNames[RustCrateIdent(pkg.Lib.Name)] = true
 	}
 
 	patched := map[string]bool{}
@@ -486,15 +469,26 @@ func (c *Cargo) crates(from string) map[string]string {
 		if m == nil || m.Invalid {
 			return
 		}
-		for key, raw := range m.Patch["crates-io"] {
-			d := ParseCargoDep(raw)
-			if !d.OK || d.NonCratesIO {
-				patched[RustCrateIdent(key)] = true
-				if d.Pkg != "" {
-					patched[RustCrateIdent(d.Pkg)] = true
+		for source, entries := range m.Patch {
+			if !isCratesIOPatch(source) {
+				continue
+			}
+
+			for key, raw := range entries {
+				d := ParseCargoDep(raw)
+				if d.OK && !d.NonCratesIO {
+					continue
 				}
+
+				// With a package, the key is only the entry's label.
+				name := key
+				if d.Pkg != "" {
+					name = d.Pkg
+				}
+				patched[RustCrateIdent(name)] = true
 			}
 		}
+
 		for spec, raw := range m.Replace {
 			d := ParseCargoDep(raw)
 			if !d.OK || d.NonCratesIO {
@@ -580,7 +574,6 @@ func (c *Cargo) crates(from string) map[string]string {
 			exclude := nonCratesIO ||
 				!hasVersion ||
 				RustStdCrates[ident] || RustStdCrates[normCrate] ||
-				excluded[normCrate] ||
 				(!buildScript && ownNames[ident]) ||
 				patched[normCrate]
 			record(ident, crateName, exclude)

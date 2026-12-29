@@ -52,10 +52,9 @@ type CargoTarget struct {
 	Path string `toml:"path"`
 }
 
-// CargoWorkspace holds workspace members, excludes, shared package
-// fields, and shared dependencies.
+// CargoWorkspace holds workspace excludes, shared package fields, and
+// shared dependencies.
 type CargoWorkspace struct {
-	Members      []string               `toml:"members"`
 	Exclude      []string               `toml:"exclude"`
 	Package      *CargoWorkspacePackage `toml:"package"`
 	Dependencies map[string]any         `toml:"dependencies"`

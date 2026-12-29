@@ -1,11 +1,14 @@
 package enclosing
 
 import (
+	"errors"
+	"io/fs"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/ionut-t/bark/v2/internal/enclosing/manifest"
 	"github.com/ionut-t/bark/v2/internal/enclosing/sets"
 	"github.com/odvcencio/gotreesitter"
 )
@@ -492,7 +495,7 @@ func (m *rustModule) inlineName(ms scope) (string, bool) {
 	parent, _ := m.parentInlineMod(ms)
 	for name, md := range m.mods[parent] {
 		if !md.file && md.inline == ms {
-			return name, !md.dup
+			return name, len(md.earlier) == 0
 		}
 	}
 
@@ -526,6 +529,156 @@ func (r *related) rustFileModules(p string) []rustModPath {
 	r.rsModules[p] = out
 
 	return out
+}
+
+// rustScript is a build script's module tree: the files its mod items
+// lead to, and whether one of them may lead to a file that isn't known.
+type rustScript struct {
+	files  map[string]bool
+	opaque bool
+}
+
+// rustOwner tells whether the Rust file p, not itself the build script
+// script, is a module of the script or of another target of its package
+// (see manifest.NewCargo). It is unknown when it is both's, or when the
+// script's mod items don't reach it but one Bark can't follow may. Not
+// covered: a file the script's include!, a macro's mod item or a module
+// outside the repository brings in, taken for another target's; and a
+// module of the script that another target also mounts by a #[path], taken
+// for the script's.
+func (r *related) rustOwner(p, script string) manifest.CargoOwner {
+	tree := r.rustScriptModules(script)
+	switch {
+	case !tree.files[p] && tree.opaque:
+		return manifest.OwnerUnknown
+	case !tree.files[p]:
+		return manifest.OwnerTarget
+	case slices.ContainsFunc(r.rustFileModules(p), func(m rustModPath) bool { return m.root != script }):
+		return manifest.OwnerUnknown
+	}
+
+	return manifest.OwnerBuildScript
+}
+
+// rustScriptFile is a file of a build script's module tree. owns reports
+// whether its own file modules are beside it, as a crate root's, an
+// x/mod.rs's and those of a file named by #[path] are, rather than in the
+// directory named like it (a mod.rs that mod r#mod; leads to has them in
+// mod/).
+type rustScriptFile struct {
+	path string
+	owns bool
+}
+
+// rustScriptModules returns the module tree of the build script at root,
+// empty when there is no such file.
+func (r *related) rustScriptModules(root string) rustScript {
+	if t, ok := r.rsScripts[root]; ok {
+		return t
+	}
+
+	t := rustScript{files: map[string]bool{}}
+	seen := map[rustScriptFile]bool{}
+	todo := []rustScriptFile{{root, true}}
+	for len(todo) > 0 {
+		at := todo[0]
+		todo = todo[1:]
+		if seen[at] {
+			continue
+		}
+		seen[at] = true
+
+		f := r.file(at.path, false)
+		if f == nil || f.rs == nil {
+			// Missing: no script, or a module generated or left out by a
+			// #[cfg]. Otherwise its mod items can't be read.
+			if r.mayExist(at.path) {
+				t.files[at.path] = true
+				t.opaque = true
+			}
+			continue
+		}
+
+		t.files[at.path] = true
+		next, ok := f.rs.fileMods(scope{}, path.Dir(at.path), rustChildDir(at.path, at.owns))
+		t.opaque = t.opaque || !ok
+
+		for _, n := range next {
+			if n.owns {
+				todo = append(todo, n)
+				continue
+			}
+
+			// mod x; is x.rs or x/mod.rs: with both there, which isn't known.
+			mod := path.Join(rustChildDir(n.path, false), "mod.rs")
+			switch flat, nested := r.mayExist(n.path), r.mayExist(mod); {
+			case flat && nested:
+				t.opaque = true
+			case flat:
+				todo = append(todo, n)
+			case nested:
+				todo = append(todo, rustScriptFile{mod, true})
+			}
+		}
+	}
+
+	if r.rsScripts == nil {
+		r.rsScripts = map[string]rustScript{}
+	}
+	r.rsScripts[root] = t
+
+	return t
+}
+
+// mayExist reports whether the Rust file p is in the repository, or can't
+// be told not to be: a read that fails for another reason counts. It goes
+// through r.file, so a file that parses is read once.
+func (r *related) mayExist(p string) bool {
+	if r.file(p, false) != nil {
+		return true
+	}
+
+	_, err := r.read(p)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// fileMods returns the files the mod items of module ms and of the inline
+// ones in it may name, there or not: dir/x.rs for mod x; (which may be
+// dir/x/mod.rs instead), or the one a #[path] gives, relative to attrDir,
+// unless it is outside the repository. ok is false when an attribute that
+// can't be read may name another.
+func (m *rustModule) fileMods(ms scope, attrDir, dir string) (files []rustScriptFile, ok bool) {
+	ok = true
+	for name, last := range m.mods[ms] {
+		name = strings.TrimPrefix(name, "r#")
+		for _, md := range append(slices.Clone(last.earlier), last) {
+			switch {
+			case !md.file && md.pathAttr:
+				// The attribute moves the inline mod's directory.
+				ok = ok && len(m.mods[md.inline]) == 0
+
+			case !md.file:
+				sub := path.Join(dir, name)
+				inner, innerOK := m.fileMods(md.inline, sub, sub)
+				files = append(files, inner...)
+				ok = ok && innerOK
+
+			case md.pathAttr && md.path == "":
+				ok = false
+
+			case md.pathAttr:
+				file := path.Join(attrDir, md.path)
+				if _, inRepo := manifest.RelUnder(".", file); inRepo && !path.IsAbs(md.path) {
+					files = append(files, rustScriptFile{file, true})
+				}
+
+			default:
+				files = append(files, rustScriptFile{path.Join(dir, name+".rs"), false})
+			}
+		}
+	}
+
+	return files, ok
 }
 
 // rustFileSegments returns the module path p has under the crate root
@@ -569,14 +722,15 @@ func (r *related) rustModuleAt(root string, segs []string) (rustModPath, bool) {
 	for _, s := range segs {
 		md, ok := r.files[m.loc.path].rs.mods[m.loc.ms][s]
 		switch {
-		case !ok || md.dup:
+		case !ok || len(md.earlier) > 0:
 			return rustModPath{}, false
 		case !md.file:
 			m.loc.ms = md.inline
 		case md.pathAttr || m.loc.ms != (scope{}):
 			return rustModPath{}, false
 		default:
-			next, ok := r.rustModFile(rustChildDir(m.loc.path, m.loc.path == root), s)
+			owns := m.loc.path == root || path.Base(m.loc.path) == "mod.rs"
+			next, ok := r.rustModFile(rustChildDir(m.loc.path, owns), s)
 			if !ok {
 				return rustModPath{}, false
 			}
@@ -607,26 +761,28 @@ func (r *related) rustModFile(dir, name string) (string, bool) {
 }
 
 // rustChildDir returns the directory the file modules declared in the
-// module file p are in: p's own for a crate root or a mod.rs, else the
-// directory named like p beside it.
-func rustChildDir(p string, root bool) string {
-	if root || path.Base(p) == "mod.rs" {
+// module file p are in: p's own when owns is set, else the one named like
+// p beside it.
+func rustChildDir(p string, owns bool) string {
+	if owns {
 		return path.Dir(p)
 	}
 
-	return path.Join(path.Dir(p), strings.TrimSuffix(path.Base(p), ".rs"))
+	return strings.TrimSuffix(p, ".rs")
 }
 
 // rustModFileAttr reports whether an attribute of the mod item n may name
-// its file: #[path], or a #[cfg_attr] that may hold one.
-func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
+// its file: #[path], or a #[cfg_attr] that may hold one. file is the path
+// a lone #[path = "..."] gives, "" for anything else: a #[cfg_attr], two
+// attributes, or a raw string or one with an escape.
+func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) (file string, named bool) {
 	for s := n.PrevSibling(); s != nil; s = s.PrevSibling() {
 		switch s.Type(lang) {
 		case "attribute_item":
 		case "line_comment", "block_comment":
 			continue
 		default:
-			return false
+			return file, named
 		}
 
 		for _, a := range namedChildren(s) {
@@ -635,11 +791,21 @@ func rustModFileAttr(n *node, lang *gotreesitter.Language, src []byte) bool {
 			}
 
 			name := strings.TrimPrefix(a.NamedChild(0).Text(src), "r#")
-			if name == "path" || name == "cfg_attr" {
-				return true
+			if name != "path" && name != "cfg_attr" {
+				continue
+			}
+
+			if named {
+				return "", true
+			}
+			named = true
+
+			v := a.ChildByFieldName("value", lang)
+			if name == "path" && v != nil && v.Type(lang) == "string_literal" && !strings.Contains(v.Text(src), `\`) {
+				file = strings.Trim(v.Text(src), `"`)
 			}
 		}
 	}
 
-	return false
+	return file, named
 }

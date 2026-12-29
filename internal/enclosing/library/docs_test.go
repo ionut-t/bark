@@ -28,9 +28,7 @@ type testCore struct {
 
 func newTestCore(ctx context.Context, diff string, repo fakeRepo) Core {
 	c := &testCore{ctx: ctx, repo: repo, diff: diffs.ChangedFiles(diff)}
-	c.cargo = manifest.NewCargo(c.Read, func(w string, g ...string) ([]string, error) {
-		return repo.Grep(ctx, w, g...)
-	}, c.diff)
+	c.cargo = manifest.NewCargo(c.Read, nil)
 
 	return c
 }
