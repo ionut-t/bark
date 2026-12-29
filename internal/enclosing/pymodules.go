@@ -296,10 +296,12 @@ func (r *related) pyOutsideModule(c call, from *parsedFile) (string, bool) {
 
 // readPyReceiver reads the name n, the receiver of the Python method call
 // c, starts with into c.root: pkg in pkg("a").x(), pkg["a"].x() and
-// pkg.client.x(). Any other receiver, an awaited value among them, has no
-// root.
+// pkg.client.x(), awaited or not. Any other receiver has no root, nor does
+// an awaited one with a call given more than literals in it, even a
+// module's function: awaiting asyncio.wait_for(store.get(), 5) gives what
+// store.get() does.
 func (c *call) readPyReceiver(n *node, lang *gotreesitter.Language, src []byte) {
-	given := false
+	given, awaited := false, false
 
 	for n != nil {
 		switch n.Type(lang) {
@@ -307,7 +309,9 @@ func (c *call) readPyReceiver(n *node, lang *gotreesitter.Language, src []byte) 
 			c.root, c.rootCalled = n.Text(src), given
 			return
 
-		case "parenthesized_expression":
+		case "parenthesized_expression", "await":
+			awaited = awaited || n.Type(lang) == "await"
+
 			cs := namedChildren(n)
 			if len(cs) != 1 {
 				return
@@ -315,7 +319,12 @@ func (c *call) readPyReceiver(n *node, lang *gotreesitter.Language, src []byte) 
 			n = cs[0]
 
 		case "call":
-			given = given || !pyLiteralArgs(n.ChildByFieldName("arguments", lang), lang)
+			if !pyLiteralArgs(n.ChildByFieldName("arguments", lang), lang) {
+				if awaited {
+					return
+				}
+				given = true
+			}
 			n = n.ChildByFieldName("function", lang)
 
 		case "attribute":
@@ -344,8 +353,10 @@ func pyLiteralArgs(args *node, lang *gotreesitter.Language) bool {
 		if a.Type(lang) == "keyword_argument" {
 			a = a.ChildByFieldName("value", lang)
 		}
-		if a != nil && a.Type(lang) == "unary_operator" { // -1
-			a = a.ChildByFieldName("argument", lang)
+
+		a = unparen(a, lang)
+		for a != nil && a.Type(lang) == "unary_operator" { // -1, -(1)
+			a = unparen(a.ChildByFieldName("argument", lang), lang)
 		}
 
 		return a == nil || !pyLiterals[a.Type(lang)]

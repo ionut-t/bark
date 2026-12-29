@@ -160,6 +160,8 @@ func TestRelated_PythonPackageReceivers(t *testing.T) {
 		{name: "a field of a result", imports: "from ics import load", receiver: `load("a").calendar`},
 		{name: "a result of an element", imports: "from ics import events", receiver: `events["a"](x)`},
 		{name: "in parentheses", imports: "from ics import events", receiver: `(events["a"])`},
+		{name: "literal arguments in parentheses", imports: "from ics import load", receiver: `load(("a"), (-(1)), strict=(True))`},
+		{name: "an awaited result", imports: "import ics", receiver: `(await ics.connect("a"))`},
 		{name: "an instance of a class", imports: "from ics import Calendar", receiver: `Calendar(x)`},
 		{name: "an instance of a class under an alias", imports: "from ics import Calendar as cal", receiver: `cal(x)`},
 		{name: "a value given to a function", imports: "from ics import inject", receiver: `inject(x)`, want: addGuest},
@@ -168,12 +170,14 @@ func TestRelated_PythonPackageReceivers(t *testing.T) {
 		{name: "values given by a generator", imports: "from ics import inject", receiver: `inject(y for y in x)`, want: addGuest},
 		{name: "a field of a value given", imports: "from ics import inject", receiver: `inject(x).guests`, want: addGuest},
 		{name: "a value given, and called again", imports: "from ics import inject", receiver: `inject(x)("a")`, want: addGuest},
+		{name: "a value given to an awaited function", imports: "import asyncio", receiver: `(await asyncio.wait_for(x, 5))`, want: addGuest},
+		{name: "a value given to an awaited method of a class", imports: "from ics import Pool", receiver: `(await Pool(1).run(x))`, want: addGuest},
 		{name: "a function under a capitalized alias", imports: "from ics import inject as Inject", receiver: `Inject(x)`, want: addGuest},
 		{name: "a parameter named like the package", imports: "import x", receiver: `x["a"]`, want: addGuest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := tt.imports + "\n\n\ndef run(x):\n    return " + tt.receiver + ".add_guest(1)\n"
+			src := tt.imports + "\n\n\nasync def run(x):\n    return " + tt.receiver + ".add_guest(1)\n"
 			repo := fakeRepo{
 				"app/guests.py": "class Guests:\n    def add_guest(self, guest):\n        return guest\n",
 				"app/run.py":    src,
