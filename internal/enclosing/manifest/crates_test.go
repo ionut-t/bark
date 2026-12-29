@@ -756,6 +756,7 @@ slash = "1"
 git = "1"
 sparse = "1"
 adapter = "1"
+mirror = "1"
 label = "1"
 renamed = "1"
 
@@ -771,6 +772,9 @@ sparse = { path = "vendor/sparse" }
 [patch."https://example.org/crates.io-adapter.git"]
 adapter = { path = "vendor/adapter" }
 
+[patch."sparse+https://index.crates.io.git/"]
+mirror = { path = "vendor/mirror" }
+
 [patch.crates-io]
 label = { package = "renamed", path = "vendor/renamed" }
 `,
@@ -778,6 +782,7 @@ label = { package = "renamed", path = "vendor/renamed" }
 			from: "src/lib.rs",
 			want: map[string]string{
 				"adapter": "adapter",
+				"mirror":  "mirror",
 				"label":   "label",
 			},
 		},

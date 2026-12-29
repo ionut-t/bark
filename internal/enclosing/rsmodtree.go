@@ -600,7 +600,21 @@ func (r *related) rustScriptModules(root string) rustScript {
 		t.files[at.path] = true
 		next, ok := f.rs.fileMods(scope{}, path.Dir(at.path), rustChildDir(at.path, at.owns))
 		t.opaque = t.opaque || !ok
-		todo = append(todo, next...)
+
+		for _, n := range next {
+			if n.owns {
+				todo = append(todo, n)
+				continue
+			}
+
+			// mod x; is x.rs or x/mod.rs: with both there, which isn't known.
+			mod := path.Join(rustChildDir(n.path, false), "mod.rs")
+			if r.file(n.path, false) != nil && r.file(mod, false) != nil {
+				t.opaque = true
+				continue
+			}
+			todo = append(todo, n, rustScriptFile{mod, true})
+		}
 	}
 
 	if r.rsScripts == nil {
@@ -612,9 +626,10 @@ func (r *related) rustScriptModules(root string) rustScript {
 }
 
 // fileMods returns the files the mod items of module ms and of the inline
-// ones in it may name, there or not: dir/x.rs and dir/x/mod.rs for mod x;,
-// or the one a #[path] gives, relative to attrDir. ok is false when an
-// attribute that can't be read may name another.
+// ones in it may name, there or not: dir/x.rs for mod x; (which may be
+// dir/x/mod.rs instead), or the one a #[path] gives, relative to attrDir,
+// unless it is outside the repository. ok is false when an attribute that
+// can't be read may name another.
 func (m *rustModule) fileMods(ms scope, attrDir, dir string) (files []rustScriptFile, ok bool) {
 	ok = true
 	for name, last := range m.mods[ms] {
@@ -635,15 +650,13 @@ func (m *rustModule) fileMods(ms scope, attrDir, dir string) (files []rustScript
 				ok = false
 
 			case md.pathAttr:
-				if !path.IsAbs(md.path) {
-					files = append(files, rustScriptFile{path.Join(attrDir, md.path), true})
+				file := path.Join(attrDir, md.path)
+				if _, inRepo := manifest.RelUnder(".", file); inRepo && !path.IsAbs(md.path) {
+					files = append(files, rustScriptFile{file, true})
 				}
 
 			default:
-				files = append(files,
-					rustScriptFile{path.Join(dir, name+".rs"), false},
-					rustScriptFile{path.Join(dir, name, "mod.rs"), true},
-				)
+				files = append(files, rustScriptFile{path.Join(dir, name+".rs"), false})
 			}
 		}
 	}

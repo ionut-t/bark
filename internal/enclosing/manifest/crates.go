@@ -395,14 +395,15 @@ func (c *Cargo) ownerOf(pkgDir string, pkg *CargoManifest, from string) CargoOwn
 }
 
 // isCratesIOPatch reports whether a [patch] table's key names crates.io:
-// crates-io, or the URL of its git or sparse index, with the differences
-// Cargo ignores in a GitHub URL: case, a trailing slash and .git.
+// crates-io, or the URL of its git or sparse index, with or without a
+// trailing slash. The git index is on GitHub, where Cargo also ignores
+// case and .git.
 func isCratesIOPatch(key string) bool {
-	url := strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(key), "/"), ".git")
+	url := strings.TrimSuffix(key, "/")
 
 	return key == "crates-io" ||
-		url == "https://github.com/rust-lang/crates.io-index" ||
-		url == "sparse+https://index.crates.io"
+		url == "sparse+https://index.crates.io" ||
+		strings.TrimSuffix(strings.ToLower(url), ".git") == "https://github.com/rust-lang/crates.io-index"
 }
 
 // cargoReplaceCrate returns the Cargo crate name referenced by a [replace]

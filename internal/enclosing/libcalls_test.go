@@ -1123,6 +1123,21 @@ func TestLibraryCalls_RustBuildScriptModules(t *testing.T) {
 			files: fakeRepo{"build.rs": "mod tests;\n\nfn main() {}\n", "tests.rs": "mod common;\n", "tests/it.rs": "mod common;\n"},
 		},
 		{
+			name:  "a build script module both files could be",
+			path:  "helper.rs",
+			files: fakeRepo{"build.rs": "mod helper;\n\nfn main() {}\n", "helper/mod.rs": ""},
+		},
+		{
+			name: "a module of the library, beside a build script module outside the repository",
+			path: "src/helper.rs",
+			files: fakeRepo{
+				"build.rs":            "#[path = \"../shared/helper.rs\"]\nmod shared;\n\nfn main() {}\n",
+				"../shared/helper.rs": "#[cfg_attr(unix, path = \"unix.rs\")]\nmod imp;\n",
+				"src/lib.rs":          "mod helper;\n",
+			},
+			want: app,
+		},
+		{
 			name: "a module of a build script that is also a binary",
 			path: "helper.rs",
 			files: fakeRepo{
