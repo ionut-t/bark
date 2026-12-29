@@ -225,7 +225,8 @@ func (l *libraryLookup) npmInstallDir(w libraryWant) (npmTarget, bool) {
 
 // pinVersions returns the versions the lockfile nearest above the file
 // from pins name at: an npm package's, or a Python distribution's when
-// python. None without a lockfile, or for a name it doesn't pin.
+// python. None without a lockfile, or for a name it doesn't pin; "" is one
+// that can't be told (see manifest.Pins).
 func (l *libraryLookup) pinVersions(from, name string, python bool) []string {
 	var vs []string
 	l.nearestPins(from, python, []string{name}, func(_ string, ps manifest.Pins) bool {

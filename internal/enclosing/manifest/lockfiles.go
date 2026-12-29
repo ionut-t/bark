@@ -28,8 +28,10 @@ var (
 	pySeparators = regexp.MustCompile(`[-_.]+`)
 
 	// requirement is a requirements line pinned with == or ===: name, any
-	// extras, the version, and an optional environment marker.
-	requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9.+!_-]+)\s*(?:;.*)?$`)
+	// extras, the version (PEP 508 allows parentheses around it and its
+	// operator), and an optional environment marker. It doesn't cover
+	// several specifiers (==1.0,!=1.1), a wildcard (==1.*) or a URL.
+	requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:===?\s*([A-Za-z0-9.+!_-]+)|\(\s*===?\s*([A-Za-z0-9.+!_-]+)\s*\))\s*(;.*)?$`)
 
 	// requirementComment is a requirements line's trailing # comment.
 	requirementComment = regexp.MustCompile(`(?:^|\s+)#.*$`)
@@ -40,7 +42,8 @@ var (
 )
 
 // Pins maps a package name, as normalized for its ecosystem (see
-// PinName), to the versions a lockfile pins for it.
+// PinName), to the versions a lockfile pins for it. "" is a version that
+// can't be told (see RequirementsPins).
 type Pins map[string][]string
 
 // Hashes maps a package at a version, "name@version" for npm and
@@ -944,6 +947,10 @@ func PipfileLockPins(src []byte, ps Pins, hs Hashes) {
 
 // RequirementsPins reads a requirements.txt's == pins, and their
 // --hash options (pip-compile --generate-hashes), on continued lines too.
+// A pin with an environment marker applies only to some environments, and
+// which one the reader's is isn't known: its version is recorded as "",
+// without its hashes, so that the name doesn't look pinned at just the
+// version another line or file gives it.
 func RequirementsPins(src []byte, ps Pins, hs Hashes) {
 	joined := strings.ReplaceAll(strings.ReplaceAll(string(src), "\r\n", "\n"), "\\\n", "")
 	for line := range strings.SplitSeq(joined, "\n") {
@@ -956,9 +963,17 @@ func RequirementsPins(src []byte, ps Pins, hs Hashes) {
 			spec = spec[:loc[0]]
 		}
 		if m := requirement.FindStringSubmatch(strings.TrimSpace(spec)); m != nil {
-			ps.Add(PinName(m[1], true), m[2])
+			name, version, marker := PinName(m[1], true), m[2]+m[3], m[4]
+			if marker != "" {
+				if !slices.Contains(ps[name], "") {
+					ps[name] = append(ps[name], "")
+				}
+				continue
+			}
+
+			ps.Add(name, version)
 			for _, h := range requirementHashes(line) {
-				hs.Add(PinName(m[1], true)+"=="+m[2], h)
+				hs.Add(name+"=="+version, h)
 			}
 		}
 	}
