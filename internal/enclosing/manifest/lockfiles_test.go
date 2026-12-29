@@ -293,3 +293,50 @@ func TestTOMLLockPins(t *testing.T) {
 		})
 	}
 }
+
+// Which marked line applies depends on the environment, so its version is
+// recorded as unknown (""), next to any that an unmarked line pins.
+func TestRequirementsPins_Markers(t *testing.T) {
+	hash := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+
+	for name, tt := range map[string]struct {
+		src    string
+		pins   Pins
+		hashes Hashes
+	}{
+		"a version per platform": {
+			src:    "pkg==1.0 ; sys_platform == \"linux\"\npkg==2.0 ; sys_platform == \"win32\"\n",
+			pins:   Pins{"pkg": {""}},
+			hashes: Hashes{},
+		},
+		"one marked line, no spaces, with extras": {
+			src:    "Pkg[extra]==1.0;python_version>='3.9'\n",
+			pins:   Pins{"pkg": {""}},
+			hashes: Hashes{},
+		},
+		"a marked line's hashes": {
+			src:    "pkg==1.0 ; sys_platform == \"linux\" \\\n    --hash=" + hash("a") + "\nother==3.0 \\\n    --hash=" + hash("b") + "\n",
+			pins:   Pins{"pkg": {""}, "other": {"3.0"}},
+			hashes: Hashes{"other==3.0": {hash("b")}},
+		},
+		"an unmarked line too": {
+			src:    "pkg==1.0\npkg==2.0 ; sys_platform == \"win32\"\n",
+			pins:   Pins{"pkg": {"1.0", ""}},
+			hashes: Hashes{},
+		},
+		"a marker in a comment": {
+			src:    "pkg==1.0  # ; sys_platform == \"linux\"\n",
+			pins:   Pins{"pkg": {"1.0"}},
+			hashes: Hashes{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ps, hs := Pins{}, Hashes{}
+
+			RequirementsPins([]byte(tt.src), ps, hs)
+
+			assert.Equal(t, tt.pins, ps)
+			assert.Equal(t, tt.hashes, hs)
+		})
+	}
+}

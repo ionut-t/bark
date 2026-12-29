@@ -389,8 +389,9 @@ func validPyModule(module string) ([]string, bool) {
 // -stubs suffix. A guess, as the name a module is installed by isn't
 // known before it is: one that installs another module costs an install,
 // and its files aren't read for module. A distribution pinned at more
-// than one version is left out, and so is one the lockfile doesn't take
-// from a package index; one without a sha256 hash is listed without one.
+// than one version, or at one that can't be told, is left out, and so is one
+// the lockfile doesn't take from a package index; one without a sha256 hash
+// is listed without one.
 func (l *libraryLookup) pyDistributions(from, module string) []string {
 	parts := strings.Split(module, ".")
 	for _, p := range parts {

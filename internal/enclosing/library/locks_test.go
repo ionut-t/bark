@@ -96,12 +96,12 @@ func TestLockPins(t *testing.T) {
 		{
 			name: "requirements.txt", file: "requirements.txt",
 			src:  "# pinned\nrequests==2.31.0 \\\n    --hash=sha256:x\nuvicorn[standard]==0.23.0 ; python_version >= \"3.8\"\nflask>=2\n-r other.txt\n",
-			want: manifest.Pins{"requests": {"2.31.0"}, "uvicorn": {"0.23.0"}},
+			want: manifest.Pins{"requests": {"2.31.0"}, "uvicorn": {""}},
 		},
 		{
 			name: "requirements.txt, tab-indented options and split lines", file: "requirements.txt",
 			src:  "requests==2.31.0 \\\n\t--hash=sha256:x\nidna==3.6\t--hash=sha256:y\nclick==8.1.\\\n7\nhttpx==0.27.0 ; python_version >= \"3.9\"\t--hash=sha256:z\nattrs==23.2.0\t-C --build-option=foo\n",
-			want: manifest.Pins{"requests": {"2.31.0"}, "idna": {"3.6"}, "click": {"8.1.7"}, "httpx": {"0.27.0"}, "attrs": {"23.2.0"}},
+			want: manifest.Pins{"requests": {"2.31.0"}, "idna": {"3.6"}, "click": {"8.1.7"}, "httpx": {""}, "attrs": {"23.2.0"}},
 		},
 	}
 	for _, tt := range tests {

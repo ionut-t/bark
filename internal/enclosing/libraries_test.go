@@ -748,6 +748,20 @@ func TestLibraryPackages(t *testing.T) {
 			want:  []string{"pypi sentry-arroyo==2.28.0"},
 		},
 		{
+			name: "a requirements file pinning it under a marker", path: "app/run.py",
+			code: "from arroyo import Topic\n\n\ndef run():\n    Topic(\"t\")\n", line: "Topic(",
+			files: map[string]string{"requirements.txt": "sentry-arroyo==2.28.0 ; sys_platform == \"linux\"\n", "app/__init__.py": ""},
+		},
+		{
+			name: "requirements files pinning it with and without a marker", path: "app/run.py",
+			code: "from arroyo import Topic\n\n\ndef run():\n    Topic(\"t\")\n", line: "Topic(",
+			files: map[string]string{
+				"requirements.txt":     "sentry-arroyo==2.28.0 ; sys_platform == \"linux\"\n",
+				"requirements-dev.txt": "sentry-arroyo==2.29.0\n",
+				"app/__init__.py":      "",
+			},
+		},
+		{
 			name: "a subproject package-lock.json emits dir=<subproject>", path: "apps/web/src/run.ts",
 			code: "import { z } from \"zod\";\n\nz.string();\n", line: "z.string()",
 			files: map[string]string{
