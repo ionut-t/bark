@@ -542,9 +542,10 @@ type rustScript struct {
 // script, is a module of the script or of another target of its package
 // (see manifest.NewCargo). It is unknown when it is both's, or when the
 // script's mod items don't reach it but one Bark can't follow may. Not
-// covered: a file the script's include! or a macro's mod item brings in,
-// taken for another target's; and a module of the script that another
-// target also mounts by a #[path], taken for the script's.
+// covered: a file the script's include!, a macro's mod item or a module
+// outside the repository brings in, taken for another target's; and a
+// module of the script that another target also mounts by a #[path], taken
+// for the script's.
 func (r *related) rustOwner(p, script string) manifest.CargoOwner {
 	tree := r.rustScriptModules(script)
 	switch {
@@ -590,7 +591,7 @@ func (r *related) rustScriptModules(root string) rustScript {
 		if f == nil || f.rs == nil {
 			// Missing: no script, or a module generated or left out by a
 			// #[cfg]. Otherwise its mod items can't be read.
-			if _, err := r.read(at.path); !errors.Is(err, fs.ErrNotExist) {
+			if r.mayExist(at.path) {
 				t.files[at.path] = true
 				t.opaque = true
 			}
@@ -608,8 +609,8 @@ func (r *related) rustScriptModules(root string) rustScript {
 			}
 
 			// mod x; is x.rs or x/mod.rs: with both there, which isn't known.
-			mod := path.Join(rustChildDir(n.path, false), "mod.rs")
-			if r.file(n.path, false) != nil && r.file(mod, false) != nil {
+			mod := path.Join(strings.TrimSuffix(n.path, ".rs"), "mod.rs")
+			if r.mayExist(n.path) && r.mayExist(mod) {
 				t.opaque = true
 				continue
 			}
@@ -623,6 +624,17 @@ func (r *related) rustScriptModules(root string) rustScript {
 	r.rsScripts[root] = t
 
 	return t
+}
+
+// mayExist reports whether the file p is in the repository, or can't be
+// told not to be: a read that fails for another reason counts.
+func (r *related) mayExist(p string) bool {
+	if r.files[p] != nil {
+		return true
+	}
+
+	_, err := r.read(p)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // fileMods returns the files the mod items of module ms and of the inline
