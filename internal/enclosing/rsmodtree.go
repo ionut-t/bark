@@ -561,9 +561,10 @@ func (r *related) rustOwner(p, script string) manifest.CargoOwner {
 }
 
 // rustScriptFile is a file of a build script's module tree. owns reports
-// whether its own file modules are beside it, as a crate root's, a
-// mod.rs's and those of a file named by #[path] are, rather than in the
-// directory named like it.
+// whether its own file modules are beside it, as a crate root's, an
+// x/mod.rs's and those of a file named by #[path] are, rather than in the
+// directory named like it (a mod.rs that mod r#mod; leads to has them in
+// mod/).
 type rustScriptFile struct {
 	path string
 	owns bool
@@ -609,12 +610,15 @@ func (r *related) rustScriptModules(root string) rustScript {
 			}
 
 			// mod x; is x.rs or x/mod.rs: with both there, which isn't known.
-			mod := path.Join(strings.TrimSuffix(n.path, ".rs"), "mod.rs")
-			if r.mayExist(n.path) && r.mayExist(mod) {
+			mod := path.Join(rustChildDir(n.path, false), "mod.rs")
+			switch flat, nested := r.mayExist(n.path), r.mayExist(mod); {
+			case flat && nested:
 				t.opaque = true
-				continue
+			case flat:
+				todo = append(todo, n)
+			case nested:
+				todo = append(todo, rustScriptFile{mod, true})
 			}
-			todo = append(todo, n, rustScriptFile{mod, true})
 		}
 	}
 
@@ -626,10 +630,11 @@ func (r *related) rustScriptModules(root string) rustScript {
 	return t
 }
 
-// mayExist reports whether the file p is in the repository, or can't be
-// told not to be: a read that fails for another reason counts.
+// mayExist reports whether the Rust file p is in the repository, or can't
+// be told not to be: a read that fails for another reason counts. It goes
+// through r.file, so a file that parses is read once.
 func (r *related) mayExist(p string) bool {
-	if r.files[p] != nil {
+	if r.file(p, false) != nil {
 		return true
 	}
 
@@ -724,7 +729,8 @@ func (r *related) rustModuleAt(root string, segs []string) (rustModPath, bool) {
 		case md.pathAttr || m.loc.ms != (scope{}):
 			return rustModPath{}, false
 		default:
-			next, ok := r.rustModFile(rustChildDir(m.loc.path, m.loc.path == root), s)
+			owns := m.loc.path == root || path.Base(m.loc.path) == "mod.rs"
+			next, ok := r.rustModFile(rustChildDir(m.loc.path, owns), s)
 			if !ok {
 				return rustModPath{}, false
 			}
@@ -755,15 +761,14 @@ func (r *related) rustModFile(dir, name string) (string, bool) {
 }
 
 // rustChildDir returns the directory the file modules declared in the
-// module file p are in: p's own when owns is set (a crate root, or a file
-// named by #[path]) or p is a mod.rs, else the directory named like p
-// beside it.
+// module file p are in: p's own when owns is set, else the one named like
+// p beside it.
 func rustChildDir(p string, owns bool) string {
-	if owns || path.Base(p) == "mod.rs" {
+	if owns {
 		return path.Dir(p)
 	}
 
-	return path.Join(path.Dir(p), strings.TrimSuffix(path.Base(p), ".rs"))
+	return strings.TrimSuffix(p, ".rs")
 }
 
 // rustModFileAttr reports whether an attribute of the mod item n may name
