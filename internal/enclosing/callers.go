@@ -740,9 +740,10 @@ func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) 
 // d because an import from outside the repository binds c's name, or its
 // qualifier's first name, there: a TypeScript import of a package (see
 // tsPackageImport), or a Python one of a module not found in the
-// repository (see pyOutsideModule) that d's path isn't under. A TypeScript
-// call on what the package's own function returns can: the function may have
-// been given a value of the repository's, as in inject(Store).load().
+// repository (see pyOutsideModule) that d's path isn't under. A call
+// on what the package's own function returns can: the function may have been
+// given a value of the repository's, as in inject(Store).load(). In Python,
+// a class, or a function given only literals, is left out of that.
 func (r *related) packageImport(c call, f *parsedFile, d decl) bool {
 	if f.py != nil {
 		module, ok := r.pyOutsideModule(c, f)

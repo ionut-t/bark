@@ -2,6 +2,7 @@ package enclosing
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/odvcencio/gotreesitter"
@@ -266,14 +267,17 @@ func pyModuleBases(from, module string) []string {
 // pyOutsideModule returns the module an import binds c's name, or its
 // qualifier's first name, to, when that module isn't found in the
 // repository: a library's, or one under a root resolvePyModule doesn't
-// search. Only a declaration under that module's path can be c then.
+// search. Only a declaration under that module's path can be c then. A
+// method of what an imported function returns isn't the module's when the
+// function may return a value it was given: inject(Store).load(), but not
+// di.inject(Store).load(), which is taken for the module's.
 func (r *related) pyOutsideModule(c call, from *parsedFile) (string, bool) {
 	if from.py == nil {
 		return "", false
 	}
 	name := c.name
 	if c.qualifier != "" {
-		name, _, _ = strings.Cut(c.qualifier, ".")
+		name = c.firstName()
 	}
 	imp, ok := from.py.Imported(name)
 	if c.line > 0 {
@@ -282,11 +286,75 @@ func (r *related) pyOutsideModule(c call, from *parsedFile) (string, bool) {
 	switch {
 	case !ok, strings.HasPrefix(imp.Module, "."), c.qualifier == "" && imp.Name == "":
 		return "", false // not imported, relative, or a module called
+	case c.rootCalled && !pyClassName(imp.Name):
+		return "", false // may be a value the function was given
 	case r.resolvePyModule(from.path, imp.Module) != "":
 		return "", false // resolveImport follows it
 	}
 	return imp.Module, true
 }
+
+// readPyReceiver reads the name n, the receiver of the Python method call
+// c, starts with into c.root: pkg in pkg("a").x(), pkg["a"].x() and
+// pkg.client.x(). Any other receiver, an awaited value among them, has no
+// root.
+func (c *call) readPyReceiver(n *node, lang *gotreesitter.Language, src []byte) {
+	given := false
+
+	for n != nil {
+		switch n.Type(lang) {
+		case "identifier":
+			c.root, c.rootCalled = n.Text(src), given
+			return
+
+		case "parenthesized_expression":
+			cs := namedChildren(n)
+			if len(cs) != 1 {
+				return
+			}
+			n = cs[0]
+
+		case "call":
+			given = given || !pyLiteralArgs(n.ChildByFieldName("arguments", lang), lang)
+			n = n.ChildByFieldName("function", lang)
+
+		case "attribute":
+			given = false
+			n = n.ChildByFieldName("object", lang)
+
+		case "subscript":
+			given = false
+			n = n.ChildByFieldName("value", lang)
+
+		default:
+			return
+		}
+	}
+}
+
+// pyLiteralArgs reports whether args, a Python call's arguments, are only
+// strings, numbers, booleans and None, if any: no value of the repository's
+// is given to the function. A list or dict counts as one that may be.
+func pyLiteralArgs(args *node, lang *gotreesitter.Language) bool {
+	if args == nil || args.Type(lang) != "argument_list" {
+		return false // f(x for x in y)
+	}
+
+	return !slices.ContainsFunc(namedChildren(args), func(a *node) bool {
+		if a.Type(lang) == "keyword_argument" {
+			a = a.ChildByFieldName("value", lang)
+		}
+		if a != nil && a.Type(lang) == "unary_operator" { // -1
+			a = a.ChildByFieldName("argument", lang)
+		}
+
+		return a == nil || !pyLiterals[a.Type(lang)]
+	})
+}
+
+// pyLiterals are the nodes of Python's literals of builtin, immutable
+// types.
+var pyLiterals = sets.Of("string", "concatenated_string", "integer", "float", "true", "false", "none")
 
 // underPyModule reports whether the file p may hold module, or be below
 // it: some directory of p's, or p itself, is the module's path.

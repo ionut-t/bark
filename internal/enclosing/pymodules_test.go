@@ -142,6 +142,52 @@ func TestRelated_PythonThirdPartyImport(t *testing.T) {
 	assert.Empty(t, labels(got), "somepkg's Thing isn't app's")
 }
 
+// A method called on what a package's value holds or returns is the
+// package's, not any method of the name in the repository, unless a
+// package's function may be returning a repository value it was given.
+func TestRelated_PythonPackageReceivers(t *testing.T) {
+	addGuest := []string{"app/guests.py:2-3 definition of add_guest"}
+	tests := []struct {
+		name, imports, receiver string
+		want                    []string
+	}{
+		{name: "a function's result", imports: "import ics", receiver: `ics("a")`},
+		{name: "an element", imports: "import ics", receiver: `ics["a"]`},
+		{name: "an element by a variable", imports: "from ics import events", receiver: `events[x]`},
+		{name: "literal arguments of each kind", imports: "from ics import load", receiver: `load("a" "b", 1, 2.5, -1, None, strict=True, lazy=False)`},
+		{name: "no arguments", imports: "from ics import load", receiver: `load()`},
+		{name: "a comment in the arguments", imports: "from ics import load", receiver: "load(  # first\n        \"a\")"},
+		{name: "a field of a result", imports: "from ics import load", receiver: `load("a").calendar`},
+		{name: "a result of an element", imports: "from ics import events", receiver: `events["a"](x)`},
+		{name: "in parentheses", imports: "from ics import events", receiver: `(events["a"])`},
+		{name: "an instance of a class", imports: "from ics import Calendar", receiver: `Calendar(x)`},
+		{name: "an instance of a class under an alias", imports: "from ics import Calendar as cal", receiver: `cal(x)`},
+		{name: "a value given to a function", imports: "from ics import inject", receiver: `inject(x)`, want: addGuest},
+		{name: "a value given by keyword", imports: "from ics import inject", receiver: `inject("a", cls=x)`, want: addGuest},
+		{name: "values given unpacked", imports: "from ics import inject", receiver: `inject(*x)`, want: addGuest},
+		{name: "values given by a generator", imports: "from ics import inject", receiver: `inject(y for y in x)`, want: addGuest},
+		{name: "a field of a value given", imports: "from ics import inject", receiver: `inject(x).guests`, want: addGuest},
+		{name: "a value given, and called again", imports: "from ics import inject", receiver: `inject(x)("a")`, want: addGuest},
+		{name: "a function under a capitalized alias", imports: "from ics import inject as Inject", receiver: `Inject(x)`, want: addGuest},
+		{name: "a parameter named like the package", imports: "import x", receiver: `x["a"]`, want: addGuest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := tt.imports + "\n\n\ndef run(x):\n    return " + tt.receiver + ".add_guest(1)\n"
+			repo := fakeRepo{
+				"app/guests.py": "class Guests:\n    def add_guest(self, guest):\n        return guest\n",
+				"app/run.py":    src,
+			}
+			first := lineOf(t, src, "    return")
+			last := lineOf(t, src, ".add_guest")
+
+			got := findRelated(t, repo, addDiff(repo, "app/run.py", first, last), RelatedOptions{})
+
+			assert.Equal(t, tt.want, labels(got))
+		})
+	}
+}
+
 func TestPyModuleBases(t *testing.T) {
 	tests := []struct {
 		from, module string
