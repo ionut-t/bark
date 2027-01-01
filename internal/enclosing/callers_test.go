@@ -574,34 +574,71 @@ func TestCallers_RustUnnamedImplMethods(t *testing.T) {
 // A path through a generic parameter isn't one through the module of its
 // name.
 func TestCallers_RustGenericParameterNamedLikeAModule(t *testing.T) {
-	repo := fakeRepo{
-		"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
-		"src/lib.rs":    "mod app;\nmod source;\n",
-		"src/source.rs": "pub fn load() -> u8 {\n    1\n}\n",
-		"src/app.rs":    "use crate::source;\n\nfn generic<source: Other>() -> u8 {\n    source::load()\n}\n\nfn module() -> u8 {\n    source::load()\n}\n",
-	}
-
-	assertCallers(t, repo, "src/source.rs", "    1", []string{"module calls load"}, []string{"generic calls load"})
-}
-
-// A function nested in another is called only there, also when that one is
-// a method.
-func TestCallers_RustNestedFunction(t *testing.T) {
-	for _, outer := range []string{"fn outer()", "impl Keymap {\nfn outer()"} {
-		t.Run(outer, func(t *testing.T) {
-			alpha := outer + " -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n    helper()\n}\n"
-			if strings.HasPrefix(outer, "impl") {
-				alpha += "}\n"
+	for edition, use := range map[string]string{"2015": "use source;", "2021": "use crate::source;"} {
+		t.Run(edition, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"" + edition + "\"\n",
+				"src/lib.rs":    "mod app;\nmod source;\n",
+				"src/source.rs": "pub fn load() -> u8 {\n    1\n}\n",
+				"src/app.rs":    use + "\n\nfn generic<source: Other>() -> u8 {\n    source::load()\n}\n\nfn module() -> u8 {\n    source::load()\n}\n",
 			}
 
+			assertCallers(t, repo, "src/source.rs", "    1", []string{"module calls load"}, []string{"generic calls load"})
+		})
+	}
+}
+
+// A function nested in another is called only in the block that declares
+// it, also when the outer one is a method.
+func TestCallers_RustNestedFunction(t *testing.T) {
+	// Far enough from the change for the call to be shown on its own.
+	far := strings.Repeat("    let _ = 0;\n", 40)
+	outer := "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    helper()\n}\n"
+
+	tests := []struct {
+		name    string
+		alpha   string
+		want    []string
+		without []string
+	}{
+		{
+			name:    "in a function",
+			alpha:   outer,
+			want:    []string{"outer calls helper"},
+			without: []string{"elsewhere calls helper"},
+		},
+		{
+			name:    "in a method",
+			alpha:   "impl Keymap {\n" + outer + "}\n",
+			want:    []string{"outer calls helper"},
+			without: []string{"elsewhere calls helper"},
+		},
+		{
+			name:    "in a sibling block",
+			alpha:   "fn outer() -> u8 {\n    {\n        fn helper() -> u8 {\n        1\n        }\n    }\n\n" + far + "    helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "in a module nested in the function",
+			alpha:   "fn outer() -> u8 {\n    mod inner {\n        fn helper() -> u8 {\n        1\n        }\n    }\n\n" + far + "    helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by an inner block's",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        fn helper() -> u8 {\n            2\n        }\n        helper()\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
 				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
 				"src/lib.rs":   "mod alpha;\nmod app;\n",
-				"src/alpha.rs": alpha,
+				"src/alpha.rs": tt.alpha,
 				"src/app.rs":   "fn elsewhere() -> u8 {\n    helper()\n}\n",
 			}
 
-			assertCallers(t, repo, "src/alpha.rs", "        1", nil, []string{"elsewhere calls helper"})
+			assertCallers(t, repo, "src/alpha.rs", "        1", tt.want, tt.without)
 		})
 	}
 }

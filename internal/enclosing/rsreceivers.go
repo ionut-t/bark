@@ -357,16 +357,41 @@ func (d decl) inRustImpl() bool {
 	return d.impl != pos{}
 }
 
-// rustNestedElsewhere reports whether d is a Rust function nested in
-// another's body, which line n of f is outside: nothing there can call it.
-func (r *related) rustNestedElsewhere(d decl, f *parsedFile, n int) bool {
-	df := r.files[d.path]
-	if !d.callable || d.inRustImpl() || d.trait != "" || df == nil {
+// rustBlockOf returns the block the Rust function item n is nested in, the
+// only place that can call it: none for a function outside every block, and
+// for an impl's or a trait's, called through its type.
+func rustBlockOf(n *node, lang *gotreesitter.Language) scope {
+	if rustAssociated(n, lang) {
+		return scope{}
+	}
+
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type(lang) == "block" {
+			return scopeOf(p)
+		}
+	}
+
+	return scope{}
+}
+
+// rustNestedReached reports whether the Rust call c in f can reach d, a
+// function nested in a block: it is in that block and, when bare, in d's
+// inline module, and in no inner block that declares a function of the
+// name there too.
+func (f *parsedFile) rustNestedReached(c call, d decl) bool {
+	p := pos{c.line, c.col}
+	if f.path != d.path || !d.block.contains(p) {
 		return false
 	}
 
-	outer, ok := df.innermost(d.start, func(o decl) bool { return o.callable && o.encloses(d) })
-	return ok && (f.path != d.path || n < outer.start || n > outer.end)
+	if c.qualifier != "" {
+		return c.path
+	}
+
+	mod := f.rs.enclosingInlineMod(p)
+	return f.rs.enclosingInlineMod(d.at) == mod && !slices.ContainsFunc(f.decls, func(o decl) bool {
+		return o.name == d.name && o.block.contains(p) && o.block.inside(d.block) && f.rs.enclosingInlineMod(o.at) == mod
+	})
 }
 
 // rustTraitOf returns the trait whose body declares the Rust function
@@ -498,10 +523,11 @@ func rustValueType(v, impl *node, lang *gotreesitter.Language, src []byte) (rust
 }
 
 // rustGeneric reports whether name, written at n, is a generic type
-// parameter of an item around n: a function, an impl, a struct... An inline
-// module doesn't see those of the items around it.
+// parameter of the item n is in: a function, an impl, a struct... An item
+// doesn't see those of the items around it, unless it is an impl's or a
+// trait's own.
 func rustGeneric(n *node, name string, lang *gotreesitter.Language, src []byte) bool {
-	for p := n.Parent(); p != nil && p.Type(lang) != "mod_item"; p = p.Parent() {
+	for p := n.Parent(); p != nil; p = p.Parent() {
 		for _, tp := range namedChildren(p.ChildByFieldName("type_parameters", lang)) {
 			if tp.Type(lang) != "type_parameter" {
 				continue
@@ -510,6 +536,10 @@ func rustGeneric(n *node, name string, lang *gotreesitter.Language, src []byte) 
 			if tn := tp.ChildByFieldName("name", lang); tn != nil && tn.Text(src) == name {
 				return true
 			}
+		}
+
+		if strings.HasSuffix(p.Type(lang), "_item") && !rustAssociated(p, lang) {
+			return false
 		}
 	}
 
@@ -569,7 +599,14 @@ func rustTakesSelf(n *node, lang *gotreesitter.Language) bool {
 // rustCallees keeps of cands, the repository's declarations of the name
 // of c, a Rust call in from, those c can call (see the top of this file).
 func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
-	cands = slices.DeleteFunc(cands, func(d decl) bool { return r.rustNestedElsewhere(d, from, c.line) })
+	cands = slices.DeleteFunc(cands, func(d decl) bool { return d.block != scope{} && !from.rustNestedReached(c, d) })
+	if c.qualifier == "" {
+		// A nested function hides the module's of its name.
+		nested := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool { return d.block == scope{} })
+		if len(nested) > 0 {
+			return nested
+		}
+	}
 
 	method := func(d decl) bool { return d.callable && (d.inRustImpl() || d.trait != "") }
 	switch {

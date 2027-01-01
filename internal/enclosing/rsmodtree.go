@@ -59,19 +59,8 @@ type rustModPath struct {
 // rustModuleFn reports whether d is a Rust function a path can name: one
 // at the root of its file or of an inline mod, not in an impl, a trait or
 // a function's body.
-func (r *related) rustModuleFn(d decl) bool {
-	if !d.callable || d.inRustImpl() || d.trait != "" {
-		return false
-	}
-
-	if d.topLevel {
-		return true
-	}
-
-	df := r.files[d.path]
-	return df != nil && df.rs != nil && !slices.ContainsFunc(df.decls, func(o decl) bool {
-		return (o.callable || o.isType) && o.encloses(d)
-	})
+func (d decl) rustModuleFn() bool {
+	return d.callable && !d.inRustImpl() && d.trait == "" && d.block == scope{}
 }
 
 // rustPathReaches reports, for c, a Rust call in f of d's name or of a
@@ -81,11 +70,15 @@ func (r *related) rustModuleFn(d decl) bool {
 // parameter, doesn't reach d; nor does a method or a struct literal, which
 // a free function's name can't be.
 func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo bool) {
+	if c.generic {
+		return false, true
+	}
+
 	if f.rs == nil || !r.cargoLookup().AllowsStdRoot(f.path) {
 		return false, false // edition 2015: crate-relative paths
 	}
 
-	if c.generic || c.structLit || (c.qualifier != "" && !c.path) {
+	if c.structLit || (c.qualifier != "" && !c.path) {
 		return false, true
 	}
 

@@ -516,7 +516,7 @@ func (r *related) reaches(f *parsedFile, n int, d decl, aliases []string) bool {
 		return false
 
 	case f.rs != nil:
-		return r.rustModuleFn(d) && slices.ContainsFunc(f.rustCallsOf(n, append([]string{d.name}, aliases...)...), func(c call) bool {
+		return d.rustModuleFn() && slices.ContainsFunc(f.rustCallsOf(n, append([]string{d.name}, aliases...)...), func(c call) bool {
 			reaches, _ := r.rustPathReaches(f, c, d)
 			return reaches
 		})
@@ -675,14 +675,14 @@ func closeness(d, p string) int {
 // parameter, a local, the name bound twice) is another value. A Rust call
 // (of d's name or a use alias of it) is another function's when it is a
 // method call, a library's, or when where it leads can be told and isn't
-// d (see rustPathReaches), as is any call outside the function d is nested
-// in (see rustNestedElsewhere).
+// d (see rustPathReaches), or, for a nested d, when it is out of d's reach
+// (see rustNestedReached).
 func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) bool {
-	if f.rs != nil && r.rustNestedElsewhere(d, f, n) {
-		return true
+	if f.rs != nil && d.block != (scope{}) {
+		return !slices.ContainsFunc(f.rustCallsOf(n, d.name), func(c call) bool { return f.rustNestedReached(c, d) })
 	}
 
-	if f.rs != nil && r.rustModuleFn(d) {
+	if f.rs != nil && d.rustModuleFn() {
 		seen := false
 		for _, c := range f.rustCallsOf(n, append([]string{d.name}, aliases...)...) {
 			seen = true

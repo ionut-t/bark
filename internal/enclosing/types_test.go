@@ -403,6 +403,17 @@ func TestRelated_RustAssociatedTypes(t *testing.T) {
 			want: []string{keyDef},
 		},
 		{
+			name: "an import in a function inside a generic function",
+			code: "fn outer<Key>() {\n    fn inner() {\n        use crate::key::Key;\n\n        let _: Option<Key> = None;\n    }\n}\n",
+			line: "let _",
+			want: []string{keyDef},
+		},
+		{
+			name: "a generic parameter of the trait around the function",
+			code: "pub trait Run<Key> {\n    fn run(k: Key);\n}\n",
+			line: "fn run",
+		},
+		{
 			name: "a module path beside a generic parameter of the name",
 			code: "pub fn run<Key: Other>(k: crate::key::Key) {}\n",
 			line: "pub fn run",

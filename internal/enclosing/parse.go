@@ -208,6 +208,9 @@ type decl struct {
 	qualifiedOwner, traitImpl bool
 	ownerRoot                 string
 	selfMode                  string
+	// block is the block a nested Rust function is declared in (see
+	// rustBlockOf).
+	block scope
 	// rustItem is a Rust type's item (struct_item, trait_item...), and
 	// associated reports an associated type of a trait or impl (type Key
 	// = u8;), which a bare name never names. receiver reports a Rust
@@ -552,6 +555,7 @@ func parse(p string, src []byte) *parsedFile {
 						d.trait = rustTraitOf(n, lang, src)
 						d.receiver = rustTakesSelf(n, lang)
 						d.impl, d.ownerRoot, d.traitImpl = rustImpl(n, lang, src)
+						d.block = rustBlockOf(n, lang)
 					}
 
 					if d.inRustImpl() {
@@ -987,7 +991,7 @@ func wordBounds(fam string) (start, end string) {
 // import badge as status_badge.
 func (r *related) importAliases(f *parsedFile, d decl) []string {
 	if f.rs != nil {
-		return f.rustAliases(r, d)
+		return f.rustAliases(d)
 	}
 
 	if !d.topLevel || d.owner != "" || f.path == d.path {
@@ -1024,8 +1028,8 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 // something of d's name under another name (use crate::alpha::render as
 // draw), for the Rust function d. Where each leads is left to
 // rustPathReaches.
-func (f *parsedFile) rustAliases(r *related, d decl) []string {
-	if !r.rustModuleFn(d) {
+func (f *parsedFile) rustAliases(d decl) []string {
+	if !d.rustModuleFn() {
 		return nil
 	}
 
