@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.48.3](https://github.com/ionut-t/bark/compare/v2.48.2...v2.48.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **check:** check open threads on a clean review ([#453](https://github.com/ionut-t/bark/issues/453)) ([edf437d](https://github.com/ionut-t/bark/commit/edf437d1be56f501297bb24f9c3109244d0d5595))
+* **check:** include dismissed findings in review verdict revision ([#451](https://github.com/ionut-t/bark/issues/451)) ([898d834](https://github.com/ionut-t/bark/commit/898d834c5206113dfab7090de20038fb5ba100ca))
+* **enclosing:** decode Python TOML lockfiles ([#460](https://github.com/ionut-t/bark/issues/460)) ([479fcb4](https://github.com/ionut-t/bark/commit/479fcb4a69ade582f67fc48152b1d82e596046ca))
+* **enclosing:** decode TypeScript module paths ([#455](https://github.com/ionut-t/bark/issues/455)) ([fb6f13f](https://github.com/ionut-t/bark/commit/fb6f13f9c8715c8ab32e0b0dbeafe9f3ccafaccb))
+* **enclosing:** leave out calls on package results ([#463](https://github.com/ionut-t/bark/issues/463)) ([2d1e7aa](https://github.com/ionut-t/bark/commit/2d1e7aa2e2a444fe422e0fa82066cedf9123d4e4))
+* **enclosing:** leave out calls on unknown import fields ([#457](https://github.com/ionut-t/bark/issues/457)) ([ed3238c](https://github.com/ionut-t/bark/commit/ed3238c43822b08a26f53387ff231ab71477be24))
+* **enclosing:** leave out Rust associated types ([#465](https://github.com/ionut-t/bark/issues/465)) ([344e03c](https://github.com/ionut-t/bark/commit/344e03c0a52a17ab66093eee8f065de17ae365de))
+* **enclosing:** list only index Python packages ([#461](https://github.com/ionut-t/bark/issues/461)) ([5d0fffa](https://github.com/ionut-t/bark/commit/5d0fffa85ac2dea2862a40180eda5becefa3fbb5))
+* **enclosing:** match Node builtins by full specifier ([#454](https://github.com/ionut-t/bark/issues/454)) ([b7ff5ad](https://github.com/ionut-t/bark/commit/b7ff5ade532399bf23b24b1db3813f015c197028))
+* **enclosing:** reject trailing ordered JSON input ([#456](https://github.com/ionut-t/bark/issues/456)) ([fff81ad](https://github.com/ionut-t/bark/commit/fff81ad098239731f68fab7cb60e833d8ec60658))
+* **enclosing:** resolve Cargo crates by source and target ([#464](https://github.com/ionut-t/bark/issues/464)) ([ddae309](https://github.com/ionut-t/bark/commit/ddae3093dc26fec3f1220820c9e2b90ef4f94e53))
+* **enclosing:** resolve undeclared workspace imports ([#452](https://github.com/ionut-t/bark/issues/452)) ([cd4cbc0](https://github.com/ionut-t/bark/commit/cd4cbc055fe201c1e5b0566d6615d3d1aeaa6baf))
+* **enclosing:** treat marked requirements as unknown ([#462](https://github.com/ionut-t/bark/issues/462)) ([279e976](https://github.com/ionut-t/bark/commit/279e9766e65ba7cdb1767bd19161b7255e5489f1))
+* **enclosing:** type JavaScript class fields ([#459](https://github.com/ionut-t/bark/issues/459)) ([e9c1824](https://github.com/ionut-t/bark/commit/e9c18240f55802b795357e077688d2be1e309c11))
+* **enclosing:** type TypeScript private fields ([#458](https://github.com/ionut-t/bark/issues/458)) ([c274a11](https://github.com/ionut-t/bark/commit/c274a11164053f20833ab33aef944be62aa0a7c5))
+* **tui:** store normal mode edits in actions workflow editor ([#449](https://github.com/ionut-t/bark/issues/449)) ([958977f](https://github.com/ionut-t/bark/commit/958977f3891f19604285061b8c7599194e6f5502))
+
 ## [2.48.2](https://github.com/ionut-t/bark/compare/v2.48.1...v2.48.2) (2026-12-27)
 
 
