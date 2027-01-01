@@ -44,8 +44,6 @@ impl Shell {
 		// naming is how many other files name Shell: past maxGrepFiles,
 		// telling the type takes a wider search.
 		naming int
-		// subset asserts want is among the pieces, not all of them.
-		subset bool
 		line   string // the changed line, if not the one calling send(b
 		want   []string
 	}{
@@ -185,10 +183,7 @@ impl Shell {
 			name:  "a type name an associated type has too",
 			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
 			other: "pub trait Schema {\n    type Shell;\n}\n\nimpl Schema for u8 {\n    type Shell = u8;\n}\n",
-			// Type lookup shows the impl's associated type as a definition
-			// of Shell too, a bug of its own: only send counts here.
-			subset: true,
-			want:   []string{sendDef},
+			want:  []string{shellDef, sendDef},
 		},
 		{
 			name:   "a type named in more files than a search keeps",
@@ -225,12 +220,10 @@ impl Shell {
 		{
 			name: "a type through a generic parameter",
 			code: "pub fn run<T: Source>(s: T::Shell) {\n    s.send(b\"a\");\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name: "an associated type through Self",
 			code: "impl Source for u8 {\n    fn run(s: Self::Shell) {\n        s.send(b\"a\");\n    }\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name:  "a constructor returning a name its file binds to another type",
@@ -338,11 +331,6 @@ impl Shell {
 			line := lineOf(t, tt.code, cmp.Or(tt.line, "send(b"))
 
 			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
-
-			if tt.subset {
-				assert.Subset(t, labels(got), tt.want)
-				return
-			}
 
 			assert.Equal(t, tt.want, labels(got))
 		})

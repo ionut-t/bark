@@ -104,7 +104,7 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 	case famRust:
 		switch t {
 		case "type_identifier":
-			if !isDeclName(n, lang, "struct_item", "enum_item", "trait_item", "type_item", "union_item") {
+			if !isDeclName(n, lang, "struct_item", "enum_item", "trait_item", "type_item", "union_item", "associated_type", "type_binding") {
 				add(call{name: n.Text(src), kind: refType})
 			}
 			return true
@@ -210,6 +210,12 @@ func typeQualifier(c call) (call, bool) {
 	if !isName(q) || !capitalized(q) {
 		return call{}, false
 	}
+
+	// Self::Key::new(): Key is an associated type, not the type of its name.
+	if path, ok := strings.CutSuffix(strings.TrimSuffix(c.qualifier, q), "::"); ok && path != "" && rustThroughType(path) {
+		return call{}, false
+	}
+
 	return call{name: q, kind: refType}, true
 }
 

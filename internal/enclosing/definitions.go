@@ -59,6 +59,12 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		return nil
 	}
 
+	if from.rs != nil && c.qualifier != "" && rustThroughType(c.qualifier) {
+		// Self::Key, T::Key, Color::Key: an associated type or a variant.
+		// Whose it is isn't known, and no other type is meant.
+		cands = slices.DeleteFunc(cands, func(d decl) bool { return d.isType })
+	}
+
 	if from.rs != nil && c.kind == refCall && !c.structLit {
 		cands = r.rustCallees(c, from, cands)
 	}
@@ -158,7 +164,8 @@ func (r *related) declsNamed(c call, from *parsedFile, keep func(path string) bo
 }
 
 // declsIn returns the declarations of c's name, of the kind c names, in the
-// files of paths that keep picks.
+// files of paths that keep picks. A Rust associated type isn't one: only a
+// path through a type names it.
 func (r *related) declsIn(c call, paths []string, keep func(path string) bool) []decl {
 	var cands []decl
 	for _, p := range paths {
@@ -172,7 +179,7 @@ func (r *related) declsIn(c call, paths []string, keep func(path string) bool) [
 		}
 
 		for _, d := range f.decls {
-			if d.name == c.name && (c.kind != refType || d.isType) {
+			if d.name == c.name && !d.associated && (c.kind != refType || d.isType) {
 				cands = append(cands, d)
 			}
 		}

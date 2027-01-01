@@ -730,8 +730,7 @@ func (r *related) rustOne(f *parsedFile, name string, kinds []string) bool {
 // rustTypeDecls returns the repository's declarations of Rust types named
 // name, associated types aside.
 func (r *related) rustTypeDecls(f *parsedFile, name string) []decl {
-	ds := r.declsIn(call{name: name, kind: refType}, r.rustTypeFiles(f, name), func(string) bool { return true })
-	return slices.DeleteFunc(ds, func(d decl) bool { return d.associated })
+	return r.declsIn(call{name: name, kind: refType}, r.rustTypeFiles(f, name), func(string) bool { return true })
 }
 
 // rustReceiverType returns the name of the repository type of the
@@ -936,6 +935,14 @@ func rustModulePath(segs []string) bool {
 	}
 
 	return true
+}
+
+// rustThroughType reports whether the Rust path qualifier q ends in a type
+// (Self, T, <T as Schema>), not a module, as rustModulePath tells them: a
+// path through it names an item of that type.
+func rustThroughType(q string) bool {
+	last := lastSegment(q)
+	return !syntax.IsIdent(last) || !rustModulePath([]string{last})
 }
 
 // rustTypeFiles returns the Rust files that name typ, parsed. A type of
