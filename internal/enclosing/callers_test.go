@@ -664,6 +664,16 @@ func TestCallers_RustNestedFunction(t *testing.T) {
 			without: []string{"outer calls helper"},
 		},
 		{
+			name:  "in an if let guard's own value",
+			alpha: "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    match pick() {\n        _ if let Some(helper) = wrap(helper()) => 1,\n        _ => 0,\n    }\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
+			name:  "in the arm after an if let guard of its name",
+			alpha: "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    match pick() {\n        _ if let Some(helper) = pick() => 1,\n        Some(_) => helper(),\n        _ => 0,\n    }\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
 			name:  "beside a braced struct of its name",
 			alpha: "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        struct helper {}\n        helper()\n    }\n}\n",
 			want:  []string{"outer calls helper"},
