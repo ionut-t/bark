@@ -552,6 +552,25 @@ func TestCallers_RustBareCallsInTheModule(t *testing.T) {
 	assert.NotContains(t, strings.Join(got, "\n"), "shadowed")
 }
 
+// A method of an impl whose type has no name to go by (a generic, a
+// primitive) isn't the free function of its name beside it: that one's
+// callers aren't the method's.
+func TestCallers_RustUnnamedImplMethods(t *testing.T) {
+	for _, impl := range []string{"impl<T> Bind for T", "impl Bind for u16"} {
+		t.Run(impl, func(t *testing.T) {
+			repo := fakeRepo{
+				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"src/lib.rs":   "mod alpha;\nmod app;\n",
+				"src/alpha.rs": "pub fn bind() -> u8 {\n    2\n}\n\n" + impl + " {\n    fn bind(&self) -> u8 {\n        1\n    }\n}\n",
+				"src/app.rs":   "fn caller() -> u8 {\n    crate::alpha::bind()\n}\n",
+			}
+
+			assertCallers(t, repo, "src/alpha.rs", "    2", []string{"caller calls bind"}, nil)
+			assertCallers(t, repo, "src/alpha.rs", "        1", nil, []string{"caller calls bind"})
+		})
+	}
+}
+
 // A struct literal of a free function's name isn't its call.
 func TestCallers_RustStructLiteralIsNotACall(t *testing.T) {
 	repo := fakeRepo{

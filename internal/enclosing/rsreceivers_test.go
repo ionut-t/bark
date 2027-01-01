@@ -161,7 +161,6 @@ impl Shell {
 		{
 			name: "a generic parameter named like the type",
 			code: "pub fn run<Shell>(s: &Shell) {\n    s.send(b\"a\");\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name: "a type a glob may bring",
@@ -388,6 +387,20 @@ impl Bind for u8 {}
 			code: "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
 			line: "bind()",
 			want: []string{freeDef},
+		},
+		{
+			name:  "a bare call beside a blanket impl",
+			code:  "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
+			other: "impl<T> Bind for T {\n    fn bind(&self) {}\n}\n",
+			line:  "bind()",
+			want:  []string{freeDef},
+		},
+		{
+			name:  "a bare call beside an impl for a primitive",
+			code:  "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
+			other: "impl Bind for u16 {\n    fn bind(&self) {}\n}\n",
+			line:  "bind()",
+			want:  []string{freeDef},
 		},
 		{
 			name: "a super path",

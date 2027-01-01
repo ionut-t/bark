@@ -17,6 +17,10 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 		return nil
 	}
 
+	if c.generic {
+		return nil
+	}
+
 	if !isName(c.name) {
 		return nil // one letter: too common to search for
 	}
@@ -60,7 +64,7 @@ func (r *related) definitions(c call, from *parsedFile) []decl {
 	}
 
 	if from.rs != nil && c.qualifier != "" && rustThroughType(c.qualifier) {
-		// Self::Key, T::Key, Color::Key: an associated type or a variant.
+		// Self::Key, Color::Key: an associated type or a variant.
 		// Whose it is isn't known, and no other type is meant.
 		cands = slices.DeleteFunc(cands, func(d decl) bool { return d.isType })
 	}

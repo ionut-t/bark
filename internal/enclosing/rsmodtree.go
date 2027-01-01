@@ -60,7 +60,7 @@ type rustModPath struct {
 // at the root of its file or of an inline mod, not in an impl, a trait or
 // a function's body.
 func (r *related) rustModuleFn(d decl) bool {
-	if !d.callable || d.owner != "" || d.trait != "" {
+	if !d.callable || d.inRustImpl() || d.trait != "" {
 		return false
 	}
 

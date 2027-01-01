@@ -362,6 +362,47 @@ func TestRelated_RustAssociatedTypes(t *testing.T) {
 			line: "::build",
 		},
 		{
+			name: "through a lowercase generic parameter",
+			code: "pub fn run<source: Other>(k: source::Key) {}\n",
+			line: "pub fn run",
+		},
+		{
+			name: "through a lowercase generic parameter of the impl",
+			code: "impl<source: Other> Other for Vec<source> {\n    fn run(k: source::Key) {}\n}\n",
+			line: "fn run",
+		},
+		{
+			name: "through a lowercase generic parameter of a struct",
+			code: "pub struct Run<source: Other> {\n    k: source::Key,\n}\n",
+			line: "k: source",
+		},
+		{
+			name: "a struct literal through a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    let _ = source::Key { id: 1 };\n}\n",
+			line: "let _",
+		},
+		{
+			name: "a call through a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    source::Key::build();\n}\n",
+			line: "::build",
+		},
+		{
+			name: "a function of a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    source::load();\n}\n",
+			line: "::load",
+		},
+		{
+			name: "a call on a generic parameter of the name",
+			code: "pub fn run<Key: Other>() {\n    Key::build();\n}\n",
+			line: "::build",
+		},
+		{
+			name: "a module path beside a generic parameter of the name",
+			code: "pub fn run<Key: Other>(k: crate::key::Key) {}\n",
+			line: "pub fn run",
+			want: []string{keyDef},
+		},
+		{
 			name: "a binding in a bound",
 			code: "pub fn run(k: impl Other<Key = u32>) {}\n",
 			line: "pub fn run",
@@ -375,7 +416,7 @@ func TestRelated_RustAssociatedTypes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := fakeRepo{
-				"src/key.rs":    "pub struct Key {\n    pub id: u32,\n}\n\npub type Alias = u32;\n",
+				"src/key.rs":    "pub struct Key {\n    pub id: u32,\n}\n\npub type Alias = u32;\n\npub fn load() {}\n",
 				"src/schema.rs": schema,
 				"src/run.rs":    tt.code,
 			}

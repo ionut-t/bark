@@ -104,12 +104,14 @@ func typeRef(fam string, n *node, lang *gotreesitter.Language, src []byte, add f
 	case famRust:
 		switch t {
 		case "type_identifier":
-			if !isDeclName(n, lang, "struct_item", "enum_item", "trait_item", "type_item", "union_item", "associated_type", "type_binding") {
+			if !rustGeneric(n, n.Text(src), lang, src) && !isDeclName(n, lang, "struct_item", "enum_item", "trait_item", "type_item", "union_item", "associated_type", "type_binding") {
 				add(call{name: n.Text(src), kind: refType})
 			}
 			return true
 		case "scoped_type_identifier":
-			addQualified(n.ChildByFieldName("path", lang), n.ChildByFieldName("name", lang), src, add)
+			if !rustGenericPath(n, lang, src) {
+				addQualified(n.ChildByFieldName("path", lang), n.ChildByFieldName("name", lang), src, add)
+			}
 			return true
 		}
 	case famPython:
@@ -203,7 +205,7 @@ func typeRefs(fam string, n *node, lang *gotreesitter.Language, src []byte) []ca
 // typeQualifier returns the type a call is made on, if its qualifier looks
 // like one: Project in Project.model_validate(...) or Foo::new().
 func typeQualifier(c call) (call, bool) {
-	if c.qualifier == "" || c.kind != refCall {
+	if c.qualifier == "" || c.kind != refCall || c.generic {
 		return call{}, false
 	}
 	q := lastSegment(c.qualifier)
