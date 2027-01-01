@@ -332,7 +332,10 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	case "struct_item":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(ms, sc, pos{}, name.Text(src), true, true)
+				// struct S {} has no constructor to call, unlike S(u8).
+				body := n.ChildByFieldName("body", lang)
+				braced := body != nil && body.Type(lang) == "field_declaration_list"
+				rs.addShadow(ms, sc, pos{}, name.Text(src), true, !braced)
 			}
 		}
 
@@ -430,6 +433,8 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				body = p.ChildByFieldName("consequence", lang)
 			case "while_expression":
 				body = p.ChildByFieldName("body", lang)
+			case "match_pattern":
+				body = f.parent(p) // a guard's: to the end of the arm
 			}
 			if body != nil {
 				// Start after the let_condition so later && operands in a
@@ -443,14 +448,32 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		}
 
 	case "match_arm":
-		if pat := n.ChildByFieldName("pattern", lang); pat != nil {
+		if pat := rustArmPattern(n, lang); pat != nil {
 			sc := scopeOf(n)
-			from := endPos(pat)
+			from := endPos(pat) // before the guard, which sees its names
 			for _, name := range rustPatternNames(pat, lang, src) {
 				rs.addShadow(ms, sc, from, name, false, true)
 			}
 		}
 	}
+}
+
+// rustArmPattern returns the pattern of the match arm n without its guard,
+// which the grammar keeps in one node with it. The pattern may be an
+// unnamed node (_), so the first named child could be the guard.
+func rustArmPattern(n *node, lang *gotreesitter.Language) *node {
+	pat := n.ChildByFieldName("pattern", lang)
+	if pat == nil {
+		return nil
+	}
+
+	for i := 0; i < pat.ChildCount(); i++ {
+		if c := pat.Child(i); !c.IsExtra() {
+			return c
+		}
+	}
+
+	return nil
 }
 
 // rustEnclosingItemScope returns the scope of the innermost item around n
@@ -612,7 +635,7 @@ func rustPatternNames(n *node, lang *gotreesitter.Language, src []byte) []string
 		out = append(out, rustPatternNames(n.ChildByFieldName("name", lang), lang, src)...)
 		out = append(out, rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src)...)
 		return out
-	case "match_pattern", "tuple_pattern", "mut_pattern", "ref_pattern", "reference_pattern", "slice_pattern", "or_pattern", "parenthesized_expression":
+	case "tuple_pattern", "mut_pattern", "ref_pattern", "reference_pattern", "slice_pattern", "or_pattern", "parenthesized_expression":
 		var out []string
 		for i := 0; i < n.NamedChildCount(); i++ {
 			if c := n.NamedChild(i); !c.IsExtra() {

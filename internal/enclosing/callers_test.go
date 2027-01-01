@@ -654,6 +654,26 @@ func TestCallers_RustNestedFunction(t *testing.T) {
 			without: []string{"outer calls helper"},
 		},
 		{
+			name:    "hidden by a match arm's pattern in its guard",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    match pick() {\n        helper if helper() == 1 => 1,\n        _ => 0,\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by an if let guard",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    match pick() {\n        _ if let Some(helper) = pick() => helper(),\n        _ => 0,\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:  "beside a braced struct of its name",
+			alpha: "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        struct helper {}\n        helper()\n    }\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by a tuple struct of an inner block",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        struct helper(u8);\n        helper(1);\n    }\n    0\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
 			name:    "hidden by a use in an inner block",
 			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        use crate::app::helper;\n        helper()\n    }\n}\n",
 			without: []string{"outer calls helper"},
@@ -705,7 +725,7 @@ func TestCallers_RustNestedFunction(t *testing.T) {
 				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
 				"src/lib.rs":   "mod alpha;\nmod app;\n",
 				"src/alpha.rs": tt.alpha,
-				"src/app.rs":   "fn elsewhere() -> u8 {\n    helper()\n}\n",
+				"src/app.rs":   "pub fn helper() -> u8 {\n    2\n}\n\nfn elsewhere() -> u8 {\n    helper()\n}\n",
 			}
 
 			assertCallers(t, repo, "src/alpha.rs", "        1", tt.want, tt.without)
