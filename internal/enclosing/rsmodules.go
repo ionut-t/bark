@@ -60,6 +60,7 @@ type rustShadow struct {
 	from      pos   // zero means whole scope
 	isTypeMod bool
 	isValue   bool
+	inline    scope // an inline mod's own scope
 }
 
 // rustModule holds the use declarations, globs, local/item shadows, and
@@ -285,6 +286,12 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 			if name := n.ChildByFieldName("name", lang); name != nil {
 				rs.addShadow(ms, sc, pos{}, name.Text(src), true, false)
 
+				// mod _ {}, in a file being written, has no shadow.
+				ss := rs.shadows[name.Text(src)]
+				if t == "mod_item" && n.ChildByFieldName("body", lang) != nil && len(ss) > 0 {
+					ss[len(ss)-1].inline = scopeOf(n)
+				}
+
 				if t == "mod_item" && sc == ms {
 					md := rustMod{file: n.ChildByFieldName("body", lang) == nil}
 					md.path, md.pathAttr = rustModFileAttr(n, lang, src)
@@ -325,7 +332,10 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 	case "struct_item":
 		if sc, ok := itemScope(); ok {
 			if name := n.ChildByFieldName("name", lang); name != nil {
-				rs.addShadow(ms, sc, pos{}, name.Text(src), true, true)
+				// struct S {} has no constructor to call, unlike S(u8).
+				body := n.ChildByFieldName("body", lang)
+				braced := body != nil && body.Type(lang) == "field_declaration_list"
+				rs.addShadow(ms, sc, pos{}, name.Text(src), true, !braced)
 			}
 		}
 
@@ -423,6 +433,8 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 				body = p.ChildByFieldName("consequence", lang)
 			case "while_expression":
 				body = p.ChildByFieldName("body", lang)
+			case "match_pattern":
+				body = f.parent(p) // a guard's: to the end of the arm
 			}
 			if body != nil {
 				// Start after the let_condition so later && operands in a
@@ -436,14 +448,32 @@ func readRustNode(f *parsedFile, n *node, t string, lang *gotreesitter.Language,
 		}
 
 	case "match_arm":
-		if pat := n.ChildByFieldName("pattern", lang); pat != nil {
+		if pat := rustArmPattern(n, lang); pat != nil {
 			sc := scopeOf(n)
-			from := endPos(pat)
+			from := endPos(pat) // before the guard, which sees its names
 			for _, name := range rustPatternNames(pat, lang, src) {
 				rs.addShadow(ms, sc, from, name, false, true)
 			}
 		}
 	}
+}
+
+// rustArmPattern returns the pattern of the match arm n without its guard,
+// which the grammar keeps in one node with it. The pattern may be an
+// unnamed node (_), so the first named child could be the guard.
+func rustArmPattern(n *node, lang *gotreesitter.Language) *node {
+	pat := n.ChildByFieldName("pattern", lang)
+	if pat == nil {
+		return nil
+	}
+
+	for i := 0; i < pat.ChildCount(); i++ {
+		if c := pat.Child(i); !c.IsExtra() {
+			return c
+		}
+	}
+
+	return nil
 }
 
 // rustEnclosingItemScope returns the scope of the innermost item around n
@@ -605,7 +635,7 @@ func rustPatternNames(n *node, lang *gotreesitter.Language, src []byte) []string
 		out = append(out, rustPatternNames(n.ChildByFieldName("name", lang), lang, src)...)
 		out = append(out, rustPatternNames(n.ChildByFieldName("pattern", lang), lang, src)...)
 		return out
-	case "match_pattern", "tuple_pattern", "mut_pattern", "ref_pattern", "reference_pattern", "slice_pattern", "or_pattern", "parenthesized_expression":
+	case "tuple_pattern", "mut_pattern", "ref_pattern", "reference_pattern", "slice_pattern", "or_pattern", "parenthesized_expression":
 		var out []string
 		for i := 0; i < n.NamedChildCount(); i++ {
 			if c := n.NamedChild(i); !c.IsExtra() {
@@ -826,6 +856,74 @@ func (m *rustModule) hasModRootTypeMod(ms scope, name string) bool {
 		}
 	}
 	return false
+}
+
+// hidden reports whether an item or local of module ms hides, at p, the
+// name that the items of scope sc declare: one of a scope nested in sc, or
+// a let of sc itself. A let is taken to hide it in function items nested
+// after it too, which can't see it: a call there is left out.
+func (m *rustModule) hidden(ms scope, name string, p pos, sc scope, wantValue bool) bool {
+	return slices.ContainsFunc(m.shadows[name], func(s rustShadow) bool {
+		if s.modScope != ms || (wantValue && !s.isValue) || (!wantValue && !s.isTypeMod) || !rustScopeContains(s.scope, p) {
+			return false
+		}
+
+		if s.from != (pos{}) {
+			return s.from.atOrBefore(p) && rustScopeEncloses(sc, s.scope)
+		}
+
+		return rustScopeStrictlyInside(s.scope, sc)
+	})
+}
+
+// rebound is hidden, counting the use declarations of scopes nested in sc
+// too: those of the name, and any glob, which may bring it.
+func (m *rustModule) rebound(ms scope, name string, p pos, sc scope, wantValue bool) bool {
+	nearer := func(modScope, s scope) bool {
+		return modScope == ms && s.contains(p) && rustScopeStrictlyInside(s, sc)
+	}
+
+	return m.hidden(ms, name, p, sc, wantValue) ||
+		slices.ContainsFunc(m.uses[name], func(u rustUse) bool { return nearer(u.modScope, u.scope) }) ||
+		slices.ContainsFunc(m.globs, func(g rustGlob) bool { return nearer(g.modScope, g.scope) })
+}
+
+// pathLeadsTo reports whether segs, the module part of a path written at
+// p, leads to the inline module want through self, super and inline
+// modules. One through a use or from the crate root isn't followed.
+func (m *rustModule) pathLeadsTo(p pos, segs []string, want scope) bool {
+	ms := m.enclosingInlineMod(p)
+	if segs[0] != "self" && segs[0] != "super" {
+		return slices.ContainsFunc(m.shadows[segs[0]], func(s rustShadow) bool {
+			return s.modScope == ms && s.inline != (scope{}) && rustScopeContains(s.scope, p) &&
+				!m.rebound(ms, segs[0], p, s.scope, false) && m.modPathIs(s.inline, segs[1:], want)
+		})
+	}
+
+	if segs[0] == "self" {
+		segs = segs[1:]
+	}
+	for len(segs) > 0 && segs[0] == "super" {
+		parent, ok := m.parentInlineMod(ms)
+		if !ok {
+			return false
+		}
+		ms, segs = parent, segs[1:]
+	}
+
+	return m.modPathIs(ms, segs, want)
+}
+
+// modPathIs reports whether segs, names of inline modules each declared
+// at the root of the one before, lead from module ms to want.
+func (m *rustModule) modPathIs(ms scope, segs []string, want scope) bool {
+	if len(segs) == 0 {
+		return ms == want
+	}
+
+	return slices.ContainsFunc(m.shadows[segs[0]], func(s rustShadow) bool {
+		return s.modScope == ms && s.scope == ms && s.inline != (scope{}) && m.modPathIs(s.inline, segs[1:], want)
+	})
 }
 
 const (

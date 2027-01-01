@@ -294,6 +294,155 @@ func TestRelated_RustTypes(t *testing.T) {
 	}, relatedTo(t, repo, "src/app.rs", "p.members.len()"))
 }
 
+// A bare type name never names an associated type, and a path through a
+// type names nothing else (#364).
+func TestRelated_RustAssociatedTypes(t *testing.T) {
+	const keyDef = "src/key.rs:1-3 definition of Key"
+	const schema = "pub trait Schema {\n    type Key;\n}\n\nimpl Schema for u8 {\n    type Key = u32;\n}\n"
+
+	tests := []struct {
+		name string
+		code string
+		line string
+		want []string
+	}{
+		{
+			name: "an imported name",
+			code: "use crate::key::Key;\n\npub fn run(k: &Key) {}\n",
+			line: "pub fn run",
+			want: []string{keyDef},
+		},
+		{
+			name: "a module path",
+			code: "pub fn run(k: &crate::key::Key) {}\n",
+			line: "pub fn run",
+			want: []string{keyDef},
+		},
+		{
+			name: "a struct literal",
+			code: "use crate::key::Key;\n\npub fn run() {\n    let _ = Key { id: 1 };\n}\n",
+			line: "let _",
+			want: []string{keyDef},
+		},
+		{
+			name: "a call on the type",
+			code: "use crate::key::Key;\n\npub fn run() {\n    Key::build();\n}\n",
+			line: "Key::build",
+			want: []string{keyDef},
+		},
+		{
+			name: "a module-level alias",
+			code: "pub fn run(a: crate::key::Alias) {}\n",
+			line: "pub fn run",
+			want: []string{"src/key.rs:5-5 definition of Alias"},
+		},
+		{
+			name: "through a qualified trait",
+			code: "pub fn run(k: <u8 as crate::other::Other>::Key) {}\n",
+			line: "pub fn run",
+		},
+		{
+			name: "a struct literal through Self",
+			code: "impl Other for u8 {\n    fn run() {\n        let _ = Self::Key { id: 1 };\n    }\n}\n",
+			line: "let _",
+		},
+		{
+			name: "a tuple struct call through a generic parameter",
+			code: "pub fn run<T: Other>() {\n    T::Key(1);\n}\n",
+			line: "T::Key",
+		},
+		{
+			name: "a call through Self",
+			code: "impl Other for u8 {\n    fn run() {\n        Self::Key::build();\n    }\n}\n",
+			line: "Self::Key",
+		},
+		{
+			name: "a call through a qualified trait",
+			code: "pub fn run() {\n    <u8 as Other>::Key::build();\n}\n",
+			line: "::build",
+		},
+		{
+			name: "through a lowercase generic parameter",
+			code: "pub fn run<source: Other>(k: source::Key) {}\n",
+			line: "pub fn run",
+		},
+		{
+			name: "through a lowercase generic parameter of the impl",
+			code: "impl<source: Other> Other for Vec<source> {\n    fn run(k: source::Key) {}\n}\n",
+			line: "fn run",
+		},
+		{
+			name: "through a lowercase generic parameter of a struct",
+			code: "pub struct Run<source: Other> {\n    k: source::Key,\n}\n",
+			line: "k: source",
+		},
+		{
+			name: "a struct literal through a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    let _ = source::Key { id: 1 };\n}\n",
+			line: "let _",
+		},
+		{
+			name: "a call through a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    source::Key::build();\n}\n",
+			line: "::build",
+		},
+		{
+			name: "a function of a lowercase generic parameter",
+			code: "pub fn run<source: Other>() {\n    source::load();\n}\n",
+			line: "::load",
+		},
+		{
+			name: "a call on a generic parameter of the name",
+			code: "pub fn run<Key: Other>() {\n    Key::build();\n}\n",
+			line: "::build",
+		},
+		{
+			name: "an import in a module inside a generic function",
+			code: "fn outer<Key>() {\n    mod inner {\n        use crate::key::Key;\n\n        fn run(k: Key) {}\n    }\n}\n",
+			line: "fn run",
+			want: []string{keyDef},
+		},
+		{
+			name: "an import in a function inside a generic function",
+			code: "fn outer<Key>() {\n    fn inner() {\n        use crate::key::Key;\n\n        let _: Option<Key> = None;\n    }\n}\n",
+			line: "let _",
+			want: []string{keyDef},
+		},
+		{
+			name: "a generic parameter of the trait around the function",
+			code: "pub trait Run<Key> {\n    fn run(k: Key);\n}\n",
+			line: "fn run",
+		},
+		{
+			name: "a module path beside a generic parameter of the name",
+			code: "pub fn run<Key: Other>(k: crate::key::Key) {}\n",
+			line: "pub fn run",
+			want: []string{keyDef},
+		},
+		{
+			name: "a binding in a bound",
+			code: "pub fn run(k: impl Other<Key = u32>) {}\n",
+			line: "pub fn run",
+		},
+		{
+			name: "its declaration in a trait",
+			code: "pub trait Local {\n    type Key;\n}\n",
+			line: "type Key",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := fakeRepo{
+				"src/key.rs":    "pub struct Key {\n    pub id: u32,\n}\n\npub type Alias = u32;\n\npub fn load() {}\n",
+				"src/schema.rs": schema,
+				"src/run.rs":    tt.code,
+			}
+
+			assert.ElementsMatch(t, tt.want, relatedTo(t, repo, "src/run.rs", tt.line))
+		})
+	}
+}
+
 // A name is capitalised by its first letter, whatever its script: Éclair
 // is, école isn't.
 func TestCapitalisedNames(t *testing.T) {

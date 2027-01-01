@@ -1351,7 +1351,7 @@ func (f *parsedFile) declaresType(name string) bool {
 // must be one, so the unknown leaves it out.
 func (r *related) otherReceiver(f *parsedFile, n int, d decl) bool {
 	if f.spec.family == famRust {
-		return d.owner != "" && f.otherRustReceiver(n, d)
+		return d.inRustImpl() && f.otherRustReceiver(n, d)
 	}
 
 	topLevelFunc := (f.spec.family == famJS || f.spec.family == famPython) && d.owner == "" && d.topLevel

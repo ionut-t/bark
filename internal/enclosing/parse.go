@@ -198,7 +198,8 @@ type decl struct {
 	// it nor its supers declare: a base that can't be read (a mixin call),
 	// a TypeScript abstract class, a Python class with __getattr__.
 	incomplete bool
-	// impl is where a Rust method's impl block starts, qualifiedOwner
+	// impl is where a Rust method's impl block starts, also when its type
+	// has no name to be owner (T in impl<T> Tr for T, u8), qualifiedOwner
 	// whether its type is a path (impl other::Popup): another module's
 	// type of owner's name, ownerRoot that path's first segment, and
 	// traitImpl whether it implements a trait. selfMode is how it takes
@@ -207,6 +208,9 @@ type decl struct {
 	qualifiedOwner, traitImpl bool
 	ownerRoot                 string
 	selfMode                  string
+	// block is the block a nested Rust function is declared in (see
+	// rustBlockOf).
+	block scope
 	// rustItem is a Rust type's item (struct_item, trait_item...), and
 	// associated reports an associated type of a trait or impl (type Key
 	// = u8;), which a bare name never names. receiver reports a Rust
@@ -249,6 +253,9 @@ type call struct {
 	// structLit reports a Rust struct_expression (Name { ... }), resolved
 	// in the type namespace rather than the value namespace.
 	structLit bool
+	// generic reports a Rust path that starts with a generic type
+	// parameter (T::load): what it names isn't known.
+	generic bool
 	// chain is a Rust method call's receiver when it is a chain of names
 	// joined by dots (self.ctx.tools), read from the syntax tree, so
 	// spaces, comments and line breaks in it don't matter. It is empty for
@@ -547,10 +554,11 @@ func parse(p string, src []byte) *parsedFile {
 					if sp.family == famRust {
 						d.trait = rustTraitOf(n, lang, src)
 						d.receiver = rustTakesSelf(n, lang)
+						d.impl, d.ownerRoot, d.traitImpl = rustImpl(n, lang, src)
+						d.block = rustBlockOf(n, lang)
 					}
 
-					if sp.family == famRust && d.owner != "" {
-						d.impl, d.ownerRoot, d.traitImpl = rustImpl(n, lang, src)
+					if d.inRustImpl() {
 						d.qualifiedOwner = d.ownerRoot != ""
 						d.selfMode = rustSelfMode(n, lang)
 						d.returns = rustReturns(n, d.owner, lang, src)
@@ -652,6 +660,9 @@ func parse(p string, src []byte) *parsedFile {
 			if c, ok := readCall(fn, lang, src); ok && (!strings.HasPrefix(t, "jsx_") || isComponent(c)) {
 				if sp.family == famRust && t == "struct_expression" {
 					c.structLit = true
+				}
+				if sp.family == famRust && c.path {
+					c.generic = rustGenericPath(fn, lang, src)
 				}
 				if sp.family == famRust && fn.Type(lang) == "field_expression" {
 					c.chain = rustFieldChain(fn.ChildByFieldName("value", lang), lang, src)
@@ -980,7 +991,7 @@ func wordBounds(fam string) (start, end string) {
 // import badge as status_badge.
 func (r *related) importAliases(f *parsedFile, d decl) []string {
 	if f.rs != nil {
-		return f.rustAliases(r, d)
+		return f.rustAliases(d)
 	}
 
 	if !d.topLevel || d.owner != "" || f.path == d.path {
@@ -1017,8 +1028,8 @@ func (r *related) importAliases(f *parsedFile, d decl) []string {
 // something of d's name under another name (use crate::alpha::render as
 // draw), for the Rust function d. Where each leads is left to
 // rustPathReaches.
-func (f *parsedFile) rustAliases(r *related, d decl) []string {
-	if !r.rustModuleFn(d) {
+func (f *parsedFile) rustAliases(d decl) []string {
+	if !d.rustModuleFn() {
 		return nil
 	}
 

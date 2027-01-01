@@ -44,8 +44,6 @@ impl Shell {
 		// naming is how many other files name Shell: past maxGrepFiles,
 		// telling the type takes a wider search.
 		naming int
-		// subset asserts want is among the pieces, not all of them.
-		subset bool
 		line   string // the changed line, if not the one calling send(b
 		want   []string
 	}{
@@ -163,7 +161,6 @@ impl Shell {
 		{
 			name: "a generic parameter named like the type",
 			code: "pub fn run<Shell>(s: &Shell) {\n    s.send(b\"a\");\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name: "a type a glob may bring",
@@ -185,10 +182,7 @@ impl Shell {
 			name:  "a type name an associated type has too",
 			code:  "use crate::shell::Shell;\n\npub fn run(s: &Shell) {\n    s.send(b\"a\");\n}\n",
 			other: "pub trait Schema {\n    type Shell;\n}\n\nimpl Schema for u8 {\n    type Shell = u8;\n}\n",
-			// Type lookup shows the impl's associated type as a definition
-			// of Shell too, a bug of its own: only send counts here.
-			subset: true,
-			want:   []string{sendDef},
+			want:  []string{shellDef, sendDef},
 		},
 		{
 			name:   "a type named in more files than a search keeps",
@@ -225,12 +219,10 @@ impl Shell {
 		{
 			name: "a type through a generic parameter",
 			code: "pub fn run<T: Source>(s: T::Shell) {\n    s.send(b\"a\");\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name: "an associated type through Self",
 			code: "impl Source for u8 {\n    fn run(s: Self::Shell) {\n        s.send(b\"a\");\n    }\n}\n",
-			want: []string{shellDef},
 		},
 		{
 			name:  "a constructor returning a name its file binds to another type",
@@ -339,11 +331,6 @@ impl Shell {
 
 			got := findRelated(t, repo, addDiff(repo, "src/run.rs", line, line), RelatedOptions{})
 
-			if tt.subset {
-				assert.Subset(t, labels(got), tt.want)
-				return
-			}
-
 			assert.Equal(t, tt.want, labels(got))
 		})
 	}
@@ -400,6 +387,115 @@ impl Bind for u8 {}
 			code: "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
 			line: "bind()",
 			want: []string{freeDef},
+		},
+		{
+			name:  "a bare call beside a blanket impl",
+			code:  "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
+			other: "impl<T> Bind for T {\n    fn bind(&self) {}\n}\n",
+			line:  "bind()",
+			want:  []string{freeDef},
+		},
+		{
+			name:  "a bare call beside an impl for a primitive",
+			code:  "use crate::keymap::bind;\n\npub fn run() {\n    bind();\n}\n",
+			other: "impl Bind for u16 {\n    fn bind(&self) {}\n}\n",
+			line:  "bind()",
+			want:  []string{freeDef},
+		},
+		{
+			name: "a function nested in a method",
+			code: "impl Bind for Keymap {\n    fn bind(&self) {\n        fn helper() {}\n        helper();\n    }\n}\n",
+			line: "        helper();",
+			want: []string{"src/run.rs:3-3 definition of helper"},
+		},
+		{
+			name: "a function of a sibling block",
+			code: "pub fn run(a: bool) {\n    if a {\n        fn helper() {}\n        helper();\n    } else {\n        fn helper() {}\n        helper(); // second\n    }\n}\n",
+			line: "// second",
+			want: []string{"src/run.rs:6-6 definition of helper"},
+		},
+		{
+			name: "a nested function hiding an outer block's and the module's",
+			code: "fn helper() {}\n\npub fn run() {\n    fn helper() {}\n    {\n        helper(); // call\n        fn helper() {}\n    }\n}\n",
+			line: "// call",
+			want: []string{"src/run.rs:7-7 definition of helper"},
+		},
+		{
+			name: "a bare call beside a module nested in the function",
+			code: "fn helper() {}\n\npub fn run() {\n    mod inner {\n        pub fn helper() {}\n    }\n    helper();\n}\n",
+			line: "    helper();",
+			want: []string{"src/run.rs:1-1 definition of helper"},
+		},
+		{
+			name: "a bare call in a module nested in the function",
+			code: "pub fn run() {\n    fn helper() {}\n    mod inner {\n        fn helper() {}\n        fn call() {\n            helper();\n        }\n    }\n}\n",
+			line: "            helper();",
+			want: []string{"src/run.rs:4-4 definition of helper"},
+		},
+		{
+			name: "a bare call beside a module in an inner block",
+			code: "pub fn run() {\n    fn helper() {}\n    {\n        mod inner {\n            pub fn helper() {}\n        }\n        helper();\n    }\n}\n",
+			line: "        helper();",
+			want: []string{"src/run.rs:2-2 definition of helper"},
+		},
+		{
+			name: "a crate path beside a nested function",
+			code: "pub fn run() {\n    fn bind() {}\n    crate::bind();\n}\n",
+			line: "crate::bind",
+			want: []string{freeDef},
+		},
+		{
+			name: "a variable hiding a nested function and the module's",
+			code: "fn helper() {}\n\npub fn run() {\n    fn helper() {}\n    let helper = || {};\n    helper(); // call\n}\n",
+			line: "// call",
+		},
+		{
+			name:  "a use hiding a nested function and the module's",
+			code:  "fn helper() {}\n\npub fn run() {\n    fn helper() {}\n    {\n        use crate::other::helper;\n        helper(); // call\n    }\n}\n",
+			other: "pub fn helper() {}\n",
+			line:  "// call",
+		},
+		{
+			name: "beside a module without a name",
+			code: "mod _ {}\n\nfn helper() {}\n\npub fn run() {\n    helper(); // call\n}\n",
+			line: "// call",
+			want: []string{"src/run.rs:3-3 definition of helper"},
+		},
+		{
+			name: "a parameter hiding the module's function",
+			code: "fn helper() {}\n\npub fn run(helper: fn()) {\n    helper(); // call\n}\n",
+			line: "// call",
+		},
+		{
+			name: "a tuple struct of the function",
+			code: "pub fn run() {\n    struct Point(u8);\n    Point(1); // call\n}\n",
+			line: "// call",
+			want: []string{"src/run.rs:2-2 definition of Point"},
+		},
+		{
+			name: "a nested module's path beside the module's function",
+			code: "fn helper() {}\n\npub fn run() {\n    mod inner {\n        pub fn helper() {}\n    }\n    inner::helper();\n}\n",
+			line: "inner::helper",
+			want: []string{"src/run.rs:5-5 definition of helper"},
+		},
+		{
+			name: "a nested function with a variant per platform",
+			code: "pub fn run() {\n    #[cfg(unix)]\n    fn helper() {}\n    #[cfg(windows)]\n    fn helper() {}\n    helper();\n}\n",
+			line: "    helper();",
+			want: []string{"src/run.rs:3-3 definition of helper", "src/run.rs:5-5 definition of helper"},
+		},
+		{
+			name:  "a method of an impl nested in a function",
+			code:  "use crate::keymap::Keymap;\n\npub fn run() {\n    Keymap::reset();\n}\n",
+			other: "fn setup() {\n    impl crate::keymap::Keymap {\n        fn reset() {}\n    }\n}\n",
+			line:  "reset()",
+			want:  []string{"src/keymap.rs:1-1 definition of Keymap", "src/other.rs:3-3 definition of reset"},
+		},
+		{
+			name:  "a function nested in another function",
+			code:  "pub fn run() {\n    helper();\n}\n",
+			other: "impl Keymap {\n    fn free(&self) {\n        fn helper() {}\n    }\n}\n\nfn outer() {\n    fn helper() {}\n}\n",
+			line:  "helper()",
 		},
 		{
 			name: "a super path",

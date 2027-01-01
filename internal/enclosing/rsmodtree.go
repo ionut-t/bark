@@ -59,27 +59,21 @@ type rustModPath struct {
 // rustModuleFn reports whether d is a Rust function a path can name: one
 // at the root of its file or of an inline mod, not in an impl, a trait or
 // a function's body.
-func (r *related) rustModuleFn(d decl) bool {
-	if !d.callable || d.owner != "" || d.trait != "" {
-		return false
-	}
-
-	if d.topLevel {
-		return true
-	}
-
-	df := r.files[d.path]
-	return df != nil && df.rs != nil && !slices.ContainsFunc(df.decls, func(o decl) bool {
-		return (o.callable || o.isType) && o.encloses(d)
-	})
+func (d decl) rustModuleFn() bool {
+	return d.callable && !d.inRustImpl() && d.trait == "" && d.block == scope{}
 }
 
 // rustPathReaches reports, for c, a Rust call in f of d's name or of a
 // use alias of it, whether where it leads can be told (repo: see the top
 // of this file) and, if so, whether it is d in every crate f is a module
-// of. A path that can't be followed doesn't reach d; nor does a method or
-// a struct literal, which a free function's name can't be.
+// of. A path that can't be followed, or goes through a generic type
+// parameter, doesn't reach d; nor does a method or a struct literal, which
+// a free function's name can't be.
 func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo bool) {
+	if c.generic {
+		return false, true
+	}
+
 	if f.rs == nil || !r.cargoLookup().AllowsStdRoot(f.path) {
 		return false, false // edition 2015: crate-relative paths
 	}
@@ -364,23 +358,11 @@ func (f *parsedFile) rustRepoPath(ms scope, p pos, segs []string, wantValue bool
 // in the value namespace or the type one, is an item at the module's root:
 // nothing in a block or function nearer. p zero is at the module's root.
 func (m *rustModule) rootBinds(ms scope, name string, p pos, wantValue bool) bool {
-	root := false
-	for _, s := range m.shadows[name] {
-		if s.modScope != ms || (wantValue && !s.isValue) || (!wantValue && !s.isTypeMod) {
-			continue
-		}
+	root := slices.ContainsFunc(m.shadows[name], func(s rustShadow) bool {
+		return s.modScope == ms && s.scope == ms && (wantValue && s.isValue || !wantValue && s.isTypeMod)
+	})
 
-		if s.scope == ms {
-			root = true
-			continue
-		}
-
-		if p != (pos{}) && rustScopeContains(s.scope, p) && (s.from == (pos{}) || s.from.atOrBefore(p)) {
-			return false
-		}
-	}
-
-	return root
+	return root && !m.hidden(ms, name, p, ms, wantValue)
 }
 
 // declaresMod reports whether module ms declares a module name.
