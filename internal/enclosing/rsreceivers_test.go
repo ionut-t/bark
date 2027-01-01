@@ -403,6 +403,18 @@ impl Bind for u8 {}
 			want:  []string{freeDef},
 		},
 		{
+			name: "a function nested in a method",
+			code: "impl Bind for Keymap {\n    fn bind(&self) {\n        fn helper() {}\n        helper();\n    }\n}\n",
+			line: "        helper();",
+			want: []string{"src/run.rs:3-3 definition of helper"},
+		},
+		{
+			name:  "a function nested in another function",
+			code:  "pub fn run() {\n    helper();\n}\n",
+			other: "impl Keymap {\n    fn free(&self) {\n        fn helper() {}\n    }\n}\n\nfn outer() {\n    fn helper() {}\n}\n",
+			line:  "helper()",
+		},
+		{
 			name: "a super path",
 			code: "mod inner {\n    pub fn run() {\n        super::bind();\n    }\n}\n",
 			line: "bind()",

@@ -675,8 +675,13 @@ func closeness(d, p string) int {
 // parameter, a local, the name bound twice) is another value. A Rust call
 // (of d's name or a use alias of it) is another function's when it is a
 // method call, a library's, or when where it leads can be told and isn't
-// d (see rustPathReaches).
+// d (see rustPathReaches), as is any call outside the function d is nested
+// in (see rustNestedElsewhere).
 func (r *related) otherFunction(f *parsedFile, n int, d decl, aliases []string) bool {
+	if f.rs != nil && r.rustNestedElsewhere(d, f, n) {
+		return true
+	}
+
 	if f.rs != nil && r.rustModuleFn(d) {
 		seen := false
 		for _, c := range f.rustCallsOf(n, append([]string{d.name}, aliases...)...) {

@@ -397,6 +397,12 @@ func TestRelated_RustAssociatedTypes(t *testing.T) {
 			line: "::build",
 		},
 		{
+			name: "an import in a module inside a generic function",
+			code: "fn outer<Key>() {\n    mod inner {\n        use crate::key::Key;\n\n        fn run(k: Key) {}\n    }\n}\n",
+			line: "fn run",
+			want: []string{keyDef},
+		},
+		{
 			name: "a module path beside a generic parameter of the name",
 			code: "pub fn run<Key: Other>(k: crate::key::Key) {}\n",
 			line: "pub fn run",

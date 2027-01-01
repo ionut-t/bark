@@ -96,7 +96,7 @@ func readRustLocals(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			return
 		}
 
-		impl := rustImplOf(f, fn, lang)
+		impl := rustImplOf(fn, lang)
 		if impl == nil {
 			return // a trait's default method: self is any implementor
 		}
@@ -125,7 +125,7 @@ func readRustLocals(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			return
 		}
 
-		if ty, ok := rustTypeOf(n.ChildByFieldName("type", lang), rustImplOf(f, fn, lang), lang, src); ok {
+		if ty, ok := rustTypeOf(n.ChildByFieldName("type", lang), rustImplOf(fn, lang), lang, src); ok {
 			sc := scopeOf(body)
 			rs.locals = append(rs.locals, rustLocal{name: pat.Text(src), fn: sc, scope: sc, ty: ty})
 		}
@@ -146,7 +146,7 @@ func readRustLocals(f *parsedFile, n *node, t string, lang *gotreesitter.Languag
 			return
 		}
 
-		impl := rustImplOf(f, fn, lang)
+		impl := rustImplOf(fn, lang)
 		ty, ok := rustTypeOf(n.ChildByFieldName("type", lang), impl, lang, src)
 		if !ok && n.ChildByFieldName("type", lang) == nil {
 			ty, ok = rustValueType(n.ChildByFieldName("value", lang), impl, lang, src)
@@ -184,7 +184,7 @@ func readRustClosureParam(f *parsedFile, n, ps *node, lang *gotreesitter.Languag
 		return
 	}
 
-	ty, ok := rustTypeOf(n.ChildByFieldName("type", lang), rustImplOf(f, fn, lang), lang, src)
+	ty, ok := rustTypeOf(n.ChildByFieldName("type", lang), rustImplOf(fn, lang), lang, src)
 	if !ok {
 		return
 	}
@@ -339,13 +339,13 @@ func rustEnclosingFunc(f *parsedFile, n *node, lang *gotreesitter.Language) (*no
 
 // rustImplOf returns the impl block the function item fn is a method of,
 // directly in its body, or nil.
-func rustImplOf(f *parsedFile, fn *node, lang *gotreesitter.Language) *node {
-	list := f.parent(fn)
+func rustImplOf(fn *node, lang *gotreesitter.Language) *node {
+	list := fn.Parent()
 	if list == nil || list.Type(lang) != "declaration_list" {
 		return nil
 	}
 
-	if impl := f.parent(list); impl != nil && impl.Type(lang) == "impl_item" {
+	if impl := list.Parent(); impl != nil && impl.Type(lang) == "impl_item" {
 		return impl
 	}
 
@@ -355,6 +355,18 @@ func rustImplOf(f *parsedFile, fn *node, lang *gotreesitter.Language) *node {
 // inRustImpl reports whether d is a Rust function of an impl block.
 func (d decl) inRustImpl() bool {
 	return d.impl != pos{}
+}
+
+// rustNestedElsewhere reports whether d is a Rust function nested in
+// another's body, which line n of f is outside: nothing there can call it.
+func (r *related) rustNestedElsewhere(d decl, f *parsedFile, n int) bool {
+	df := r.files[d.path]
+	if !d.callable || d.inRustImpl() || d.trait != "" || df == nil {
+		return false
+	}
+
+	outer, ok := df.innermost(d.start, func(o decl) bool { return o.callable && o.encloses(d) })
+	return ok && (f.path != d.path || n < outer.start || n > outer.end)
 }
 
 // rustTraitOf returns the trait whose body declares the Rust function
@@ -486,9 +498,10 @@ func rustValueType(v, impl *node, lang *gotreesitter.Language, src []byte) (rust
 }
 
 // rustGeneric reports whether name, written at n, is a generic type
-// parameter of an item around n: a function, an impl, a struct...
+// parameter of an item around n: a function, an impl, a struct... An inline
+// module doesn't see those of the items around it.
 func rustGeneric(n *node, name string, lang *gotreesitter.Language, src []byte) bool {
-	for p := n.Parent(); p != nil; p = p.Parent() {
+	for p := n.Parent(); p != nil && p.Type(lang) != "mod_item"; p = p.Parent() {
 		for _, tp := range namedChildren(p.ChildByFieldName("type_parameters", lang)) {
 			if tp.Type(lang) != "type_parameter" {
 				continue
@@ -556,6 +569,8 @@ func rustTakesSelf(n *node, lang *gotreesitter.Language) bool {
 // rustCallees keeps of cands, the repository's declarations of the name
 // of c, a Rust call in from, those c can call (see the top of this file).
 func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
+	cands = slices.DeleteFunc(cands, func(d decl) bool { return r.rustNestedElsewhere(d, from, c.line) })
+
 	method := func(d decl) bool { return d.callable && (d.inRustImpl() || d.trait != "") }
 	switch {
 	case c.qualifier == "":
@@ -1078,23 +1093,24 @@ func rustSelfMode(n *node, lang *gotreesitter.Language) string {
 // crate::other::Popup<T>, see rustPathRoot), and whether it implements a
 // trait.
 func rustImpl(n *node, lang *gotreesitter.Language, src []byte) (start pos, root string, trait bool) {
-	for p := n.Parent(); p != nil; p = p.Parent() {
-		if p.Type(lang) == "impl_item" {
-			ty := p.ChildByFieldName("type", lang)
-			for ty != nil && slices.Contains([]string{"generic_type", "reference_type", "pointer_type"}, ty.Type(lang)) {
-				ty = ty.ChildByFieldName("type", lang)
-			}
-			if ty != nil && ty.Type(lang) == "scoped_type_identifier" {
-				root = "::" // impl ::Popup: a global path of one segment
-				if path := ty.ChildByFieldName("path", lang); path != nil {
-					root = rustPathRoot(path, lang, src)
-				}
-			}
-			return startPos(p), root, p.ChildByFieldName("trait", lang) != nil
+	impl := rustImplOf(n, lang)
+	if impl == nil {
+		return pos{}, "", false
+	}
+
+	ty := impl.ChildByFieldName("type", lang)
+	for ty != nil && slices.Contains([]string{"generic_type", "reference_type", "pointer_type"}, ty.Type(lang)) {
+		ty = ty.ChildByFieldName("type", lang)
+	}
+
+	if ty != nil && ty.Type(lang) == "scoped_type_identifier" {
+		root = "::" // impl ::Popup: a global path of one segment
+		if path := ty.ChildByFieldName("path", lang); path != nil {
+			root = rustPathRoot(path, lang, src)
 		}
 	}
 
-	return pos{}, "", false
+	return startPos(impl), root, impl.ChildByFieldName("trait", lang) != nil
 }
 
 // rustPathRoot returns the first segment of the Rust path n, a type's

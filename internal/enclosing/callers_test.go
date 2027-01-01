@@ -571,6 +571,41 @@ func TestCallers_RustUnnamedImplMethods(t *testing.T) {
 	}
 }
 
+// A path through a generic parameter isn't one through the module of its
+// name.
+func TestCallers_RustGenericParameterNamedLikeAModule(t *testing.T) {
+	repo := fakeRepo{
+		"Cargo.toml":    "[package]\nname = \"app\"\nedition = \"2021\"\n",
+		"src/lib.rs":    "mod app;\nmod source;\n",
+		"src/source.rs": "pub fn load() -> u8 {\n    1\n}\n",
+		"src/app.rs":    "use crate::source;\n\nfn generic<source: Other>() -> u8 {\n    source::load()\n}\n\nfn module() -> u8 {\n    source::load()\n}\n",
+	}
+
+	assertCallers(t, repo, "src/source.rs", "    1", []string{"module calls load"}, []string{"generic calls load"})
+}
+
+// A function nested in another is called only there, also when that one is
+// a method.
+func TestCallers_RustNestedFunction(t *testing.T) {
+	for _, outer := range []string{"fn outer()", "impl Keymap {\nfn outer()"} {
+		t.Run(outer, func(t *testing.T) {
+			alpha := outer + " -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n    helper()\n}\n"
+			if strings.HasPrefix(outer, "impl") {
+				alpha += "}\n"
+			}
+
+			repo := fakeRepo{
+				"Cargo.toml":   "[package]\nname = \"app\"\nedition = \"2021\"\n",
+				"src/lib.rs":   "mod alpha;\nmod app;\n",
+				"src/alpha.rs": alpha,
+				"src/app.rs":   "fn elsewhere() -> u8 {\n    helper()\n}\n",
+			}
+
+			assertCallers(t, repo, "src/alpha.rs", "        1", nil, []string{"elsewhere calls helper"})
+		})
+	}
+}
+
 // A struct literal of a free function's name isn't its call.
 func TestCallers_RustStructLiteralIsNotACall(t *testing.T) {
 	repo := fakeRepo{

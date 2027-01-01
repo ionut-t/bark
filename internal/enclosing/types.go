@@ -803,12 +803,9 @@ func owner(fam string, n *node, t string, lang *gotreesitter.Language, src []byt
 			}
 		}
 	case fam == famRust && t == "function_item":
-		for p := n.Parent(); p != nil; p = p.Parent() {
-			if p.Type(lang) == "impl_item" {
-				if refs := typeRefs(fam, p.ChildByFieldName("type", lang), lang, src); len(refs) > 0 {
-					return refs[0].name
-				}
-				return ""
+		if impl := rustImplOf(n, lang); impl != nil {
+			if refs := typeRefs(fam, impl.ChildByFieldName("type", lang), lang, src); len(refs) > 0 {
+				return refs[0].name
 			}
 		}
 	}

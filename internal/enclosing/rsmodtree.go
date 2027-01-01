@@ -77,14 +77,15 @@ func (r *related) rustModuleFn(d decl) bool {
 // rustPathReaches reports, for c, a Rust call in f of d's name or of a
 // use alias of it, whether where it leads can be told (repo: see the top
 // of this file) and, if so, whether it is d in every crate f is a module
-// of. A path that can't be followed doesn't reach d; nor does a method or
-// a struct literal, which a free function's name can't be.
+// of. A path that can't be followed, or goes through a generic type
+// parameter, doesn't reach d; nor does a method or a struct literal, which
+// a free function's name can't be.
 func (r *related) rustPathReaches(f *parsedFile, c call, d decl) (reaches, repo bool) {
 	if f.rs == nil || !r.cargoLookup().AllowsStdRoot(f.path) {
 		return false, false // edition 2015: crate-relative paths
 	}
 
-	if c.structLit || (c.qualifier != "" && !c.path) {
+	if c.generic || c.structLit || (c.qualifier != "" && !c.path) {
 		return false, true
 	}
 
