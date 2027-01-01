@@ -628,6 +628,76 @@ func TestCallers_RustNestedFunction(t *testing.T) {
 			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        fn helper() -> u8 {\n            2\n        }\n        helper()\n    }\n}\n",
 			without: []string{"outer calls helper"},
 		},
+		{
+			name:    "by a crate path",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    crate::helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "by a self path",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    self::helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by a variable",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    let helper = || 2;\n    helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:  "called before the variable",
+			alpha: "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    let helper = helper();\n    helper\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by a closure's parameter",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    run(|helper| helper())\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by a use in an inner block",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        use crate::app::helper;\n        helper()\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "hidden by a glob in an inner block",
+			alpha:   "fn outer() -> u8 {\n    fn helper() -> u8 {\n        1\n    }\n\n" + far + "    {\n        use crate::app::*;\n        helper()\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:  "by its module's path",
+			alpha: "fn outer() -> u8 {\n    mod inner {\n        pub fn helper() -> u8 {\n        1\n        }\n    }\n\n" + far + "    inner::helper()\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
+			name:    "by another module's path",
+			alpha:   "fn outer() -> u8 {\n    mod inner {\n        pub fn helper() -> u8 {\n        1\n        }\n    }\n\n" + far + "    other::helper()\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:    "by a path to a module of an inner block",
+			alpha:   "fn outer() -> u8 {\n    mod inner {\n        pub fn helper() -> u8 {\n        1\n        }\n    }\n\n" + far + "    {\n        mod inner {\n            pub fn helper() -> u8 {\n                2\n            }\n        }\n        inner::helper()\n    }\n}\n",
+			without: []string{"outer calls helper"},
+		},
+		{
+			name:  "by a path through two modules",
+			alpha: "fn outer() -> u8 {\n    mod a {\n        pub mod inner {\n        pub fn helper() -> u8 {\n        1\n        }\n        }\n    }\n\n" + far + "    a::inner::helper()\n}\n",
+			want:  []string{"outer calls helper"},
+		},
+		{
+			name:  "by a self path in its module",
+			alpha: "fn outer() -> u8 {\n    mod inner {\n        fn helper() -> u8 {\n        1\n        }\n" + far + "        fn call() -> u8 {\n            self::helper()\n        }\n    }\n    0\n}\n",
+			want:  []string{"call calls helper"},
+		},
+		{
+			name:  "by a super path",
+			alpha: "fn outer() -> u8 {\n    mod inner {\n        fn helper() -> u8 {\n        1\n        }\n" + far + "        mod deep {\n            fn call() -> u8 {\n                super::helper()\n            }\n        }\n    }\n    0\n}\n",
+			want:  []string{"call calls helper"},
+		},
+		{
+			name:    "by a super path out of its module",
+			alpha:   "fn outer() -> u8 {\n    mod inner {\n        fn helper() -> u8 {\n        1\n        }\n" + far + "        fn call() -> u8 {\n            super::helper()\n        }\n    }\n    0\n}\n",
+			without: []string{"call calls helper"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

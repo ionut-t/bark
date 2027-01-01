@@ -358,23 +358,11 @@ func (f *parsedFile) rustRepoPath(ms scope, p pos, segs []string, wantValue bool
 // in the value namespace or the type one, is an item at the module's root:
 // nothing in a block or function nearer. p zero is at the module's root.
 func (m *rustModule) rootBinds(ms scope, name string, p pos, wantValue bool) bool {
-	root := false
-	for _, s := range m.shadows[name] {
-		if s.modScope != ms || (wantValue && !s.isValue) || (!wantValue && !s.isTypeMod) {
-			continue
-		}
+	root := slices.ContainsFunc(m.shadows[name], func(s rustShadow) bool {
+		return s.modScope == ms && s.scope == ms && (wantValue && s.isValue || !wantValue && s.isTypeMod)
+	})
 
-		if s.scope == ms {
-			root = true
-			continue
-		}
-
-		if p != (pos{}) && rustScopeContains(s.scope, p) && (s.from == (pos{}) || s.from.atOrBefore(p)) {
-			return false
-		}
-	}
-
-	return root
+	return root && !m.hidden(ms, name, p, ms, wantValue)
 }
 
 // declaresMod reports whether module ms declares a module name.

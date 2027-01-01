@@ -376,22 +376,25 @@ func rustBlockOf(n *node, lang *gotreesitter.Language) scope {
 
 // rustNestedReached reports whether the Rust call c in f can reach d, a
 // function nested in a block: it is in that block and, when bare, in d's
-// inline module, and in no inner block that declares a function of the
-// name there too.
+// inline module, with nothing nearer of the name. A path reaches only a
+// function of a module in the block, which it must lead to.
 func (f *parsedFile) rustNestedReached(c call, d decl) bool {
 	p := pos{c.line, c.col}
 	if f.path != d.path || !d.block.contains(p) {
 		return false
 	}
 
+	mod := f.rs.enclosingInlineMod(d.at)
+	modItem := rustScopeStrictlyInside(mod, d.block)
 	if c.qualifier != "" {
-		return c.path
+		return c.path && modItem && f.rs.pathLeadsTo(p, strings.Split(c.qualifier, "::"), mod)
 	}
 
-	mod := f.rs.enclosingInlineMod(p)
-	return f.rs.enclosingInlineMod(d.at) == mod && !slices.ContainsFunc(f.decls, func(o decl) bool {
-		return o.name == d.name && o.block.contains(p) && o.block.inside(d.block) && f.rs.enclosingInlineMod(o.at) == mod
-	})
+	items := d.block
+	if modItem {
+		items = mod
+	}
+	return f.rs.enclosingInlineMod(p) == mod && !f.rs.rebound(mod, d.name, p, items, true)
 }
 
 // rustTraitOf returns the trait whose body declares the Rust function
@@ -600,17 +603,25 @@ func rustTakesSelf(n *node, lang *gotreesitter.Language) bool {
 // of c, a Rust call in from, those c can call (see the top of this file).
 func (r *related) rustCallees(c call, from *parsedFile, cands []decl) []decl {
 	cands = slices.DeleteFunc(cands, func(d decl) bool { return d.block != scope{} && !from.rustNestedReached(c, d) })
-	if c.qualifier == "" {
-		// A nested function hides the module's of its name.
-		nested := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool { return d.block == scope{} })
-		if len(nested) > 0 {
-			return nested
-		}
+
+	// A nested function the call reaches is the one it means.
+	nested := slices.DeleteFunc(slices.Clone(cands), func(d decl) bool { return d.block == scope{} })
+	if len(nested) > 0 {
+		return nested
 	}
 
 	method := func(d decl) bool { return d.callable && (d.inRustImpl() || d.trait != "") }
 	switch {
 	case c.qualifier == "":
+		p := pos{c.line, c.col}
+		ms := from.rs.enclosingInlineMod(p)
+		if from.rs.hidden(ms, c.name, p, ms, true) {
+			// A parameter, a local or an item of a block hides the
+			// module's functions. Only a type may still be meant: a tuple
+			// struct of the block.
+			return slices.DeleteFunc(cands, func(d decl) bool { return d.callable })
+		}
+
 		return slices.DeleteFunc(cands, method)
 
 	case c.path:

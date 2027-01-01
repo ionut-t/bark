@@ -421,12 +421,6 @@ impl Bind for u8 {}
 			want: []string{"src/run.rs:7-7 definition of helper"},
 		},
 		{
-			name: "a function of a module nested in the function",
-			code: "pub fn run() {\n    mod inner {\n        pub fn helper() {}\n    }\n    inner::helper();\n}\n",
-			line: "inner::helper",
-			want: []string{"src/run.rs:3-3 definition of helper"},
-		},
-		{
 			name: "a bare call beside a module nested in the function",
 			code: "fn helper() {}\n\npub fn run() {\n    mod inner {\n        pub fn helper() {}\n    }\n    helper();\n}\n",
 			line: "    helper();",
@@ -443,6 +437,46 @@ impl Bind for u8 {}
 			code: "pub fn run() {\n    fn helper() {}\n    {\n        mod inner {\n            pub fn helper() {}\n        }\n        helper();\n    }\n}\n",
 			line: "        helper();",
 			want: []string{"src/run.rs:2-2 definition of helper"},
+		},
+		{
+			name: "a crate path beside a nested function",
+			code: "pub fn run() {\n    fn bind() {}\n    crate::bind();\n}\n",
+			line: "crate::bind",
+			want: []string{freeDef},
+		},
+		{
+			name: "a variable hiding a nested function and the module's",
+			code: "fn helper() {}\n\npub fn run() {\n    fn helper() {}\n    let helper = || {};\n    helper(); // call\n}\n",
+			line: "// call",
+		},
+		{
+			name:  "a use hiding a nested function and the module's",
+			code:  "fn helper() {}\n\npub fn run() {\n    fn helper() {}\n    {\n        use crate::other::helper;\n        helper(); // call\n    }\n}\n",
+			other: "pub fn helper() {}\n",
+			line:  "// call",
+		},
+		{
+			name: "beside a module without a name",
+			code: "mod _ {}\n\nfn helper() {}\n\npub fn run() {\n    helper(); // call\n}\n",
+			line: "// call",
+			want: []string{"src/run.rs:3-3 definition of helper"},
+		},
+		{
+			name: "a parameter hiding the module's function",
+			code: "fn helper() {}\n\npub fn run(helper: fn()) {\n    helper(); // call\n}\n",
+			line: "// call",
+		},
+		{
+			name: "a tuple struct of the function",
+			code: "pub fn run() {\n    struct Point(u8);\n    Point(1); // call\n}\n",
+			line: "// call",
+			want: []string{"src/run.rs:2-2 definition of Point"},
+		},
+		{
+			name: "a nested module's path beside the module's function",
+			code: "fn helper() {}\n\npub fn run() {\n    mod inner {\n        pub fn helper() {}\n    }\n    inner::helper();\n}\n",
+			line: "inner::helper",
+			want: []string{"src/run.rs:5-5 definition of helper"},
 		},
 		{
 			name: "a nested function with a variant per platform",
