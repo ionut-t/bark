@@ -186,25 +186,12 @@ func textStream(text, stop string, output int) string {
 	return b.String()
 }
 
-// sseClient returns an HTTP client whose every response is a 200 SSE
-// stream with body.
-func sseClient(body string) *http.Client {
-	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    r,
-		}, nil
-	})}
-}
-
 // Generate puts the answer together from the stream's deltas and takes the
 // output count from its last event, not its first.
 func TestGenerateAssemblesDeltas(t *testing.T) {
 	a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
 		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
-		option.WithHTTPClient(sseClient(textStream("three word answer", "end_turn", 42))), option.WithMaxRetries(0),
+		option.WithHTTPClient(llmtest.SSEClient(textStream("three word answer", "end_turn", 42))), option.WithMaxRetries(0),
 	)}
 	resp, err := a.Generate(t.Context(), "", "prompt")
 	require.NoError(t, err)
@@ -216,26 +203,44 @@ func TestGenerateAssemblesDeltas(t *testing.T) {
 }
 
 // A stream that ends without message_stop, as when the connection closes
-// cleanly mid-answer, is an error, not a complete answer; Generate's
-// retries end the same way here.
+// cleanly mid-answer, is an error, not a complete answer, and still reports
+// the usage it gave; Generate's retries end the same way here.
 func TestStreamEndingEarlyIsAnError(t *testing.T) {
-	full := textStream("partial answer", "end_turn", 5)
-	cut := full[:strings.Index(full, "event: content_block_stop")]
-	a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
-		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
-		option.WithHTTPClient(sseClient(cut)), option.WithMaxRetries(0),
-	)}
-
-	_, err := a.Generate(t.Context(), "", "prompt")
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "ended before the answer did")
-
-	out, errc := a.Stream(t.Context(), "", "prompt")
-	for range out {
+	tests := []struct {
+		name      string
+		cutAt     string
+		wantUsage int64
+	}{
+		{"mid-answer", "event: content_block_stop", 11},
+		{"after the final usage", "event: message_stop", 15},
 	}
-	err = <-errc
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "ended before the answer did")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sse, _, found := strings.Cut(textStream("partial answer", "end_turn", 5), tt.cutAt)
+			require.True(t, found)
+			a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
+				option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+				option.WithHTTPClient(llmtest.SSEClient(sse)), option.WithMaxRetries(0),
+			)}
+
+			resp, err := a.Generate(t.Context(), "", "prompt")
+			require.ErrorContains(t, err, "ended before the answer did")
+			require.NotNil(t, resp.Usage)
+			assert.Equal(t, tt.wantUsage, resp.Usage.TotalTokens)
+
+			out, errc := a.Stream(t.Context(), "", "prompt")
+			var usage *llm.Usage
+			for r := range out {
+				if r.Usage != nil {
+					usage = r.Usage
+				}
+			}
+			require.ErrorContains(t, <-errc, "ended before the answer did")
+			require.NotNil(t, usage)
+			assert.Equal(t, tt.wantUsage, usage.TotalTokens)
+		})
+	}
 }
 
 // sequenceClient answers the model lookup with a 404 and the calls with

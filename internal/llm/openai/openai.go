@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -202,8 +203,9 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 // provider answers), it returns why, and sends nothing.
 func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewParams, noted bool, out chan<- llm.Response) (refusal string, err error) {
 	stream := o.client.Responses.NewStreaming(ctx, params)
-	var usage *llm.Usage
-	var truncated, finished, sent bool
+	var finished, sent, answered bool
+	var blank string // the whitespace sent before any other text
+	var unfinished error
 	// A close error is reported only when nothing went wrong before it.
 	defer func() {
 		if cerr := stream.Close(); cerr != nil && !finished && err == nil && refusal == "" {
@@ -245,6 +247,20 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		return r
 	}
 
+	// end reads the last response into resp.
+	end := func(resp *llm.Response, r responses.Response) {
+		resp.Usage = responseUsage(r)
+		resp.Truncated = atLimit(r)
+		resp.Reasoning = final(r)
+		// For a provider that sent no deltas of the text.
+		if !answered {
+			resp.Content = strings.TrimPrefix(r.OutputText(), blank)
+			answered = strings.TrimSpace(resp.Content) != ""
+		}
+		unfinished = o.checkEnding(r, answered)
+		finished = true
+	}
+
 	for stream.Next() {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -254,16 +270,11 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		var resp llm.Response
 		switch event.Type {
 		case "response.completed":
-			r := event.AsResponseCompleted().Response
-			usage = responseUsage(r)
-			resp.Reasoning = final(r)
-			finished = true
+			end(&resp, event.AsResponseCompleted().Response)
 		case "response.incomplete":
 			r := event.AsResponseIncomplete().Response
-			usage = responseUsage(r)
-			truncated = atLimit(r)
-			resp.Reasoning = final(r)
-			finished = true
+			r.Status = responses.ResponseStatusIncomplete // in case a provider leaves it out
+			end(&resp, r)
 		case "response.failed":
 			r := event.AsResponseFailed().Response
 			if why := failedRefusal(params, r.Error); why != "" && !sent {
@@ -296,6 +307,10 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			return "", err
 		case "response.output_text.delta":
 			resp.Content = event.AsResponseOutputTextDelta().Delta
+			answered = answered || strings.TrimSpace(resp.Content) != ""
+			if !answered {
+				blank += resp.Content
+			}
 		case "response.reasoning_summary_text.delta":
 			d := event.AsResponseReasoningSummaryTextDelta()
 			resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s summary %d", d.ItemID, d.SummaryIndex), d.Delta)
@@ -308,11 +323,21 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		}
 
 		if finished {
-			resp.Usage, resp.Truncated = usage, truncated
-			if resp.Usage == nil && !resp.Truncated && resp.Reasoning == "" {
-				return "", nil
+			// Reasoning goes in a chunk of its own (see llm.Response).
+			if resp.Reasoning != "" && resp.Content != "" {
+				if err := send(llm.Response{Reasoning: resp.Reasoning}); err != nil {
+					return "", err
+				}
+				resp.Reasoning = ""
 			}
-			return "", send(resp)
+
+			// Sent before an error too: the call is still billed.
+			if resp.Usage != nil || resp.Truncated || resp.Reasoning != "" || resp.Content != "" {
+				if err := send(resp); err != nil {
+					return "", err
+				}
+			}
+			return "", unfinished
 		}
 		if resp.Content == "" && resp.Reasoning == "" {
 			continue
@@ -504,14 +529,6 @@ func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParam
 	}
 
 	text := resp.OutputText()
-	if text == "" {
-		return llm.Response{
-			Reasoning: reasoning,
-			Time:      time.Now(),
-			Usage:     usage,
-			Truncated: truncated,
-		}, fmt.Errorf("no response from LLM")
-	}
 
 	return llm.Response{
 		Content:   text,
@@ -519,7 +536,30 @@ func (o *OpenAI) generate(ctx context.Context, params responses.ResponseNewParam
 		Time:      time.Now(),
 		Usage:     usage,
 		Truncated: truncated,
-	}, nil
+	}, o.checkEnding(*resp, strings.TrimSpace(text) != "")
+}
+
+// checkEnding returns an error unless r ended with an answer that is whole,
+// or cut only at the output limit, which Truncated reports. answered says
+// whether it had any text.
+func (o *OpenAI) checkEnding(r responses.Response, answered bool) error {
+	for _, item := range r.Output {
+		for _, c := range item.Content {
+			if c.Type == "refusal" {
+				return fmt.Errorf("%s model refused to answer: %s", o.providerName(), cmp.Or(sanitizeErrorMessage(c.Refusal), "no reason given"))
+			}
+		}
+	}
+
+	// A response without a status is taken as completed.
+	if r.Status != "" && r.Status != responses.ResponseStatusCompleted && !atLimit(r) {
+		return fmt.Errorf("%s stopped before the end of its answer (reason: %s)", o.providerName(), cmp.Or(r.IncompleteDetails.Reason, string(r.Status)))
+	}
+	if !answered {
+		return errors.New("no response from LLM")
+	}
+
+	return nil
 }
 
 // errorFields are the parts of a provider's error a refusal of the

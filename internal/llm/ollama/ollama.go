@@ -251,6 +251,12 @@ func (o *Ollama) chat(ctx context.Context, system, prompt string, stream bool) (
 	return resp.Body, nil
 }
 
+// errEndedEarly is a response without its final part, done.
+var errEndedEarly = errors.New("ollama response ended early")
+
+// errNoText is a response that finished without an answer.
+var errNoText = errors.New("empty response from Ollama")
+
 func (o *Ollama) Stream(ctx context.Context, system, prompt string) (<-chan llm.Response, <-chan error) {
 	out := make(chan llm.Response)
 	errChan := make(chan error, 1)
@@ -290,6 +296,7 @@ func (o *Ollama) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			}
 		}
 
+		answered := false
 		dec := json.NewDecoder(body)
 		for {
 			var chunk chatChunk
@@ -298,7 +305,7 @@ func (o *Ollama) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 				case ctx.Err() != nil:
 					errChan <- ctx.Err()
 				case errors.Is(err, io.EOF):
-					errChan <- errors.New("ollama stream ended early")
+					errChan <- errEndedEarly
 				default:
 					errChan <- fmt.Errorf("ollama stream: %w", err)
 				}
@@ -311,9 +318,15 @@ func (o *Ollama) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 			if c := chunk.Message.Content; c != "" && !send(llm.Response{Content: c, Time: time.Now()}) {
 				return
 			}
+			answered = answered || strings.TrimSpace(chunk.Message.Content) != ""
 			if chunk.Done {
 				if u := chunk.usage(); u != nil || chunk.truncated() {
-					send(llm.Response{Usage: u, Truncated: chunk.truncated(), Time: time.Now()})
+					if !send(llm.Response{Usage: u, Truncated: chunk.truncated(), Time: time.Now()}) {
+						return
+					}
+				}
+				if !answered {
+					errChan <- errNoText
 				}
 				return
 			}
@@ -341,14 +354,19 @@ func (o *Ollama) Generate(ctx context.Context, system, prompt string) (llm.Respo
 	if resp.Error != "" {
 		return llm.Response{}, fmt.Errorf("ollama request failed: %s", resp.Error)
 	}
-	if resp.Message.Content == "" {
-		return llm.Response{}, fmt.Errorf("empty response from Ollama")
+
+	switch {
+	case !resp.Done:
+		err = errEndedEarly
+	case strings.TrimSpace(resp.Message.Content) == "":
+		err = errNoText
 	}
 
+	// The usage is returned with an error too.
 	return llm.Response{
 		Content:   resp.Message.Content,
 		Time:      time.Now(),
 		Usage:     resp.usage(),
 		Truncated: resp.truncated(),
-	}, nil
+	}, err
 }

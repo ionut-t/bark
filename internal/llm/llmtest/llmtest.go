@@ -55,6 +55,19 @@ func JSONClient(body string) *http.Client {
 	})}
 }
 
+// SSEClient returns an HTTP client whose every response is a 200 SSE stream
+// with body.
+func SSEClient(body string) *http.Client {
+	return &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}, nil
+	})}
+}
+
 // ErrorClient returns an HTTP client whose every response has status and
 // body as its JSON payload.
 func ErrorClient(status int, body string) *http.Client {
