@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"bufio"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"context"
@@ -212,7 +213,8 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 
 		var usage *llm.Usage
 		var counts usageCounts
-		var truncated, stopped bool
+		var end ending
+		var stopped, answered bool
 		// The thinking is sent only when asked for: models up to Opus and
 		// Sonnet 4.6 send it regardless. Each block's first text, at its
 		// start or in a delta, starts a paragraph after an earlier block's.
@@ -260,9 +262,7 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 				counts.input, counts.cacheRead, counts.cacheWrite = u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens
 				usage = counts.usage()
 			case anthropic.MessageDeltaEvent:
-				// There can be more than one delta; a later one without a
-				// stop reason doesn't undo the cut.
-				truncated = truncated || atLimit(ev.Delta.StopReason)
+				end.read(ev.Delta.StopReason)
 				counts.output = ev.Usage.OutputTokens
 				// The delta carries up-to-date cumulative input counts when
 				// the API sends them; otherwise keep the message_start values.
@@ -287,6 +287,7 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 				if resp.Content == "" && resp.Reasoning == "" {
 					continue
 				}
+				answered = answered || strings.TrimSpace(resp.Content) != ""
 				resp.Time = time.Now()
 
 				select {
@@ -302,12 +303,19 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 			errChan <- err
 		} else if !stopped {
 			errChan <- errEndedEarly
-		} else if usage != nil || truncated {
-			select {
-			case out <- llm.Response{Usage: usage, Truncated: truncated, Time: time.Now()}:
-			case <-ctx.Done():
-				errChan <- ctx.Err()
-				return
+		} else {
+			// Sent before an error too: the call is still billed.
+			if usage != nil || end.truncated {
+				select {
+				case out <- llm.Response{Usage: usage, Truncated: end.truncated, Time: time.Now()}:
+				case <-ctx.Done():
+					errChan <- ctx.Err()
+					return
+				}
+			}
+
+			if err := end.check(answered); err != nil {
+				errChan <- err
 			}
 		}
 	}()
@@ -409,10 +417,9 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 	defer func() { _ = stream.Close() }()
 	var message anthropic.Message
 	var stopped bool
-	// limit is the first limit the model stopped at: Accumulate keeps
-	// only the last delta's stop reason, and a later one without a reason
-	// doesn't undo the cut.
-	var limit anthropic.StopReason
+	// Accumulate keeps only the last delta's stop reason, which can be
+	// missing, so each one is read here.
+	var end ending
 	for stream.Next() {
 		event := stream.Current()
 		if err := message.Accumulate(event); err != nil {
@@ -421,9 +428,7 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 
 		switch ev := event.AsAny().(type) {
 		case anthropic.MessageDeltaEvent:
-			if limit == "" && atLimit(ev.Delta.StopReason) {
-				limit = ev.Delta.StopReason
-			}
+			end.read(ev.Delta.StopReason)
 		case anthropic.MessageStopEvent:
 			stopped = true
 		}
@@ -434,10 +439,6 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 			err = fmt.Errorf("%w: %w", errDisconnected, err)
 		}
 		return llm.Response{}, fmt.Errorf("anthropic request failed: %w", err)
-	}
-
-	if limit == "" && atLimit(message.StopReason) {
-		limit = message.StopReason
 	}
 
 	if !stopped {
@@ -468,34 +469,60 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 		output:     message.Usage.OutputTokens,
 	}.usage()
 
-	if text.Len() == 0 {
-		blocks := "none"
-		if len(types) > 0 {
-			blocks = strings.Join(types, ", ")
-		}
-
-		reason := message.StopReason
-		if limit != "" {
-			reason = limit
-		}
-
-		// The thinking and usage are kept: they may say why there's no
-		// answer, as when the model reached its output limit thinking.
-		return llm.Response{
-			Reasoning: strings.Join(reasoning, "\n\n"),
-			Time:      time.Now(),
-			Usage:     usage,
-			Truncated: limit != "",
-		}, fmt.Errorf("no text in anthropic response (content blocks: %s; stop reason: %s)", blocks, reason)
+	answered := strings.TrimSpace(text.String()) != ""
+	err := end.check(answered)
+	if !answered {
+		err = fmt.Errorf("%w (content blocks: %s)", err, cmp.Or(strings.Join(types, ", "), "none"))
 	}
 
+	// All of it is returned with an error too: it may say why there's no
+	// answer, as when the model reached its output limit thinking.
 	return llm.Response{
 		Content:   text.String(),
 		Reasoning: strings.Join(reasoning, "\n\n"),
 		Time:      time.Now(),
 		Usage:     usage,
-		Truncated: limit != "",
-	}, nil
+		Truncated: end.truncated,
+	}, err
+}
+
+// ending is why a response ended. A stream can send more than one
+// message_delta; one without a stop reason leaves it as it was.
+type ending struct {
+	stop anthropic.StopReason // the last one given, "" until then
+	// truncated is whether any reason given was a limit.
+	truncated bool
+}
+
+func (e *ending) read(r anthropic.StopReason) {
+	if r == "" {
+		return
+	}
+
+	e.stop = r
+	e.truncated = e.truncated || atLimit(r)
+}
+
+// check returns an error unless the response ended with an answer that is
+// whole, or cut only at a limit, which Truncated reports. answered says
+// whether it had any text. A response that gives no reason is taken as
+// whole: its message_stop event arrived.
+func (e *ending) check(answered bool) error {
+	stop := cmp.Or(string(e.stop), "none")
+
+	if !answered {
+		return fmt.Errorf("no text in anthropic response (stop reason: %s)", stop)
+	}
+
+	switch e.stop {
+	case "", anthropic.StopReasonEndTurn, anthropic.StopReasonStopSequence:
+		return nil
+	}
+	if atLimit(e.stop) {
+		return nil
+	}
+
+	return fmt.Errorf("anthropic stopped before the end of its answer (stop reason: %s)", stop)
 }
 
 // contextWindowBeta makes a model older than Claude Sonnet 4.5 stop at its

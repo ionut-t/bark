@@ -187,7 +187,10 @@ func TestErrors(t *testing.T) {
 		}, "out of memory"},
 		{"empty answer", func(w http.ResponseWriter, stream bool) {
 			_, _ = fmt.Fprintln(w, `{"message":{"content":""},"done":true}`)
-		}, ""},
+		}, "empty response"},
+		{"only whitespace", func(w http.ResponseWriter, stream bool) {
+			_, _ = fmt.Fprintln(w, `{"message":{"content":" \n"},"done":true}`)
+		}, "empty response"},
 		{"cut off", func(w http.ResponseWriter, stream bool) {
 			if stream {
 				_, _ = fmt.Fprintln(w, `{"message":{"content":"Hel"},"done":false}`)
@@ -205,9 +208,6 @@ func TestErrors(t *testing.T) {
 			_, _, streamErr := collect(t, out, errc)
 
 			switch tt.name {
-			case "empty answer":
-				require.ErrorContains(t, genErr, "empty response")
-				require.NoError(t, streamErr)
 			case "cut off":
 				require.Error(t, genErr)
 				require.ErrorContains(t, streamErr, "ended early")

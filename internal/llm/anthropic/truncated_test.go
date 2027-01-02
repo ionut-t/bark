@@ -3,10 +3,13 @@ package anthropic
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/ionut-t/bark/v2/internal/llm"
+	"github.com/ionut-t/bark/v2/internal/llm/llmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,7 +20,6 @@ var stopReasons = []struct {
 }{
 	{"end_turn", false},
 	{"stop_sequence", false},
-	{"refusal", false},
 	{"max_tokens", true},
 	{"model_context_window_exceeded", true},
 }
@@ -123,4 +125,58 @@ func TestStreamTruncatedSurvivesLaterDelta(t *testing.T) {
 	}
 	require.NoError(t, <-errc)
 	assert.True(t, truncated)
+}
+
+// An answer the model didn't finish, or never wrote, is an error from both
+// Generate and Stream, which still report its usage.
+func TestUnfinishedAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		text    string
+		stop    string
+		wantErr string
+	}{
+		{"refusal after text", "partial", "refusal", "refusal"},
+		{"paused turn", "partial", "pause_turn", "pause_turn"},
+		{"refusal without text", "", "refusal", "refusal"},
+		{"no text", "", "end_turn", "no text"},
+		{"only whitespace", " \n", "end_turn", "no text"},
+		{"no text at the output limit", "", "max_tokens", "max_tokens"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// A later delta without a reason doesn't undo the stop.
+			sse := strings.Replace(textStream(tt.text, tt.stop, 50), "event: message_stop",
+				"event: message_delta\n"+
+					`data: {"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":50}}`+"\n\n"+
+					"event: message_stop", 1)
+			a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
+				option.WithAPIKey("test"),
+				option.WithBaseURL("http://llm.test"),
+				option.WithHTTPClient(llmtest.SSEClient(sse)),
+				option.WithMaxRetries(0),
+			)}
+
+			resp, err := a.Generate(t.Context(), "", "prompt")
+			require.ErrorContains(t, err, tt.wantErr)
+			require.NotNil(t, resp.Usage)
+			assert.Equal(t, int64(60), resp.Usage.TotalTokens)
+
+			out, errc := a.Stream(t.Context(), "", "prompt")
+			var usage *llm.Usage
+			for r := range out {
+				if r.Usage != nil {
+					usage = r.Usage
+				}
+			}
+			require.ErrorContains(t, <-errc, tt.wantErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, int64(60), usage.TotalTokens)
+		})
+	}
 }

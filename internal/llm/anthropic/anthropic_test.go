@@ -186,25 +186,12 @@ func textStream(text, stop string, output int) string {
 	return b.String()
 }
 
-// sseClient returns an HTTP client whose every response is a 200 SSE
-// stream with body.
-func sseClient(body string) *http.Client {
-	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    r,
-		}, nil
-	})}
-}
-
 // Generate puts the answer together from the stream's deltas and takes the
 // output count from its last event, not its first.
 func TestGenerateAssemblesDeltas(t *testing.T) {
 	a := &Anthropic{model: "claude-test", client: anthropic.NewClient(
 		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
-		option.WithHTTPClient(sseClient(textStream("three word answer", "end_turn", 42))), option.WithMaxRetries(0),
+		option.WithHTTPClient(llmtest.SSEClient(textStream("three word answer", "end_turn", 42))), option.WithMaxRetries(0),
 	)}
 	resp, err := a.Generate(t.Context(), "", "prompt")
 	require.NoError(t, err)
@@ -223,7 +210,7 @@ func TestStreamEndingEarlyIsAnError(t *testing.T) {
 	cut := full[:strings.Index(full, "event: content_block_stop")]
 	a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
 		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
-		option.WithHTTPClient(sseClient(cut)), option.WithMaxRetries(0),
+		option.WithHTTPClient(llmtest.SSEClient(cut)), option.WithMaxRetries(0),
 	)}
 
 	_, err := a.Generate(t.Context(), "", "prompt")
