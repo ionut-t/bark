@@ -351,7 +351,8 @@ func TestUnfinishedAnswerIsAnError(t *testing.T) {
 	}{
 		{"content filter after text", "incomplete", `{"reason":"content_filter"}`, text, "content_filter"},
 		{"content filter without text", "incomplete", `{"reason":"content_filter"}`, "", "content_filter"},
-		{"incomplete without a reason", "incomplete", `null`, text, "unknown"},
+		{"incomplete without a reason", "incomplete", `null`, text, "reason: incomplete"},
+		{"cancelled after text", "cancelled", `null`, text, "cancelled"},
 		{"refusal", "completed", `null`, `{"type":"refusal","refusal":"I can't help with that."}`, "I can't help with that."},
 		{"refusal after text", "completed", `null`, text + `,{"type":"refusal","refusal":"I can't go on."}`, "I can't go on."},
 		{"no text", "completed", `null`, "", "no response from LLM"},
@@ -370,7 +371,10 @@ func TestUnfinishedAnswerIsAnError(t *testing.T) {
 			require.NotNil(t, resp.Usage)
 			assert.Equal(t, int64(15), resp.Usage.TotalTokens)
 
-			event := "response." + tt.status
+			event := "response.completed"
+			if tt.status == "incomplete" {
+				event = "response.incomplete"
+			}
 			sse := "event: " + event + "\n" +
 				`data: {"type":"` + event + `","sequence_number":2,"response":` + body + `}` + "\n\n"
 
@@ -388,21 +392,40 @@ func TestUnfinishedAnswerIsAnError(t *testing.T) {
 	}
 }
 
-// A provider that sends no text deltas still gives the answer in the last
-// event.
+// A provider that sends no text deltas, or only whitespace, still gives the
+// answer in the last event; whitespace already sent isn't repeated.
 func TestStreamTextOnlyInLastEvent(t *testing.T) {
 	t.Parallel()
 
-	sse := "event: response.completed\n" +
-		`data: {"type":"response.completed","sequence_number":1,"response":` + responseJSON("completed", "null") + `}` + "\n\n"
+	const blankDelta = "event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"    ","logprobs":[],"sequence_number":1}` + "\n\n"
 
-	out, errc := clientFor(llmtest.SSEClient(sse)).Stream(t.Context(), "", "prompt")
-	var text string
-	for r := range out {
-		text += r.Content
+	tests := []struct {
+		name   string
+		deltas string
+		text   string
+	}{
+		{"no deltas", "", "answer"},
+		{"whitespace delta", blankDelta, "    answer"},
 	}
-	require.NoError(t, <-errc)
-	assert.Equal(t, "answer", text)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := responseWith("completed", "null", `{"type":"output_text","text":"`+tt.text+`","annotations":[]}`)
+			sse := tt.deltas + "event: response.completed\n" +
+				`data: {"type":"response.completed","sequence_number":2,"response":` + body + `}` + "\n\n"
+
+			out, errc := clientFor(llmtest.SSEClient(sse)).Stream(t.Context(), "", "prompt")
+			var text string
+			for r := range out {
+				text += r.Content
+			}
+			require.NoError(t, <-errc)
+			assert.Equal(t, tt.text, text)
+		})
+	}
 }
 
 func clientFor(client *http.Client) *OpenAI {

@@ -239,27 +239,22 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 			}
 
 			event := stream.Current()
+			var resp llm.Response
 			switch ev := event.AsAny().(type) {
 			case anthropic.MessageStopEvent:
 				stopped = true
 			case anthropic.ContentBlockStartEvent:
-				if ev.ContentBlock.Type != "thinking" {
-					continue
-				}
-				newBlock = true
-				text := thinking(ev.ContentBlock.Thinking)
-				if text == "" {
-					continue
-				}
-				select {
-				case out <- llm.Response{Reasoning: text, Time: time.Now()}:
-				case <-ctx.Done():
-					errChan <- ctx.Err()
-					return
+				switch ev.ContentBlock.Type {
+				case "text":
+					resp.Content = ev.ContentBlock.Text
+				case "thinking":
+					newBlock = true
+					resp.Reasoning = thinking(ev.ContentBlock.Thinking)
 				}
 			case anthropic.MessageStartEvent:
 				u := ev.Message.Usage
 				counts.input, counts.cacheRead, counts.cacheWrite = u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens
+				counts.output = u.OutputTokens
 				usage = counts.usage()
 			case anthropic.MessageDeltaEvent:
 				end.read(ev.Delta.StopReason)
@@ -277,25 +272,35 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 				}
 				usage = counts.usage()
 			case anthropic.ContentBlockDeltaEvent:
-				var resp llm.Response
 				switch delta := ev.Delta.AsAny().(type) {
 				case anthropic.TextDelta:
 					resp.Content = delta.Text
 				case anthropic.ThinkingDelta:
 					resp.Reasoning = thinking(delta.Thinking)
 				}
-				if resp.Content == "" && resp.Reasoning == "" {
-					continue
-				}
-				answered = answered || strings.TrimSpace(resp.Content) != ""
-				resp.Time = time.Now()
+			}
 
-				select {
-				case out <- resp:
-				case <-ctx.Done():
-					errChan <- ctx.Err()
-					return
-				}
+			if resp.Content == "" && resp.Reasoning == "" {
+				continue
+			}
+			answered = answered || strings.TrimSpace(resp.Content) != ""
+			resp.Time = time.Now()
+
+			select {
+			case out <- resp:
+			case <-ctx.Done():
+				errChan <- ctx.Err()
+				return
+			}
+		}
+
+		// Sent before an error too: the call is still billed.
+		if usage != nil || end.truncated {
+			select {
+			case out <- llm.Response{Usage: usage, Truncated: end.truncated, Time: time.Now()}:
+			case <-ctx.Done():
+				errChan <- ctx.Err()
+				return
 			}
 		}
 
@@ -303,20 +308,8 @@ func (a *Anthropic) Stream(ctx context.Context, system, prompt string) (<-chan l
 			errChan <- err
 		} else if !stopped {
 			errChan <- errEndedEarly
-		} else {
-			// Sent before an error too: the call is still billed.
-			if usage != nil || end.truncated {
-				select {
-				case out <- llm.Response{Usage: usage, Truncated: end.truncated, Time: time.Now()}:
-				case <-ctx.Done():
-					errChan <- ctx.Err()
-					return
-				}
-			}
-
-			if err := end.check(answered); err != nil {
-				errChan <- err
-			}
+		} else if err := end.check(answered); err != nil {
+			errChan <- err
 		}
 	}()
 
@@ -416,7 +409,7 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 	stream := a.client.Messages.NewStreaming(ctx, params, contextWindowBeta, recordOpened)
 	defer func() { _ = stream.Close() }()
 	var message anthropic.Message
-	var stopped bool
+	var started, stopped bool
 	// Accumulate keeps only the last delta's stop reason, which can be
 	// missing, so each one is read here.
 	var end ending
@@ -427,6 +420,8 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 		}
 
 		switch ev := event.AsAny().(type) {
+		case anthropic.MessageStartEvent:
+			started = true
 		case anthropic.MessageDeltaEvent:
 			end.read(ev.Delta.StopReason)
 		case anthropic.MessageStopEvent:
@@ -434,15 +429,26 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 		}
 	}
 
+	// Returned with an error too: the call is still billed.
+	var usage *llm.Usage
+	if started {
+		usage = usageCounts{
+			input:      message.Usage.InputTokens,
+			cacheRead:  message.Usage.CacheReadInputTokens,
+			cacheWrite: message.Usage.CacheCreationInputTokens,
+			output:     message.Usage.OutputTokens,
+		}.usage()
+	}
+
 	if err := stream.Err(); err != nil {
 		if opened && !stopped && ctx.Err() == nil && readFailure(err) {
 			err = fmt.Errorf("%w: %w", errDisconnected, err)
 		}
-		return llm.Response{}, fmt.Errorf("anthropic request failed: %w", err)
+		return llm.Response{Usage: usage}, fmt.Errorf("anthropic request failed: %w", err)
 	}
 
 	if !stopped {
-		return llm.Response{}, errEndedEarly
+		return llm.Response{Usage: usage}, errEndedEarly
 	}
 
 	// Thinking blocks can come before the text, and the text can be split
@@ -461,13 +467,6 @@ func (a *Anthropic) generateOnce(ctx context.Context, params anthropic.MessageNe
 			}
 		}
 	}
-
-	usage := usageCounts{
-		input:      message.Usage.InputTokens,
-		cacheRead:  message.Usage.CacheReadInputTokens,
-		cacheWrite: message.Usage.CacheCreationInputTokens,
-		output:     message.Usage.OutputTokens,
-	}.usage()
 
 	answered := strings.TrimSpace(text.String()) != ""
 	err := end.check(answered)

@@ -203,26 +203,44 @@ func TestGenerateAssemblesDeltas(t *testing.T) {
 }
 
 // A stream that ends without message_stop, as when the connection closes
-// cleanly mid-answer, is an error, not a complete answer; Generate's
-// retries end the same way here.
+// cleanly mid-answer, is an error, not a complete answer, and still reports
+// the usage it gave; Generate's retries end the same way here.
 func TestStreamEndingEarlyIsAnError(t *testing.T) {
-	full := textStream("partial answer", "end_turn", 5)
-	cut := full[:strings.Index(full, "event: content_block_stop")]
-	a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
-		option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
-		option.WithHTTPClient(llmtest.SSEClient(cut)), option.WithMaxRetries(0),
-	)}
-
-	_, err := a.Generate(t.Context(), "", "prompt")
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "ended before the answer did")
-
-	out, errc := a.Stream(t.Context(), "", "prompt")
-	for range out {
+	tests := []struct {
+		name      string
+		cutAt     string
+		wantUsage int64
+	}{
+		{"mid-answer", "event: content_block_stop", 11},
+		{"after the final usage", "event: message_stop", 15},
 	}
-	err = <-errc
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "ended before the answer did")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sse, _, found := strings.Cut(textStream("partial answer", "end_turn", 5), tt.cutAt)
+			require.True(t, found)
+			a := &Anthropic{model: "claude-test", retryWait: time.Millisecond, client: anthropic.NewClient(
+				option.WithAPIKey("test"), option.WithBaseURL("http://llm.test"),
+				option.WithHTTPClient(llmtest.SSEClient(sse)), option.WithMaxRetries(0),
+			)}
+
+			resp, err := a.Generate(t.Context(), "", "prompt")
+			require.ErrorContains(t, err, "ended before the answer did")
+			require.NotNil(t, resp.Usage)
+			assert.Equal(t, tt.wantUsage, resp.Usage.TotalTokens)
+
+			out, errc := a.Stream(t.Context(), "", "prompt")
+			var usage *llm.Usage
+			for r := range out {
+				if r.Usage != nil {
+					usage = r.Usage
+				}
+			}
+			require.ErrorContains(t, <-errc, "ended before the answer did")
+			require.NotNil(t, usage)
+			assert.Equal(t, tt.wantUsage, usage.TotalTokens)
+		})
+	}
 }
 
 // sequenceClient answers the model lookup with a 404 and the calls with

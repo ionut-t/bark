@@ -191,11 +191,10 @@ func TestErrors(t *testing.T) {
 		{"only whitespace", func(w http.ResponseWriter, stream bool) {
 			_, _ = fmt.Fprintln(w, `{"message":{"content":" \n"},"done":true}`)
 		}, "empty response"},
-		{"cut off", func(w http.ResponseWriter, stream bool) {
-			if stream {
-				_, _ = fmt.Fprintln(w, `{"message":{"content":"Hel"},"done":false}`)
-			}
-		}, ""},
+		{"not done", func(w http.ResponseWriter, _ bool) {
+			_, _ = fmt.Fprintln(w, `{"message":{"content":"Hel"},"done":false}`)
+		}, "ended early"},
+		{"no body", func(http.ResponseWriter, bool) {}, "ollama response"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,14 +206,8 @@ func TestErrors(t *testing.T) {
 			out, errc := o.Stream(t.Context(), "", "p")
 			_, _, streamErr := collect(t, out, errc)
 
-			switch tt.name {
-			case "cut off":
-				require.Error(t, genErr)
-				require.ErrorContains(t, streamErr, "ended early")
-			default:
-				require.ErrorContains(t, genErr, tt.want)
-				require.ErrorContains(t, streamErr, tt.want)
-			}
+			require.ErrorContains(t, genErr, tt.want)
+			require.ErrorContains(t, streamErr, tt.want)
 		})
 	}
 }

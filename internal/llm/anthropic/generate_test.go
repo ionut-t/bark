@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Generate reads every content block, not only the first: thinking blocks
-// can come before the text, and the text can be split across blocks.
-func TestGenerateContentBlocks(t *testing.T) {
+// Generate and Stream read every content block, not only the first: thinking
+// blocks can come before the text, and the text can be split across blocks.
+func TestContentBlocks(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -84,6 +84,14 @@ func TestGenerateContentBlocks(t *testing.T) {
 			assert.Equal(t, tt.want, resp.Content)
 			require.NotNil(t, resp.Usage)
 			assert.Equal(t, int64(15), resp.Usage.TotalTokens)
+
+			out, errc := a.Stream(t.Context(), "", "prompt")
+			var text string
+			for r := range out {
+				text += r.Content
+			}
+			require.NoError(t, <-errc)
+			assert.Equal(t, tt.want, text)
 		})
 	}
 }

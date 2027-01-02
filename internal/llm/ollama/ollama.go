@@ -251,6 +251,9 @@ func (o *Ollama) chat(ctx context.Context, system, prompt string, stream bool) (
 	return resp.Body, nil
 }
 
+// errEndedEarly is a response without its final part, done.
+var errEndedEarly = errors.New("ollama response ended early")
+
 // errNoText is a response that finished without an answer.
 var errNoText = errors.New("empty response from Ollama")
 
@@ -302,7 +305,7 @@ func (o *Ollama) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 				case ctx.Err() != nil:
 					errChan <- ctx.Err()
 				case errors.Is(err, io.EOF):
-					errChan <- errors.New("ollama stream ended early")
+					errChan <- errEndedEarly
 				default:
 					errChan <- fmt.Errorf("ollama stream: %w", err)
 				}
@@ -352,7 +355,10 @@ func (o *Ollama) Generate(ctx context.Context, system, prompt string) (llm.Respo
 		return llm.Response{}, fmt.Errorf("ollama request failed: %s", resp.Error)
 	}
 
-	if strings.TrimSpace(resp.Message.Content) == "" {
+	switch {
+	case !resp.Done:
+		err = errEndedEarly
+	case strings.TrimSpace(resp.Message.Content) == "":
 		err = errNoText
 	}
 

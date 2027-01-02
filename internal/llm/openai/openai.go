@@ -204,6 +204,7 @@ func (o *OpenAI) Stream(ctx context.Context, system, prompt string) (<-chan llm.
 func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewParams, noted bool, out chan<- llm.Response) (refusal string, err error) {
 	stream := o.client.Responses.NewStreaming(ctx, params)
 	var finished, sent, answered bool
+	var blank string // the whitespace sent before any other text
 	var unfinished error
 	// A close error is reported only when nothing went wrong before it.
 	defer func() {
@@ -253,7 +254,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		resp.Reasoning = final(r)
 		// For a provider that sent no deltas of the text.
 		if !answered {
-			resp.Content = r.OutputText()
+			resp.Content = strings.TrimPrefix(r.OutputText(), blank)
 			answered = strings.TrimSpace(resp.Content) != ""
 		}
 		unfinished = o.checkEnding(r, answered)
@@ -271,7 +272,9 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		case "response.completed":
 			end(&resp, event.AsResponseCompleted().Response)
 		case "response.incomplete":
-			end(&resp, event.AsResponseIncomplete().Response)
+			r := event.AsResponseIncomplete().Response
+			r.Status = responses.ResponseStatusIncomplete // in case a provider leaves it out
+			end(&resp, r)
 		case "response.failed":
 			r := event.AsResponseFailed().Response
 			if why := failedRefusal(params, r.Error); why != "" && !sent {
@@ -305,6 +308,9 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		case "response.output_text.delta":
 			resp.Content = event.AsResponseOutputTextDelta().Delta
 			answered = answered || strings.TrimSpace(resp.Content) != ""
+			if !answered {
+				blank += resp.Content
+			}
 		case "response.reasoning_summary_text.delta":
 			d := event.AsResponseReasoningSummaryTextDelta()
 			resp.Reasoning = reasoningDelta(&part, fmt.Sprintf("%s summary %d", d.ItemID, d.SummaryIndex), d.Delta)
@@ -537,8 +543,9 @@ func (o *OpenAI) checkEnding(r responses.Response, answered bool) error {
 		}
 	}
 
-	if r.Status == responses.ResponseStatusIncomplete && !atLimit(r) {
-		return fmt.Errorf("%s stopped before the end of its answer (reason: %s)", o.providerName(), cmp.Or(r.IncompleteDetails.Reason, "unknown"))
+	// A response without a status is taken as completed.
+	if r.Status != "" && r.Status != responses.ResponseStatusCompleted && !atLimit(r) {
+		return fmt.Errorf("%s stopped before the end of its answer (reason: %s)", o.providerName(), cmp.Or(r.IncompleteDetails.Reason, string(r.Status)))
 	}
 	if !answered {
 		return errors.New("no response from LLM")
