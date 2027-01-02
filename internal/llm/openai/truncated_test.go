@@ -428,6 +428,26 @@ func TestStreamTextOnlyInLastEvent(t *testing.T) {
 	}
 }
 
+// Reasoning and text that both come only in the last event are sent in
+// chunks of their own, the reasoning first.
+func TestStreamLastEventSplitsReasoning(t *testing.T) {
+	t.Parallel()
+
+	body := `{"id":"r","object":"response","created_at":0,"model":"gpt-test","status":"completed","incomplete_details":null,` +
+		`"output":[{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"thinking"}]},` +
+		`{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],` + usageJSON + `}`
+	sse := "event: response.completed\n" +
+		`data: {"type":"response.completed","sequence_number":1,"response":` + body + `}` + "\n\n"
+
+	out, errc := clientFor(llmtest.SSEClient(sse)).Stream(llm.WithReasoning(t.Context()), "", "prompt")
+	var chunks []string
+	for r := range out {
+		chunks = append(chunks, r.Reasoning+"|"+r.Content)
+	}
+	require.NoError(t, <-errc)
+	assert.Equal(t, []string{"thinking|", "|answer"}, chunks)
+}
+
 func clientFor(client *http.Client) *OpenAI {
 	return &OpenAI{
 		model: "gpt-test",

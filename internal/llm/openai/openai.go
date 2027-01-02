@@ -323,6 +323,14 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		}
 
 		if finished {
+			// Reasoning goes in a chunk of its own (see llm.Response).
+			if resp.Reasoning != "" && resp.Content != "" {
+				if err := send(llm.Response{Reasoning: resp.Reasoning}); err != nil {
+					return "", err
+				}
+				resp.Reasoning = ""
+			}
+
 			// Sent before an error too: the call is still billed.
 			if resp.Usage != nil || resp.Truncated || resp.Reasoning != "" || resp.Content != "" {
 				if err := send(resp); err != nil {
