@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.48.4](https://github.com/ionut-t/bark/compare/v2.48.3...v2.48.4) (2027-01-02)
+
+
+### Bug Fixes
+
+* **llm:** report refused and empty answers as errors ([#466](https://github.com/ionut-t/bark/issues/466)) ([54ab660](https://github.com/ionut-t/bark/commit/54ab66086fce312ca2228ca33aa76a3b3fb019e7))
+
 ## [2.48.3](https://github.com/ionut-t/bark/compare/v2.48.2...v2.48.3) (2027-01-01)
 
 
